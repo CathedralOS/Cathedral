@@ -245,3 +245,27 @@ from the first successful load on a duplicate request. Region input,
 table catalog lookup, installation inside a table initializer, and changes
 after device initialization begins still have separate service boundaries.
 [Method and transaction checks](../../../../../tools/acpi-method-canary/table_resume.omg)
+
+## PCI configuration region address metadata
+
+For a PCI_Config OperationRegion, `pci_region_address::identify` evaluates
+`_SEG`, `_BBN` and `_ADR` at the region's declaring scope, in that order.
+This matches the scope-local query at line 2835 of the pinned interpreter.
+Named integers and zero-argument integer methods are supported. Optional
+names default to zero, and the result identifies each missing property.
+The three method evaluations share the caller's turn budget. A failure
+identifies the property that failed and stops further evaluation. Segment,
+bus, device and function must fit the PCI address fields before packing.
+
+This query reports what AML declares. PCI enumeration and bridge bus
+numbering establish the actual function for a configuration-space grant.
+The query issues no configuration accesses. In particular, absence of
+`_BBN` in a nested device means the scope-local query defaulted that field.
+
+The original 142-byte test_region_in_pci_device DSDT declares segment 4,
+bus 3, device 2 and function 1. Its Rust handler observes a byte write and
+read at configuration offset 0x50. The Cathedral metadata query returns
+0x00040311. Its method evaluator reaches UnresolvedRegion at the field
+access. The second fixture verifies the order of three methods, defaulted
+properties, narrowing failures and a single shared turn limit.
+[Native checks](../../../../../tools/acpi-method-canary/pci_addresses.omg)

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pinned test_region_in_pci_device TermList from rust-osdev/acpi 257aa561,
+// Copyright 2018 Isaac Woods. The second table exercises the query bounds.
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+use {pipeline}/program.omg;
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/pci_region_address.omg as pci;
+use {execution}/execution_model.omg as exec;
+use {integers}/integers.omg;
+use method_regions.omg as methods;
+use module_terms.omg as terms;
+const ORIGINAL: [u8; 106] = [
+    0x5b, 0x82, 0x4f, 0x04, 0x54, 0x45, 0x53, 0x54, 0x08, 0x5f, 0x41, 0x44,
+    0x52, 0x0c, 0x01, 0x00, 0x02, 0x00, 0x08, 0x5f, 0x42, 0x42, 0x4e, 0x0a,
+    0x03, 0x14, 0x09, 0x5f, 0x53, 0x45, 0x47, 0x00, 0xa4, 0x0a, 0x04, 0x5b,
+    0x80, 0x4d, 0x45, 0x4d, 0x5f, 0x02, 0x0a, 0x40, 0x0a, 0x20, 0x5b, 0x81,
+    0x0e, 0x4d, 0x45, 0x4d, 0x5f, 0x01, 0x00, 0x40, 0x08, 0x44, 0x41, 0x54,
+    0x41, 0x08, 0x14, 0x12, 0x52, 0x44, 0x57, 0x52, 0x00, 0x70, 0x0a, 0xa5,
+    0x44, 0x41, 0x54, 0x41, 0xa4, 0x44, 0x41, 0x54, 0x41, 0x14, 0x18, 0x4d,
+    0x41, 0x49, 0x4e, 0x00, 0x70, 0x5e, 0x2e, 0x54, 0x45, 0x53, 0x54, 0x52,
+    0x44, 0x57, 0x52, 0x60, 0xa4, 0x92, 0x93, 0x60, 0x0a, 0xa5
+];
+const COMPONENTS: [u8; 201] = [
+    0x08, 0x43, 0x4e, 0x54, 0x30, 0x00, 0x08, 0x53, 0x56, 0x30, 0x30, 0x0b,
+    0x34, 0x12, 0x08, 0x42, 0x56, 0x30, 0x30, 0x0a, 0xab, 0x08, 0x41, 0x56,
+    0x30, 0x30, 0x0c, 0x07, 0x00, 0x1f, 0x00, 0x14, 0x14, 0x53, 0x54, 0x45,
+    0x50, 0x01, 0x72, 0x77, 0x43, 0x4e, 0x54, 0x30, 0x0a, 0x0a, 0x00, 0x68,
+    0x43, 0x4e, 0x54, 0x30, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44, 0x00, 0xa4,
+    0x43, 0x4e, 0x54, 0x30, 0x5b, 0x82, 0x49, 0x06, 0x44, 0x45, 0x56, 0x30,
+    0x14, 0x10, 0x5f, 0x53, 0x45, 0x47, 0x00, 0x53, 0x54, 0x45, 0x50, 0x01,
+    0xa4, 0x53, 0x56, 0x30, 0x30, 0x14, 0x11, 0x5f, 0x42, 0x42, 0x4e, 0x00,
+    0x53, 0x54, 0x45, 0x50, 0x0a, 0x02, 0xa4, 0x42, 0x56, 0x30, 0x30, 0x14,
+    0x11, 0x5f, 0x41, 0x44, 0x52, 0x00, 0x53, 0x54, 0x45, 0x50, 0x0a, 0x03,
+    0xa4, 0x41, 0x56, 0x30, 0x30, 0x5b, 0x80, 0x43, 0x46, 0x47, 0x30, 0x02,
+    0x0a, 0x20, 0x0a, 0x10, 0x5b, 0x80, 0x55, 0x53, 0x30, 0x30, 0x00, 0x00,
+    0x01, 0x5b, 0x82, 0x18, 0x43, 0x48, 0x4c, 0x44, 0x08, 0x5f, 0x41, 0x44,
+    0x52, 0x0c, 0x03, 0x00, 0x02, 0x00, 0x5b, 0x80, 0x43, 0x46, 0x47, 0x31,
+    0x02, 0x00, 0x01, 0x5b, 0x82, 0x1c, 0x45, 0x4d, 0x50, 0x30, 0x08, 0x5f,
+    0x48, 0x49, 0x44, 0x0d, 0x43, 0x41, 0x54, 0x30, 0x30, 0x30, 0x31, 0x00,
+    0x5b, 0x80, 0x43, 0x46, 0x47, 0x32, 0x02, 0x00, 0x01
+];
+const TEST: u32 = 0x54534554;
+const MEM_: u32 = 0x5f4d454d;
+const DEV0: u32 = 0x30564544;
+const CFG0: u32 = 0x30474643;
+const CHLD: u32 = 0x444c4843;
+const CFG1: u32 = 0x31474643;
+const EMP0: u32 = 0x30504d45;
+const CFG2: u32 = 0x32474643;
+const US00: u32 = 0x30305355;
+const READ: u32 = 0x44414552;
+const SV00: u32 = 0x30305653;
+const BV00: u32 = 0x30305642;
+const AV00: u32 = 0x30305641;
+
+public machine check() -> bool {
+    width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+machine load(body: @[u8], size: |integers|::IntegerSize) -> |init|::Initialized {
+    mutable input: [u8; 1024];
+    |terms|::copy(body, @mutable input, 0);
+    |init|::prepare_firmware(input, body.length, 1, size, 256, 256, |model|::DebugOutput::NoDebugger)
+}
+machine child(parent: |model|::Path, segment: u32) -> |model|::Path {
+    let result: |model|::PathResult = |names|::resolve(|names|::from_name_seg(segment), parent);
+    result.value
+}
+machine region(state: @|program|::Program, scope: |model|::Path, name: u32) -> u64 {
+    let id: |model|::Lookup = |namespace|::get(state.store.space, child(scope,name));
+    match id.outcome == |model|::Outcome::Success { true -> id.object, false -> 64 }
+}
+machine address(result: |pci|::Observation, raw: u32, segment: bool, bus: bool, adr: bool) -> bool {
+    transition result.outcome {
+        |pci|::Address::Declared { address, has_segment, has_bus, has_adr } -> (address.raw == raw && has_segment == segment && has_bus == bus && has_adr == adr),
+        _ -> false
+    }
+}
+machine failure(result: |pci|::Observation, expected: |exec|::ExecutionOutcome) -> bool {
+    transition result.outcome {
+        |pci|::Address::ExecutionFailure { reason } -> (reason == expected),
+        _ -> false
+    }
+}
+machine width(size: |integers|::IntegerSize) -> bool {
+    mutable pinned: |init|::Initialized = load(@ORIGINAL[..], size);
+    let first: u64 = region(@pinned.program, |methods|::path(TEST), MEM_);
+    let original: bool = address(|pci|::identify(@mutable pinned.program, first, 128), 0x00040311, true, true, true);
+    mutable own: |init|::Initialized = load(@COMPONENTS[..], size);
+    let begin: |program|::Program = own.program;
+    let dev: |model|::Path = |methods|::path(DEV0);
+    let cfg: u64 = region(@own.program, dev, CFG0);
+    let nested: u64 = region(@own.program, child(dev, CHLD), CFG1);
+    let absent: u64 = region(@own.program, |methods|::path(EMP0), CFG2);
+    let memory: u64 = region(@own.program, dev, US00);
+    let resolved: |pci|::Observation = |pci|::identify(@mutable own.program, cfg, 256);
+    let full: bool = address(resolved, 0x1234abff, true, true, true) && |methods|::number(|methods|::call(@mutable own.program, size, READ), 123);
+    let scoped: bool = address(|pci|::identify(@mutable own.program, nested, 0), 0x13, false, false, true)
+        && address(|pci|::identify(@mutable own.program, absent, 0), 0, false, false, false);
+    let kinds: bool = failure(|pci|::identify(@mutable own.program, memory, 16), |exec|::ExecutionOutcome::UnsupportedValue)
+        && failure(|pci|::identify(@mutable own.program, 64, 16), |exec|::ExecutionOutcome::InvalidState);
+    let limits: bool = match resolved.steps > 0 && resolved.steps <= 256 {
+        true -> {
+            mutable retry: |program|::Program = begin;
+            let short: |pci|::Observation = |pci|::identify(@mutable retry, cfg, resolved.steps - 1);
+            failure(short, |exec|::ExecutionOutcome::WorkLimit) && short.steps == resolved.steps - 1
+        },
+        false -> false
+    };
+    pinned.outcome in |init|::InitializationOutcome::Loaded && own.outcome in |init|::InitializationOutcome::Loaded && original && full && scoped && kinds && limits
+        && invalid(begin, cfg, SV00, 65536, 1, size) && invalid(begin, cfg, BV00, 256, 12, size)
+        && invalid(begin, cfg, AV00, 0x20ffff, 123, size) && invalid(begin, cfg, AV00, 8, 123, size)
+}
+machine invalid(state: |program|::Program, cfg: u64, property: u32, value: u64, expected_calls: u64, size: |integers|::IntegerSize) -> bool {
+    mutable copy: |program|::Program = state;
+    let id: |model|::Lookup = |namespace|::get(copy.store.space, |methods|::path(property));
+    transition id.outcome == |model|::Outcome::Success && id.object < 64 {
+        true -> {
+            copy.store.space.objects[id.object].value = |model|::Value::Integer { number: value };
+            let result: |pci|::Observation = |pci|::identify(@mutable copy, cfg, 256);
+            failure(result, |exec|::ExecutionOutcome::Bounds) && |methods|::number(|methods|::call(@mutable copy, size, READ), expected_calls)
+        },
+        false -> false
+    }
+}

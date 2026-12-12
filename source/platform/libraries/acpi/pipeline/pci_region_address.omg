@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// The scope-local address query from rust-osdev/acpi src/aml/mod.rs:2835,
+// 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5. Copyright 2018 Isaac Woods.
+// Produces firmware metadata for comparison with an enumerated PCI function.
+use {aml}/model.omg;
+use {aml}/names.omg;
+use {execution}/execution_model.omg as exec;
+use {pci}/address.omg as pci;
+use {integer_helpers}/integers.omg;
+use evaluation.omg;
+use program.omg;
+
+public data Address [copy] {
+    case Declared(address: |pci|::PciAddress, has_segment: bool, has_bus: bool, has_adr: bool);
+    case NamespaceFailure(reason: |model|::Outcome);
+    case ExecutionFailure(reason: |exec|::ExecutionOutcome);
+}
+public data Observation [copy] {
+    outcome: Address;
+    path: |model|::Path;
+    steps: u64;
+    method_fault: bool;
+    fault_offset: u64;
+}
+data Components [copy] {
+    segment: u16;
+    bus: u8;
+    device: u8;
+    function: u8;
+    present: [bool; 3];
+}
+const NAMES: [u32; 3] = [0x4745535f, 0x4e42425f, 0x5244415f];
+
+public machine identify(
+    state: @mutable |program|::Program,
+    region: u64,
+    budget: u64
+) -> Observation {
+    mutable progress: Observation;
+    progress.outcome = Address::ExecutionFailure { reason: |exec|::ExecutionOutcome::InvalidState };
+    transition {
+        !state.loaded || !state.initialized_for_width || state.store.space.object_count > 64 || region >= state.store.space.object_count || region >= 64 ->
+            progress,
+        budget > 1024 -> {
+            progress.outcome = Address::ExecutionFailure { reason: |exec|::ExecutionOutcome::Capacity };
+            progress
+        },
+        _ -> {
+            let value: |model|::Value = state.store.space.objects[region].value;
+            match value {
+                |model|::Value::OperationRegion { space, base, length, scope } -> {
+                    progress.path = scope;
+                    transition space == 2 {
+                        false -> wrong_kind(progress),
+                        true -> {
+                            mutable components: Components;
+                            query(state, scope, budget, @mutable components, @mutable progress, 0);
+                            progress
+                        }
+                    }
+                },
+                _ -> wrong_kind(progress)
+            }
+        }
+    }
+}
+machine wrong_kind(
+    progress: Observation
+) -> Observation {
+    mutable result: Observation = progress;
+    result.outcome = Address::ExecutionFailure { reason: |exec|::ExecutionOutcome::UnsupportedValue };
+    result
+}
+machine query(
+    state: @mutable |program|::Program,
+    scope: |model|::Path,
+    budget: u64,
+    parts: @mutable Components,
+    progress: @mutable Observation,
+    at: u64
+)
+    requires at <= 3
+    terminates by 3 - at
+{
+    transition {
+        at == 3 -> {
+            let address: |pci|::AddressResult = |pci|::address_new(parts.segment, parts.bus, parts.device, parts.function);
+            progress.outcome = Address::Declared {
+                address: address.value,
+                has_segment: parts.present[0],
+                has_bus: parts.present[1],
+                has_adr: parts.present[2]
+            };
+            progress.path = scope;
+        },
+        progress.steps > budget -> {
+            progress.outcome = Address::ExecutionFailure { reason: |exec|::ExecutionOutcome::WorkLimit };
+        },
+        _ -> {
+            let path: |model|::PathResult = |names|::resolve(|names|::from_name_seg(NAMES[at]), scope);
+            progress.path = path.value;
+            transition path.outcome == |model|::Outcome::Success {
+                false -> {
+                    progress.outcome = Address::NamespaceFailure { reason: path.outcome };
+                },
+                true -> {
+                    mutable args: [|model|::Value; 7];
+                    let left: u64 = budget - progress.steps;
+                    let size: |integers|::IntegerSize = state.initial_size;
+                    let value: |evaluation|::Evaluation = |evaluation|::evaluate_if_present(state, path.value, @args, 0, size, left);
+                    let valid: bool = component(state, value, parts, progress, at, left);
+                    transition valid {
+                        true -> query(state, scope, budget, parts, progress, at + 1),
+                        false -> {
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+machine component(
+    state: @|program|::Program,
+    value: |evaluation|::Evaluation,
+    parts: @mutable Components,
+    progress: @mutable Observation,
+    at: u64,
+    remaining: u64
+) -> bool
+    requires at < 3
+{
+    transition value {
+        |evaluation|::Evaluation::Absent -> true,
+        |evaluation|::Evaluation::LookupFailure { reason, path } -> {
+            progress.path = path;
+            progress.outcome = Address::NamespaceFailure { reason: reason };
+            false
+        },
+        |evaluation|::Evaluation::Object { object_id } -> {
+            transition object_id < 64 && object_id < state.store.space.object_count {
+                false -> reject(progress, |exec|::ExecutionOutcome::InvalidState),
+                true ->
+                    match state.store.space.objects[object_id].value {
+                        |model|::Value::Integer { number } -> record(parts, progress, at, number),
+                        _ -> reject(progress, |exec|::ExecutionOutcome::UnsupportedValue)
+                    }
+            }
+        },
+        |evaluation|::Evaluation::Method { result } -> {
+            transition result.steps <= remaining {
+                false -> reject(progress, |exec|::ExecutionOutcome::WorkLimit),
+                true -> {
+                    progress.steps = progress.steps +% result.steps;
+                    transition {
+                        result.outcome != |exec|::ExecutionOutcome::Success -> {
+                            progress.method_fault = result.steps > 0;
+                            progress.fault_offset = result.fault_offset;
+                            reject(progress, result.outcome)
+                        },
+                        result.has_value && result.value.initialized -> record(parts, progress, at, result.value.number),
+                        _ -> reject(progress, |exec|::ExecutionOutcome::UnsupportedValue)
+                    }
+                }
+            }
+        }
+    }
+}
+// Check each address field before evaluating the next optional AML method.
+machine record(
+    parts: @mutable Components,
+    progress: @mutable Observation,
+    at: u64,
+    value: u64
+) -> bool
+    requires at < 3
+{
+    parts.present[at] = true;
+    transition {
+        at == 0 && value <= 65535 -> {
+            parts.segment = value as u16;
+            true
+        },
+        at == 1 && value <= 255 -> {
+            parts.bus = value as u8;
+            true
+        },
+        at == 2 && value <= 0x001f0007 && (value & 0xffff) <= 7 -> {
+            parts.device = (value >> 16) as u8;
+            parts.function = (value & 7) as u8;
+            true
+        },
+        _ -> reject(progress, |exec|::ExecutionOutcome::Bounds)
+    }
+}
+machine reject(
+    progress: @mutable Observation,
+    reason: |exec|::ExecutionOutcome
+) -> bool {
+    progress.outcome = Address::ExecutionFailure { reason: reason };
+    false
+}

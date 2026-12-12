@@ -418,6 +418,8 @@ The static loader distinguishes recognized opcodes from reserved encodings. Its 
 
 The AML NameString decoder maps its three wire prefixes to the pinned source. Tests cover 76 encoded names, including every supported MultiName segment count. [Paths and cursor checks](source/platform/libraries/acpi/aml/PORT.md#namestring-wire-forms)
 
+PCI_Config regions expose their scope-local AML address properties with individual absence flags and one shared evaluation budget. The original PCI region DSDT identifies 0004:03:02.1. [Source mapping and field boundary](source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-region-address-metadata)
+
 The DSDT runner seeds the standard scopes, predefined revision and typed Global Lock before table loading. [Namespace bounds and reference results](source/platform/libraries/acpi/pipeline/PORT.md#initial-firmware-namespace)
 
 The four upstream namespace-path tests and two name-search DSDTs have source-level mappings. [Native assertions and original fixture results](source/platform/libraries/acpi/aml/PORT.md#pinned-namespace-regression-tests)
