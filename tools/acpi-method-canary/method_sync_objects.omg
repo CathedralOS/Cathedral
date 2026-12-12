@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// iASL -oa. Two distinct method invocations declare and retire the same names.
+use {aml}/model.omg;
+use {aml}/sync_declarations.omg;
+use {execution}/execution_model.omg as execution;
+use {integers}/integers.omg;
+use {pipeline}/program.omg;
+use method_regions.omg as methods;
+use module_terms.omg as terms;
+const TERMS: [u8; 89] = [
+    0x5b, 0x01, 0x52, 0x4f, 0x4f, 0x54, 0x00, 0x5b, 0x02, 0x45, 0x56, 0x54,
+    0x30, 0x14, 0x24, 0x4d, 0x45, 0x54, 0x41, 0x00, 0x5b, 0x01, 0x4d, 0x54,
+    0x58, 0x30, 0x0f, 0x5b, 0x02, 0x50, 0x49, 0x4e, 0x47, 0xa4, 0x72, 0x79,
+    0x8e, 0x4d, 0x54, 0x58, 0x30, 0x0a, 0x08, 0x00, 0x8e, 0x50, 0x49, 0x4e,
+    0x47, 0x00, 0x14, 0x14, 0x53, 0x45, 0x4e, 0x44, 0x00, 0x5b, 0x02, 0x54,
+    0x45, 0x4d, 0x50, 0x5b, 0x24, 0x54, 0x45, 0x4d, 0x50, 0xa4, 0x00, 0x14,
+    0x11, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0xa4, 0x72, 0x4d, 0x45, 0x54, 0x41,
+    0x4d, 0x45, 0x54, 0x41, 0x00
+];
+const MUTEX_NAME: u64 = 22;
+
+const META: u32 = 0x4154454d;
+const MAIN: u32 = 0x4e49414d;
+const SEND: u32 = 0x444e4553;
+public machine check() -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@TERMS[..], @mutable input, 0);
+    let name: |model|::Path = |methods|::path(META);
+    let mutex: |sync_declarations|::Declaration = |sync_declarations|::read(@input, TERMS.length, MUTEX_NAME, name, true);
+    let level: bool = match mutex.object { |model|::Value::Mutex { sync_level } -> sync_level == 15, _ -> false };
+    let truncated: |sync_declarations|::Declaration = |sync_declarations|::read(@input, MUTEX_NAME + 4, MUTEX_NAME, name, true);
+    let four: bool = width(input, |integers|::IntegerSize::FourBytes);
+    let eight: bool = width(input, |integers|::IntegerSize::EightBytes);
+    input[MUTEX_NAME + 4] = 0x10;
+    let invalid: |sync_declarations|::Declaration = |sync_declarations|::read(@input, TERMS.length, MUTEX_NAME, name, true);
+    let prepared: |program|::Prepared = |program|::prepare_program(input, TERMS.length, 1, 128, 128);
+    mutable st: |program|::Program = prepared.program;
+    let count: u64 = st.store.space.count;
+    let rejected: bool = |methods|::error(|methods|::call(@mutable st, |integers|::IntegerSize::EightBytes, META), |execution|::ExecutionOutcome::BadEncoding);
+    four && eight && level && mutex.name.outcome == |model|::Outcome::Success && truncated.name.outcome == |model|::Outcome::Truncated
+        && invalid.name.outcome == |model|::Outcome::BadEncoding && invalid.name.offset == MUTEX_NAME + 4 && rejected && st.store.space.count == count
+}
+machine width(input: [u8; 1024], size: |integers|::IntegerSize) -> bool {
+    mutable prepared: |program|::Prepared = |program|::prepare_program(input, TERMS.length, 1, 128, 128);
+    let st: @mutable |program|::Program = @mutable prepared.program;
+    let entries: u64 = st.store.space.count;
+    let typed: bool = |methods|::number(|methods|::call(st, size, MAIN), 0x120e);
+    let guarded: bool = |methods|::error(|methods|::call(st, size, SEND), |execution|::ExecutionOutcome::UnresolvedService);
+    let again: bool = |methods|::number(|methods|::call(st, size, META), 0x907);
+    prepared.outcome == |model|::Outcome::Success && typed && guarded && again && entries == st.store.space.count
+}

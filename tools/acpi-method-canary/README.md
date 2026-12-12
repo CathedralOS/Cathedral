@@ -504,6 +504,19 @@ A Package source fails. Cathedral checks the selected range at declaration,
 including an unused bit field starting at Ones that ACPICA allowed in the
 fixture. All declarations use the bounded in-memory Buffer store.
 
+## Mutex and Event declarations inside methods
+
+Mutex and Event create inert namespace entries for one invocation. The table
+loader and method executor share the NameString and SyncFlags decoder.
+Mutex admits sync levels zero through 15. Event consumes only its name.
+An invalid flag or a truncated SyncFlags byte rejects the declaration.
+
+In a 125-byte DSDT, META declares a level-15 mutex and an event, reads their
+AML types 9 and 7, and returns 0x907. MAIN calls META twice and returns 0x120e
+in Cathedral and ACPIExec 20250404. SEND declares an event and signals it.
+Cathedral stops at UnresolvedService and retires the temporary name. ACPIExec
+returns zero with its own event service. [Lifetime and flags checks](method_sync_objects.omg)
+
 ## Name declarations inside methods
 
 Name binds an Integer, String, Buffer or Package in the method’s namespace.

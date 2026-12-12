@@ -10,6 +10,7 @@ use namespace.omg;
 use namespace_levels.omg;
 use field_namespace.omg;
 use static_buffer_fields.omg;
+use sync_declarations.omg;
 use external_metadata.omg;
 use values.omg;
 machine fail(
@@ -112,8 +113,8 @@ public machine load_step(
             0x10 -> load_scope_declaration(input, value, opcode_read, |model|::LevelKind::Scope),
             0x14 -> load_method_declaration(input, value, definitions, opcode_read.next),
             0x15 -> load_external_declaration(input, value, opcode_read.next),
-            0x5b01 -> load_mutex_declaration(input, value, opcode_read.next),
-            0x5b02 -> load_event_declaration(input, value, opcode_read.next),
+            0x5b01 -> synchronization_object(input, value, opcode_read.next, true),
+            0x5b02 -> synchronization_object(input, value, opcode_read.next, false),
             0x5b80 -> load_operation_region(input, value, opcode_read.next),
             0x5b13 -> |static_buffer_fields|::install(input, value, opcode_read),
             0x8a -> |static_buffer_fields|::install(input, value, opcode_read),
@@ -195,24 +196,6 @@ public machine load_step(
         at: u64
     ) -> |model|::Outcome {
         let result: |model|::Outcome = external(input, value, at);
-        result
-    }
-
-    machine load_mutex_declaration(
-        input: @[u8; 1024],
-        value: @mutable |model|::LoadState,
-        at: u64
-    ) -> |model|::Outcome {
-        let result: |model|::Outcome = mutex(input, value, at);
-        result
-    }
-
-    machine load_event_declaration(
-        input: @[u8; 1024],
-        value: @mutable |model|::LoadState,
-        at: u64
-    ) -> |model|::Outcome {
-        let result: |model|::Outcome = event(input, value, at);
         result
     }
 
@@ -616,102 +599,19 @@ machine loader_commit_method(
         result
     }
 }
-machine event(
+machine synchronization_object(
     input: @[u8; 1024],
-    value: @mutable |model|::LoadState,
-    at: u64
+    state: @mutable |model|::LoadState,
+    at: u64,
+    mutex: bool
 ) -> |model|::Outcome {
-    let name: |model|::PathResult = declared_name(input, value.end, at, value.scope);
-    transition name.outcome == |model|::Outcome::Success {
-        true -> put(value, name),
-        _ -> call_fail_0(value, name.outcome, name.offset)
-    }
-    machine put(
-        value: @mutable |model|::LoadState,
-        name: |model|::PathResult
-    ) -> |model|::Outcome {
-        let object: |model|::Value = |model|::Value::Event;
-        let inserted: |model|::NamespaceResult = |namespace|::insert(value.space, name.value, object);
-        let result: |model|::Outcome = namespace_result(value, inserted, name.next);
-        result
-    }
-
-    machine call_fail_0(
-        value: @mutable |model|::LoadState,
-        outcome: |model|::Outcome,
-        offset: u64
-    ) -> |model|::Outcome {
-        let result: |model|::Outcome = fail(value, outcome, offset);
-        result
-    }
-}
-machine mutex(
-    input: @[u8; 1024],
-    value: @mutable |model|::LoadState,
-    at: u64
-) -> |model|::Outcome {
-    let name: |model|::PathResult = declared_name(input, value.end, at, value.scope);
-    transition name.outcome == |model|::Outcome::Success {
-        true -> sync(input, value, name),
-        _ -> call_fail_0(value, name.outcome, name.offset)
-    }
-    machine sync(
-        input: @[u8; 1024],
-        value: @mutable |model|::LoadState,
-        name: |model|::PathResult
-    ) -> |model|::Outcome {
-        let flags: |model|::Read = |bytes|::read_le(input, value.end, name.next, 1);
-        transition flags.outcome == |model|::Outcome::Success {
-            true -> flags_valid(value, name, flags),
-            _ -> call_fail_1(value, flags.outcome, flags.offset)
-        }
-    }
-    machine flags_valid(
-        value: @mutable |model|::LoadState,
-        name: |model|::PathResult,
-        flags: |model|::Read
-    ) -> |model|::Outcome {
-        transition flags.value <= 15 {
-            true -> put(value, name, flags),
-            _ -> call_fail_2(value, |model|::Outcome::BadEncoding, name.next)
-        }
-    }
-    machine put(
-        value: @mutable |model|::LoadState,
-        name: |model|::PathResult,
-        flags: |model|::Read
-    ) -> |model|::Outcome {
-        let object: |model|::Value = |model|::Value::Mutex { sync_level: (flags.value & 15) as u8 };
-        let inserted: |model|::NamespaceResult = |namespace|::insert(value.space, name.value, object);
-        let result: |model|::Outcome = namespace_result(value, inserted, flags.next);
-        result
-    }
-
-    machine call_fail_0(
-        value: @mutable |model|::LoadState,
-        outcome: |model|::Outcome,
-        offset: u64
-    ) -> |model|::Outcome {
-        let result: |model|::Outcome = fail(value, outcome, offset);
-        result
-    }
-
-    machine call_fail_1(
-        value: @mutable |model|::LoadState,
-        outcome: |model|::Outcome,
-        offset: u64
-    ) -> |model|::Outcome {
-        let result: |model|::Outcome = fail(value, outcome, offset);
-        result
-    }
-
-    machine call_fail_2(
-        value: @mutable |model|::LoadState,
-        outcome: |model|::Outcome,
-        offset: u64
-    ) -> |model|::Outcome {
-        let result: |model|::Outcome = fail(value, outcome, offset);
-        result
+    let parsed: |sync_declarations|::Declaration = |sync_declarations|::read(input, state.end, at, state.scope, mutex);
+    transition parsed.name.outcome == |model|::Outcome::Success {
+        true -> {
+            let bound: |model|::NamespaceResult = |namespace|::insert(state.space, parsed.name.value, parsed.object);
+            namespace_result(state, bound, parsed.name.next)
+        },
+        false -> fail(state, parsed.name.outcome, parsed.name.offset)
     }
 }
 machine external(

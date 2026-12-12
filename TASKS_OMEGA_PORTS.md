@@ -497,6 +497,10 @@ reaches the Debug service. [Corpus run and control](tools/acpi-method-canary/ups
 Method-local Alias declarations share their source object. Returning or
 failing removes the alias name and preserves its source. [Invocation and lifetime checks](tools/acpi-method-canary/README.md#aliases-inside-methods)
 
+Method-local Mutex and Event declarations share the table decoder and retire
+on method exit. Signaling an event reaches the synchronization service boundary.
+[Object types, flags and cleanup](tools/acpi-method-canary/README.md#mutex-and-event-declarations-inside-methods)
+
 The interpreter can now execute method-local Name declarations. Returned
 data survives namespace retirement. Two unmodified embedded String Store
 examples match ACPIExec. [Name declaration checks](tools/acpi-method-canary/README.md#name-declarations-inside-methods)
