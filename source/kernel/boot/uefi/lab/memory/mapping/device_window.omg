@@ -4,6 +4,7 @@
 use {arch}/isa/x86_64/memory/mtrr.omg;
 use {uefi_memory}/gcd_inventory.omg as ranges;
 use lab/memory/bundle_stage.omg as stage;
+use {boot_storage}/pci_interrupt.omg;
 use {bootstrap_interrupts}/bundle_v2.omg;
 use {bootstrap_interrupts}/edu_discovery.omg as discovery;
 use {bootstrap_interrupts}/serial.omg;
@@ -20,7 +21,8 @@ data LeafCheck [copy] {
 machine qualify(
     root: u64,
     bundle: @|bundle_v2|::ParsedBundle,
-    uc_mmio: @[u64; 32]
+    uc_mmio: @[u64; 32],
+    route: u64
 )
     requires address::Bound == 18446744073709551616
     crashes? Trap
@@ -29,7 +31,17 @@ machine qualify(
     transition requested(bundle, 0) {
         true ->
             match |discovery|::root_bus() {
-                |discovery|::Endpoint::Found { device, function, base, pin } -> report(root, base, uc_mmio),
+                |discovery|::Endpoint::Found { device, function, base, pin } -> {
+                    report(root, base, uc_mmio);
+                    match |pci_interrupt|::for_endpoint(route, device, function, pin) {
+                        |pci_interrupt|::Route::Line { gsi } -> {
+                            |serial|::serial_slice("EDU firmware interrupt GSI ");
+                            |serial|::serial_u64(gsi as u64);
+                            |serial|::serial_slice("\r\n");
+                        },
+                        _ -> |serial|::serial_slice("EDU firmware interrupt route unavailable\r\n")
+                    };
+                },
                 _ -> {
                 }
             },

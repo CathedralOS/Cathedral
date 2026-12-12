@@ -763,3 +763,29 @@ the kernel emitted all three ordered witnesses before entering the scheduler:
 before passing. `smoke` passed on the same EFI image, and `cache_checks.omg`
 adds host-side positive and negative PAT/MTRR combination checks.
 
+
+### Interrupt route after ExitBootServices
+
+Before exiting boot services the kernel checks the XSDT, MADT, FADT and DSDT
+and resolves the unique EDU endpoint's interrupt pin through the q35 routing
+package. The checksummed version 5 boot record carries the device, function,
+pin and GSI. After switching page tables the kernel reads PCI configuration
+again and reports the GSI only for the matching endpoint.
+
+Stock Omega `7cf2551d06bc` built the 433-source kernel. On QEMU 8.2.2
+q35/Haswell, OVMF and 256 MiB RAM, the same EFI image
+(`f7cc8c71768391770345b887ad47f4ae7da166cb96ab0a893afa71c449a2178b`)
+passed six fresh boots.
+
+| PCI configuration (hex) | Post-switch result | Workload |
+| --- | --- | --- |
+| EDU 19.0 | GSI 16 after the translation and both UC checks | All five IPC phases returned success |
+| EDU 18.0 | GSI 20 | IPC returned zero |
+| PCI test function 18.0 and EDU 18.1 | GSI 20 | IPC returned zero |
+| EDU absent | No EDU route or translation reported | IPC returned zero |
+| EDU 18.0 and 19.0 | No EDU route or translation reported | IPC returned zero |
+| Standalone smoke | Eight timer wakes | Ring-3 syscall and fault containment passed |
+
+The route record supplies platform metadata. The userspace EDU interrupt
+milestone still requires an installed handler, a wake, register acknowledgement
+and retirement of the driver's authority.
