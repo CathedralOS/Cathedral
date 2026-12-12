@@ -45,22 +45,19 @@ waiting. Follow that dispatch into:
   64-byte protocol into named app completions.
 
 The common [Omega runtime](../../../platform/libraries/user-runtime/README.md)
-provides startup, kernel calls, transport and waits. This is an x86-64 Omega
-process under the Rust kernel, with a small reviewed native assembly adapter;
-no Rust application host is linked. The process has no new ambient authority.
-HEALTH's CPU counter currently reports zero because that diagnostic kernel call
-has not been added to the Omega runtime. Other app counters and loss state remain
-available. UI-library adoption is separate; Colors uses the existing rectangles
+provides startup, kernel calls, transport and waits. The installed x86-64
+process uses the native assembly adapter. Its [owner reply](process/driver/owner.omg)
+currently supplies zero for the HEALTH CPU counter. Colors uses rectangles
 and sealed images directly.
 
 Build the independent process with [tools/omega-user](../../../../tools/omega-user/README.md).
-`colors_test.py` holds and rejects a real save, requires concurrent owner replies,
+[`omega-apps-test`](../../lab/omega-harnesses/README.md) holds and rejects a real save, requires concurrent owner replies,
 checks confirmed pixels and image backing, retires the owner independently and
 checks resource refunds after cancellation. It also verifies idle parking and
 draining multiple queued batches after one wake, with owner progress between
 batches. The desktop harness additionally
 checks successful saves and cold reopen; nested testing checks that inner and
-outer Colors remain independent. Kernel-lab probes still use the old Rust library.
+outer Colors remain independent.
 
 The [hosted policy test](../../../../tools/omega-user/policy-test) executes the shipped state machine through service acquisition and the read of an existing MC01 document. From the Cathedral root, run:
 
