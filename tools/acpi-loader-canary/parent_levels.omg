@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+
+public machine check() -> bool {
+    let root: |model|::Path = |names|::root();
+    let hub: |model|::Path = |namespace|::child(root, 0x30425548).value;
+    let bus: |model|::Path = |namespace|::child(hub, 0x30535542).value;
+    let first: |model|::NamespaceResult = |namespace|::add_level(|namespace|::empty(), hub, |model|::LevelKind::Device);
+    let second: |model|::NamespaceResult = |namespace|::add_level(first.space, bus, |model|::LevelKind::Device);
+    let top: |model|::Path = |namespace|::child(root, 0x30504f54).value;
+    let leaf: |model|::Path = |namespace|::child(bus, 0x4641454c).value;
+    let accepted: |model|::NamespaceResult = |namespace|::insert(second.space, leaf, |model|::Value::Integer { number: 17 });
+    let direct: bool = contains(@accepted.space, top, root, 0, 0x30504f54)
+        && contains(@accepted.space, leaf, bus, 2, 0x4641454c);
+    let missing: bool = absent(@accepted.space, root, true) && absent(@accepted.space, hub, true) && absent(@accepted.space, bus, false);
+    mutable relative: |model|::Path = leaf;
+    relative.absolute = false;
+    accepted.outcome == |model|::Outcome::Success && direct && missing
+        && |namespace|::containing_level(@accepted.space, root).outcome == |model|::Outcome::InvalidName
+        && |namespace|::containing_level(@accepted.space, relative).outcome == |model|::Outcome::NotAbsolute
+}
+machine contains(space: @|model|::Namespace, name: |model|::Path, parent: |model|::Path, index: u64, segment: u32) -> bool {
+    let found: |namespace|::ContainingLevel = |namespace|::containing_level(space, name);
+    found.outcome == |model|::Outcome::Success && found.index == index && found.segment == segment && |names|::path_equal(found.path, parent)
+}
+machine absent(space: @|model|::Namespace, parent: |model|::Path, extra: bool) -> bool {
+    let missing: |model|::Path = |namespace|::child(parent, match extra { true -> 0x5353494d, false -> 0x5458454e }).value;
+    let before_leaf: |model|::Path = match extra { true -> |namespace|::child(missing, 0x5458454e).value, false -> missing };
+    let name: |model|::Path = |namespace|::child(before_leaf, 0x4641454c).value;
+    let found: |namespace|::ContainingLevel = |namespace|::containing_level(space, name);
+    let attempt: |model|::NamespaceResult = |namespace|::insert($space, name, |model|::Value::Integer { number: 17 });
+    found.outcome == |model|::Outcome::MissingLevel && found.segment == 0x4641454c && |names|::path_equal(found.path, missing)
+        && attempt.outcome == |model|::Outcome::MissingLevel && attempt.space.count == space.count && attempt.space.object_count == space.object_count
+}

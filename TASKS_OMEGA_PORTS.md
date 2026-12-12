@@ -418,6 +418,9 @@ The namespace cursor traverses levels in NameSeg byte order and supports
 skipping a subtree. Five complete visit sequences match the pinned Rust
 traversal. [Cursor semantics and checks](source/platform/libraries/acpi/aml/PORT.md#namespace-level-traversal)
 
+Namespace binding now reports the first missing containing level through its
+checked lookup. [Parent-level coverage](source/platform/libraries/acpi/aml/PORT.md#containing-namespace-levels)
+
 The AML region descriptor preserves the declaring scope, 64-bit base and length,
 and all 256 region-space bytes. The pinned interpreter comparison covers every
 ID. [OperationRegion source map and verification](source/platform/libraries/acpi/aml/operation-regions.PORT.md)

@@ -431,6 +431,18 @@ Other well-formed names pass through as in the source pin. The static loader
 shares the ancestor walk and retains its existing ability to reopen an entry
 or create a local scope.
 
+## Containing namespace levels
+
+For an absolute object name, the namespace returns the index of its
+containing level and its final four-byte segment. A missing ancestor returns
+the first missing prefix. Binding checks the same lookup before changing the
+namespace. Root and relative object names return explicit errors.
+
+The native loader and pinned Rust namespace agree on root and nested
+successes and on missing parents at three depths. The native checks also
+confirm that a failed insertion preserves both arena counts.
+[Parent-level cases](../../../../../tools/acpi-loader-canary/parent_levels.omg)
+
 ## Component path normalization
 
 The component API accepts Root, Prefix and four-byte Segment values.
