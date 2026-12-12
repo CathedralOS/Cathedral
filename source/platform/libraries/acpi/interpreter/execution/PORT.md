@@ -356,7 +356,7 @@ pinned Rust evaluator reports StoreToInvalidReferenceType for both stores.
 
 ## Normal Field requests at the region boundary
 
-When a method reaches a direct named Store of an evaluated Integer into a normal Field, its `UnresolvedRegion` result carries the source Integer, Field metadata and declaring OperationRegion. An alias identifies the same Field. The snapshot is taken at the rejection, while the method's private namespace still exists. Reading the result performs no I/O. Index, computed targets and other region operations retain their existing unresolved results. A prior operand failure or work limit returns no Store request.
+When a method reaches a direct named Store of an evaluated Integer into a normal Field, its `UnresolvedRegion` result carries the source Integer, Field metadata and declaring OperationRegion. An alias identifies the same Field. The snapshot is taken at the rejection, while the method's private namespace still exists. Reading the result performs no I/O. Computed targets and other region operations retain their existing unresolved results. A prior operand failure or work limit returns no Store request.
 
 The original `tests/operation_region.rs::test_region_in_method` declares a SystemMemory region inside RDWR from Arg0. The recording Rust handler writes and then reads 0xa5 at 0x40000, then at 0x50000 on the second call. Calling Cathedral's RDWR with each of those arguments returns a separate request for the same byte and value at the corresponding address. In both cases the named Field and OperationRegion have left the namespace when the caller receives the request. The original MAIN stops at its first Store, at TermList offset 0x26. [Native method and lifetime checks](../../../../../../tools/acpi-method-canary/field_requests.omg)
 
@@ -381,3 +381,36 @@ The Word Store requires one partial Preserve read. ACPICA read zero from
 its simulated region, wrote and read back 0xa5, and evaluated the BankValue
 method twice across the two calls.
 [Original and method-private fixtures](../../../../../../tools/acpi-method-canary/banked_requests.omg)
+
+## Indexed Field requests
+
+On a direct named IndexField read or integer Store, the result retains the
+logical Field, index register and data register. The registers carry their
+own declared address spaces, bit offsets and access widths. A register pair
+may belong to the calling method and may span two OperationRegions.
+
+The logical access width determines the aligned byte offset written to the
+index register for each datum. For a ByteAcc indexed field behind a declared
+WordAcc data register, the index can advance one byte at a time. The existing Bank/Index protocol planner checks each required offset
+against the selector field width. It also validates both register declarations
+and reports their individual failures. It tracks the data masks, update rule, partial Preserve reads and
+requested lock as metadata. Executing the method stops at UnresolvedRegion.
+[ACPI 6.6 §19.6.64](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#indexfield-declare-index-data-fields)
+
+The five original `tests/index_fields.rs` tests passed with the pinned Rust
+recording handler. On their complete MAIN methods, Cathedral retains the
+first Store operand and the corresponding register pair. In the misaligned
+ByteAcc case, indices 1 and 2 use upper and lower nibbles, respectively.
+With the two previous bytes supplied by the original handler, the native
+merge produces 0x6a and 0x0b.
+
+A 171-byte DSDT positions a DWordAcc field at byte one. ACPICA's field trace
+writes indices 0 and 4. Cathedral uses the same aligned indices. The pinned
+Rust implementation starts at `bit_index / 8` for this case. The fixture
+also checks both integer widths, a retired private alias, register
+addresses in two spaces and a selector too narrow for the second datum.
+[Native request and mask checks](../../../../../../tools/acpi-method-canary/index_requests.omg)
+
+The same binding accepts BankField requests. It emits Select and ReadDatum
+for a read. For a partial Preserve write it emits Select, ReadDatum, Select,
+WriteDatum. Each operation retains the original bank value. [Canonical bank and index action semantics](../../field_protocol/PORT.md)

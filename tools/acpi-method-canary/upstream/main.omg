@@ -19,6 +19,9 @@ use {omega}/language/core/collections/byte_observation.omg;
 use {execution}/engine.omg;
 use {execution}/field_request.omg;
 use {aml}/field_model.omg;
+use {pipeline}/indirect_field_request.omg as indirect;
+use {field_protocol}/model.omg as protocol;
+use {field_access}/model.omg as field_plan;
 use {execution}/execution_model.omg as execution;
 use {integers}/integers.omg;
 use {tables}/sdt.omg;
@@ -501,6 +504,15 @@ machine field_fault(result: |engine|::ExecutionResult, path: |model|::Path, size
                     |console|::Console::write_line("Bank payload");
                     show_transfer(payload.region, @payload.field, access, size);
                 },
+                |field_request|::Request::Index { selector, data_register, field, access } -> {
+                    |console|::Console::write_line("IndexField");
+                    access_value(access);
+                    show_indices(@result.field_request,size,access);
+                    |console|::Console::write_line("Declared index register");
+                    show_register(selector,size);
+                    |console|::Console::write_line("Declared data register");
+                    show_register(data_register,size);
+                },
                 _ -> {}
             };
             4
@@ -508,12 +520,52 @@ machine field_fault(result: |engine|::ExecutionResult, path: |model|::Path, size
     }
 }
 
-machine show_transfer(region: |regions|::Descriptor, field: @|field_model|::Field, access: |field_request|::Access, size: |integers|::IntegerSize)
-    reaches |proc_auth|::StandardOutput {
+machine access_value(access: |field_request|::Access) reaches |proc_auth|::StandardOutput {
     match access {
         |field_request|::Access::Read -> |console|::Console::write_line("Read field"),
         |field_request|::Access::Store { value } -> { |console|::Console::write("Store integer "); |report|::hex(value); }
     };
+}
+machine show_register(register: |field_request|::Register, size: |integers|::IntegerSize) reaches |proc_auth|::StandardOutput {
+    _ = |report|::region(|regions|::Description::Region { descriptor: register.region });
+    match register.region.space in |regions|::Space::SystemMemory || register.region.space in |regions|::Space::SystemIO {
+        true -> { _ = show_linear(|linear|::transfer(register.region,@register.field,size), FieldReport::Read); },
+        false -> {}
+    };
+}
+machine show_indices(request: @|field_request|::Request, size: |integers|::IntegerSize, access: |field_request|::Access) reaches |proc_auth|::StandardOutput {
+    match |indirect|::plan(request,size) {
+        |protocol|::ProtocolResult::Ready { recipe } -> {
+            let plan: @|field_plan|::Plan = @recipe.outer;
+            |console|::Console::write("first index "); |report|::hex(plan.start);
+            let count: u64 = plan.count;
+            match count > 0 && count <= 257 {
+                true -> { |console|::Console::write("last index "); |report|::hex(plan.chunks[count - 1].offset); },
+                false -> {}
+            };
+            |console|::Console::write("index stride "); |report|::hex(plan.width);
+            |console|::Console::write("datum count "); |report|::hex(plan.count);
+            |console|::Console::write("protocol actions "); |report|::hex(recipe.count);
+            match recipe.lock in |field_plan|::LockRequirement::UnmetGlobalLock {
+                true -> |console|::Console::write_line("Global Lock required"),
+                false -> {}
+            };
+            match access in |field_request|::Access::Store {
+                true -> { |console|::Console::write("partial Preserve reads "); |report|::hex(plan.preserve_reads); },
+                false -> {}
+            };
+        },
+        |protocol|::ProtocolResult::SelectorOverflow -> |console|::Console::write_line("Index exceeds selector width"),
+        |protocol|::ProtocolResult::Failure { component, error } -> match component {
+            |protocol|::Component::Selector -> |console|::Console::write_line("Invalid index register geometry"),
+            |protocol|::Component::Data -> |console|::Console::write_line("Invalid data register geometry"),
+            _ -> |console|::Console::write_line("Invalid indexed field geometry")
+        }
+    };
+}
+machine show_transfer(region: |regions|::Descriptor, field: @|field_model|::Field, access: |field_request|::Access, size: |integers|::IntegerSize)
+    reaches |proc_auth|::StandardOutput {
+    access_value(access);
     _ = |report|::region(|regions|::Description::Region { descriptor: region });
     match region.space in |regions|::Space::SystemIO || region.space in |regions|::Space::SystemMemory {
         true -> {
