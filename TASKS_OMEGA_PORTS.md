@@ -431,6 +431,10 @@ checks, alongside direct-increment and double-dereference controls.
 
 The native method suite runs four original upstream MAIN tables for Buffer comparisons, conversions, logical negation and nested Packages. The hosted runner can select members of a returned Package through eight indices. [Test inputs and result checks](tools/acpi-method-canary/upstream/README.md#root-main-methods)
 
+Ten pinned host-handler tests now check command and response ordering. Two
+firmware methods also expose the expected port read and Store at both Integer
+widths. [Hosted trace checks](source/platform/libraries/acpi/PORT.md#hosted-command-and-response-traces)
+
 The static loader distinguishes recognized opcodes from reserved encodings. Its lexer matches 768 pinned Rust token streams and the empty stream. [Opcode coverage](source/platform/libraries/acpi/aml/PORT.md#opcode-vocabulary)
 
 The AML NameString decoder maps its three wire prefixes to the pinned source. Tests cover 76 encoded names, including every supported MultiName segment count. [Paths and cursor checks](source/platform/libraries/acpi/aml/PORT.md#namestring-wire-forms)

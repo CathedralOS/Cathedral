@@ -2,9 +2,9 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 667
-translated, 19 omitted and 895 pending source anchors. The fixture inventory
-records a native translation for 26 of 66 Rust tests and compiled AML from
+The pinned corpus contains 52 Rust files. Its current source map records 677
+translated, 19 omitted and 885 pending source anchors. The fixture inventory
+records a native translation for 36 of 66 Rust tests and compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
@@ -618,3 +618,19 @@ the predefined mutex, it reports UnresolvedSynchronization at offset 0x53. The p
 coverage. A live Global Lock needs a granted FACS mapping, atomic exchange,
 a thread-aware mutex and firmware notification on release when Pending is set.
 [Global Lock adapter requirements](ADAPTER.md#facs-global-lock-exchange)
+
+### Hosted command and response traces
+
+The two pinned handler suites each exercise a byte port read followed by
+a word port write. Cathedral's hosted canary checks all ten scenarios.
+Exact-command matching compares the read address and the write address and
+value. Listed-response matching supplies the byte from the script and
+requires a Skip entry for the write. Both report the first extra or wrong
+operation and an unfinished sequence. The original case uses ports 2 and 3.
+[Trace matcher](../../../../tools/acpi-method-canary/port_trace.omg) · [Ten scenarios](../../../../tools/acpi-method-canary/port_handler_cases.omg)
+
+A separate AML fixture requests a byte at port 2 and a naturally aligned
+word Store of 4 at port 4. Two independent method calls expose those requests
+through the public Program. At each DSDT width the pinned Rust interpreter's
+test handler recorded the same port operations and returned 2 to the read.
+The hosted matcher checks these observations without a physical I/O grant.
