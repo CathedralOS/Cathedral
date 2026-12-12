@@ -22,7 +22,32 @@ public machine add(
     let at: u64 = tables.count;
     transition {
         !tables.supplied || at > 16 -> |exec|::ExecutionOutcome::InvalidState,
-        at == 16 || bytes.length > |headers|::INPUT_CAPACITY -> |exec|::ExecutionOutcome::Capacity,
+        at == 16 -> |exec|::ExecutionOutcome::Capacity,
+        _ -> {
+            let status: |exec|::ExecutionOutcome = validate(bytes, base, range);
+            transition status == |exec|::ExecutionOutcome::Success {
+                true -> {
+                    mutable entry: |locations|::Table;
+                    entry.base = base;
+                    entry.length = bytes.length;
+                    entry.range = range;
+                    copy(@mutable entry.identity, bytes, 0);
+                    tables.tables[at] = entry;
+                    tables.count = at + 1;
+                    status
+                },
+                false -> status
+            }
+        }
+    }
+}
+public machine validate(
+    bytes: @[u8],
+    base: u64,
+    range: |locations|::MemoryRange
+) -> |exec|::ExecutionOutcome {
+    transition {
+        bytes.length > |headers|::INPUT_CAPACITY -> |exec|::ExecutionOutcome::Capacity,
         bytes.length < 36 -> |exec|::ExecutionOutcome::Truncated,
         !|locations|::contains (range, base, bytes.length) -> |exec|::ExecutionOutcome::Bounds,
         _ -> {
@@ -31,16 +56,7 @@ public machine add(
             transition {
                 parsed.error != |headers|::ERROR_OK -> |table_buffer|::header_outcome(parsed.error),
                 (parsed.value.length as u64) != bytes.length -> |exec|::ExecutionOutcome::BadEncoding,
-                _ -> {
-                    mutable entry: |locations|::Table;
-                    entry.base = base;
-                    entry.length = bytes.length;
-                    entry.range = range;
-                    copy(@mutable entry.identity, bytes, 0);
-                    tables.tables[at] = entry;
-                    tables.count = at + 1;
-                    |exec|::ExecutionOutcome::Success
-                }
+                _ -> |exec|::ExecutionOutcome::Success
             }
         }
     }
