@@ -2,8 +2,9 @@
 
 Run the [hosted suites](README.md#choosing-a-hosted-check) for app decisions
 and reproducible IPC failures. Use [boot modes](README.md#reading-boot-times)
-for installed behavior. These measurements describe one cloud machine.
-Use them to locate costs and repeat the measurements on other hosts.
+for installed behavior. The original runs used a Xeon host. The
+[cache measurements](#rechecking-unchanged-native-suites) used an AMD host.
+Compare timings within each experiment and repeat them on your hardware.
 
 ## Setup
 

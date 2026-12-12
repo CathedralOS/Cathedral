@@ -13,6 +13,22 @@ Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host t
 
 ### Hosted session replay
 
+Start with [Choosing a test](tools/boot-harness-rs/README.md#choosing-a-test)
+for hosted, installed and cold checks. All five suites passed in both
+Psi and native Omega at `4b224034`. With the stricter launch probes merged
+at `463205e8`, all five cached suites ran in 3.63 s with no rebuilds.
+The documented Notes sequence took 1.72 s hosted, 29.86 s for the full
+ten-case installed suite and 62.77 s for two recovery boots. The latter
+verified both private notes, history, quota and guards. The three-boot
+`desktop-colors` run took 113.06 s. Its trace matched the hosted one,
+blue survived reboot and the guards passed. These are single warm
+observations on the [AMD host](tools/boot-harness-rs/hosted-measurements.md#rechecking-unchanged-native-suites)
+with Omega `a2c7dfc721a`, QEMU TCG and OVMF.
+The separate IPC, smoke, top-level Matrix, upstream Matrix and Chooser
+profiles also passed during this sweep. Hardware acceleration remains a
+[separate experiment](wiki/design/part_8_developer/02_testing_and_simulation.md#when-to-investigate-hardware-acceleration)
+on a machine with KVM.
+
 Use [`--hosted`](tools/boot-harness-rs/README.md#choosing-a-hosted-check)
 for policy, session, Colors, Notes or Chooser checks on Linux x86-64. The
 [host and guest comparison](tools/boot-harness-rs/hosted-measurements.md)
