@@ -414,3 +414,11 @@ to report the first outstanding read or Store. In the focused thermal-zone DSDT,
 `\_SB.TZ0._TMP` requests those same bytes. The method exits with code 4
 and `UnresolvedRegion`. The initializer and table bounds for the complete
 upstream DSDT are recorded in the [port notes](../../../source/platform/libraries/acpi/pipeline/PORT.md#embedded-controller-field-offsets).
+
+### Connection buffers on an unresolved Field
+
+For a normal GPIO or GenericSerialBus Field, `--field-request` prints
+`Connection Buffer` followed by the exact bytes captured at the failing
+access. A missing name, an unavailable Buffer and a deferred inline size
+each produce their own diagnostic. The method exits with code 4 for the
+unresolved region access. [Connection lookup and fixture](../../../source/platform/libraries/acpi/aml/field-namespace.PORT.md#connection-buffers-at-the-field-service-boundary)

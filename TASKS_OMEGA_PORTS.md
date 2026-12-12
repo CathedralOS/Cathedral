@@ -422,6 +422,9 @@ The AML NameString decoder maps its three wire prefixes to the pinned source. Te
 
 PCI_Config regions expose their scope-local AML address properties with individual absence flags and one shared evaluation budget. The original PCI region DSDT identifies 0004:03:02.1. [Source mapping and field boundary](source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-region-address-metadata)
 
+GPIO and GenericSerialBus Field requests preserve named and inline connection
+Buffers before private AML names retire. [Source ownership and verification](source/platform/libraries/acpi/aml/field-namespace.PORT.md#connection-buffers-at-the-field-service-boundary)
+
 EmbeddedControl Fields now describe byte offsets up to 255. The six methods
 in the original thermal-zone DSDT retain their required controller reads
 or Store. [Offsets, initializer bounds and ACPICA results](source/platform/libraries/acpi/pipeline/PORT.md#embedded-controller-field-offsets)
