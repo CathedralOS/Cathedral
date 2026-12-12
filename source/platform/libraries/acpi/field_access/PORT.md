@@ -84,7 +84,7 @@ malformed high-bit/MAX fields through typed numeric locals before comparisons.
 | `aml/mod.rs:2519 do_field_read` | Normal-region native width/count/alignment, per-chunk bit positions, integer-versus-buffer shape, scalar extraction. |
 | `aml/mod.rs:2612 do_field_write` | Normal-region geometry, partial Preserve read requirements and scalar update rules. |
 | `aml/object.rs:548 copy_bits` | Scalar chunk extraction/merge only; arbitrary buffer copying and whole-field assembly are not implemented here. |
-| `aml/object.rs:588 align_down` | Specialized positive power-of-two native alignment embedded in the planner. |
+| `aml/object.rs:588 align_down` | The field planner uses the checked 64-bit translation. Zero preserves the offset. All 64 powers of two round down, and other alignments report InvalidAlignment. |
 | `aml/object.rs:441 access_type_bytes`, `459 update_rule` | Existing canonical flags/type decoder is reused, with strict reserved-bit validation. |
 
 The pin allocates Buffer results using the bit length rounded to eight **as a
@@ -103,6 +103,16 @@ write sequencing, Bank/Index and connection protocols, lock acquisition,
 provider effects and evaluator integration remain outside this bounded slice.
 The missing pure assembly/integration work is ordinary future engineering;
 this milestone makes no compiler or language blocker claim for it.
+
+## Alignment verification
+
+The native operator suite checks zero and every power of two, including the
+high bit, at the boundary below, at the boundary itself and at the maximum
+64-bit value. The pinned Rust helper produced the same 194 admitted results.
+Its assertion rejects 3 and the maximum unsigned width. Cathedral returns
+InvalidAlignment for those inputs. A field beginning at bit 73 also verifies
+the first chunk for byte, word, dword and qword requests through the planner.
+[Executable checks](../../../../../tools/acpi-operator-canary/field_alignment.omg)
 
 ## Evidence
 

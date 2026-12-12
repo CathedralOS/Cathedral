@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {field_access}/alignment.omg;
+use {field_access}/geometry.omg;
+use {field_access}/model.omg;
+use {aml}/field_model.omg;
+use {integers}/integers.omg;
+public machine check() -> bool {
+    let max: u64 = 0xffffffffffffffff;
+    aligned(max, 0, max) && aligned(0, 0, 0) && powers(1, 64) &&
+        |alignment|::align_down(max, 3) in |alignment|::Aligned::InvalidAlignment &&
+        |alignment|::align_down(0, max) in |alignment|::Aligned::InvalidAlignment &&
+        planned(|field_model|::AccessType::Byte, 1, 9, 1) && planned(|field_model|::AccessType::Word, 2, 8, 2)
+        && planned(|field_model|::AccessType::DWord, 3, 8, 4) && planned(|field_model|::AccessType::QWord, 4, 8, 8)
+}
+machine powers(width: u64, remaining: u64) -> bool
+    terminates by remaining
+{
+    let max: u64 = 0xffffffffffffffff;
+    transition {
+        width == 0 || remaining == 0 -> false,
+        !aligned(max, width, max - (width - 1)) || !aligned(width - 1, width, 0) || !aligned(width, width, width) -> false,
+        remaining == 1 -> (width == 0x8000000000000000),
+        width > 0x7fffffffffffffff -> false,
+        _ -> powers(width * 2, remaining - 1)
+    }
+}
+machine aligned(value: u64, width: u64, expected: u64) -> bool {
+    transition |alignment|::align_down(value, width) {
+        |alignment|::Aligned::Value { start } -> (start == expected),
+        _ -> false
+    }
+}
+machine planned(kind: |field_model|::AccessType, flags: u8, start: u64, width: u64) -> bool {
+    mutable field: |field_model|::Field;
+    field.bit_offset = 73;
+    field.bit_length = 1;
+    field.access.kind = kind;
+    field.access.flags = flags;
+    transition |geometry|::plan(|field_model|::DeclarationKind::Field, @field, 16, |integers|::IntegerSize::EightBytes) {
+        |model|::PlanResult::Ready { plan } -> (plan.count == 1 && plan.start == start && plan.end == start +% width && plan.chunks[0].offset == start && plan.chunks[0].width == width),
+        _ -> false
+    }
+}
