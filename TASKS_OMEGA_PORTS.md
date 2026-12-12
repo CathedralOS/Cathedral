@@ -418,6 +418,10 @@ Table-level OperationRegion operands now use the method evaluator. Computed
 addresses, lengths, and the pinned indexed-buffer-field initializer match
 ACPICA's descriptors. [Computed offsets and lengths](source/platform/libraries/acpi/aml/operation-regions.PORT.md#computed-offsets-and-lengths)
 
+ACPI-005 now evaluates computed BankField selectors during table initialization.
+The top-level and conditional fixtures retain each field across later methods.
+[Bank selector metadata and upstream comparison](source/platform/libraries/acpi/aml/field-indirect.PORT.md#computed-bank-selectors-during-table-initialization)
+
 ACPI-005 executes method-local IndexField and BankField declarations. The
 bank selector is evaluated once per execution of the declaration, including
 each loop iteration. Indexed reads and banked writes still require a region
