@@ -574,6 +574,10 @@ Arithmetic targets also accept an Index into a Package, String or Buffer.
 Runtime Buffer size expressions share the same bounded TermArg evaluation as VarPackage.
 [Buffer construction and ACPICA observations](tools/acpi-method-canary/README.md#runtime-buffer-sizes)
 
+FromBCD and ToBCD run through the method executor with a null, named or
+local destination. All sixteen width/method combinations matched ACPICA on
+the value or rejection. [BCD source map and method results](source/platform/libraries/acpi/interpreter/bcd-methods.PORT.md)
+
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
 executes a 214-byte AML term list through the public program API. Native SizeOf
