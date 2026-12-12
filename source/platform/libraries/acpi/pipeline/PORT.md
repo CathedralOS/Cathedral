@@ -162,6 +162,30 @@ resource initializer did not run. The 160-byte region fixture stops at
 `\\DEV0._STA` and retains the root initializer's change.
 [Cathedral fixtures](../../../../../tools/acpi-method-canary/device_initialization.omg)
 
+## Field requests during table initialization
+
+A primary or secondary definition block that stops on a Field returns the
+pending request and its connection bytes before discarding the candidate
+Program. The request belongs to the frame that encountered the access. This
+includes a method called by an initializer and an SSDT reached through nested
+AML Load instructions. Failure to install a secondary table leaves the admitted
+source ledger and namespace available to the caller.
+
+With a SystemMemory region at 0x4200 and a 16-bit WordAcc Field at byte
+offset 2, ACPICA 20250404 observed a read and a write of 0xA5 at 0x4202.
+Cathedral reports the byte range 0x4202–0x4203 and one two-byte access.
+A second fixture writes a five-byte Buffer through a named or inline I²C
+connection. Its retained input is `00005416cc` and its slave address is
+0x52. ACPICA reported that its serial region handler was unavailable at
+module initialization.
+
+The public runner prints these facts with `--field-request`. The module
+diagnostic gives the offset in the packed TermLists. For a method whose Load
+fails, the method diagnostic retains the calling instruction's offset while
+the request identifies the field in the child. The native suite checks
+rollback and absence of a stale request after a subsequent work-limit failure.
+[Native initializer cases](../../../../../tools/acpi-method-canary/module_field_requests.omg)
+
 ## Loading secondary definition blocks
 
 `module_initialization::prepare` retains the first definition block.

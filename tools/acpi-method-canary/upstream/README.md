@@ -423,6 +423,12 @@ upstream-method 32 '\B' --linear-field < test_narrow_access_store_and_load.aml
 
 ### Inspecting a method's unresolved Field access
 
+If an initializer stops before the requested method can run, `--field-request`
+prints the module failure followed by the captured field details and exits 3.
+For a method that fails while loading a child SSDT, it prints the method's
+Load offset and the child's field details and exits 4.
+[Table initialization and rollback](../../../source/platform/libraries/acpi/pipeline/PORT.md#field-requests-during-table-initialization)
+
 Use `--field-request` with a zero-argument method to inspect a named Field, BankField or IndexField read or direct integer Store that stopped the method. The diagnostic includes the region address space, base, length and declaring scope. A Store also reports the evaluated Integer. SystemMemory and SystemIO also show the checked access geometry. The method retains its normal failure offset and the query exits with status 4.
 
 ~~~sh
