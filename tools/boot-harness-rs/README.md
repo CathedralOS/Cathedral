@@ -89,6 +89,20 @@ runner, `kernel_image_ms` for checking or building the EFI image and
 include compilation in the phase that requests the artifact. A warm run
 still checks the inputs.
 
+If a profile fails during staging, stderr includes the planner's reason,
+the failed step and the profile path. Use the same [planner](resource-budgets/main.omg)
+to check a profile without booting. From the Cathedral root after the first
+harness build of the staging tools, run both steps in order.
+
+```sh
+build/tools/resource-budgets/omega-program --plan-startup tools/boot-harness-rs/profiles/omega-chooser.json
+build/tools/resource-budgets/omega-program --plan-entries tools/boot-harness-rs/profiles/omega-chooser.json
+```
+
+Startup checks the budgets, including the combined seven-grant limit for
+catalogue executables and static launches. Entry planning resolves package
+directories. An executable entry must end with `/main.omg`.
+
 For `smoke`, `launch_to_marker_ms` measures spawning the guest through the
 successful serial check. For QMP tests each boot emits three measurements.
 `launch_to_qmp_ms` covers process launch and QMP connection,

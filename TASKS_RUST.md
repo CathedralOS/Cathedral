@@ -63,6 +63,14 @@ with OVMF and Omega `a2c7dfc721a`. The warm command took 15.27 s including
 formatting, boundary and layout checks passed with 832 Omega edges and zero
 Rust edges.
 
+[Profile staging](tools/boot-harness-rs/README.md#reading-boot-times) now
+shows the reason for a rejected profile, the failed planner step and the
+path. In temporary Chooser profiles, eight launches failed at startup
+planning and a missing `/main.omg` suffix failed at entry planning. Both
+stopped before QEMU launched. The restored `omega-chooser-test` passed.
+All 34 checked-in boot profiles passed both planning commands. The harness
+and resource planner self-tests passed with Omega `a2c7dfc721a`.
+
 [Background](source/distribution/lab/omega-harnesses/background/main.omg)
 receives interaction alone. The runtime refuses storage, and the app
 answers owner requests during held polls. The fixture replaces the

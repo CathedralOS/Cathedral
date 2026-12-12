@@ -118,7 +118,7 @@ reaches none {
 }
 
 // Return prefix length before trailing `/main.omg`, or 0 on invalid suffix.
-machine entry_dir_len(raw: @[u8]) -> u64
+machine entry_dir_len(raw: @[u8], out: @mutable |prof|::PlanOut) -> u64
 reaches none
 ensures result <= raw.length
 terminates? {
@@ -128,10 +128,15 @@ terminates? {
             let cut: u64 = raw.length - sfx.length;
             match |bud|::slice_eq(@raw[cut..raw.length], sfx) {
                 true -> cut,
-                false -> 0
+                false -> missing_path(out)
             }
         },
-        false -> 0
+        false -> missing_path(out)
+    }
+    machine missing_path(out: @mutable |prof|::PlanOut) -> u64
+    ensures result == 0 {
+        out.err = |prof|::PERR_ENTRY;
+        0
     }
 }
 
@@ -360,7 +365,7 @@ terminates? {
 machine emit_simple_entry(out: @mutable |prof|::PlanOut, tag: @[u8], has_idx: bool, idx: u64, raw_entry: @[u8]) -> bool
 reaches none
 terminates? {
-    let dlen: u64 = entry_dir_len(raw_entry);
+    let dlen: u64 = entry_dir_len(raw_entry, out);
     transition dlen > 0 {
         true -> {
             po_slice(out, tag);
@@ -387,7 +392,7 @@ terminates? {
         true -> { meta.has_disk = true; },
         false -> {}
     };
-    let ok: bool = f.ok && f.entry.present && emit_simple_entry(out, tag, has_idx, idx, sv_slice(@f.entry));
+    let ok: bool = f.ok && emit_simple_entry(out, tag, has_idx, idx, sv_slice(@f.entry));
     |bud|::PosRes { ok: ok, next: clamp_u64(f.next, s.length) }
 }
 
@@ -400,7 +405,7 @@ terminates? {
     let parent_ok: bool = !f.has_inside || f.inside < idx;
     let parent: u64 = match f.has_inside && f.inside < idx { true -> f.inside + 1, false -> 0 };
     let es: @[u8] = sv_slice(@f.entry);
-    let dlen: u64 = match f.is_folder { true -> 0, false -> entry_dir_len(es) };
+    let dlen: u64 = match !f.ok || f.is_folder { true -> 0, false -> entry_dir_len(es, out) };
     let valid: bool = f.ok && parent_ok && (f.is_folder || (f.entry.present && dlen > 0));
     match valid {
         true -> {
@@ -435,7 +440,7 @@ terminates? {
     parse_obj_fields(s, p, @mutable f);
     let is_dir: bool = f.is_folder || f.is_matrix_config || f.copy_origin.present;
     let es: @[u8] = sv_slice(@f.entry);
-    let dlen: u64 = match is_dir { true -> 0, false -> entry_dir_len(es) };
+    let dlen: u64 = match !f.ok || is_dir { true -> 0, false -> entry_dir_len(es, out) };
     let valid: bool = f.ok && f.path.present && f.path.len > 0 && (is_dir || (f.entry.present && dlen > 0));
     match valid {
         true -> {
@@ -630,7 +635,10 @@ terminates? {
     }
 
     machine set_err(out: @mutable |prof|::PlanOut) {
-        out.err = |prof|::PERR_JSON;
+        match out.err == |prof|::PERR_OK {
+            true -> { out.err = |prof|::PERR_JSON; },
+            false -> {}
+        };
     }
     machine parse_startup(s: @[u8], pos: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
     requires pos <= s.length
@@ -791,6 +799,13 @@ terminates? {
 
     // Negative twin: missing /main.omg suffix must fail.
     plan_entries("{\"startup\":{\"initial\":{\"entry\":\"distribution/desktop/shell/native\"}}}", @mutable out);
-    let ok2: bool = out.err != |prof|::PERR_OK;
-    ok1 && ok2
+    let ok2: bool = out.err == |prof|::PERR_ENTRY;
+    plan_entries("{\"startup\":{\"launches\":[{}]}}", @mutable out);
+    let missing: bool = out.err == |prof|::PERR_ENTRY;
+    plan_entries("{\"programs\":[{\"entry\":\"/main.omg\"}]}", @mutable out);
+    let no_dir: bool = out.err == |prof|::PERR_ENTRY;
+    plan_entries("{\"realm_programs\":[{\"path\":\"Apps\",\"entry\":\"app/other.omg\"}]}", @mutable out);
+    let bad_realm: bool = out.err == |prof|::PERR_ENTRY;
+    plan_entries("{\"initial\":", @mutable out);
+    ok1 && ok2 && missing && no_dir && bad_realm && out.err == |prof|::PERR_JSON
 }
