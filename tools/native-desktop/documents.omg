@@ -1,0 +1,80 @@
+// Object numbers and revisions live only for this window's lifetime.
+use {notes}/operations.omg as op;
+use {protocol}/main.omg as protocol;
+
+public data Files {
+    records: [|op|::Record; 8];
+    revisions: [u64; 8];
+    count: u64;
+}
+
+public machine execute(f: @mutable Files, cmd: |op|::Command) -> |op|::Reply {
+    transition cmd {
+        |op|::Command::BindStorage -> ok(|op|::StorageResult::Bound { realm: 1 }),
+        |op|::Command::List { realm, after } -> list(f, after),
+        |op|::Command::Head { object } -> existing(f, object, 0, cmd),
+        |op|::Command::Read { object, revision, length } -> existing(f, object, revision, cmd),
+        |op|::Command::Copy { object, revision, realm } -> existing(f, object, revision, cmd),
+        |op|::Command::Publish { object, revision, realm, record } -> publish(f, object, revision, record, cmd),
+        _ -> (|op|::Reply::Complete)
+    }
+}
+
+machine list(f: @Files, after: u64) -> |op|::Reply {
+    let n: u64 = f.count -| after;
+    let count: u64 = match n > 6 { true -> 6, false -> n };
+    ok(|op|::StorageResult::Listed { count: count, entries: [after +| 1, after +| 2, after +| 3, after +| 4, after +| 5, after +| 6] })
+}
+machine publish(f: @mutable Files, id: u64, revision: u64, record: |op|::Record, cmd: |op|::Command) -> |op|::Reply {
+    transition id == 0 && revision == 0 {
+        true -> create(f, record, false),
+        false -> existing(f, id, revision, cmd)
+    }
+}
+machine existing(f: @mutable Files, id: u64, revision: u64, cmd: |op|::Command) -> |op|::Reply {
+    transition id > 0 && id <= f.count && id <= 8 {
+        true -> lookup(f, id -| 1, revision, cmd),
+        false -> failed()
+    }
+    machine lookup(f: @mutable Files, i: u64, revision: u64, cmd: |op|::Command) -> |op|::Reply requires i < 8 {
+        let data_record: |op|::Record = f.records[i];
+        let current: u64 = f.revisions[i];
+        transition {
+            cmd in |op|::Command::Head -> ok(|op|::StorageResult::Head { revision: current, length: data_record.length }),
+            current != revision -> failed(),
+            cmd in |op|::Command::Copy -> create(f, data_record, true),
+            _ -> read_write(f, i, current, cmd)
+        }
+    }
+    machine read_write(f: @mutable Files, i: u64, current: u64, cmd: |op|::Command) -> |op|::Reply requires i < 8 {
+        transition cmd {
+            |op|::Command::Publish { object, revision, realm, record } -> {
+                f.records[i] = record;
+                f.revisions[i] = revision +| 1;
+                transition { _ -> ok(|op|::StorageResult::Saved { object: object, revision: revision +| 1 }) }
+            },
+            _ -> ok(|op|::StorageResult::Read { revision: current, reported: f.records[i].length, record: f.records[i] })
+        }
+    }
+}
+machine create(f: @mutable Files, r: |op|::Record, duplicate: bool) -> |op|::Reply {
+    transition f.count < 8 {
+        true -> { let n: u64 = f.count; transition { _ -> append(f, n, r, duplicate) } },
+        false -> failed()
+    }
+    machine append(f: @mutable Files, i: u64, r: |op|::Record, duplicate: bool) -> |op|::Reply requires i < 8 {
+        f.records[i] = r;
+        f.revisions[i] = 1;
+        f.count = i + 1;
+        transition duplicate {
+            true -> ok(|op|::StorageResult::Copied { object: i + 1 }),
+            false -> ok(|op|::StorageResult::Saved { object: i + 1, revision: 1 })
+        }
+    }
+}
+machine ok(result_value: |op|::StorageResult) -> |op|::Reply {
+    |op|::Reply::Storage { reply: |op|::StorageReply { status: 0, result: result_value } }
+}
+machine failed() -> |op|::Reply {
+    |op|::Reply::Storage { reply: |op|::StorageReply { status: |protocol|::IO_ERROR, result: |op|::StorageResult::Bound { realm: 0 } } }
+}

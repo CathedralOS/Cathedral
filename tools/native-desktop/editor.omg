@@ -1,0 +1,98 @@
+// In-memory realm and presentation services for the unmodified Notes app.
+use {notes}/main.omg as app;
+use {notes}/state.omg as local_state;
+use {notes}/operations.omg as op;
+use {notes}/rendering/pixels.omg;
+use {protocol}/main.omg as protocol;
+use screen.omg;
+use documents.omg;
+
+public data Task {
+    app: |local_state|::State;
+    files: |documents|::Files;
+    epoch: u64;
+    waiting: bool;
+    close_image: |op|::Image;
+    tabs: |op|::Image;
+    tab_kind: u64;
+}
+
+public machine run(t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) -> bool terminates? {
+    match focus { true -> { t.epoch = t.epoch +| 1; }, false -> {} };
+    let reply: |op|::Reply = match t.waiting { true -> |op|::Reply::Wake, false -> |op|::Reply::Complete };
+    let event: |op|::Input = match e.kind & 255 {
+        |protocol|::KEY -> |op|::Input::Key { group: 1, code: e.a, action: e.b },
+        |protocol|::POINTER -> |op|::Input::Pointer { group: 1, channel: 1, buttons: (e.kind >> 8) & 1, x: e.a, y: e.b },
+        _ -> |op|::Input::Other
+    };
+    transition { _ -> drive(t, s, event, reply, 128) }
+}
+
+machine drive(t: @mutable Task, s: @mutable |screen|::Screen, e: |op|::Input, reply: |op|::Reply, remaining: u64) -> bool terminates? {
+    let done: |op|::Completion = |op|::Completion { transport_status: 0, reply: reply };
+    let cmd: |op|::Command = |app|::advance(@mutable t.app, @done);
+    transition {
+        remaining == 0 || cmd in |op|::Command::Exit -> retire(t),
+        cmd in |op|::Command::Wait -> { t.waiting = true; true },
+        _ -> {
+            let result: |op|::Reply = execute(t, s, e, cmd);
+            let next: |op|::Input = match cmd in |op|::Command::Poll { true -> |op|::Input::Other, false -> e };
+            transition { _ -> drive(t, s, next, result, remaining -| 1) }
+        }
+    }
+    machine retire(t: @mutable Task) -> bool {
+        mutable fresh: |local_state|::State;
+        t.app = fresh;
+        t.waiting = false;
+        false
+    }
+}
+
+machine execute(t: @mutable Task, s: @mutable |screen|::Screen, e: |op|::Input, cmd: |op|::Command) -> |op|::Reply terminates? {
+    transition cmd {
+        |op|::Command::Poll -> (|op|::Reply::View { view: |op|::View { status: 0, epoch: t.epoch,
+            width: |screen|::WIDTH, height: |screen|::HEIGHT, frames: true, requested: false, more: false, input: e } }),
+        |op|::Command::CreateSurface { epoch, rank } -> (|op|::Reply::Surface { status: 0, handle: rank +| 1 }),
+        |op|::Command::Paint { epoch, surface, width, height, color } -> {
+            |screen|::fill(s, 0, 0, width, height, color);
+            // Repainting the base must preserve unchanged higher surfaces.
+            match t.close_image.epoch == epoch {
+                true -> { _ = draw(@t.app, s, t.close_image, 0, 0); }, false -> {}
+            };
+            match t.tabs.epoch == epoch {
+                true -> { _ = draw(@t.app, s, t.tabs, t.tab_kind, 0); }, false -> {}
+            };
+            |op|::Reply::Presented { status: 0 }
+        },
+        // The native display reads the app's raster on publication.
+        |op|::Command::StageText { offset, words } -> (|op|::Reply::Complete),
+        |op|::Command::PublishText { image } -> draw(@t.app, s, image, 3, 0),
+        |op|::Command::Decorate { image, decoration } -> {
+            let kind: u64 = match decoration {
+                |op|::Decoration::Close -> 0, |op|::Decoration::Temporary -> 1, |op|::Decoration::Tabs -> 2
+            };
+            match kind == 0 {
+                true -> { t.close_image = image; },
+                false -> { t.tabs = image; t.tab_kind = kind; }
+            };
+            transition { _ -> draw(@t.app, s, image, kind, 0) }
+        },
+        |op|::Command::Cursor { epoch, channel, hidden } -> (|op|::Reply::Cursor { status: |protocol|::DENIED }),
+        _ -> |documents|::execute(@mutable t.files, cmd)
+    }
+}
+
+machine draw(t: @|local_state|::State, s: @mutable |screen|::Screen, img: |op|::Image, kind: u64, i: u64) -> |op|::Reply terminates? {
+    transition img.width > 0 && i < img.width *| img.height {
+        true -> paint(t, s, img, kind, i),
+        false -> (|op|::Reply::Presented { status: 0 })
+    }
+    machine paint(t: @|local_state|::State, s: @mutable |screen|::Screen, img: |op|::Image, kind: u64, i: u64) -> |op|::Reply
+    requires img.width > 0 terminates? {
+        let color: u64 = match kind == 3 {
+            true -> |pixels|::text_pixel(t, i), false -> |pixels|::decoration_pixel(t, kind, i)
+        };
+        |screen|::point(s, img.x +| (i % img.width), img.y +| (i / img.width), color);
+        transition { _ -> draw(t, s, img, kind, i +| 1) }
+    }
+}

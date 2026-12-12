@@ -89,6 +89,8 @@ remembers your last choice. Only **Keep changes on saved disk** opens
 | Launch | What happens |
 | --- | --- |
 | Desktop · QEMU · Fresh disk every run | Opens the desktop with a new test disk. The next fresh launch replaces that test disk. |
+| Desktop · Native Windows · Chooser, Colors and Notes · Temporary workspace | [Opens a Windows window](tools/native-desktop/README.md) with the three linked apps. Session data expires when you close the window. Only Omega is required. |
+| Desktop · Native Windows · Run last build | Starts the previous Windows executable immediately. Use the preceding choice to include source changes. |
 | Desktop · QEMU · Keep changes on saved disk | Creates the saved disk if missing, updates installed programs and keeps users and changes across boots. |
 | Hosted tests · Terminal only · No guest disk | Runs Colors, Notes, Chooser, policy, session or all five with controlled inputs. No GUI opens. |
 | QEMU · Kernel smoke test · No data disk | Boots the kernel, checks entry into userspace and exits. |
