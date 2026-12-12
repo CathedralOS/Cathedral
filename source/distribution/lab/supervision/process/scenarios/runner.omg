@@ -94,11 +94,18 @@ public machine run(
     {
         let control: |task|::Control = |task|::control(gate, scenario.launch);
         let outcome: Result = blocks? observe(gate, scenario, ticket, control);
+        // A collected loan returns with a fresh name. Check the old names
+        // before sampling the final budget, including after cancellation.
+        let retired: bool = match outcome {
+            Result::Failed { code } -> true,
+            _ -> blocks? old_names_refused(gate, scenario, 0u64)
+        };
         mutable after: Budget;
         let measured: bool = read_budget(gate, @mutable after);
-        transition measured && balanced(before, @after) {
-            true -> (outcome),
-            _ -> (Result::Failed { code: 6005u64 })
+        transition {
+            !measured || !balanced(before, @after) -> (Result::Failed { code: 6005u64 }),
+            !retired -> (Result::Failed { code: 6015u64 }),
+            _ -> (outcome)
         }
     }
 }
@@ -134,17 +141,22 @@ machine observe(
     }
 }
 
-// The first lent launch must be unavailable while its borrower owns it.
-machine loan_held(
+// A live but busy launch would also reject a spawn. Require BAD_HANDLE
+// for each old name, both during the loan and after reclamation.
+machine old_names_refused(
     gate: @|kernel|::Gate,
-    scenario: @Scenario
+    scenario: @Scenario,
+    index: u64
 ) -> bool
+    requires index <= 14u64
     reaches none
     blocks?
+    terminates by 14u64 - index
 {
-    transition scenario.count == 0u64 {
-        true -> (true),
-        _ -> blocks? probe(gate, scenario.loans[0])
+    transition {
+        index == scenario.count -> (true),
+        index < 14u64 && blocks? probe(gate, scenario.loans[index]) -> blocks? old_names_refused(gate, scenario, index + 1u64),
+        _ -> (false)
     }
     machine probe(
         gate: @|kernel|::Gate,
@@ -156,9 +168,9 @@ machine loan_held(
         let empty: [u64; 5];
         let loans: [u64; 14];
         let child: u64 = blocks? |task|::spawn(gate, loan, 0u64, @empty, 0u64, @loans, 0u64);
-        transition child < |kernel|::ERROR_BASE {
-            true -> blocks? unexpected(gate, child),
-            _ -> (true)
+        transition {
+            child < |kernel|::ERROR_BASE -> blocks? unexpected(gate, child),
+            _ -> (child == |kernel|::BAD_HANDLE)
         }
     }
     machine unexpected(
@@ -183,11 +195,9 @@ machine wait_case(
     reaches none
     blocks?
 {
-    let exclusive: bool = blocks? loan_held(gate, scenario);
-    let prepared: bool = blocks? ready(gate, scenario, receiver);
     transition {
-        !exclusive -> blocks? abort_case(gate, ticket, 6007u64),
-        !prepared -> blocks? abort_case(gate, ticket, 6014u64),
+        !(blocks? old_names_refused(gate, scenario, 0u64)) -> blocks? abort_case(gate, ticket, 6007u64),
+        !(blocks? ready(gate, scenario, receiver)) -> blocks? abort_case(gate, ticket, 6014u64),
         _ -> blocks? timed(gate, ticket, |helpers|::after_checked(gate, scenario.ticks))
     }
     // A missing checkpoint is a setup failure, never an expected timeout.
