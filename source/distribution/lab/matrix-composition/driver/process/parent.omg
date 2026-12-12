@@ -17,6 +17,7 @@ use {world}/geometry.omg;
 use {world}/surfaces.omg;
 use util.omg;
 use behavior.omg;
+use restart.omg;
 
 public data Parent {
     world: |level|::World;
@@ -54,7 +55,11 @@ public machine run(
         p.world.slots = 2u64;
         |level|::inherit(@mutable p.world, |geometry|::Grant { epoch: 1u64, width: 800u64, height: 800u64, keys: |main|::KEY_MASK });
         |surfaces|::capacity(@mutable p.world, 8u64);
-        blocks? rounds(gate, @mutable p, before, 0u64)
+        let started: u64 = blocks? start_child(gate, @mutable p);
+        transition started == 0u64 {
+            true -> blocks? rounds(gate, @mutable p, before, 0u64),
+            _ -> (started)
+        }
     }
 }
 
@@ -70,25 +75,8 @@ machine rounds(
     terminates?
 {
     transition iter < 3u64 {
-        true -> blocks? one_round(gate, p, before, iter),
-        _ -> blocks? final_live(gate, p)
-    }
-    machine one_round(
-        gate: @|kernel|::Gate,
-        p: @mutable Parent,
-        before: @[u64; 8],
-        iter: u64
-    ) -> u64
-        requires iter < 3u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        let start_child_status: u64 = blocks? start_child(gate, p);
-        transition start_child_status == 0u64 {
-            true -> blocks? run_behavior(gate, p, before, iter),
-            _ -> (start_child_status)
-        }
+        true -> blocks? run_behavior(gate, p, before, iter),
+        _ -> blocks? check_live_view(gate, p)
     }
     machine run_behavior(
         gate: @|kernel|::Gate,
@@ -118,30 +106,55 @@ machine rounds(
         blocks?
         terminates?
     {
+        let previous: |restart|::Names = |restart|::snapshot(@p.child, p.owner.sender);
+        let was_live: bool = |restart|::live(gate, previous);
         let stop_child_status: u64 = blocks? stop_child(gate, p);
         mutable after: [u64; 8];
         let final_budget_status: u64 = |kernel|::Kernel::resource_budget(gate, @mutable after);
-        transition stop_child_status == 0u64 && final_budget_status == 0u64 && |util|::eq6(@after, before) {
-            true -> blocks? rounds(gate, p, before, iter + 1u64),
+        transition {
+            !was_live -> (|util|::fail(gate, 7009u64)),
+            stop_child_status == 0u64 && final_budget_status == 0u64 && |util|::eq6(@after, before) -> blocks? replace(gate, p, before, iter, previous),
             _ -> (|util|::fail(gate, 7002u64))
         }
     }
-    // Return with a live matrix and peers. The kernel must reap the descendants
-    // before our owner can restart this entire tree with the same launch loans.
-    machine final_live(
+    machine replace(
         gate: @|kernel|::Gate,
-        p: @mutable Parent
+        p: @mutable Parent,
+        before: @[u64; 8],
+        iter: u64,
+        previous: |restart|::Names
     ) -> u64
+        requires iter < 3u64
         reaches none
         blocks?
         terminates?
     {
-        let start_child_status: u64 = blocks? start_child(gate, p);
-        transition start_child_status == 0u64 {
-            true -> blocks? check_live_view(gate, p),
-            _ -> (start_child_status)
+        let started: u64 = blocks? start_child(gate, p);
+        transition started == 0u64 {
+            true -> blocks? check_replacement(gate, p, before, iter, previous),
+            _ -> (started)
         }
     }
+    machine check_replacement(
+        gate: @|kernel|::Gate,
+        p: @mutable Parent,
+        before: @[u64; 8],
+        iter: u64,
+        previous: |restart|::Names
+    ) -> u64
+        requires iter < 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = |restart|::retired(gate, previous);
+        transition status == 0u64 {
+            true -> blocks? rounds(gate, p, before, iter + 1u64),
+            _ -> (status)
+        }
+    }
+    // Return with a live matrix and peers. The kernel must reap the descendants
+    // before our owner can restart this entire tree with the same launch loans.
     machine check_live_view(
         gate: @|kernel|::Gate,
         p: @mutable Parent

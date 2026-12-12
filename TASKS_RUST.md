@@ -33,6 +33,19 @@ Omega `a2c7dfc721a`. Source layout found 809 Omega package edges and
 zero Rust edges. The [design chapter](wiki/design/part_8_developer/02_testing_and_simulation.md#running-several-scenarios-in-one-boot)
 records how to reuse a boot and which experiments need separate designs.
 
+The [nested guest test](source/distribution/lab/matrix-composition/README.md#testing-in-one-boot)
+retries five retired handles after each of six replacements per boot. The
+parent must receive `BAD_HANDLE` for each and still reach the new child.
+With Omega `a2c7dfc721a`, QEMU 8.2.2 TCG and OVMF, `omega-matrix-test`
+and `omega-matrix-upstream-test` passed. Substituting the replacement's
+live writer in a local negative control produced `MC_FAIL=007012`. After
+removing that substitution, the upstream run took 58.06 s including the
+user program rebuild. An unchanged repeat took 15.76 s. Both reached the
+marker about 9.5 s after QEMU launch. These are individual observations.
+Formatting and source layout passed with 809 Omega edges and zero Rust
+edges. The test uses the independent Matrix and synthetic display and input.
+The installed desktop and device drivers have separate coverage.
+
 Colors and Notes now test a committed write with a missing reply by closing
 the storage peer's actual reply endpoint. Colors waits for either owner or
 storage traffic. Notes loses its owner first and parks on the storage
