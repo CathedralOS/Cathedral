@@ -1,0 +1,130 @@
+// A single scoped MC01 document. Require bind, list and read in order on
+// initial load and on reconciliation. Never accept a second publication.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/kernel.omg;
+use {protocol}/storage/operations.omg as ops;
+use {matrix_contracts}/matrix.omg;
+
+public data Store {
+    binds: u64;
+    lists: u64;
+    reads: u64;
+    saves: u64;
+    record: u64;
+    revision: u64;
+}
+
+public data Request {
+    case Answer(answer: [u64; 8]);
+    case Publish;
+    case Unexpected;
+}
+
+public machine start(
+) -> Store {
+    Store {
+        binds: 0u64,
+        lists: 0u64,
+        reads: 0u64,
+        saves: 0u64,
+        record: 0x3130434du64,
+        revision: 1u64
+    }
+}
+
+public machine request(
+    state: @mutable Store,
+    words: @[u64; 8],
+    retry: bool
+) -> Request {
+    let opcode: u64 = words[0];
+    let scoped: u64 = (9u64 << 16u64) | |matrix|::STORAGE_BASE;
+    transition {
+        opcode == |matrix|::STORAGE_INFO && state.binds == state.reads && (state.binds == 0u64 || (retry && state.binds == 1u64 && state.saves == 1u64)) -> {
+            state.binds = state.binds +% 1u64;
+            Request::Answer { answer: [0u64, 9u64, 17u64, 0u64, 0u64, 0u64, 0u64, 0u64] }
+        },
+        opcode == scoped + |ops|::LIST && words[1] == 17u64 && state.lists < state.binds -> {
+            state.lists = state.lists +% 1u64;
+            Request::Answer { answer: [0u64, 1u64, 42u64, 0u64, 0u64, 0u64, 0u64, 0u64] }
+        },
+        opcode == scoped + |ops|::READ && words[1] == 42u64 && words[4] == 6u64 && state.reads < state.lists -> {
+            state.reads = state.reads +% 1u64;
+            Request::Answer {
+                answer: [
+                    0u64,
+                    42u64,
+                    state.revision,
+                    6u64,
+                    state.record,
+                    0u64,
+                    0u64,
+                    0u64
+                ]
+            }
+        },
+        opcode == scoped + |ops|::PUBLISH && words[1] == 42u64 && words[2] == 1u64 && words[4] == 6u64 && state.reads == 1u64 && state.saves == 0u64 ->
+            (Request::Publish),
+        _ -> (Request::Unexpected)
+    }
+}
+
+// Copy the submitted bytes while the fixture still owns the attachment.
+// The owner-disconnect case rejects the same valid mutation without commit.
+public machine accept(
+    gate: @|kernel|::Gate,
+    obj: u64,
+    state: @mutable Store,
+    commit: bool
+) -> bool
+    reaches none
+    blocks?
+{
+    let pages: u64 = |kernel|::Kernel::memory_pages(gate, obj);
+    mutable buf: [u8; 4096];
+    let object_read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 0u64, @mutable buf, 4096u64);
+    transition pages == 1u64 && object_read_status == 0u64 && buf[0u64] == 0x4du8 && buf[1u64] == 0x43u8 && buf[2u64] == 0x30u8 && buf[3u64] == 0x31u8
+            && buf[4u64] == 0x00u8 && buf[5u64] == 0x01u8 && zeros_from(@buf, 6u64) {
+        true -> stage(state, @buf, commit),
+        _ -> (false)
+    }
+    machine stage(
+        state: @mutable Store,
+        buf: @[u8; 4096],
+        commit: bool
+    ) -> bool {
+        state.saves = 1u64;
+        transition commit {
+            true -> {
+                state.record = (buf[0] as u64) | ((buf[1] as u64) << 8u64) | ((buf[2] as u64) << 16u64) | ((buf[3] as u64) << 24u64) | ((buf[4] as u64) << 32u64) | ((buf[5] as u64) << 40u64);
+                state.revision = 2u64;
+                true
+            },
+            _ -> (true)
+        }
+    }
+    machine zeros_from(
+        buf: @[u8; 4096],
+        i: u64
+    ) -> bool
+        requires i <= 4096u64
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition i < 4096u64 {
+            true -> step(buf, i),
+            _ -> (true)
+        }
+        machine step(
+            buf: @[u8; 4096],
+            i: u64
+        ) -> bool
+            requires i < 4096u64
+            terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+        {
+            transition buf[i] == 0u8 {
+                true -> zeros_from(buf, i + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+}
