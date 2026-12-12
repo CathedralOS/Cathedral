@@ -503,6 +503,19 @@ RAM. Moving the mapping into `drive` and borrowing that owned mapping in
 place both stopped before code generation. The checker reported
 “memory access backing path is unresolved” in `drive` in each case.
 
+Opening the view before borrowing the RAM slice exposed two other limits.
+A shared continuation after the open reported differing logical claim
+frontiers. Returning separately from each branch instead reached the check on
+moving the exclusive callback state into a local and replacing it with Entered.
+
+A record then kept both grants in place in the installed callback state.
+Each branch borrowed the scheduler slice only after selecting its window.
+This version reached the entry contract. Opening the window needs a synchronous
+`ResourceProfileSupply` invocation, while the installed callback admits none.
+The checker also reported unresolved helper accesses in
+`install_bootstrap_interrupts`. A live run still needs an already-open,
+bounded register view that can cross installation with its backing lifetime.
+
 The regular Cathedral EFI image at `e42e4b4329b2` passed the QEMU 8.2.2
 smoke verifier with W^X, syscall and fault handling, and eight timer wakes.
 The EDU callback still needs its own live driver interrupt, acknowledgement,
