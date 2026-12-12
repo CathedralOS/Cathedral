@@ -82,6 +82,7 @@ The unmodified 153-byte TermList from `concatenate_res_template.rs` returned
 the same 47 resource bytes in Cathedral and ACPIExec 20250404. They contain
 one 0x79 end tag and no 0x78 byte, satisfying both upstream assertions.
 The sibling _HID method returned the eight String bytes for "ELAN0630".
+The [native regression](../pinned_resource_template.omg) checks both results at both AML widths.
 
 The 195-byte forward-reference fixture from `package_name_references.rs`
 declares its package before the target Device. From a different scope, both
