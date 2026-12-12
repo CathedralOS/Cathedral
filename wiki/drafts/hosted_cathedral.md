@@ -125,9 +125,10 @@ deterministic runner and cold disk checks local to the guest suite. Record
 the first disagreement with both traces. Investigate it before expanding
 coverage.
 
-Try Notes next. Expand to a nested Matrix if Notes can reuse the provider
-without application-specific kernel behavior. Otherwise keep the smaller
-fixtures and document the missing mechanism. Run the relevant guest tests
+The [Notes and nested Matrix checks](../../tools/hosted-notes/README.md)
+reuse this kernel fixture. They cover short records and propagate LOSS
+through two Matrix surveys. Large object transport, child admission and
+installed startup remain guest work. Run the relevant guest tests
 when changing the runtime, ABI or boot path. Periodically replay shared
 scenarios under QEMU to catch drift even when only hosted tests changed.
 

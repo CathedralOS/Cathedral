@@ -13,6 +13,13 @@ Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host t
 
 ### Hosted session replay
 
+[Notes and nested Matrix checks](tools/hosted-notes/README.md) passed in Psi
+and native execution on Linux x86-64 with Omega `e1d91b054fd`. Notes reuses
+the Colors transport for a short NTS1 create and reconciliation. A three-task
+session propagates LOSS through two Matrix surveys for a dirty editor, a
+confirmed save and pending recovery. The host supplies membership and
+recovery facts. Installed Matrix startup and child admission need guest tests.
+
 The [hosted Colors test](tools/hosted-colors/README.md) shares the installed
 process driver and owner response code. Both Psi and native execution with
 Omega `e1d91b054fd` passed toggle, close, reopen, stalled save, owner queries,

@@ -19,14 +19,26 @@ public machine start(s: @mutable |session|::Session, tick: u64) -> bool {
 }
 
 public machine start_with(s: @mutable |session|::Session, tick: u64, endpoints: @[|table|::EndpointSpec]) -> bool {
+    let clock_readers: [u64; 1] = [0u64];
+    prepare(s, tick, endpoints, 2, @clock_readers[..])
+}
+
+public machine start_three(s: @mutable |session|::Session, tick: u64, endpoints: @[|table|::EndpointSpec]) -> bool {
+    let clock_readers: [u64; 2] = [0u64, 1u64];
+    prepare(s, tick, endpoints, 3, @clock_readers[..])
+        && |sch|::scheduler_admit(@mutable s.scheduler, 2) in |sch|::AdmitOutcome::Ok
+        && accounts(s, 2, 0, 0)
+}
+
+machine prepare(s: @mutable |session|::Session, tick: u64, endpoints: @[|table|::EndpointSpec],
+    count: u64, clock_readers: @[u64]) -> bool {
     let supervisors: [|composition|::SupervisionSpec; 0] = [];
     let links: [|link|::LinkSpec; 0] = [];
     let grants: [|regions|::MemoryGrant; 0] = [];
     let empty: [u64; 0] = [];
-    let clock_readers: [u64; 1] = [0u64];
     let prepared: |composition|::PrepareOutcome = |composition|::composition_prepare(
-        s, 2u64, 0u64, 0u64, @supervisors[..], endpoints, @links[..],
-        @empty[..], @empty[..], @grants[..], @clock_readers[..], 0u64, false, false
+        s, count, 0u64, 0u64, @supervisors[..], endpoints, @links[..],
+        @empty[..], @empty[..], @grants[..], clock_readers, 0u64, false, false
     );
     prepared in |composition|::PrepareOutcome::Ok
         && |sch|::scheduler_admit(@mutable s.scheduler, 0u64) in |sch|::AdmitOutcome::Ok
@@ -50,22 +62,26 @@ public machine select_slot(s: @mutable |session|::Session, event: |sch|::Event, 
     }
 }
 
-// Both initial tasks have no physical mappings. Complete the board adapter's
+// These initial tasks have no physical mappings. Complete the board adapter's
 // retirement step before letting the session collect the exited task.
 machine retire(s: @mutable |session|::Session, expected: u64, tick: u64) -> bool
-requires expected < 2u64 {
+requires expected < 3u64 {
     |lifecycle|::lifecycle_withdraw_task(s, expected);
     transition |pending|::pending_next(@mutable s.deferred, |pending|::Work::Retire) {
         |pending|::SlotOutcome::Some { slot } -> (slot == expected && collect(s, expected, tick)),
         _ -> false
     }
     machine collect(s: @mutable |session|::Session, slot: u64, tick: u64) -> bool
-    requires slot < 2u64 {
+    requires slot < 3u64 {
         s.tasks[slot].active_space = false;
         |pending|::pending_insert(@mutable s.deferred, |pending|::Work::Collect, slot);
         _ = |lifecycle|::lifecycle_collect(s, tick);
         s.scheduler.states[slot] in |sch|::TaskState::Vacant
     }
+}
+
+public machine finish_three(s: @mutable |session|::Session, tick: u64) -> bool {
+    select_slot(s, |sch|::Event::Exit, tick, 0) && retire(s, 2, tick) && finish(s, tick)
 }
 
 public machine finish(s: @mutable |session|::Session, tick: u64) -> bool {
@@ -79,6 +95,7 @@ public machine finish(s: @mutable |session|::Session, tick: u64) -> bool {
         && empty(@s.ipc, |table|::MAX_DYNAMIC_HANDLES)
         && |budget|::ipc_charged_channels(@s.ipc, 0u64) == 0u64
         && |budget|::ipc_charged_channels(@s.ipc, 1u64) == 0u64
+        && |budget|::ipc_charged_channels(@s.ipc, 2u64) == 0u64
     machine released(ipc: @|table|::Ipc, remaining: u64) -> bool
     requires remaining <= |table|::BOOT_GRANTS
     terminates by remaining {
@@ -93,7 +110,8 @@ public machine finish(s: @mutable |session|::Session, tick: u64) -> bool {
     terminates by remaining {
         transition {
             remaining == 0 -> true,
-            ipc.dyn_grants[0].slots[remaining - 1].active || ipc.dyn_grants[1].slots[remaining - 1].active -> false,
+            ipc.dyn_grants[0].slots[remaining - 1].active || ipc.dyn_grants[1].slots[remaining - 1].active
+                || ipc.dyn_grants[2].slots[remaining - 1].active -> false,
             _ -> empty(ipc, remaining - 1)
         }
     }
