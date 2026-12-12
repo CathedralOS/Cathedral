@@ -447,6 +447,29 @@ open the view before installation. Passing that already-open view to the
 installed callback still needs a supported lifetime and backing
 representation. The hosted control exercises ordinary RAM only.
 
+### Callback qualification on Omega 9ab265bbc6f
+
+The release compiler and standard library both came from
+`9ab265bbc6f095c6defd57e613f99231e6733ca0`. The unchanged Cathedral kernel
+at `c7c07478` passed the UEFI source check (269 source files). An experimental
+kernel carrying an owned RAM run and the register mapping stopped in `drive`
+with “memory access backing path is unresolved.” The Linux controls above
+isolate the compiler requirements independently of firmware.
+
+| Linux x86-64 case | Build exit | Program exit |
+| --- | ---: | ---: |
+| Lifetime-qualified borrowed state passed to the static callback | 1 | — |
+| Direct call with the same borrowed state | 0 | 0 |
+| Registered callback with plain owned state | 0 | 0 |
+| Registered callback with an owned RAM run | 0 | 0 |
+| Owned run and a sibling field passed to `write_both` | 3 | — |
+
+The first diagnostic requires “an exact named machine and its static
+arguments.” The last reports an unresolved backing path in `write_both`.
+The guest milestone still needs a callback that retains register access and
+scheduler state across syscalls, followed by delivery, acknowledgment,
+retirement and regrant to a replacement driver.
+
 ## Cache type of the kernel’s EDU register page
 
 A QEMU 8.2.2 q35/Haswell guest with 256 MiB RAM and EDU at 19.0 finished
