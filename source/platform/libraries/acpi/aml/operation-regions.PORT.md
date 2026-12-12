@@ -59,8 +59,9 @@ an out-of-range index rolls back the table.
 DefDataRegion (0x5B88) reads its NameString and evaluates the signature,
 OEM ID and OEM table ID in order, using the ordinary bounded method stack.
 Each selector must be a String. A missing operand yields Truncated. A valid
-request reaches UnresolvedService because the interpreter has no table
-provider. It publishes no region. Failed table initialization discards its
+request without supplied table locations reaches UnresolvedService. With a
+supplied list, a matching SDT publishes a SystemMemory descriptor using its
+observed physical base and checked header length. A miss returns MissingObject. Failed table initialization discards its
 partial namespace.
 
 In the 100-byte DSDT, SIGN increments CNT0 and returns the FACP signature.
@@ -71,3 +72,28 @@ SystemMemory placeholder. Cathedral reaches its service boundary at
 TermList offset 0x2e. The native fixture checks both AML integer widths
 and the separate module-initialization failure path.
 [DataTableRegion tests](../../../../../tools/acpi-method-canary/table_regions.omg)
+
+### Supplying an SDT location
+
+A caller registers the complete SDT, its physical base and its containing
+firmware memory range through `located_tables::add`. The range must be
+AddressRangeReserved or AddressRangeNVS and contain the full table without
+address wrap. The loader checks the SDT header, exact extent and checksum.
+A list admits 16 entries of at most 4,096 input bytes each and retains their
+header identities and locations. The executable OEM catalog is independent.
+
+`prepare_firmware_with_locations` makes the list available during module
+initialization and to later method calls. The first matching header supplies
+the descriptor. Exact signatures and nonempty OEM selectors are case
+sensitive. An empty OEM selector matches any value. A method's temporary
+region disappears when the invocation returns. Field access retains the
+UnresolvedRegion provider boundary.
+
+A 227-byte DSDT declares regions at the root, inside DEV0 and inside MAIN.
+Given the 59-byte TABLEONE SDT at the caller-supplied address 0x100001000,
+the first two descriptors retain that address even in 32-bit AML. MAIN returns
+ObjectType 10 in Cathedral, ACPICA 20250404 and the pinned Rust interpreter.
+The latter creates a zero-address placeholder. The missing-table method runs
+its selector once and fails. ACPICA's handler reads 0x314d454f from the table
+header. Cathedral reports UnresolvedRegion on the corresponding field read.
+[Fixture and registration checks](../../../../../tools/acpi-method-canary/located_regions.omg)

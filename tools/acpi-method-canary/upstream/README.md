@@ -332,3 +332,15 @@ cat base.aml conditional.aml | upstream-method --catalog 64 '\MAIN'
 
 In the [reference fixture](../catalog_loads.omg) MAIN loads TABLEONE, calls
 its PLUS method and returns 49. A query for TABLETWO loads the other table.
+
+### Locating a DataTableRegion
+
+Supply a DSDT followed by one complete SDT and its physical base. Use
+`--region-reserved` or `--region-nvs` according to its firmware memory-map
+classification. The option declares that the exact SDT extent is covered by
+that range. The base accepts unsigned decimal and 0x-prefixed hex at either
+AML width. A named OperationRegion query prints its base, length and scope.
+
+~~~sh
+cat regions.aml tableone.aml | upstream-method --region-nvs 0x100001000 32 '\DEV0.TAB0'
+~~~
