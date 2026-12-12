@@ -505,6 +505,9 @@ Fatal evaluates its argument before requesting the host service. The recording R
 
 Signal, Reset and immediately decidable Wait operations now run on the Program's Event objects. Blocking waits require a scheduler. [Counter semantics and reference results](source/platform/libraries/acpi/interpreter/execution/PORT.md#event-signals-and-waits)
 
+Shared mutex and Global Lock Acquire and Release expose a typed request
+while waiting for an external synchronization provider. [Receiver and timeout](source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-mutex-requests)
+
 Method-private mutexes and Serialized methods share SyncLevel ordering. Directly nested Serialized calls acquire on entry and release on return. [Bounds and original interpreter results](source/platform/libraries/acpi/interpreter/execution/PORT.md#method-private-mutexes)
 
 Notify resolves the target identity and evaluates the value before requesting OS delivery. [Target types and ACPICA notification trace](source/platform/libraries/acpi/interpreter/execution/PORT.md#notify-operand-evaluation)

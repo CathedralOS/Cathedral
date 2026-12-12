@@ -504,3 +504,10 @@ An empty Event with a positive timeout reports its resolved receiver and
 either a millisecond count or an indefinite wait under `--service-request`.
 Polling an empty Event and consuming an available signal complete immediately.
 [Event wait examples and limits](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#event-signals-and-waits)
+
+Shared mutex requests report Acquire or Release, the primary mutex name
+and its SyncLevel. Operations on the predefined firmware mutex report
+`Global Lock`. Acquire adds a line with the timeout in milliseconds or
+`indefinite`. The method or module retains its ordinary
+`UnresolvedSynchronization` result.
+[Lock semantics](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-mutex-requests)
