@@ -348,3 +348,24 @@ a nearer hub and reopens that one. Two explicit parent prefixes select the
 outer hub again. ACPICA and Cathedral read 0x11 from the outer VAL0, 0x22
 from the inner VAL0 and 0x33 from the outer VAL1. The loader also checks that
 reopening the outer hub leaves the Device without a local hub entry.
+
+## Fixed-width buffer field declarations
+
+The canonical 1,024-byte loader resolves the Buffer operand of
+CreateBitField, CreateByteField, CreateWordField, CreateDWordField and
+CreateQWordField in the current scope. It retains the backing object ID.
+CreateBitField counts bits and the other four declarations count bytes.
+Each declaration checks the entire field against the source Buffer and
+binds the new name only after the check succeeds. Aliases preserve the
+backing identity. Load-time evaluation here accepts literal offsets and
+Buffers from the current source unit. General CreateField, computed
+operands and declarations inside an executing method remain open.
+
+The native fixture loads the same 137 bytes of AML assembled by iASL
+20250404. The fixed-width field reader and ACPIExec observed 1, 0x34,
+0x5634, 0x9A785634 and 0x11F0DEBC9A785634. A field declared inside DEV0
+through an enclosing Buffer alias read 0x22 from the final byte. Methods in
+the root and device scopes returned ObjectType 14 in both interpreters.
+An offset at the end, Ones as a byte index, a Local used as an offset, and
+a truncated declaration all left the initial namespace intact.
+[Method fixture](../../../../../tools/acpi-method-canary/static_buffer_fields.omg)
