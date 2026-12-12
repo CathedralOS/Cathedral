@@ -511,3 +511,7 @@ normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,
 Owned Local sources and seeded RefOf/Index argument redirection. Component
 receipts retain their original source identities.
+
+[Operation region descriptors](aml/operation-regions.PORT.md) cover the pinned
+space conversion for all 256 inputs and record the source-level boundary
+between namespace metadata and live provider dispatch.

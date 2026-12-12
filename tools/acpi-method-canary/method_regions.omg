@@ -2,6 +2,7 @@
 use {pipeline}/program.omg;
 use {aml}/model.omg;
 use {aml}/namespace.omg;
+use {aml}/operation_regions.omg;
 use {execution}/engine.omg;
 use {execution}/execution_model.omg as execution;
 use {execution}/retire.omg;
@@ -52,7 +53,7 @@ public machine check(
 ) -> bool {
     mutable input: [u8; 1024];
     copy(@mutable input, 0);
-    width(input, |integers|::IntegerSize::FourBytes) && width(input, |integers|::IntegerSize::EightBytes) && metadata(input)
+    width(input, |integers|::IntegerSize::FourBytes) && width(input, |integers|::IntegerSize::EightBytes) && metadata(input) && other_ids(11) && absent()
 }
 machine copy(
     dst: @mutable [u8; 1024],
@@ -157,8 +158,33 @@ machine metadata(
 const REGION_NAME: u64 = 47;
 
 machine descriptor(value: |model|::Value) -> bool {
-    transition value {
-        |model|::Value::OperationRegion {space,base,length,scope} -> (space == 0 && base == 0x100000030 && length == 0x21 && scope.count == 1 && scope.segments[0] == META),
+    transition |operation_regions|::describe(value) {
+        |operation_regions|::Description::Region { descriptor } ->
+            match descriptor.space {
+                |operation_regions|::Space::SystemMemory -> descriptor.base == 0x100000030 && descriptor.length == 0x21 && descriptor.scope.count == 1 && descriptor.scope.segments[0] == META,
+                _ -> false
+            },
         _ -> false
+    }
+}
+machine absent() -> bool {
+    transition |operation_regions|::describe(|model|::Value::Uninitialized) {
+        |operation_regions|::Description::Absent -> true,
+        _ -> false
+    }
+}
+machine other_ids(at: u64) -> bool
+    requires at >= 11 && at <= 256
+    terminates by 256 - at
+{
+    transition at < 256 {
+        true -> match |operation_regions|::decode(at as u8) {
+            |operation_regions|::Space::Other { id } -> match id as u64 == at {
+                true -> other_ids(at + 1),
+                false -> false
+            },
+            _ -> false
+        },
+        false -> true
     }
 }
