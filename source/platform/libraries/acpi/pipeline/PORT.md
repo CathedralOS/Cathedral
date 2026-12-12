@@ -318,3 +318,17 @@ declared integer receives 1 at the root or 12 under the system bus, so the
 new method returns 44 or 55 respectively. The pinned Rust interpreter
 reports LibUnimplemented on the catalog calls.
 [Program fixtures](../../../../../tools/acpi-method-canary/catalog_loads.omg)
+
+## SystemMemory and SystemIO Field addresses
+
+`linear_field_location::locate` resolves a normal named Field to the OperationRegion object captured when the table was loaded. It returns the space, declaring scope, inclusive native address interval, and the existing Field plan with each chunk's relative offset, bit mask, update rule and lock requirement. The inclusive last byte can represent the final byte of 64-bit memory. The x86 SystemIO profile accepts byte, word and dword accesses within ports 0 through 65535. SystemMemory also accepts qwords. Both check the complete declared region for address overflow and require native alignment. A Field may begin partway through a native word.
+
+The pinned Rust `tests/normal_fields.rs` checks exact simulated handler calls. Its three original tables produce the following Cathedral results at both DSDT Integer widths.
+
+| Table | Field A | Field B | Original simulated writes |
+| --- | --- | --- | --- |
+| Basic store and load | One word at memory 0x40000 | One word at 0x40002 | 0xa5a5 at both addresses |
+| Narrow access | Two bytes at ports 0x40–0x41 | Two bytes at ports 0x42–0x43 | 0x5a followed by 0xa5 for each field |
+| Unaligned field store | Bits 0–6 of the word at port 0x40 | Bits 7–14 of the same word | A Preserve read precedes each partial write. The values written are 0x0004 and 0x0204. |
+
+With these tables the executing AML methods still report `UnresolvedRegion` on access. The existing PCI query shares the field-to-region lookup and keeps its own configuration-space limits and address methods. Bank and Index fields require their selector/data protocol. [Native tests](../../../../../tools/acpi-method-canary/linear_fields.omg)
