@@ -5,6 +5,7 @@
 use {omega}/language/core/math/nat.omg;
 use model.omg;
 use names.omg;
+use path_components.omg as components;
 
 data Phase [copy] {
     case Prefix;
@@ -473,5 +474,97 @@ machine output_byte(
             true -> ((((path.segments[part] as u64) >>(within * 8)) & 255) as u8),
             _ -> (0)
         }
+    }
+}
+
+// Render the original component order. A Segment has a separator when any
+// component follows, including a Root or Prefix.
+data ComponentText [copy] {
+    outcome: |model|::Outcome;
+    length: u64;
+    bytes: [u8; 256];
+}
+public machine format_components(
+    parts: @[|components|::Component]
+) -> TextResult {
+    mutable output: ComponentText;
+    output.outcome = |model|::Outcome::Success;
+    transition parts.length <= 1024 {
+        true -> {
+            emit_components(parts, @mutable output, 0);
+            match output.outcome == |model|::Outcome::Success {
+                true -> TextResult::Text { length: output.length, bytes: output.bytes },
+                false -> TextResult::Failure { error: output.outcome }
+            }
+        },
+        false -> TextResult::Failure { error: |model|::Outcome::WorkLimit }
+    }
+}
+machine emit_components(
+    parts: @[|components|::Component],
+    output: @mutable ComponentText,
+    at: u64
+)
+    requires at <= parts.length
+    terminates by parts.length - at
+{
+    transition at < parts.length && output.outcome == |model|::Outcome::Success {
+        false -> {
+        },
+        true -> {
+            append_component(output, parts[at], at + 1 == parts.length);
+            emit_components(parts, output, at + 1)
+        }
+    }
+}
+machine append_component(
+    output: @mutable ComponentText,
+    part: |components|::Component,
+    last: bool
+) {
+    let used: u64 = output.length;
+    transition used < 256 {
+        false -> {
+            output.outcome = |model|::Outcome::Capacity;
+        },
+        true ->
+            match part {
+                |components|::Component::Root -> {
+                    output.bytes[used] = 92;
+                    output.length = used + 1;
+                },
+                |components|::Component::Prefix -> {
+                    output.bytes[used] = 94;
+                    output.length = used + 1;
+                },
+                |components|::Component::Segment { value } -> {
+                    let width: u64 = match last {
+                        true -> 4,
+                        false -> 5
+                    };
+                    transition {
+                        !|names|::segment_valid(value) -> {
+                            output.outcome = |model|::Outcome::InvalidName;
+                        },
+                        used + width > 256 -> {
+                            output.outcome = |model|::Outcome::Capacity;
+                        },
+                        _ -> {
+                            output.bytes[used] = (value & 255) as u8;
+                            output.bytes[used + 1] = ((value >> 8) & 255) as u8;
+                            output.bytes[used + 2] = ((value >> 16) & 255) as u8;
+                            output.bytes[used + 3] = (value >> 24) as u8;
+                            match width == 5 {
+                                true -> {
+                                    output.bytes[used + 4] = 46;
+                                },
+                                false -> {
+                                }
+                            };
+                            output.length = used + width;
+                        }
+                    }
+                }
+            }
     }
 }
