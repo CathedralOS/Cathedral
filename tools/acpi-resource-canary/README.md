@@ -19,3 +19,14 @@ excluding the comments. For example, a separately saved keyboard vector can
 be checked with `build/pinned-resource/omega-program < keyboard.bin`.
 The resource canary contains only the expected semantic facts from the Rust
 assertions. [Pinned resource tests](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/resource.rs#L830)
+
+### DMA flag coverage
+
+A five-byte template containing one DMA descriptor followed by an EndTag
+checks the channel mask, transfer width, bus-master flag and speed. All 96
+valid flag bytes agree with the pinned Rust function
+`dma_format_descriptor`. They include all four combinations of the two
+ignored bits. Cathedral rejects all 160 flag bytes with reserved bit 7 set
+or transfer width 3. The corpus run varies the channel mask as
+`(73 * flags + 9) mod 256` and checks the process exit status for each input.
+[Semantic checks](descriptors.omg)

@@ -18,8 +18,8 @@ The exact upstream is [rust-osdev/acpi 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5]
 crate 6.1.1, MIT OR Apache-2.0, copyright 2018 Isaac Woods. Existing exact notices
 and licenses remain in `THIRD_PARTY_NOTICES.md` and `licenses/rust-osdev/acpi/`.
 This is a modified bounded translation. The complete file and every lexical
-anchor are bound by `inventory.json`. The audit has 79 translated and 8 deliberately
-omitted anchors. All pin-supported variants now have bounded decoder mappings,
+anchor are bound by `inventory.json`. The audit maps 85 anchors to the decoder or its tests. The two remaining
+anchors are an allocator re-export and text inside a diagnostic string. All pin-supported variants now have bounded decoder mappings,
 so the aggregate `Resource`, list parser and dispatcher are translated. This does
 not complete other descriptor families defined by ACPI but unsupported by the pin.
 
