@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Hosted translation of check_cmd_handler and listed_response_handler at acpi 257aa561.
+// These are observations of port operations. Nothing in this module performs I/O.
+public data Command [copy] {
+    case ReadByte(port: u16);
+    case WriteWord(port: u16, value: u16);
+}
+public data Expected [copy] {
+    case Exact(command: Command);
+    case ReadReply(value: u8);
+    case SkipWrite;
+}
+public data Result [copy] {
+    case Accepted;
+    case Byte(value: u8);
+    case Wrong;
+    case Extra;
+    case Missing;
+}
+
+public machine take(expected: @[Expected], consumed: @mutable u64, command: Command) -> Result {
+    let index: u64 = $consumed;
+    transition index < expected.length {
+        true -> {
+            let result: Result = observe(expected[index], command);
+            match result in Result::Accepted || result in Result::Byte {
+                true -> { $consumed = index + 1; },
+                false -> {}
+            };
+            result
+        },
+        false -> Result::Extra
+    }
+}
+machine observe(expected: Expected, command: Command) -> Result {
+    match expected {
+        Expected::ReadReply {value} -> match command {
+            Command::ReadByte {port} -> Result::Byte {value: value}, _ -> Result::Wrong
+        },
+        Expected::SkipWrite -> match command {
+            Command::WriteWord {port, value} -> Result::Accepted, _ -> Result::Wrong
+        },
+        Expected::Exact {command as wanted} -> match wanted {
+            Command::ReadByte {port} -> match command {
+                Command::ReadByte {port as actual} -> matched(actual == port), _ -> Result::Wrong
+            },
+            Command::WriteWord {port, value} -> match command {
+                Command::WriteWord {port as actual, value as bits} -> matched(actual == port && bits == value), _ -> Result::Wrong
+            }
+        }
+    }
+}
+machine matched(same: bool) -> Result {
+    match same { true -> Result::Accepted, false -> Result::Wrong }
+}
+public machine finish(expected: @[Expected], consumed: u64) -> Result {
+    transition {
+        consumed < expected.length -> Result::Missing,
+        consumed == expected.length -> Result::Accepted,
+        _ -> Result::Extra
+    }
+}
