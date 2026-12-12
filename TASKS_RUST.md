@@ -10923,6 +10923,17 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   relaunch, then moved the competing guest to another CPU. Both desktops
   completed their fresh/cold pairs. The pressure guest verified focus at
   1,718 ms, subtree recovery and both private colors after reboot.
+  A subsequent same-CPU run finished both staged-paint probes, then failed
+  input-source admission. The lab had kept its endpoint pair unopened past
+  the root's 12,000-tick handshake deadline. Fresh probes now connect after
+  the funding check and retain the client until the stall suite finishes.
+  Cold boots keep the saved desktop's source pair for the physical driver.
+  With a test-only 12,050-tick wait immediately before the stall suite, the
+  parent failed source admission and the revised guest passed. The final
+  unmodified pressure profile completed fresh and cold boots while competing
+  with another desktop on the same CPU. The nested key reached verified
+  scanout in 575 ms and both saved colors survived. The cause of the earlier
+  intermittent staged-paint return 422 remains open.
   The cursor and drawing fixtures also boot with an empty executable catalogue.
   Each reads Matrix and its rendering client from two installed objects, with
   storage withheld from the rendering client. On q35, cursor verified all 20
