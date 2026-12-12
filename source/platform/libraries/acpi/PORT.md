@@ -90,6 +90,8 @@ translation must retain the origin of every imported dependency or fixture.
 - [inventory.json](inventory.json): all **52 Rust files, 1,581 lexical anchors**
   under `src/`, `tests/`, `tools/`, including the excluded no-allocation tool.
   Every anchor has partition labels, queue tasks and an implementation status.
+  Target paths and code fragments were checked against the current Omega sources,
+  including the partial mappings on pending Rust anchors.
   The table/topology/static-AML/helper slices overlay only translated anchors; their narrow omissions do
   not remove future work from this complete corpus.
 - [partitions.json](partitions.json): per-file SHA-256, categories, queue tasks,
