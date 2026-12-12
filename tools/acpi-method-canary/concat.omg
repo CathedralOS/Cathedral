@@ -4,6 +4,12 @@ use {aml}/byte_storage.omg;
 use {execution}/execution_model.omg;
 use {execution}/engine.omg;
 use objects.omg;
+use {aml}/object_concat.omg as concatenated;
+use {aml}/object_concat_described.omg as described;
+use {execution}/field_request.omg as request;
+use {integers}/integers.omg;
+use method_regions.omg as methods;
+use module_terms.omg as terms;
 
 // Unoptimized AML assembled by ACPICA 20250404 from the methods in README.md.
 const METHODS: [u8; 183] = [
@@ -24,6 +30,18 @@ const METHODS: [u8; 183] = [
     0x00, 0xa4, 0x73, 0x11, 0x03, 0x0a, 0xa0, 0x11, 0x03, 0x0a, 0xa0, 0x44,
     0x45, 0x53, 0x54
 ];
+const DESCRIPTIONS: [u8; 112] = [
+    0x08, 0x50, 0x4b, 0x47, 0x30, 0x12, 0x03, 0x01, 0x01, 0x5b, 0x80, 0x52,
+    0x45, 0x47, 0x30, 0x00, 0x0b, 0x00, 0x40, 0x0a, 0x04, 0x5b, 0x81, 0x0b,
+    0x52, 0x45, 0x47, 0x30, 0x01, 0x46, 0x4c, 0x44, 0x30, 0x08, 0x14, 0x16,
+    0x43, 0x50, 0x4b, 0x47, 0x00, 0xa4, 0x73, 0x0e, 0xef, 0xcd, 0xab, 0x89,
+    0x67, 0x45, 0x23, 0x01, 0x50, 0x4b, 0x47, 0x30, 0x00, 0x14, 0x16, 0x43,
+    0x52, 0x45, 0x47, 0x00, 0xa4, 0x73, 0x0e, 0xef, 0xcd, 0xab, 0x89, 0x67,
+    0x45, 0x23, 0x01, 0x52, 0x45, 0x47, 0x30, 0x00, 0x14, 0x10, 0x43, 0x54,
+    0x58, 0x54, 0x00, 0xa4, 0x73, 0x52, 0x45, 0x47, 0x30, 0x0d, 0x3a, 0x00,
+    0x00, 0x14, 0x0e, 0x43, 0x46, 0x4c, 0x44, 0x00, 0xa4, 0x73, 0x01, 0x46,
+    0x4c, 0x44, 0x30, 0x00
+];
 public machine check() -> bool {
     mutable input: [u8; 1024];
     copy(@mutable input, 0);
@@ -39,7 +57,7 @@ public machine check() -> bool {
         && expect(state, 0x45564153, |byte_storage|::ByteKind::Buffer, "ABC")
         && expect(state, 0x43534544, |byte_storage|::ByteKind::String, "ab[Package]");
     let wide: |engine|::ExecutionResult = |objects|::call(state, 0x45444957, 1, 256);
-    matches && wide.outcome == |execution_model|::ExecutionOutcome::Capacity && !wide.has_value
+    description_width(|integers|::IntegerSize::FourBytes) && description_width(|integers|::IntegerSize::EightBytes) && matches && wide.outcome == |execution_model|::ExecutionOutcome::Capacity && !wide.has_value
        && expect(state, 0x44414552, |byte_storage|::ByteKind::Buffer, "ABC")
 }
 machine expect(state: @mutable |program|::Program, name: u32, kind: |byte_storage|::ByteKind, expected: @[u8]) -> bool {
@@ -48,4 +66,33 @@ machine expect(state: @mutable |program|::Program, name: u32, kind: |byte_storag
 }
 machine copy(input: @mutable [u8; 1024], index: u64) requires index <= 183 terminates by 183 - index {
     transition index < METHODS.length {true -> {input[index] = METHODS[index]; copy(input,index+1)}, false -> {}}
+}
+
+machine description_width(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@DESCRIPTIONS[..], @mutable input, 0);
+    mutable loaded: |program|::Prepared = |program|::prepare_program(input, DESCRIPTIONS.length, 1, 128, 128);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    let narrow: [u8;8] = [0xef,0xcd,0xab,0x89,0,0,0,0];
+    let wide: [u8;16] = [0xef,0xcd,0xab,0x89,0x67,0x45,0x23,0x01,0,0,0,0,0,0,0,0];
+    let expected: @[u8] = match size == |integers|::IntegerSize::FourBytes {true -> @narrow[..], false -> @wide[..]};
+    let pkg: |engine|::ExecutionResult = |methods|::call(state,size,0x474b5043);
+    let first: bool = |objects|::bytes(state,pkg,|byte_storage|::ByteKind::Buffer,expected);
+    let region: |engine|::ExecutionResult = |methods|::call(state,size,0x47455243);
+    let second: bool = |objects|::bytes(state,region,|byte_storage|::ByteKind::Buffer,expected);
+    let label: |engine|::ExecutionResult = |methods|::call(state,size,0x54585443);
+    let text: bool = |objects|::bytes(state,label,|byte_storage|::ByteKind::String,"[Operation Region]:");
+    let field: |engine|::ExecutionResult = |methods|::call(state,size,0x444c4643);
+    // Exercise the direct-object API as well as the interpreter.
+    mutable store: |model|::ObjectStore;
+    store.space.object_count = 2;
+    store.space.objects[0].value = |model|::Value::Integer {number: 0x0123456789abcdef};
+    store.space.objects[1].value = |model|::Value::Device;
+    let direct: |concatenated|::Concatenated = |described|::concatenate(@input, DESCRIPTIONS.length, 1, @store, 0, 1, size);
+    loaded.outcome == |model|::Outcome::Success && first && second && text
+        && field.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && field.field_request in |request|::Request::Normal
+        && match direct {
+            |concatenated|::Concatenated::Buffer {length,bytes} -> length == expected.length && |objects|::equal(@bytes,expected,0),
+            _ -> false
+        }
 }
