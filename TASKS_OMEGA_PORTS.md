@@ -608,9 +608,10 @@ The pinned Rust workspace ran all default tests on Linux x86-64: 63 passed
 and three carried upstream ignore attributes. The named-method runner also
 compared the original touchpad _CRS Buffer byte for byte with ACPIExec.
 [Pinned verification](source/platform/libraries/acpi/PORT.md#pinned-rust-verification)
-External fixture provenance remains explicit; no firmware dumps or externally
-derived test bodies were copied. Parsing and interpretation remain implementation
-work, separate from this completed inventory.
+The native suite now retains 14 of the 19 standalone AML/ASL assets. Seven
+original tables exercise module control flow, method calls, object types,
+scopes, power state and Buffer fields. The captured PC BIOS ASL retains its
+separate provenance review. [Original initializer checks](tools/acpi-method-canary/upstream/README.md#original-table-initializers)
 
 ACPI-001 evidence: [bounded header parser](source/platform/libraries/acpi/headers.PORT.md)
 checks RSDP revisions 0/2 and SDT/root entries in a 4096-byte input profile,

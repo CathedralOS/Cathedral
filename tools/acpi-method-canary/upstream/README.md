@@ -158,6 +158,23 @@ MAIN return 0xFFFFFFFF in both Cathedral and ACPIExec. In
 both engines returned zero. These are engine observations. The inventory
 retains the Rust test status and the external source-origin review.
 
+### Original table initializers
+
+Seven compiled TermLists from the pinned ASL assets run in the native
+firmware-namespace suite at both integer widths. ACPICA 20250404 checked
+the original revision-1 DSDTs. The hosted runner also exercises each table
+with one changed input or operand. [Original inputs and native assertions](../original_initializers.omg)
+
+| Pinned ASL | Observed state |
+| --- | --- |
+| `while.asl` | X, Y and CNT reach 5. Z stays at zero after Continue. |
+| `incdec.asl` | Y keeps 3 after X is decremented to 2. |
+| `method.asl` | FOO and the initialized Y both return 0x3f. |
+| `object_type.asl` | TYPS records 1 for the Integer, 2 for the String and 3 for the Buffer. |
+| `power_res.asl` | On one Program, _STA returns 0, then 1 after _ON, then 0 after _OFF. |
+| `scopes.asl` | The two Y objects retain 0 and 15. MY_Y aliases the second. Root Z is 413. |
+| `buffer_fields.asl` | X contains ff0102030405060708090a0b0c0d0000 and Y is 0x07060504. |
+
 ### Module initialization
 
 The named runner initializes the submitted table at its DSDT Integer width.

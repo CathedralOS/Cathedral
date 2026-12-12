@@ -2,14 +2,16 @@
 
 ## Scope and status
 
-**Stage: inventoried, 2026-09-20.** This milestone covers the complete pinned
-Rust corpus and test-scenario metadata. It does not claim an Omega translation,
-compiled parser, interpreted AML, or hardware integration. The cumulative source map now records 589 translated table/topology/AML/helper anchors, two omitted Rust formatting hooks and 990
-pending anchors. Inventory completion and translation completion are different
-milestones. The bounded ACPI-001 slice is separately
-[tested by Omega semantic evaluation](headers.PORT.md): 65 original scenarios
-and three body-mutating negative controls pass; native and firmware execution
-remain untested.
+The pinned corpus contains 52 Rust files. Its current source map records 660
+translated, 19 omitted and 902 pending source anchors. The fixture inventory
+records a native translation for 26 of 66 Rust tests and compiled AML from
+14 of 19 standalone ASL/AML assets. ACPI-004 and ACPI-005 remain in progress.
+[Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
+
+The ACPI-001 header milestone passed 65 original semantic scenarios and
+three negative controls. The subsequent q35 firmware checks cover the table
+discovery path used by the EDU guest.
+[Header verification](headers.PORT.md) · [Firmware checks](../../../../tools/edu-register-canary/README.md)
 
 The implemented ACPI-001 slice covers initialized-byte RSDP/SDT headers,
 checksums and RSDT/XSDT entries within its explicit 4096-byte input profile.
@@ -57,7 +59,7 @@ The crate grant is not treated as a blanket grant for external fixtures:
 | Input | Audit finding / handling |
 | --- | --- |
 | `tests/pc-bios_acpi-dsdt.asl` | Disassembled firmware with Intel ACPICA disassembler notice; firmware origin/license unresolved. Hash/scenario metadata only; no fixture import or translation. |
-| `tests/uacpi_examples.rs` | The pinned source credits nine uACPI README examples. Their MIT origin, retained license and five compiled fixtures are documented below. |
+| `tests/uacpi_examples.rs` | The pinned source credits nine uACPI README examples. Their MIT origin, retained license and seven compiled fixtures are documented below. |
 | `tests/global_lock.rs::uacpi_global_lock_test` | MIT-licensed uACPI test with four recursive acquisitions and releases. The Rust adaptation omits the locked region-field write. [Source and execution results](#global-lock-test-origin) |
 | External uACPI suite | Not present or pinned by this checkout; no suite/source license or execution result inferred. |
 | `tools/no-alloc-check` | README credits an external zulinx86 example; implementation would require that provenance review before translation. Only metadata inventoried. |
