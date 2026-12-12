@@ -38,6 +38,18 @@ Fresh staging also produced a separate disk and QEMU argument file. The
 saved disk was deliberately left unopened. Linux and macOS launches have
 not been run in this Windows session.
 
+### Interactive Windows workspace
+
+[The native window](tools/native-desktop/README.md) runs the linked Chooser,
+Colors and Notes application packages with local services. F5 builds them.
+**Run last build** launches the existing executable without a source check.
+Session data lives in memory. The Windows x86-64 build with Omega
+`a2c7dfc721a` ran under Wine on a private X display. Verified a Colors
+toggle, launcher clicks, Notes input, save, reload, copy, tab switching,
+app close and reopen. A physical Windows desktop still needs qualification.
+The window does not load external binaries. That requires isolated guest
+execution, syscall mediation and support for the other startup services.
+
 ### Hosted session replay
 
 Start with [Choosing a test](tools/boot-harness-rs/README.md#choosing-a-test)

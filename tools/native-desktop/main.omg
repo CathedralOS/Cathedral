@@ -1,0 +1,149 @@
+use {omega}/language/core/authority/time_authority.omg as time;
+use {system}/families/windows/gui_host.omg as gui;
+use screen.omg;
+use {decisions}/layout.omg;
+use launcher.omg;
+use swatches.omg;
+use editor.omg;
+
+public boundary trait Clock {
+    machine sleep(milliseconds: u32) reaches |time|::ClockObservation + |time|::ExecutionDelay;
+}
+
+data Desktop {
+    surface: |screen|::Screen;
+    bar: |launcher|::Launcher;
+    active: u64;
+    colors: |swatches|::Task;
+    notes: |editor|::Task;
+    bar_pressed: bool;
+}
+
+machine entry_start() blocks? terminates? {
+    mutable d: Desktop;
+    // Windows supplies the dialog class. The client area has a fixed size.
+    let class_name: [u8; 7] = [35,51,50,55,55,48,0];
+    let title: [u8; 41] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,116,101,109,112,111,114,97,114,121,41,0];
+    let window: u64 = |gui|::WindowsGuiHost::window_create_client(@class_name[..], @title[..], 0x10ca0000, 80, 60, 800, 600);
+    transition window != 0 {
+        true -> {
+            |screen|::fill(@mutable d.surface, 0, 0, 800, 600, 0x101827);
+            |launcher|::run(@mutable d.bar, @mutable d.surface, |screen|::Event { kind: 0, a: 0, b: 0 });
+            switch_to(@mutable d, 2);
+            transition { _ -> blocks? pump(window, @mutable d) }
+        },
+        false -> {}
+    }
+}
+
+machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
+    mutable message: |gui|::WindowsMessage;
+    let received: bool = |gui|::WindowsGuiHost::pump_message(@mutable message);
+    transition {
+        !|gui|::WindowsGuiHost::is_window(window) -> {},
+        received -> {
+            let kind: u64 = |gui|::windows_message_kind(@message);
+            let key: u64 = |gui|::windows_message_word_parameter(@message);
+            transition {
+                kind == 16 || kind == 18 || (kind == 274 && key & 0xfff0 == 0xf060)
+                    || (kind == 260 && key == 115) -> { _ = |gui|::WindowsGuiHost::window_destroy(window); },
+                _ -> {
+                    dispatch(d, kind, key, message.words[3]);
+                    transition { _ -> blocks? pump(window, d) }
+                }
+            }
+        },
+        _ -> {
+            match d.surface.dirty { true -> present(window, @d.surface), false -> {} };
+            d.surface.dirty = false;
+            Clock::sleep(8);
+            transition { _ -> blocks? pump(window, d) }
+        }
+    }
+}
+
+machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates? {
+    let x: u64 = arg & 0xffff;
+    let y: u64 = (arg >> 16) & 0xffff;
+    transition {
+        kind == 15 -> { d.surface.dirty = true; },
+        kind == 513 || kind == 514 -> {
+            let tag: u64 = match kind == 513 { true -> 0x100000101, false -> 0x100000001 };
+            match kind == 513 { true -> { d.bar_pressed = y >= 512; }, false -> {} };
+            transition d.bar_pressed {
+                true -> bar(d, |screen|::Event { kind: tag, a: x, b: y -| 512 }),
+                false -> send(d, |screen|::Event { kind: tag, a: x, b: y }, false)
+            }
+        },
+        kind == 256 || (kind == 260 && key == 121) -> {
+            let code: u64 = translate(key);
+            let e: |screen|::Event = |screen|::Event { kind: 2, a: code, b: 1 };
+            transition {
+                key == 120 -> shortcut(d, 0),
+                key == 121 -> shortcut(d, 1),
+                code == 0 -> {},
+                d.active == 0 -> bar(d, e),
+                _ -> send(d, e, false)
+            }
+        },
+        _ -> {}
+    }
+}
+
+machine translate(key: u64) -> u64 {
+    transition {
+        key >= 65 && key <= 90 -> (key -| 50),
+        key >= 48 && key <= 57 -> (key -| 7),
+        _ -> special(key)
+    }
+    machine special(key: u64) -> u64 {
+        match key {
+            38 -> 1, 40 -> 2, 37 -> 3, 39 -> 4, 13 -> 5,
+            112 -> 6, 113 -> 7, 114 -> 9, 115 -> 10,
+            32 -> 51, 8 -> 52, _ -> 0
+        }
+    }
+}
+
+// Route shortcuts through the same Chooser decision as the pointer.
+// The selected tile and the program in the foreground stay in sync.
+machine shortcut(d: @mutable Desktop, index: u64) terminates? {
+    let x: u64 = |layout|::tile_left(|screen|::WIDTH, 2, false, index) +| (|layout|::tile_width(false) / 2);
+    let y: u64 = |screen|::BAR / 2;
+    bar(d, |screen|::Event { kind: 0x100000101, a: x, b: y });
+    transition { _ -> bar(d, |screen|::Event { kind: 0x100000001, a: x, b: y }) }
+}
+
+machine bar(d: @mutable Desktop, e: |screen|::Event) terminates? {
+    |launcher|::run(@mutable d.bar, @mutable d.surface, e);
+    let id: u64 = d.bar.request;
+    transition id == 2 || id == 3 {
+        true -> switch_to(d, id),
+        false -> {}
+    }
+}
+machine switch_to(d: @mutable Desktop, id: u64) terminates? {
+    d.active = id;
+    transition { _ -> send(d, |screen|::Event { kind: 0, a: 0, b: 0 }, true) }
+}
+machine send(d: @mutable Desktop, e: |screen|::Event, focus: bool) terminates? {
+    let running: bool = match d.active {
+        2 -> |swatches|::run(@mutable d.colors, @mutable d.surface, e, focus),
+        3 -> |editor|::run(@mutable d.notes, @mutable d.surface, e, focus),
+        _ -> true
+    };
+    transition running {
+        true -> {},
+        false -> {
+            d.active = 0;
+            |screen|::fill(@mutable d.surface, 0, 0, 800, 512, 0x182132);
+        }
+    }
+}
+
+machine present(window: u64, s: @|screen|::Screen) {
+    let device: u64 = |gui|::WindowsGuiHost::get_dc(window);
+    let info: [i32; 11] = [40,800,-600,2097153,0,0,0,0,0,0,0];
+    _ = |gui|::WindowsGuiHost::stretch_dibits(device, 0, 0, 800, 600, 0, 0, 800, 600, @s.pixels[0], @info[0], 0, 0x00cc0020);
+    _ = |gui|::WindowsGuiHost::release_dc(window, device);
+}

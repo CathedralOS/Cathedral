@@ -1,0 +1,102 @@
+// In-memory realm and presentation services for the unmodified Colors app.
+use {colors}/main.omg as app;
+use {colors}/state.omg as local_state;
+use {colors}/operations.omg as op;
+use {colors}/rendering/pixels.omg;
+use {protocol}/main.omg as protocol;
+use screen.omg;
+
+public data Task {
+    app: |local_state|::State;
+    bytes: [u8; 6];
+    revision: u64;
+    epoch: u64;
+    checker_x: u64;
+    checker_y: u64;
+    waiting: bool;
+}
+
+public machine run(t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) -> bool terminates? {
+    match focus { true -> { t.epoch = t.epoch +| 1; }, false -> {} };
+    let reply: |op|::Reply = match t.waiting { true -> |op|::Reply::Wake, false -> |op|::Reply::Complete };
+    let event: |op|::Input = match e.kind & 255 {
+        |protocol|::KEY -> |op|::Input::Key { code: e.a, action: e.b },
+        |protocol|::POINTER -> |op|::Input::Pointer { channel: 1, buttons: (e.kind >> 8) & 1, x: e.a, y: e.b },
+        _ -> |op|::Input::Other
+    };
+    transition { _ -> drive(t, s, event, reply, 128) }
+}
+
+machine drive(t: @mutable Task, s: @mutable |screen|::Screen, e: |op|::Input, reply: |op|::Reply, remaining: u64) -> bool terminates? {
+    let done: |op|::Completion = |op|::Completion { transport_status: 0, reply: reply };
+    let cmd: |op|::Command = |app|::advance(@mutable t.app, @done);
+    transition {
+        remaining == 0 || cmd in |op|::Command::Exit -> retire(t),
+        cmd in |op|::Command::Wait -> { t.waiting = true; true },
+        _ -> {
+            let result: |op|::Reply = execute(t, s, e, cmd);
+            let next: |op|::Input = match cmd in |op|::Command::Poll { true -> |op|::Input::Other, false -> e };
+            transition { _ -> drive(t, s, next, result, remaining -| 1) }
+        }
+    }
+    machine retire(t: @mutable Task) -> bool {
+        mutable fresh: |local_state|::State;
+        t.app = fresh;
+        t.waiting = false;
+        false
+    }
+}
+
+machine execute(t: @mutable Task, s: @mutable |screen|::Screen, e: |op|::Input, cmd: |op|::Command) -> |op|::Reply terminates? {
+    transition cmd {
+        |op|::Command::Poll -> (|op|::Reply::View { view: |op|::View { status: 0, epoch: t.epoch,
+            width: |screen|::WIDTH, height: |screen|::HEIGHT, frames: true, more: false, input: e } }),
+        |op|::Command::BindStorage -> (|op|::Reply::Bound { status: 0, realm: 1 }),
+        |op|::Command::List { realm } -> list(t),
+        |op|::Command::Read { object } -> (|op|::Reply::Read { status: 0, revision: t.revision, length: 6, bytes: t.bytes }),
+        |op|::Command::Publish { object, revision, realm, bytes } -> save(t, object, revision, bytes),
+        |op|::Command::CreateSurface { epoch, rank } -> (|op|::Reply::Surface { status: 0, handle: rank +| 1 }),
+        |op|::Command::Rectangles { epoch, revision, background, indicator } -> {
+            rectangle(s, background);
+            rectangle(s, indicator);
+            asset_at(s, t.checker_x, t.checker_y, 32, 1024, true, 0);
+            |op|::Reply::Presented { status: 0 }
+        },
+        |op|::Command::Image { epoch, surface, x, y, asset } -> {
+            match asset {
+                |op|::Asset::Checker -> { t.checker_x = x; t.checker_y = y; },
+                |op|::Asset::Close { width } -> asset_at(s, x, y, width, width *| 16, false, 0)
+            };
+            |op|::Reply::Presented { status: 0 }
+        },
+        _ -> (|op|::Reply::Complete)
+    }
+    machine list(t: @Task) -> |op|::Reply {
+        let count: u64 = match t.revision == 0 { true -> 0, false -> 1 };
+        |op|::Reply::Listed { status: 0, count: count, object: count }
+    }
+    machine save(t: @mutable Task, id: u64, revision: u64, bytes: [u8; 6]) -> |op|::Reply {
+        let valid: bool = revision == t.revision && ((id == 0 && revision == 0) || (id == 1 && revision != 0));
+        match valid { true -> { t.bytes = bytes; t.revision = t.revision +| 1; }, false -> {} };
+        let status: u64 = match valid { true -> 0, false -> |protocol|::IO_ERROR };
+        transition id == 0 {
+            true -> (|op|::Reply::Created { status: status }),
+            false -> (|op|::Reply::Saved { status: status, object: id, revision: t.revision })
+        }
+    }
+}
+machine rectangle(s: @mutable |screen|::Screen, r: |op|::Rectangle) terminates? {
+    |screen|::fill(s, r.x, r.y, r.width, r.height, r.color)
+}
+machine asset_at(s: @mutable |screen|::Screen, x: u64, y: u64, w: u64, end: u64, checker: bool, i: u64) terminates? {
+    transition i < end && w > 0 {
+        true -> paint(s, x, y, w, end, checker, i),
+        false -> {}
+    }
+    machine paint(s: @mutable |screen|::Screen, x: u64, y: u64, w: u64, end: u64, checker: bool, i: u64)
+    requires w > 0 terminates? {
+        let color: u64 = match checker { true -> |pixels|::checker(i), false -> |pixels|::close_pixel(w, i) };
+        |screen|::point(s, x +| (i % w), y +| (i / w), color);
+        transition { _ -> asset_at(s, x, y, w, end, checker, i +| 1) }
+    }
+}
