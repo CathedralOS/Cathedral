@@ -1,10 +1,11 @@
 use {arch}/board/pc/ioapic.omg;
+use {boot_record}/pci_interrupt.omg;
 
 // q35 MADT and IOAPICVER observations. The three link resource buffers
 // were decoded independently of QEMU's IOAPIC and local APIC observations.
 public machine check(
 ) -> bool {
-    matches(0, 21, 0x170020, 81, 0, false, true, 0x3a, 0x8051, 0) && matches(0, 22, 0x170020, 81, 0, false, true, 0x3c, 0x8051, 0) && matches(
+    handoff() && matches(0, 21, 0x170020, 81, 0, false, true, 0x3a, 0x8051, 0) && matches(0, 22, 0x170020, 81, 0, false, true, 0x3c, 0x8051, 0) && matches(
         0,
         23,
         0x170020,
@@ -49,6 +50,25 @@ machine matches(
     match |ioapic|::fixed_route(base, gsi, version, vector, dest, active_low, level) {
         |ioapic|::Route::Fixed { low_select, high_select, masked_low, enabled_low, destination_high } ->
             low_select == select && (high_select as u32) == (select as u32) + 1 && enabled_low == low && masked_low == (0x10000 | low) && destination_high == high,
+        _ -> false
+    }
+}
+
+machine handoff() -> bool {
+    let first: u64 = |pci_interrupt|::encode(0, 0, 0, 0);
+    let last: u64 = |pci_interrupt|::encode(31, 7, 3, 0xffffffff);
+    let source: u64 = |pci_interrupt|::encode(25, 0, 0, 16);
+    match |pci_interrupt|::for_endpoint(source, 25, 0, 0) {
+        |pci_interrupt|::Route::Line {gsi} ->
+            gsi == 16 && first == 0x8000000000000000 && last == 0x800003ffffffffff
+            && (|pci_interrupt|::for_endpoint(first, 0, 0, 0) in |pci_interrupt|::Route::Line)
+            && (|pci_interrupt|::for_endpoint(source, 26, 0, 0) in |pci_interrupt|::Route::Unavailable)
+            && (|pci_interrupt|::for_endpoint(source, 25, 1, 0) in |pci_interrupt|::Route::Unavailable)
+            && (|pci_interrupt|::for_endpoint(source, 25, 0, 1) in |pci_interrupt|::Route::Unavailable)
+            && (|pci_interrupt|::for_endpoint(source | 0x4000000000000000, 25, 0, 0) in |pci_interrupt|::Route::Unavailable)
+            && (|pci_interrupt|::for_endpoint(0, 0, 0, 0) in |pci_interrupt|::Route::Unavailable)
+            && |pci_interrupt|::encode(32, 0, 0, 0) == 0 && |pci_interrupt|::encode(0, 8, 0, 0) == 0
+            && |pci_interrupt|::encode(0, 0, 4, 0) == 0,
         _ -> false
     }
 }

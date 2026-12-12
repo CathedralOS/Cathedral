@@ -1,4 +1,7 @@
 use {gcd}/map.omg as gcd_map;
+use {boot_storage}/pci_interrupt.omg;
+use {bootstrap_interrupts}/edu_discovery.omg;
+use {boot_acpi}/q35_irq.omg;
 // UEFI memory-map transaction, ExitBootServices linear session transition,
 // post-exit RAM grant chain (`EfiPostExitRam`), COM1 ownership report, and
 // direct typed continuation into `|kernel_memory|::start`.
@@ -816,7 +819,7 @@ machine execute_boot_services(
     bs_extent: @|core_extent|::Extent in |core_extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent
 ) -> BootPhaseResult
     requires address::Bound == 18446744073709551616 && system_table.boot_services != 0u64
-    reaches |boot|::UefiBootServices + |program_image|::ProgramImage + |core_extent|::ExtentRootProvider
+    reaches |boot|::UefiBootServices + |program_image|::ProgramImage + |core_extent|::ExtentRootProvider + |assembly|::PortIo
     invokes |core_extent|::ExtentRootProvider
     invokes |services|::UefiHandleProtocol
     invokes |services|::EfiLoadedImageExtents
@@ -858,6 +861,15 @@ machine execute_boot_services(
         context.image_retained_start = |address_geometry|::offset_of(|program_image|::ProgramImage::retained_suffix_start());
         context.framebuffer = |gop|::discover_framebuffer(@session, system_table, bs);
         context.uc_mmio = |gcd_map|::capture(@session, system_table, bs);
+        // Read the unique endpoint's coordinates before any BAR is sized.
+        context.pci_interrupt = match |edu_discovery|::interrupt_source() {
+            |edu_discovery|::InterruptSource::Found { device, function, pin } ->
+                match |q35_irq|::resolve(@session, system_table, bs, device, pin) {
+                    |q35_irq|::Result::Line { gsi } -> |pci_interrupt|::encode(device, function, pin, gsi),
+                    _ -> 0
+                },
+            _ -> 0
+        };
         context.bundle = |esp_bundle|::discover_esp_bundle(@session, bs, loaded.device_handle);
         transition loaded.ok {
             true -> attempt_active_exit(context, session, bs),
@@ -1200,7 +1212,8 @@ machine continue_after_exit(
             context.image_retained_start,
             @context.framebuffer,
             @context.bundle,
-            @context.uc_mmio
+            @context.uc_mmio,
+            context.pci_interrupt
         );
         let roots: KernelRoots = KernelRoots {
             image: image,

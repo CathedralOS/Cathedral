@@ -170,7 +170,7 @@ distribution       -> platform packages, kernel/contracts, foundation
 platform           -> platform packages, kernel/contracts, foundation
 kernel/core        -> kernel/arch, kernel/contracts, foundation, pure hardware facts
 kernel/arch        -> kernel/contracts, foundation, pure hardware facts
-kernel/boot        -> kernel packages, foundation
+kernel/boot        -> kernel packages, foundation, selected pure firmware parsers
 kernel/contracts   -> foundation only; no implementation packages
 platform/contracts -> kernel/contracts, foundation; no implementation packages
 foundation         -> no implementation packages
@@ -195,6 +195,10 @@ foundation         -> no implementation packages
   user boundary without importing distro code.
 - Pure hardware facts are an explicit kernel dependency on
   `platform/drivers/facts`; they carry no authority and import no kernel code.
+- The Omega UEFI ACPI adapter imports the pure ACPI table and q35 routing
+  packages. Boot owns the firmware session and physical reads. The parser
+  receives a copy of the DSDT and returns a GSI for an enumerated PCI pin.
+  [UEFI adapter](../../source/kernel/boot/uefi/firmware/acpi/q35_irq.omg)
 - Rust boot links the platform UART for early diagnostics. The layout checker
   allows this exact exception. The UART does not depend on the kernel — boot
   passes in port read/write hooks — though it stays privileged until driver
