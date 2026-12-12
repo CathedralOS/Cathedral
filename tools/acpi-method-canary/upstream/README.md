@@ -330,7 +330,7 @@ upstream-method 32 '\TEST.DATA' --pci-field < test_region_in_pci_device.aml
 ### Supplying a LoadTable catalog
 
 Pass `--catalog` before the width and provide a DSDT followed by complete OEMx
-definition blocks. The hosted runner validates and registers the OEM tables in input order before executing the DSDT initializer. A module-level lookup which misses returns Zero and execution continues.
+definition blocks. The hosted runner validates and registers the OEM tables in input order before executing the DSDT initializer. A module-level lookup which misses returns Zero. On a match the DSDT can load the selected table, and that table can load another. All installed tables share the sixteen source slots and the same packed 1,024-byte TermList budget.
 A named method can then install one using AML LoadTable. A DSDT alone supplies
 an empty catalog. The limit is 16 OEM tables of 256 bytes each.
 

@@ -17,7 +17,7 @@ use package_field_initializers.omg as members;
 use program.omg;
 use table_sources.omg;
 use table_catalog.omg;
-use table_execution.omg;
+use module_tables.omg;
 
 public data InitializationOutcome [copy] {
     case Loaded;
@@ -31,6 +31,11 @@ public data Initialized {
     program: |program|::Program;
 }
 data Cursor {
+    runtime: |runtime_model|::Runtime;
+    active: bool;
+    term_start: u64;
+    term_end: u64;
+    term_budget: u64;
     load: |model|::LoadState;
     locals: [|execution|::Binding; 8];
     work: u64;
@@ -135,14 +140,14 @@ machine prepare_seeded(
             result.program.catalog = catalog;
             result.program.initialized_for_width = true;
             result.program.initial_size = size;
-            let loaded: LoadResult = load_range(@input, @mutable result.program, 0, term_budget, value_budget);
+            result.program.sources = |table_sources|::first(unit, length);
+            let loaded: LoadResult = load_scoped(@mutable result.program, 0, term_budget, value_budget, |names|::root());
             result.outcome = loaded.outcome;
             result.steps = loaded.steps;
             result.offset = loaded.offset;
             transition result.outcome in InitializationOutcome::Loaded {
                 true -> {
                     result.program.loaded = true;
-                    result.program.sources = |table_sources|::first(unit, length);
                     result
                 },
                 false -> {
@@ -160,17 +165,7 @@ public data LoadResult [copy] {
     steps: u64;
     offset: u64;
 }
-machine load_range(
-    input: @[u8; 1024],
-    state: @mutable |program|::Program,
-    start: u64,
-    term_budget: u64,
-    value_budget: u64
-) -> LoadResult {
-    load_scoped(input, state, start, term_budget, value_budget, |names|::root())
-}
 machine load_scoped(
-    input: @[u8; 1024],
     state: @mutable |program|::Program,
     start: u64,
     term_budget: u64,
@@ -178,23 +173,40 @@ machine load_scoped(
     scope: |model|::Path
 ) -> LoadResult {
     mutable cursor: Cursor;
+    begin(state, @mutable cursor, start, value_budget, scope);
+    let image: [u8; 1024] = state.source;
+    let status: |model|::Outcome = scan(@image, state, @mutable cursor, term_budget, term_budget);
+    transition status == |model|::Outcome::Success && cursor.execution == |execution|::ExecutionOutcome::Success && !(cursor.runtime.table_request in |runtime_model|::TableRequest::None) {
+        true -> |module_tables|::suspended(state, cursor, term_budget),
+        false -> result(status, cursor.execution, cursor.load.offset, cursor.work)
+    }
+}
+machine result(
+    status: |model|::Outcome,
+    execution: |execution|::ExecutionOutcome,
+    offset: u64,
+    work: u64
+) -> LoadResult {
+    let outcome: InitializationOutcome = match {
+        execution != |execution|::ExecutionOutcome::Success -> InitializationOutcome::ExecutionFailure { reason: execution },
+        status != |model|::Outcome::Success -> InitializationOutcome::NamespaceFailure { reason: status },
+        _ -> InitializationOutcome::Loaded
+    };
+    LoadResult { outcome: outcome, steps: work, offset: offset }
+}
+
+machine begin(
+    state: @|program|::Program,
+    cursor: @mutable Cursor,
+    start: u64,
+    value_budget: u64,
+    scope: |model|::Path
+) {
     cursor.load = |loader|::start_state(state.length, state.unit, state.store.space, value_budget);
     cursor.load.scope = scope;
     cursor.load.at = start;
     cursor.load.offset = start;
-    let status: |model|::Outcome = scan(input, state, @mutable cursor, term_budget, term_budget);
-    let outcome: InitializationOutcome = match {
-        cursor.execution != |execution|::ExecutionOutcome::Success -> InitializationOutcome::ExecutionFailure { reason: cursor.execution },
-        status != |model|::Outcome::Success -> InitializationOutcome::NamespaceFailure { reason: status },
-        _ -> InitializationOutcome::Loaded
-    };
-    LoadResult {
-        outcome: outcome,
-        steps: cursor.work,
-        offset: cursor.load.offset
-    }
 }
-
 machine scan(
     input: @[u8; 1024],
     state: @mutable |program|::Program,
@@ -215,12 +227,13 @@ machine scan(
             let token: |model|::Read = |bytes|::opcode(input, cursor.load.end, cursor.load.at);
             let executing: bool = cursor.load.at < cursor.load.end && !cursor.load.scanning_externals && token.outcome == |model|::Outcome::Success
                 && |engine|::module_opcode(token.value) && !import_block(input, cursor.load.end, token);
-            let status: |model|::Outcome = match executing {
+            let status: |model|::Outcome = match cursor.active || executing {
                 true -> execute(input, state, cursor, available),
                 false -> declare(input, state, cursor)
             };
             transition {
-                status != |model|::Outcome::Success || cursor.execution != |execution|::ExecutionOutcome::Success -> status,
+                status != |model|::Outcome::Success || cursor.execution != |execution|::ExecutionOutcome::Success || !(cursor.runtime.table_request in |runtime_model|::TableRequest::None) ->
+                    status,
                 _ -> scan(input, state, cursor, budget, remaining - 1)
             }
         }
@@ -252,42 +265,62 @@ machine execute(
     cursor: @mutable Cursor,
     remaining: u64
 ) -> |model|::Outcome {
-    let initialized: |model|::Outcome = capture(input, state);
-    transition initialized == |model|::Outcome::Success {
-        false -> initialized,
-        true -> {
-            mutable runtime: |runtime_model|::Runtime;
-            let start: u64 = cursor.load.at;
-            let end: u64 = cursor.load.end;
-            cursor.execution = |engine|::begin_module_term(
-                input,
-                state.length,
-                state.unit,
-                @state.store.space,
-                cursor.load.scope,
-                start,
-                end,
-                @cursor.locals,
-                state.initial_size,
-                remaining,
-                @mutable runtime
-            );
-            transition cursor.execution == |execution|::ExecutionOutcome::Success {
-                false -> {
-                    cursor.load.offset = start;
-                    |model|::Outcome::Success
-                },
+    transition cursor.active {
+        true -> continue_term(input, state, cursor),
+        false -> {
+            let initialized: |model|::Outcome = capture(input, state);
+            transition initialized == |model|::Outcome::Success {
+                false -> initialized,
                 true -> {
-                    runtime.catalog_service = state.catalog.supplied;
-                    runtime.frames[0].declarations = |execution|::DeclarationContext::Table { value_budget: cursor.load.value_budget };
-                    let status: |model|::Outcome = resume(input, state, cursor, @mutable runtime, start, end, remaining, remaining);
-                    cursor.work = cursor.work +% runtime.steps;
-                    cursor.locals = runtime.frames[0].locals;
-                    status
+                    cursor.term_start = cursor.load.at;
+                    cursor.term_end = cursor.load.end;
+                    cursor.term_budget = remaining;
+                    cursor.execution = |engine|::begin_module_term(
+                        input,
+                        state.length,
+                        state.unit,
+                        @state.store.space,
+                        cursor.load.scope,
+                        cursor.term_start,
+                        cursor.term_end,
+                        @cursor.locals,
+                        state.initial_size,
+                        remaining,
+                        @mutable cursor.runtime
+                    );
+                    transition cursor.execution == |execution|::ExecutionOutcome::Success {
+                        false -> {
+                            cursor.load.offset = cursor.term_start;
+                            |model|::Outcome::Success
+                        },
+                        true -> {
+                            cursor.runtime.table_service = true;
+                            cursor.runtime.catalog_service = state.catalog.supplied;
+                            cursor.runtime.frames[0].declarations = |execution|::DeclarationContext::Table { value_budget: cursor.load.value_budget };
+                            continue_term(input, state, cursor)
+                        }
+                    }
                 }
             }
         }
     }
+}
+machine continue_term(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor
+) -> |model|::Outcome {
+    let before: u64 = cursor.runtime.steps;
+    mutable runtime: |runtime_model|::Runtime = cursor.runtime;
+    let start: u64 = cursor.term_start;
+    let end: u64 = cursor.term_end;
+    let budget: u64 = cursor.term_budget;
+    let status: |model|::Outcome = resume(input, state, cursor, @mutable runtime, start, end, budget, budget);
+    cursor.active = !(runtime.table_request in |runtime_model|::TableRequest::None);
+    cursor.work = cursor.work +% (runtime.steps -% before);
+    cursor.locals = runtime.frames[0].locals;
+    cursor.runtime = runtime;
+    status
 }
 // Pause only at a complete declaration in an executed block of the table
 // frame. The loader sees the block's exact extent and retains its definitions.
@@ -313,28 +346,7 @@ machine resume(
     cursor.execution = term.outcome;
     transition {
         term.outcome != |execution|::ExecutionOutcome::Success -> |model|::Outcome::Success,
-        !(runtime.table_request in |runtime_model|::TableRequest::None) -> {
-            let request: |runtime_model|::TableRequest = runtime.table_request;
-            runtime.table_request = |runtime_model|::TableRequest::None;
-            cursor.load.offset = runtime.fault_offset;
-            cursor.execution = match request {
-                |runtime_model|::TableRequest::Catalog { query } ->
-                    match |table_catalog|::find(@state.catalog, @query, 0) {
-                        |table_catalog|::Found::Missing -> |table_execution|::complete_missing(runtime),
-                        |table_catalog|::Found::Invalid -> |execution|::ExecutionOutcome::InvalidState,
-                        |table_catalog|::Found::Match { index } -> |execution|::ExecutionOutcome::UnresolvedService
-                    },
-                _ -> |execution|::ExecutionOutcome::InvalidState
-            };
-            transition {
-                cursor.execution != |execution|::ExecutionOutcome::Success -> |model|::Outcome::Success,
-                turns == 0 -> {
-                    cursor.execution = |execution|::ExecutionOutcome::WorkLimit;
-                    |model|::Outcome::Success
-                },
-                _ -> resume(input, state, cursor, runtime, start, end, budget, turns - 1)
-            }
-        },
+        !(runtime.table_request in |runtime_model|::TableRequest::None) -> |model|::Outcome::Success,
         !|engine|::persistent_declaration(input, runtime) -> |model|::Outcome::Success,
         turns == 0 || runtime.steps >= budget || runtime.steps >= 1024 -> {
             cursor.execution = |execution|::ExecutionOutcome::WorkLimit;

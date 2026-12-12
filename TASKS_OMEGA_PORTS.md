@@ -439,7 +439,7 @@ prefixes. [Source and bounded cases](source/platform/libraries/acpi/aml/name-tex
 
 Name and entry construction now shares the same segment and alias representation in the loader and field parser. [Source coverage and remaining host policy](source/platform/libraries/acpi/aml/PORT.md#constructing-namespace-names-and-entries)
 
-A supplied OEM catalog is visible during DSDT initialization. Module-level LoadTable misses return Zero and resume the enclosing statement. [Catalog fixtures](tools/acpi-method-canary/catalog_loads.omg)
+A supplied OEM catalog is visible during DSDT initialization. Module-level LoadTable misses return Zero. A matching catalog block or a checked Load Buffer can initialize further tables within the shared source and work limits. [Catalog fixtures](tools/acpi-method-canary/catalog_loads.omg)
 
 The module loader installs checked secondary definition blocks transactionally and retains source ranges across tables. Its source ledger recognizes the same SSDT across host table streams and AML Buffers. OEM catalog loads retain their own checked headers. [Cross-table calls, budgets and rollback](source/platform/libraries/acpi/pipeline/PORT.md#loading-secondary-definition-blocks)
 
