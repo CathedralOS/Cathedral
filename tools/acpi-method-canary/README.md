@@ -381,3 +381,29 @@ For implicit Buffer-to-String comparisons, Cathedral follows ACPI 6.6's
 41 00 compare equal to the String "41 00". ACPICA 20250404 instead compares
 them equal to "0x41 0x00". The fixture checks both spellings.
 [ACPI 6.6 implicit source operand conversion](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#implicit-source-operand-conversion)
+
+## Package Match
+
+The public interpreter decodes the two raw MatchOpcode bytes, validates the
+package chain, and searches from the supplied start index. Each MatchObject
+chooses the comparison type independently. All six operators are covered.
+An absent match returns Ones at the DSDT Integer width. Starting outside
+the package reports a bounds error. [Match methods](match_methods.omg)
+
+Fourteen of fifteen methods agreed with ACPIExec 20250404 at both widths.
+The year-range examples returned 2 from index 0 and 3 from index 3. The
+String "10" matched Integer 16, a one-byte Buffer matched Integer 32, and
+a String range selected index 1. Inline packages and a named Integer member
+also matched. The decoder rejects a reserved comparison byte before treating
+it as an AML expression.
+
+For two MTR predicates, ACPIExec accepted the nested Package at index 0.
+Cathedral skipped it and selected the String at index 1. ACPI 6.6 specifies
+that an element must evaluate to an Integer, String or Buffer. Both systems
+skipped an omitted element. [ACPI 6.6 Match](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#match-find-object-match)
+
+A declared package that names a BufferField still needs the field value
+captured during namespace initialization. In ACPICA, a 12-bit field member
+kept its original bytes even when the first method changed the backing
+field before searching the package. The interpreter reports UnsupportedValue
+when it reaches that unresolved field member.

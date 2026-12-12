@@ -968,6 +968,9 @@ identities, nested data, omitted elements and constant VarPackage counts.
 Relational method opcodes now apply the first operand's comparison type to
 the second operand, using the canonical Integer, Buffer and String conversions.
 [Comparison methods](tools/acpi-method-canary/README.md#relational-operands)
+Match now searches bounded packages from a supplied index with independent
+per-predicate conversions and all six AML comparison codes.
+[Package Match](tools/acpi-method-canary/README.md#package-match)
 
 RefOf (0x71) now retains named, Local and Arg locations across subsequent
 stores. The native run and ACPICA agree on aliasing and on writes to an
