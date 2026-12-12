@@ -943,6 +943,10 @@ RefOf (0x71) now retains named, Local and Arg locations across subsequent
 stores. The native run and ACPICA agree on aliasing and on writes to an
 argument passed by reference. [Method comparisons](tools/acpi-method-canary/README.md#refof)
 
+CondRefOf (0x5B12) tests named and frame locations. A missing name leaves
+the destination intact. A successful lookup can retain a reference that follows
+subsequent writes to the original object. [ACPICA and native controls](tools/acpi-method-canary/README.md#condrefof)
+
 The [canonical interaction suite](tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
 normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,
