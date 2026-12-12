@@ -422,6 +422,10 @@ The AML NameString decoder maps its three wire prefixes to the pinned source. Te
 
 PCI_Config regions expose their scope-local AML address properties with individual absence flags and one shared evaluation budget. The original PCI region DSDT identifies 0004:03:02.1. [Source mapping and field boundary](source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-region-address-metadata)
 
+EmbeddedControl Fields now describe byte offsets up to 255. The six methods
+in the original thermal-zone DSDT retain their required controller reads
+or Store. [Offsets, initializer bounds and ACPICA results](source/platform/libraries/acpi/pipeline/PORT.md#embedded-controller-field-offsets)
+
 Normal SystemMemory and x86 SystemIO fields expose their checked native address interval and bit masks. Three pinned Rust handler tests provide the word, byte and partial-word reference cases. [Results and range limits](source/platform/libraries/acpi/pipeline/PORT.md#systemmemory-and-systemio-field-addresses)
 
 An unresolved integer Store into a named normal Field retains its declaring OperationRegion and operand. Arithmetic result destinations report the first required read or write, including Divide’s ordered remainder and quotient. The original method-local region test reports the supplied base even after the method drops its private namespace. [Reference results](source/platform/libraries/acpi/interpreter/execution/PORT.md#normal-field-requests-at-the-region-boundary)
