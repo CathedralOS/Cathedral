@@ -10909,7 +10909,12 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   command with INTx delivery masked for this check. The guest follows the
   live XSDT to the unique MADT and verifies the complete q35 controller
   topology before PCI discovery. Stock Omega `f9741def776` builds this
-  probe. CPU 0 and the I/O APIC also resolved in a two-CPU boot. A ring-3 driver still
+  probe. CPU 0 and the I/O APIC also resolved in a two-CPU boot. The firmware
+  now resolves the enumerated device and interrupt pin through the selected
+  APIC routing package and the link's current resource. Slots 01.0, 02.0,
+  03.0, 19.0 and 02.1 emitted GSIs 21, 22, 23, 16 and 22 respectively.
+  Absent and duplicate configurations emitted no GSI. All 128 host-side
+  slot/pin queries matched ACPICA. A ring-3 driver still
   needs a supervisor-only BAR mapping after the page-table switch, a routed
   interrupt waiter, retirement and a fresh lease on relaunch.
 

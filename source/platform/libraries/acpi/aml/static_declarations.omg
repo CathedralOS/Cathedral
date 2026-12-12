@@ -5,6 +5,7 @@ use model.omg;
 use bytes.omg;
 use names.omg;
 use static_data.omg;
+use static_fields.omg;
 use opcodes.omg;
 
 data Level [copy] {
@@ -51,6 +52,19 @@ public data DeclarationKind [copy] {
     case Processor;
     case PowerResource;
     case ThermalZone;
+}
+
+// Look up any named declaration recognized by this scanner. Callers that
+// search enclosing scopes must distinguish a nearer binding of the wrong
+// kind from an absent binding.
+public machine binding(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64
+) -> |model|::Envelope {
+    find(input, start, end, target, fuel, 0, true)
 }
 
 // A complete encoded declaration for a caller building an owned AML snapshot.
@@ -160,9 +174,21 @@ machine packaged(
     target: |model|::Path
 ) -> |model|::Outcome {
     let pkg: |model|::Envelope = |bytes|::envelope_slice(input, current.end, op.next);
-    transition pkg.outcome == |model|::Outcome::Success {
-        false -> pkg.outcome,
-        true -> {
+    transition {
+        pkg.outcome != |model|::Outcome::Success -> pkg.outcome,
+        op.value == 0x5b81 -> {
+            let field_start: u64 = cursor.pc;
+            let member: |model|::Outcome = |static_fields|::member(input, field_start, pkg.end, current.scope, target);
+            transition member {
+                |model|::Outcome::Success -> remember(cursor, target, target, op.value, field_start, pkg.end),
+                |model|::Outcome::MissingObject -> {
+                    cursor.pc = pkg.end;
+                    |model|::Outcome::Success
+                },
+                _ -> member
+            }
+        },
+        _ -> {
             let name: |model|::PathResult = |names|::namestring_slice(input, pkg.end, pkg.body);
             let scope: |model|::PathResult = |names|::resolve(name.value, current.scope);
             transition {
@@ -171,15 +197,7 @@ machine packaged(
                 scope.outcome != |model|::Outcome::Success -> scope.outcome,
                 name.next > pkg.end -> |model|::Outcome::Truncated,
                 op.value == 0x14 && name.next < pkg.end -> remember(cursor, scope.value, target, op.value, name.next, pkg.end),
-                op.value == 0x14 || op.value == 0x5b81 -> {
-                    transition name.next < pkg.end {
-                        true -> {
-                            cursor.pc = pkg.end;
-                            |model|::Outcome::Success
-                        },
-                        false -> |model|::Outcome::Truncated
-                    }
-                },
+                op.value == 0x14 -> |model|::Outcome::Truncated,
                 op.value == |opcodes|::OP_Processor as u64 || op.value == |opcodes|::OP_PowerRes as u64 -> {
                     // Processor has ProcID, PblkAddr and PblkLen. PowerResource
                     // has SystemLevel and ResourceOrder before its TermList.
@@ -250,7 +268,7 @@ machine remember(
         cursor.seen -> |model|::Outcome::NameCollision,
         _ -> {
             cursor.seen = true;
-            cursor.found = opcode == cursor.wanted;
+            cursor.found = cursor.wanted == 0 || opcode == cursor.wanted;
             cursor.start = match cursor.whole {
                 true -> term,
                 false -> start

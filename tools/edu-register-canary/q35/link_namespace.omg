@@ -1,0 +1,79 @@
+// Load the q35 APIC links used by the supported static _PRT package. Resolve
+// relative links in the PCI root first and then in the enclosing system bus.
+use {aml}/model.omg;
+use {aml}/names.omg;
+use {aml}/bytes.omg;
+use {aml}/static_declarations.omg as declarations;
+use {aml}/opcodes.omg;
+
+public machine pci_root() -> |model|::Path {
+    mutable pci: |model|::Path = |names|::root();
+    pci.count = 2;
+    pci.segments[0] = 0x5f42535f;
+    pci.segments[1] = 0x30494350;
+    pci
+}
+
+public machine load(input: @[u8], pci: |model|::Path, space: @mutable |model|::Namespace) -> bool {
+    let root: |model|::Envelope = |declarations|::declaration(input, 36, input.length, pci, |declarations|::DeclarationKind::Device, 512);
+    transition root.outcome == |model|::Outcome::Success && pci.count == 2 {
+        true -> {
+            mutable bus: |model|::Path = pci;
+            bus.count = 1;
+            space.entries[1].has_level = true;
+            space.entries[1].level = |model|::LevelKind::Scope;
+            space.entries[1].path = bus;
+            space.entries[2].has_level = true;
+            space.entries[2].level = |model|::LevelKind::Device;
+            space.entries[2].path = pci;
+            space.count = 3;
+            links(input, pci, bus, space, 0)
+        },
+        false -> false
+    }
+}
+
+machine links(input: @[u8], pci: |model|::Path, bus: |model|::Path, space: @mutable |model|::Namespace, index: u64) -> bool
+    requires index <= 8
+    terminates by 8 - index {
+    transition index < 8 {
+        true -> {
+            let segment: u32 = 0x00495347 | (((65 + index) as u32) << 24);
+            mutable local: |model|::Path = pci;
+            local.count = 3;
+            local.segments[2] = segment;
+            let near: |model|::Envelope = |declarations|::binding(input, 36, input.length, local, 512);
+            mutable outer: |model|::Path = bus;
+            outer.count = 2;
+            outer.segments[1] = segment;
+            let ok: bool = match near.outcome {
+                |model|::Outcome::Success -> install(input, near, local, space, index),
+                |model|::Outcome::MissingObject -> {
+                    let far: |model|::Envelope = |declarations|::binding(input, 36, input.length, outer, 512);
+                    install(input, far, outer, space, index)
+                },
+                _ -> false
+            };
+            transition ok {
+                true -> links(input, pci, bus, space, index + 1),
+                false -> false
+            }
+        },
+        false -> true
+    }
+}
+
+machine install(input: @[u8], span: |model|::Envelope, path: |model|::Path, space: @mutable |model|::Namespace, index: u64) -> bool
+    requires index < 8 {
+    let tag: |model|::Read = |bytes|::opcode_slice(input, span.end, span.body);
+    transition span.outcome == |model|::Outcome::Success && tag.outcome == |model|::Outcome::Success && tag.value == |opcodes|::OP_Device as u64 {
+        true -> {
+            space.entries[3 + index].path = path;
+            space.entries[3 + index].has_level = true;
+            space.entries[3 + index].level = |model|::LevelKind::Device;
+            space.count = 4 + index;
+            true
+        },
+        false -> false
+    }
+}
