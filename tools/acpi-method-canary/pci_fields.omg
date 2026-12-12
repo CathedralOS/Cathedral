@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {pipeline}/pci_field_location.omg as field_location;
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/program.omg;
+use {field_access}/model.omg as fields;
+use {aml}/field_model.omg;
+use {aml}/model.omg;
+use {integers}/integers.omg;
+use {execution}/execution_model.omg as exec;
+use pci_addresses.omg as fixture;
+use method_regions.omg as methods;
+const FIELDS: [u8; 196] = [
+    0x08, 0x43, 0x4e, 0x54, 0x30, 0x00, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44,
+    0x00, 0xa4, 0x43, 0x4e, 0x54, 0x30, 0x5b, 0x82, 0x40, 0x0b, 0x44, 0x45,
+    0x56, 0x30, 0x08, 0x5f, 0x41, 0x44, 0x52, 0x0c, 0x02, 0x00, 0x11, 0x00,
+    0x14, 0x0d, 0x5f, 0x53, 0x45, 0x47, 0x00, 0x75, 0x43, 0x4e, 0x54, 0x30,
+    0xa4, 0x01, 0x5b, 0x80, 0x45, 0x4e, 0x44, 0x30, 0x02, 0x0b, 0xfc, 0x0f,
+    0x0a, 0x04, 0x5b, 0x81, 0x0d, 0x45, 0x4e, 0x44, 0x30, 0x32, 0x00, 0x0c,
+    0x4d, 0x49, 0x44, 0x30, 0x0c, 0x5b, 0x80, 0x42, 0x41, 0x44, 0x30, 0x02,
+    0x0b, 0xfe, 0x0f, 0x0a, 0x04, 0x5b, 0x81, 0x0d, 0x42, 0x41, 0x44, 0x30,
+    0x02, 0x00, 0x0c, 0x4f, 0x55, 0x54, 0x30, 0x0c, 0x5b, 0x80, 0x4f, 0x44,
+    0x44, 0x30, 0x02, 0x0a, 0x03, 0x0a, 0x08, 0x5b, 0x81, 0x0b, 0x4f, 0x44,
+    0x44, 0x30, 0x03, 0x41, 0x4c, 0x4e, 0x30, 0x20, 0x5b, 0x80, 0x42, 0x49,
+    0x47, 0x30, 0x02, 0xff, 0x01, 0x5b, 0x81, 0x0b, 0x42, 0x49, 0x47, 0x30,
+    0x01, 0x57, 0x52, 0x41, 0x50, 0x08, 0x5b, 0x80, 0x4c, 0x52, 0x47, 0x30,
+    0x02, 0x00, 0x0a, 0x08, 0x5b, 0x81, 0x0c, 0x4c, 0x52, 0x47, 0x30, 0x04,
+    0x51, 0x57, 0x44, 0x30, 0x40, 0x04, 0x5b, 0x80, 0x4d, 0x45, 0x4d, 0x30,
+    0x00, 0x00, 0x01, 0x5b, 0x81, 0x0b, 0x4d, 0x45, 0x4d, 0x30, 0x01, 0x53,
+    0x59, 0x53, 0x30, 0x08
+];
+
+public machine check() -> bool {
+    width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+machine width(size: |integers|::IntegerSize) -> bool {
+    mutable pinned: |init|::Initialized = |fixture|::load(@|fixture|::ORIGINAL[..], size);
+    let id: u64 = |fixture|::region(@pinned.program, |methods|::path(|fixture|::TEST), 0x41544144);
+    let original: bool = match |field_location|::locate(@mutable pinned.program, id, 128) {
+        |field_location|::Location::Located { base, geometry, address } ->
+            |fixture|::address(address, 0x40311, true, true, true) && base == 0x40 && geometry.start == 0x10 && geometry.end == 0x11
+            && geometry.width == 1 && geometry.count == 1 && geometry.chunks[0].mask == 255,
+        _ -> false
+    };
+    mutable own: |init|::Initialized = |fixture|::load(@FIELDS[..], size);
+    let dev: |model|::Path = |methods|::path(|fixture|::DEV0);
+    let bad_end: bool = query(@mutable own.program, dev, 0x3054554f, 128) in |field_location|::Location::OutsideFunction;
+    let unaligned: bool = query(@mutable own.program, dev, 0x304e4c41, 128) in |field_location|::Location::Unaligned;
+    let wrap: bool = query(@mutable own.program, dev, 0x50415257, 128) in |field_location|::Location::OutsideFunction;
+    let qword: bool = query(@mutable own.program, dev, 0x30445751, 128) in |field_location|::Location::UnsupportedWidth;
+    let memory: bool = query(@mutable own.program, dev, 0x30535953, 128) in |field_location|::Location::UnsupportedField;
+    let untouched: bool = |methods|::number(|methods|::call(@mutable own.program, size, |fixture|::READ), 0);
+    let last: bool = match query(@mutable own.program, dev, 0x3044494d, 128) {
+        |field_location|::Location::Located { base, geometry, address } ->
+            |fixture|::address(address, 0x1008a, true, false, true) && base == 4092 && geometry.start == 0 && geometry.end == 4
+            && geometry.width == 2 && geometry.count == 2 && geometry.lock == |fields|::LockRequirement::UnmetGlobalLock
+            && geometry.update == |field_model|::UpdateRule::WriteAsOnes && geometry.chunks[0].mask == 0xf000
+            && geometry.chunks[1].mask == 255 && geometry.chunks[1].offset == 2 && geometry.chunks[1].field_bit == 4,
+        _ -> false
+    };
+    let once: bool = |methods|::number(|methods|::call(@mutable own.program, size, |fixture|::READ), 1);
+    let budget: bool = match query(@mutable own.program, dev, 0x3044494d, 0) {
+        |field_location|::Location::AddressFailure { observation } -> |fixture|::failure(observation, |exec|::ExecutionOutcome::WorkLimit),
+        _ -> false
+    };
+    original && own.outcome in |init|::InitializationOutcome::Loaded && bad_end && unaligned && wrap && qword && memory && untouched && last && once && budget
+}
+machine query(state: @mutable |program|::Program, scope: |model|::Path, name: u32, budget: u64) -> |field_location|::Location {
+    let id: u64 = |fixture|::region(state, scope, name);
+    |field_location|::locate(state, id, budget)
+}

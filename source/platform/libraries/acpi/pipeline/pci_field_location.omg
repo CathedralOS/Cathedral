@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Detached location of a normal Field bound to a PCI_Config OperationRegion.
+use {aml}/model.omg;
+use {aml}/field_model.omg;
+use {field_access}/model.omg as fields;
+use {field_access}/geometry.omg;
+use {pci}/snapshot.omg;
+use program.omg;
+use pci_region_address.omg as pci_region;
+
+public data Location [copy] {
+    case UnsupportedField;
+    case InvalidState;
+    case Geometry(error: |fields|::Error);
+    case UnsupportedWidth;
+    case OutsideFunction;
+    case Unaligned;
+    case AddressFailure(observation: |pci_region|::Observation);
+    case Located(base: u64, geometry: |fields|::Plan, address: |pci_region|::Observation);
+}
+
+public machine locate(
+    state: @mutable |program|::Program,
+    object: u64,
+    budget: u64
+) -> Location {
+    transition !state.loaded || !state.initialized_for_width || state.store.space.object_count > 64 || object >= state.store.space.object_count
+            || object >= 64 {
+        true -> Location::InvalidState,
+        false -> {
+            let value: |model|::Value = state.store.space.objects[object].value;
+            match value {
+                |model|::Value::FieldUnit { binding, declaration, field } ->
+                    match binding {
+                        |model|::FieldBinding::Region { region_object } -> bound(state, region_object, declaration.kind, @field, budget),
+                        _ -> Location::UnsupportedField
+                    },
+                _ -> Location::UnsupportedField
+            }
+        }
+    }
+}
+machine bound(
+    state: @mutable |program|::Program,
+    region: u64,
+    kind: |field_model|::DeclarationKind,
+    field: @|field_model|::Field,
+    budget: u64
+) -> Location {
+    transition region < state.store.space.object_count && region < 64 {
+        false -> Location::InvalidState,
+        true -> {
+            let value: |model|::Value = state.store.space.objects[region].value;
+            match value {
+                |model|::Value::OperationRegion { space, base, length, scope } ->
+                    match space == 2 {
+                        false -> Location::UnsupportedField,
+                        true ->
+                            match |geometry|::plan(kind, field, length, state.initial_size) {
+                                |fields|::PlanResult::Failure { error } -> Location::Geometry { error: error },
+                                |fields|::PlanResult::Ready { plan } -> checked(state, region, base, plan, budget)
+                            }
+                    },
+                _ -> Location::InvalidState
+            }
+        }
+    }
+}
+machine checked(
+    state: @mutable |program|::Program,
+    region: u64,
+    base: u64,
+    plan: |fields|::Plan,
+    budget: u64
+) -> Location {
+    // The planner emits consecutive naturally aligned units of one width.
+    transition {
+        plan.width != 1 && plan.width != 2 && plan.width != 4 -> Location::UnsupportedWidth,
+        base > 4096 || plan.end > 4096 - base || plan.start >= plan.end -> Location::OutsideFunction,
+        !|snapshot|::native_access_valid((base + plan.start) as u16, plan.width as u8) -> Location::Unaligned,
+        _ -> {
+            let address: |pci_region|::Observation = |pci_region|::identify(state, region, budget);
+            match address.outcome in |pci_region|::Address::Declared {
+                true -> Location::Located { base: base, geometry: plan, address: address },
+                false -> Location::AddressFailure { observation: address }
+            }
+        }
+    }
+}
