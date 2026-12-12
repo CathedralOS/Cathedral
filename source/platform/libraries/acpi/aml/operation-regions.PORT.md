@@ -113,4 +113,12 @@ The caller supplies every observed byte. The method remains stopped at its
 field request. The original TABLEONE field returned 0x314d454f from the OEM1
 header. Single-word, partial-bit, multiword and method-local fields matched
 24 ACPICA evaluations across two Integer widths and two table images.
+
+An OperationRegion can begin before the supplied SDT. Each native access
+must fit in the copy, including the full aligned word used for a partial field.
+At aligned and unaligned table bases, 96 formerly rejected reads matched
+ACPICA after its simulated region was initialized with the same bytes. The
+checks covered both Integer widths, two table contents and both admitted memory
+kinds. A further 96 queries exercised the lower and upper bounds, locked fields
+and Stores.
 [Snapshot reader](../pipeline/table_field_read.omg) · [Native regression](../../../../../tools/acpi-method-canary/located_regions.omg)

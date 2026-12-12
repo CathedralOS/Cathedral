@@ -1292,8 +1292,9 @@ A method can now load an explicitly supplied OEM definition block by signature, 
 DataTableRegion binds checked SDT identities to their supplied physical ranges during module and method execution. [Memory-map requirements and reference comparisons](source/platform/libraries/acpi/aml/operation-regions.PORT.md#supplying-an-sdt-location)
 
 A caller can decode a pending normal Field read from the supplied, checksummed
-SDT. Both widths and two table images matched ACPICA for aligned, partial and
-multiword reads. [Snapshot reads](source/platform/libraries/acpi/aml/operation-regions.PORT.md#reading-a-field-from-a-copied-table)
+SDT even when the OperationRegion begins before the table. Aligned, partial
+and multiword reads matched ACPICA at both Integer widths. Every aligned
+native access must fit in the copy. [Snapshot reads](source/platform/libraries/acpi/aml/operation-regions.PORT.md#reading-a-field-from-a-copied-table)
 
 ## Phase 5 — only after the corpus above is healthy
 
