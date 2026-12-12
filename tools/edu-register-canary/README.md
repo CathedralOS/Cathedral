@@ -806,3 +806,29 @@ messages were enabled left message delivery selected. All 256 configuration
 bytes matched the originals after restoration. The native decoder checked all
 eight device snapshots and an absent slot.
 [Configuration decoder](../../source/platform/libraries/pci/pin_interrupt.omg)
+
+### PCI mode changes during boot
+
+The kernel qualifies the interrupt source while firmware services are active
+and reads the endpoint configuration again after installing its own page
+tables. The pin must have been selected in both observations. Memory BAR
+discovery and the translation and UC checks run independently of that mode.
+
+Four fresh q35/Haswell guests booted the same 442-source kernel and shared
+IPC bundle. The OVMF shell read EDU's MSI control at 19.0 offset 0x42
+before starting the kernel. The transition cases stopped the vCPU after the
+post-exit `Kernel entered` marker and before EDU verification, changed and
+read back just the MSI enable bit, restored the PCI configuration selector,
+and resumed the guest.
+
+| MSI control on entry | MSI control after exit | Kernel result |
+| --- | --- | --- |
+| 0x0080 | 0x0080 | GSI 16 |
+| 0x0081 | 0x0081 | Route unavailable |
+| 0x0080 | 0x0081 | Route unavailable |
+| 0x0081 | 0x0080 | Route unavailable |
+
+Every guest verified hardware UC and returned zero after all five IPC
+phases. Parent kernel `e471556a` still reported GSI 16 with MSI enabled
+throughout or enabled after exit. These tests qualify route reporting.
+Hardware interrupt delivery to the driver still needs its own guest witness.
