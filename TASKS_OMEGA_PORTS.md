@@ -442,6 +442,9 @@ names and failed definition blocks. [Receiver snapshots](source/platform/librari
 Stall, Sleep and Fatal expose their evaluated requests to the caller after method
 or table-initializer failure. [Argument units and native checks](source/platform/libraries/acpi/interpreter/execution/PORT.md#arguments-at-the-timing-and-fatal-service-boundary)
 
+An AML Wait that needs the scheduler reports its Event name and finite or
+indefinite timeout, including after table rollback. [Wait behavior and pinned results](source/platform/libraries/acpi/interpreter/execution/PORT.md#event-signals-and-waits)
+
 SMBus Fields expose the slave address and protocol for all seven accessors.
 Buffer Stores retain the input bytes while waiting for the controller.
 [SMBus commands and reference checks](source/platform/libraries/acpi/pipeline/PORT.md#smbus-field-protocols-and-buffers)
