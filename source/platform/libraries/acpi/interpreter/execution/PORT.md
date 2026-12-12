@@ -581,3 +581,22 @@ and the method body once each. Cathedral stops before entering the shared
 method. The hosted comparisons check both AML widths, argument-count errors,
 a Timer in the argument, skipped calls, private calls and two levels of Load.
 [Native method checks](../../../../../../tools/acpi-method-canary/private_serialized_methods.omg)
+
+## Values written to Debug
+
+With a debugger service selected, execution first evaluates the source of a
+Debug write. The pending host request carries the width-normalized Integer
+or a snapshot of the String or Buffer, including its kind and logical length.
+Method-private objects can retire before the caller examines the request.
+Byte output uses the interpreter's existing 256-byte object limit. Package
+formatting and resuming execution after host delivery remain open.
+
+The same path covers arithmetic output targets. For `Divide(17,5,...)`,
+the remainder target receives 2 and the quotient target receives 3.
+ACPICA 20250404 reported those values. The recording Handler in
+rust-osdev/acpi `257aa561` reversed the two writes and agreed on the other
+12 payloads. The independent comparison evaluated all 14 methods in ACPICA
+with both 32-bit and 64-bit tables. It included empty strings, embedded zero
+bytes, both Divide targets, explicit conversion, and a method-local Buffer.
+The public runner also retained the first request when initialization entered
+one or two nested Load operations.
