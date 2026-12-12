@@ -690,6 +690,74 @@ public machine allocate_mut(
         }
     }
 }
+// Split an absolute object name into its containing namespace level and final
+// NameSeg. When a level is missing, return the first missing prefix.
+public data ContainingLevel [copy] {
+    outcome: |model|::Outcome;
+    path: |model|::Path;
+    index: u64;
+    segment: u32;
+}
+public machine containing_level(
+    space: @|model|::Namespace,
+    path: |model|::Path
+) -> ContainingLevel {
+    mutable result: ContainingLevel;
+    result.path = path;
+    transition {
+        !path.absolute -> {
+            result.outcome = |model|::Outcome::NotAbsolute;
+            result
+        },
+        !|names|::path_valid(path) || path.count == 0 -> {
+            result.outcome = |model|::Outcome::InvalidName;
+            result
+        },
+        space.count > 32 || space.object_count > 64 -> {
+            result.outcome = |model|::Outcome::InvalidState;
+            result
+        },
+        _ -> {
+            let parent: |model|::Path = |names|::parent(path).value;
+            let found: |model|::Lookup = level_absolute($space, parent);
+            result.segment = |names|::segment_at(path, path.count - 1);
+            result.path = parent;
+            result.index = found.index;
+            result.outcome = found.outcome;
+            match found.outcome == |model|::Outcome::Success {
+                true -> result,
+                false -> missing_prefix(space, result, 0)
+            }
+        }
+    }
+}
+machine missing_prefix(
+    space: @|model|::Namespace,
+    result: ContainingLevel,
+    count: u64
+) -> ContainingLevel
+    requires count <= 16
+    terminates by 16 - count
+{
+    transition count < result.path.count && count < 16 {
+        false -> result,
+        true -> {
+            mutable prefix: |model|::Path = result.path;
+            prefix.count = count;
+            let found: |model|::Lookup = level_absolute($space, prefix);
+            transition found.outcome == |model|::Outcome::Success {
+                true -> missing_prefix(space, result, count + 1),
+                false -> {
+                    mutable failed: ContainingLevel = result;
+                    failed.path = prefix;
+                    failed.outcome = found.outcome;
+                    failed
+                }
+            }
+        }
+    }
+}
+
 public machine bind_mut(
     space: @mutable |model|::Namespace,
     candidate: |model|::Entry,
@@ -717,15 +785,8 @@ public machine bind_mut(
         candidate: |model|::Entry,
         collision: bool
     ) -> |model|::Outcome {
-        let copied: |model|::Namespace = |model|::Namespace {
-            count: space.count,
-            object_count: space.object_count,
-            entries: space.entries,
-            objects: space.objects
-        };
-        let up: |model|::PathResult = |names|::parent(candidate.path);
-        let parent_level: |model|::Lookup = level(copied, up.value);
-        transition up.outcome == |model|::Outcome::Success && parent_level.outcome == |model|::Outcome::Success {
+        let parent: ContainingLevel = containing_level(space, candidate.path);
+        transition parent.outcome == |model|::Outcome::Success {
             true -> existing(space, candidate, collision),
             _ -> (|model|::Outcome::MissingLevel)
         }
