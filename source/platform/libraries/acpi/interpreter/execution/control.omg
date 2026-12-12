@@ -3,6 +3,7 @@
 // in one retained method span, not executable machine addresses.
 use {omega}/language/core/math/nat.omg;
 use execution_model.omg;
+use {aml}/model.omg;
 public machine return_operand(
     frame: @mutable |execution_model|::Frame,
     value: |execution_model|::Operand
@@ -77,7 +78,9 @@ public machine enter_block(
     ) -> |execution_model|::ExecutionOutcome
         requires index < 8
     {
+        mutable no_scope: |model|::Path;
         frame.blocks[index] = |execution_model|::Block {
+            restore_scope: no_scope,
             looping: looping,
             parent_end: frame.end,
             after: after,
@@ -125,6 +128,7 @@ public machine finish_block(
         requires index < 8
     {
         let saved: |execution_model|::Block = frame.blocks[index];
+        restore(frame, saved.restore_scope);
         transition saved.looping {
             true -> repeat(frame, index, saved),
             _ -> resume(frame, index, saved)
@@ -177,6 +181,10 @@ public machine leave_loop(
         requires index < 8
     {
         let saved: |execution_model|::Block = frame.blocks[index];
+        // A Break or Continue can discard several nested namespace scopes.
+        // The outermost discarded scope carries the path to resume in.
+        let scope: |model|::Path = leaving_scope(frame, index, frame.block_count);
+        restore(frame, scope);
         frame.block_count = index;
         frame.end = saved.parent_end;
         transition again {
@@ -232,5 +240,75 @@ machine loop_step(
             true -> (index),
             _ -> (found)
         }
+    }
+}
+
+machine restore(
+    frame: @mutable |execution_model|::Frame,
+    scope: |model|::Path
+) {
+    match scope.absolute {
+        true -> {
+            frame.scope = scope;
+            frame.cache_count = 0;
+        },
+        false -> {
+        }
+    };
+}
+machine leaving_scope(
+    frame: @|execution_model|::Frame,
+    at: u64,
+    end: u64
+) -> |model|::Path
+    requires at <= 8
+    terminates by 8 - at
+{
+    transition at < 8 && at < end {
+        true ->
+            match frame.blocks[at].restore_scope.absolute {
+                true -> frame.blocks[at].restore_scope,
+                false -> leaving_scope(frame, at + 1, end)
+            },
+        false -> {
+            mutable none: |model|::Path;
+            none
+        }
+    }
+}
+public machine enter_scope(
+    frame: @mutable |execution_model|::Frame,
+    scope: |model|::Path,
+    at: u64,
+    end: u64
+) -> |execution_model|::ExecutionOutcome {
+    let index: u64 = frame.block_count;
+    let result: |execution_model|::ExecutionOutcome = enter_block(frame, at, end, end, false, 0);
+    match result == |execution_model|::ExecutionOutcome::Success && index < 8 {
+        true -> {
+            frame.blocks[index].restore_scope = frame.scope;
+            frame.scope = scope;
+            frame.cache_count = 0;
+        },
+        false -> {
+        }
+    };
+    result
+}
+public machine active_scopes(
+    frame: @|execution_model|::Frame,
+    at: u64,
+    total: u64
+) -> u64
+    requires at <= 8 && total <= at
+    terminates by 8 - at
+{
+    transition at < 8 && at < frame.block_count {
+        true ->
+            match frame.blocks[at].restore_scope.absolute {
+                true -> active_scopes(frame, at + 1, total + 1),
+                false -> active_scopes(frame, at + 1, total)
+            },
+        false -> total
     }
 }

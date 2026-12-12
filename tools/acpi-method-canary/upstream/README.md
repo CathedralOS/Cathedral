@@ -150,7 +150,7 @@ An executed module If, Else or While can install Name, Alias, Method,
 External, Mutex, Event, OperationRegion, Field, IndexField, BankField and
 buffer-field declarations through the table loader. Each installation consumes
 one turn of the table budget. A method called from inside the block keeps its
-invocation-local names. Nested scoped containers are tracked separately.
+invocation-local names. Scoped containers use the same table loader and bounded control stack.
 
 In a 146-byte DSDT assembled with iASL 20250404, the taken branch declares
 an integer, alias, four-byte buffer, byte field and method. The buffer becomes
@@ -159,6 +159,27 @@ the table's MAIN return 127. Changing the flag to zero takes the Else
 declaration and skips the method. The canary covers exact and exhausted fuel
 and a Name truncated by its enclosing If package.
 [Conditional cases](../module_declarations.omg)
+
+### Scopes inside module control flow
+
+A conditional block can create Device, Processor, PowerResource and
+ThermalZone containers and reopen a Scope. Relative declarations and
+method definitions use the entered namespace. Normal exit, Break and
+Continue restore the enclosing path and its name lookup context.
+
+An independently assembled 143-byte DSDT creates a Device inside If, adds a
+name in a second If and reopens the Device. Both the native runner and
+ACPIExec 20250404 report `DEV0.VALU` as 50, `DEV0.HERE()` as 67, and
+`MAIN()` as 1. The native unwind control gives the outer and inner
+namespaces separate TICK counters. Continue and Break across two reopened
+scopes leave the outer counter at three and the inner counter at two.
+ACPIExec 20250404 left MAIN unresolved in that latter table. Those unwind
+results describe Cathedral's bounded control-stack behavior.
+
+At each Integer width the hosted runner also admitted seven nested scopes
+inside one If and rejected eight on the eight-block control limit. Four
+outer scopes with four conditional scopes fit the namespace depth limit.
+Adding a fifth conditional scope reaches Depth. [Native scoped cases](../module_scopes.omg)
 
 ### Named sizes in module declarations
 

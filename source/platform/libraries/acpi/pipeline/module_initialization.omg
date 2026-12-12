@@ -8,6 +8,7 @@ use {aml}/model.omg;
 use {aml}/namespace.omg;
 use {execution}/engine.omg;
 use {execution}/runtime_model.omg;
+use {execution}/control.omg;
 use {execution}/execution_model.omg as execution;
 use {integer_helpers}/integers.omg;
 use package_field_initializers.omg as members;
@@ -198,14 +199,11 @@ machine resume(
             |model|::Outcome::Success
         },
         _ -> {
-            cursor.load.end = runtime.frames[0].end;
-            let status: |model|::Outcome = load_one(input, state, @mutable cursor.load);
-            cursor.load.end = end;
+            let status: |model|::Outcome = declare_in_block(input, state, cursor, runtime);
             runtime.steps = runtime.steps +% 1;
-            transition status == |model|::Outcome::Success {
+            transition status == |model|::Outcome::Success && cursor.execution == |execution|::ExecutionOutcome::Success {
                 false -> status,
                 true -> {
-                    runtime.frames[0].pc = cursor.load.at;
                     runtime.frames[0].cache_count = 0;
                     runtime.frames[0].namespace_base = state.store.space.count;
                     let initialized: |model|::Outcome = capture(input, state);
@@ -215,6 +213,41 @@ machine resume(
                     }
                 }
             }
+        }
+    }
+}
+// Borrow the table loader at the executing scope. Its outer traversal stays
+// suspended while the VM walks the newly entered namespace body.
+machine declare_in_block(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor,
+    runtime: @mutable |runtime_model|::Runtime
+) -> |model|::Outcome {
+    let outer_scope: |model|::Path = cursor.load.scope;
+    let outer_depth: u64 = cursor.load.depth;
+    let outer_end: u64 = cursor.load.end;
+    let active: u64 = |control|::active_scopes(@runtime.frames[0], 0, 0);
+    transition outer_depth <= 8 && active <= 8 - outer_depth {
+        false -> |model|::Outcome::Depth,
+        true -> {
+            let depth: u64 = outer_depth + active;
+            cursor.load.depth = depth;
+            cursor.load.scope = runtime.frames[0].scope;
+            cursor.load.end = runtime.frames[0].end;
+            let status: |model|::Outcome = load_one(input, state, @mutable cursor.load);
+            match status == |model|::Outcome::Success && cursor.load.depth > depth {
+                true -> {
+                    cursor.execution = |control|::enter_scope(@mutable runtime.frames[0], cursor.load.scope, cursor.load.at, cursor.load.end);
+                },
+                false -> {
+                    runtime.frames[0].pc = cursor.load.at;
+                }
+            };
+            cursor.load.scope = outer_scope;
+            cursor.load.depth = outer_depth;
+            cursor.load.end = outer_end;
+            status
         }
     }
 }
