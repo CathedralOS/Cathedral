@@ -1,0 +1,134 @@
+// Exercise a second app on the same kernel fixture as Colors. Use a short
+// note that fits in one IPC message. Large object transfer is a guest test.
+use {omega}/language/core/authority/process_authority.omg as auth;
+use {system}/console.omg;
+use {hosted}/transport.omg;
+use {session}/session.omg;
+use {app}/state.omg as local_state;
+use {app}/operations.omg as op;
+use {app}/document/document.omg;
+use {app}/main.omg as notes;
+use {protocol}/main.omg as protocol;
+use survey.omg;
+
+machine entry() reaches |auth|::StandardOutput crashes? Trap terminates? {
+    transition run(true) && run(false) {
+        true -> |console|::Console::write_line("PASS: Notes save, uncertain create and nested Matrix loss surveys"),
+        false -> { crash Trap; }
+    }
+}
+
+machine run(ack: bool) -> bool {
+    mutable kernel: |session|::Session;
+    mutable editor: |local_state|::State;
+    |transport|::start(@mutable kernel) && load_empty(@mutable editor)
+        && type_and_save(@mutable editor, @mutable kernel, ack)
+        && |transport|::finish(@mutable kernel)
+        && |survey|::verify(@editor, !ack, !ack)
+}
+
+machine deliver(editor: @mutable |local_state|::State, reply: |op|::Reply) -> |op|::Command {
+    let event: |op|::Completion = |op|::Completion { transport_status: 0, reply: reply };
+    |notes|::advance(editor, @event)
+}
+
+machine storage(editor: @mutable |local_state|::State, result_value: |op|::StorageResult) -> |op|::Command {
+    deliver(editor, |op|::Reply::Storage { reply: |op|::StorageReply { status: 0, result: result_value } })
+}
+
+machine poll(editor: @mutable |local_state|::State, input: |op|::Input) -> |op|::Command {
+    let view: |op|::View = |op|::View { status: 0, epoch: 1, width: 320, height: 200, frames: false,
+        requested: false, more: true, input: input };
+    deliver(editor, |op|::Reply::View { view: view })
+}
+
+machine key(editor: @mutable |local_state|::State, code: u64) -> |op|::Command {
+    poll(editor, |op|::Input::Key { group: 1, code: code, action: |protocol|::PRESS })
+}
+
+machine bind(editor: @mutable |local_state|::State) -> bool {
+    transition storage(editor, |op|::StorageResult::Bound { realm: 43 }) {
+        |op|::Command::List { realm, after } -> (realm == 43 && after == 0),
+        _ -> false
+    }
+}
+
+machine load_empty(editor: @mutable |local_state|::State) -> bool {
+    let entries: [u64; 6];
+    deliver(editor, |op|::Reply::Complete) in |op|::Command::AcquireInteraction
+        && deliver(editor, |op|::Reply::Complete) in |op|::Command::AcquireStorage
+        && deliver(editor, |op|::Reply::Complete) in |op|::Command::Poll
+        && poll(editor, |op|::Input::Other) in |op|::Command::BindStorage
+        && bind(editor)
+        && storage(editor, |op|::StorageResult::Listed { count: 0, entries: entries }) in |op|::Command::Loaded
+        && deliver(editor, |op|::Reply::Complete) in |op|::Command::Poll
+        && editor.loaded && !editor.temporary && editor.length == 0
+}
+
+machine type_and_save(editor: @mutable |local_state|::State, kernel: @mutable |session|::Session, ack: bool) -> bool {
+    // Press H, I and F1. A new note must be created in the granted realm.
+    transition {
+        !(key(editor, 22) in |op|::Command::Poll) || !(key(editor, 23) in |op|::Command::Poll) -> false,
+        !|document|::changed(editor) || editor.length != 2 -> false,
+        ack && !|survey|::verify(editor, false, true) -> false,
+        _ -> match key(editor, 6) {
+            |op|::Command::Publish { object, revision, realm, record } ->
+                object == 0 && revision == 0 && realm == 43 && record.length == 6
+                && |transport|::send(kernel, 0, |transport|::WRITE, @record.bytes[0..6])
+                && |transport|::park(kernel, true) && peer(kernel, editor, ack),
+            _ -> false
+        }
+    }
+}
+
+machine peer(kernel: @mutable |session|::Session, editor: @mutable |local_state|::State, ack: bool) -> bool {
+    let msg: |session|::SyscallOutcome = |transport|::receive(kernel, 1, |transport|::WRITE);
+    transition {
+        !msg.ok || msg.copyout_len != 6 || msg.copyout[0] != 78 || msg.copyout[1] != 84
+            || msg.copyout[2] != 83 || msg.copyout[3] != 49 || msg.copyout[4] != 104 || msg.copyout[5] != 105 -> false,
+        ack -> (|transport|::finish_reply(kernel, true, 0)
+            && storage(editor, |op|::StorageResult::Saved { object: 19, revision: 28 }) in |op|::Command::Poll
+            && confirmed(editor)),
+        _ -> (|transport|::detach(kernel) && |transport|::finish_reply(kernel, false, |protocol|::IO_ERROR)
+            && uncertain(editor, @msg.copyout))
+    }
+}
+
+machine uncertain(editor: @mutable |local_state|::State, payload: @[u8; 80]) -> bool {
+    let lost: |op|::Completion = |op|::Completion { transport_status: |protocol|::IO_ERROR, reply: |op|::Reply::Complete };
+    let entries: [u64; 6] = [19u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    // The next F1 must start a read, never a second create.
+    |notes|::advance(editor, @lost) in |op|::Command::Poll
+        && editor.revision == 0 && editor.error == |protocol|::IO_ERROR && |document|::changed(editor)
+        && key(editor, 6) in |op|::Command::BindStorage && bind(editor)
+        && selected(storage(editor, |op|::StorageResult::Listed { count: 1, entries: entries }))
+        && reading(storage(editor, |op|::StorageResult::Head { revision: 28, length: 6 }))
+        && reconcile(editor, payload)
+    machine selected(command: |op|::Command) -> bool {
+        transition command { |op|::Command::Head { object } -> (object == 19), _ -> false }
+    }
+    machine reading(command: |op|::Command) -> bool {
+        transition command {
+            |op|::Command::Read { object, revision, length } -> (object == 19 && revision == 28 && length == 6),
+            _ -> false
+        }
+    }
+}
+
+machine reconcile(editor: @mutable |local_state|::State, bytes: @[u8; 80]) -> bool {
+    mutable record: |op|::Record;
+    record.length = 6;
+    record.bytes[0] = bytes[0];
+    record.bytes[1] = bytes[1];
+    record.bytes[2] = bytes[2];
+    record.bytes[3] = bytes[3];
+    record.bytes[4] = bytes[4];
+    record.bytes[5] = bytes[5];
+    storage(editor, |op|::StorageResult::Read { revision: 28, reported: 6, record: record }) in |op|::Command::Poll
+        && confirmed(editor)
+}
+
+machine confirmed(editor: @|local_state|::State) -> bool {
+    editor.error == 0 && editor.revision == 28 && editor.count == 1 && editor.ids[0] == 19
+        && !|document|::changed(editor) && editor.length == 2 && editor.draft[0] == 104 && editor.draft[1] == 105
+}

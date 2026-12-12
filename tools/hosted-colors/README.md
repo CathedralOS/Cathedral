@@ -36,7 +36,7 @@ commands. Unexpected commands, incomplete scenarios and extra writes fail.
   app's idle control path and require IO_ERROR. In the other run, close both
   owner endpoints before rejecting the save. Both runs require confirmation
   before close.
-- [Transport](transport.omg) uses two tasks and four bootstrap channels on
+- [Transport](../hosted-session/kernel/transport.omg) uses two tasks and four bootstrap channels on
   the [hosted session fixture](../hosted-session/README.md). It checks the
   scheduled caller, blocking event, resumed task, readiness index, delivered
   payloads, empty queues and final grant and channel accounting.
