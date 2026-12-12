@@ -437,6 +437,10 @@ All 256 device/pin/model selections agree with independent ACPICA method
 evaluations. The EFI witness now executes both methods on OVMF’s live table
 and checks each model’s INTA link for EDU slots 1, 2 and 3. For the APIC links, the canary also resolves the selected Device, checks
 its hardware ID and decodes its current interrupt descriptor from the DSDT.
+Both method calls now use the integer width declared by the DSDT revision.
+The fixed loader and the full-table declaration scanner share literal decoding.
+The sized reader produced ACPICA’s 32-bit and 64-bit results for Ones and
+a high-bit QWord and rejected a truncated QWord in the bounded fixture.
 ACPICA independently returned GSIs 16 through 23. Interrupt delivery to an
 admitted userspace driver remains open.
 
