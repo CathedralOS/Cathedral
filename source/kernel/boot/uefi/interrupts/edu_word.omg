@@ -1,0 +1,136 @@
+// Each granted extent covers one authorized register. The device can change
+// its value independently and requires one aligned 32-bit external transfer.
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+data Word {
+    value: u32;
+}
+domain Word::Input access ReadAccess;
+domain Word::Output access WriteAccess;
+
+ReadAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(Word::value),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::Read,
+                write: false,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        plan
+    }
+}
+WriteAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(Word::value),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        plan
+    }
+}
+
+public data ReadRole {}
+public data WriteRole {}
+public ReadProfile satisfies |layout|::ResourceProfileSupply<ReadRole> {
+    machine profile(
+        storage: @|extent|::Extent in |extent|::Extent::Granted
+    ) -> |layout|::ResourceProfile
+        reaches none
+    {
+        region(storage.length, |layout|::ExternalReadBehavior::Repeatable, false)
+    }
+}
+public WriteProfile satisfies |layout|::ResourceProfileSupply<WriteRole> {
+    machine profile(
+        storage: @|extent|::Extent in |extent|::Extent::Granted
+    ) -> |layout|::ResourceProfile
+        reaches none
+    {
+        region(storage.length, |layout|::ExternalReadBehavior::None, true)
+    }
+}
+
+machine region(
+    length: u64,
+    read: |layout|::ExternalReadBehavior,
+    write: bool
+) -> |layout|::ResourceProfile
+    reaches none
+{
+    mutable rules: [|layout|::TransferRule; 16];
+    rules[0] = |layout|::TransferRule { width_bits: 32, alignment_bytes: 4 };
+    let services: [u64; 32];
+    mutable regions: [|layout|::ResourceRegion; 32];
+    regions[0] = |layout|::ResourceRegion {
+        range: |layout|::RelativeRange { offset: 0, length: 4 },
+        peer: |layout|::PeerWritability::HostileShared,
+        stable: |layout|::StableCapability::None,
+        external: |layout|::ExternalCapability::Access {
+            read: read,
+            write: write,
+            transfers: |layout|::TransferRules { entries: rules, rule_count: 1 }
+        },
+        atomic: |layout|::AtomicCapability::None,
+        reach: |layout|::BoundaryReach { services: services, service_count: 0 }
+    };
+    let count: u64 = match length == 4 {
+        true -> 1,
+        false -> 0
+    };
+    |layout|::ResourceProfile { regions: regions, region_count: count }
+}
+
+public data Read [copy] {
+    case Unavailable;
+    case Value(bits: u32);
+}
+
+public machine load(
+    storage: @|extent|::Extent in |extent|::Extent::Granted
+) -> Read
+    invokes |layout|::ResourceProfileSupply<ReadRole>
+{
+    transition |access|::view_extent::<|c_layout|::CLayout<Word> in Input, ReadRole>(storage) {
+        |layout|::AccessOutcome::Ready { view } -> Read::Value {
+                bits: |layout|::read::<|layout|::Accessor<u32>, u32>(@view.value)
+            },
+        |layout|::AccessOutcome::Rejected { returned, reason } -> Read::Unavailable
+    }
+}
+
+public machine store(
+    storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
+    bits: u32
+) -> bool
+    invokes |layout|::ResourceProfileSupply<WriteRole>
+{
+    transition |access|::view_extent_mut::<|c_layout|::CLayout<Word> in Output, WriteRole>(storage) {
+        |layout|::AccessOutcome::Ready { view } -> {
+            |layout|::write::<|layout|::Accessor<u32>, u32>(@mutable view.value, bits);
+            true
+        },
+        |layout|::AccessOutcome::Rejected { returned, reason } -> false
+    }
+}

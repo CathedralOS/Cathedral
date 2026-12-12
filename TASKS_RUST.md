@@ -10870,8 +10870,12 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   board also enumerates multifunction PCI endpoints and checks the declared
   interrupt pin. In six QEMU/OVMF boots it selected EDU at 01.0, 02.0,
   03.0 and 02.1, reported absence, and refused two EDU functions without
-  changing either BAR or command word. Userspace register access, interrupt
-  waiter retirement and fresh lease remain open.
+  changing either BAR or command word. The EFI guest also verifies the device
+  ID, inverted liveness and raised/partially acknowledged status through the
+  platform’s four-byte register operations. It restores liveness and PCI
+  command with INTx delivery masked for this check. A ring-3 driver still
+  needs a supervisor-only BAR mapping after the page-table switch, a routed
+  interrupt waiter, retirement and a fresh lease on relaunch.
 
 An intermittent ATA timeout is recorded in the implementation map and remains
 undiagnosed. Retain logs and distinguish a reproduced transport failure from a
