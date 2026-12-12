@@ -554,8 +554,8 @@ and the exact source and compiled DSDT hashes are recorded with the test.
 The pinned Rust test passed with its reentrant host mutex and iASL
 20250404. The 193-byte DSDT returns UnresolvedSynchronization when Cathedral
 enters serialized MAIN. Clearing only MAIN's serialization flag and repairing
-the table checksum reaches Acquire at AML offset 0x4d, which requests a
-synchronization service. The pure FACS word transitions have separate
+the table checksum reaches Acquire at AML offset 0x4d. After resolving
+the predefined mutex, it reports UnresolvedSynchronization at offset 0x53. The pure FACS word transitions have separate
 coverage. A live Global Lock needs a granted FACS mapping, atomic exchange,
 a thread-aware mutex and firmware notification on release when Pending is set.
 [Global Lock adapter requirements](ADAPTER.md#facs-global-lock-exchange)

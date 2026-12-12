@@ -429,6 +429,8 @@ Fatal evaluates its argument before requesting the host service. The recording R
 
 Signal, Reset and immediately decidable Wait operations now run on the Program's Event objects. Blocking waits require a scheduler. [Counter semantics and reference results](source/platform/libraries/acpi/interpreter/execution/PORT.md#event-signals-and-waits)
 
+Method-private mutexes support recursive acquisition, cross-frame identity and ordered release. [Bounds and original interpreter results](source/platform/libraries/acpi/interpreter/execution/PORT.md#method-private-mutexes)
+
 Notify resolves the target identity and evaluates the value before requesting OS delivery. [Target types and ACPICA notification trace](source/platform/libraries/acpi/interpreter/execution/PORT.md#notify-operand-evaluation)
 
 Device initialization runs the root and system-bus methods before the device walk and preserves children of functioning bridges. [Ordering, status rules and reference traces](source/platform/libraries/acpi/pipeline/PORT.md#device-initialization)

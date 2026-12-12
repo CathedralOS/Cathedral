@@ -12,6 +12,7 @@ use operands.omg;
 use operator_specs.omg;
 use field_operands.omg;
 use runtime_model.omg;
+use mutex_operations.omg;
 use frames.omg;
 use execution_names.omg;
 use method_execution.omg;
@@ -181,11 +182,15 @@ public machine run_to_named_return(
                 let path: |model|::PathResult = |names|::namestring(input, end, pc + 1);
                 transition path.outcome == |model|::Outcome::Success && path.value.count > 0 && path.next == end {
                     true ->
-                        NamedReturn {
-                            outcome: |execution_model|::ExecutionOutcome::Success,
-                            scope: runtime.frames[0].scope,
-                            name: path.value,
-                            steps: runtime.steps + 1
+                        match runtime.locks.count == 0 {
+                            false -> failed(|execution_model|::ExecutionOutcome::InvalidState, runtime.steps + 1),
+                            true ->
+                                NamedReturn {
+                                    outcome: |execution_model|::ExecutionOutcome::Success,
+                                    scope: runtime.frames[0].scope,
+                                    name: path.value,
+                                    steps: runtime.steps + 1
+                                }
                         },
                     false -> failed(|execution_model|::ExecutionOutcome::UnsupportedValue, runtime.steps + 1)
                 }
@@ -547,8 +552,10 @@ machine execution_turn(
     ) -> |execution_model|::ExecutionOutcome
         requires index < 4
     {
-        let result: |execution_model|::ExecutionOutcome = |retire|::retire_operation(input, space, @mutable runtime.frames[index], operation);
-        result
+        transition operation.opcode == 0x5b23 || operation.opcode == 0x5b27 {
+            true -> |mutex_operations|::retire(input, space, runtime, index, operation),
+            false -> |retire|::retire_operation(input, space, @mutable runtime.frames[index], operation)
+        }
     }
 }
 machine invoke_frame(
@@ -622,6 +629,8 @@ machine complete_frame(
     |namespace|::retire_created(@mutable space.space, runtime.frames[index].namespace_base);
     runtime.count = index;
     transition {
+        index == 0 && runtime.locks.count != 0 -> |execution_model|::ExecutionOutcome::InvalidState,
+        |mutex_operations|::holds_private(@runtime.locks, runtime.frames[index].private_mutexes, 0) -> |execution_model|::ExecutionOutcome::InvalidState,
         field_identity -> |execution_model|::ExecutionOutcome::UnsupportedValue,
         index == 0 -> {
             runtime.finished = true;
@@ -682,7 +691,7 @@ machine execution_admit_argument(
     ) -> |execution_model|::ExecutionOutcome
         requires index < 7
     {
-        let result: |execution_model|::ExecutionOutcome = |generic_values|::validate_operand(input, length, unit, store, arguments[index]);
+        let result: |execution_model|::ExecutionOutcome = |generic_values|::validate_argument(input, length, unit, store, arguments[index]);
         result
     }
 }
@@ -769,6 +778,7 @@ public machine begin_module_term(
             fresh.length = length;
             fresh.unit = unit;
             fresh.count = 1;
+            fresh.frames[0].declarations = |execution_model|::DeclarationContext::StandaloneStatement;
             fresh.frames[0].namespace_base = space.count;
             fresh.frames[0].locals = $locals;
             fresh.frames[0].scope = scope;

@@ -270,3 +270,30 @@ type error on the simple Load. Cathedral distinguishes a missing service from a
 missing region and tests the target selection, side effects, source grammar and
 type checks at both integer widths. Installing caller-supplied tables before
 initialization is available through [secondary definition blocks](../../pipeline/PORT.md#loading-secondary-definition-blocks).
+
+## Method-private mutexes
+
+Acquire and Release resolve their SuperName to a mutex identity. Acquire
+reads the timeout as two little-endian bytes. The interpreter can acquire
+a mutex declared directly under an active method because its synchronous
+invocation exclusively owns that declaration. A child method can reenter
+the same mutex through an argument. Shared table mutexes require the
+synchronization provider.
+
+The invocation tracks up to 64 acquisitions across all active frames.
+It permits recursive acquisition, enforces nondecreasing sync levels and
+requires reverse release order, including for equal-level mutexes.
+A successful private Acquire returns Integer zero. An unowned release,
+an ordering violation or a method exiting with one of its private mutexes
+held reports InvalidState. A fault or work limit discards the invocation's
+ownership records. The existing limits on turns, names and objects still
+apply. [Private mutex fixture](../../../../../../tools/acpi-method-canary/private_mutexes.omg)
+
+ACPICA and Cathedral return zero from the original 329-byte DSDT through
+an alias and a nested call. ACPICA rejects unowned release and descending
+acquisition. It permits release out of order at the same level and cleans
+up a mutex held at exit. Cathedral follows the reverse-order and release
+requirements of ACPI 6.6 §§19.6.89 and 19.6.117. The pinned Rust interpreter
+passes timeouts 0, 41983 and 65535 to the recording handler and releases
+the same handles. It contributes no integer result from Acquire, so the
+method's addition fails with an Uninitialized operand.

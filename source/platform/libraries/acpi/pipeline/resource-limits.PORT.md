@@ -81,3 +81,5 @@ selector, a missing sixth argument and module rollback.
 [LoadTable fixture](../../../../../tools/acpi-method-canary/load_table.omg)
 
 Firmware preparation reserves eight namespace entries and two object slots for the root, standard scopes, predefined revision and Global Lock identity. [Starting namespace](PORT.md#initial-firmware-namespace)
+
+An invocation can hold up to 64 method-private mutex acquisitions across its four frames. The 65th acquisition returns Capacity. [Ownership and release rules](../interpreter/execution/PORT.md#method-private-mutexes)
