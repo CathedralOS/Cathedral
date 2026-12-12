@@ -539,7 +539,19 @@ reaches none {
     let index: u64 = walk(q, font, y, row_px, 0, lim);
     transition index == MAX_OPS {
         true -> Frame::Matched,
-        false -> Frame::Mismatch { operation: index, row: y }
+        false -> Frame::Mismatch { operation: index, row: y, rgb: pixel(q, row_px, index) }
+    }
+
+    // Only single-pixel operations identify the exact failing column.
+    machine pixel(q: @QueryList, row_px: @[u8], k: u64) -> u64
+    requires row_px.length == |scn|::SCENE_ROW_BYTES {
+        transition k < MAX_OPS && (q.kind[k] == 1 || q.kind[k] == 2) && q.x[k] < |scn|::SCENE_W {
+            true -> {
+                let off: u64 = q.x[k] * 3;
+                ((row_px[off] as u64) << 16) | ((row_px[off + 1] as u64) << 8) | (row_px[off + 2] as u64)
+            },
+            false -> NO_PIXEL
+        }
     }
 
     machine walk(q: @QueryList, font: @|scn|::FontTable, y: u64, row_px: @[u8], k: u64, lim: u64) -> u64
@@ -678,19 +690,38 @@ reaches none {
 }
 
 // Polling may retry a predicate mismatch. Bad inputs and I/O errors are
-// terminal. Keep the operation and row for the caller's final diagnostic.
+// terminal. Keep the observed pixel for a final diagnostic or a palette lookup.
+const NO_PIXEL: u64 = 0x1000000;
+
 public data Frame [copy] {
     case Matched;
-    case Mismatch(operation: u64, row: u64);
+    case Mismatch(operation: u64, row: u64, rgb: u64);
     case Failed;
 }
 
-public machine report_mismatch(operation: u64, row: u64)
+public machine rgb_text(rgb: u64) -> [u8; 6] {
+    [digit(rgb >> 20), digit(rgb >> 16), digit(rgb >> 12), digit(rgb >> 8), digit(rgb >> 4), digit(rgb)]
+
+    machine digit(value: u64) -> u8 {
+        let n: u64 = value % 16;
+        match n < 10 { true -> (48 + n) as u8, false -> (87 + n) as u8 }
+    }
+}
+
+public machine report_mismatch(operation: u64, row: u64, rgb: u64)
 reaches |proc_auth|::StandardError {
     |stderr|::ErrorConsole::write("check-ppm: op ");
     |scn|::write_u64_err(operation);
     |stderr|::ErrorConsole::write(" failed at row ");
     |scn|::write_u64_err(row);
+    match rgb < NO_PIXEL {
+        true -> {
+            let text: [u8; 6] = rgb_text(rgb);
+            |stderr|::ErrorConsole::write(" observed ");
+            |stderr|::ErrorConsole::write(@text[..]);
+        },
+        false -> {}
+    };
     |stderr|::ErrorConsole::write_line("");
 }
 
@@ -711,7 +742,7 @@ reaches |proc_auth|::StandardOutput
     let result: Frame = blocks? inspect_ppm(ppm_path, font_path, out_png, q);
     transition result {
         Frame::Matched -> 0,
-        Frame::Mismatch { operation, row } -> { report_mismatch(operation, row); 1 },
+        Frame::Mismatch { operation, row, rgb } -> { report_mismatch(operation, row, rgb); 1 },
         Frame::Failed -> 1
     }
 }
@@ -1647,13 +1678,19 @@ machine frame_self_test() -> bool reaches none {
     mutable pixels: [u8; 3072];
     let valid: bool = query_push_op(@mutable q, "px:0,190,000000")
         && query_push_op(@mutable q, "px:140,190,27664a");
+    pixels[420] = 0x03u8;
+    pixels[421] = 0xafu8;
+    pixels[422] = 0x19u8;
     let waiting: Frame = check_row_ops(@q, @font, 190, @pixels[..]);
     pixels[420] = 0x27u8;
     pixels[421] = 0x66u8;
     pixels[422] = 0x4au8;
     let ready: Frame = check_row_ops(@q, @font, 190, @pixels[..]);
     valid && (ready in Frame::Matched) && match waiting {
-        Frame::Mismatch { operation, row } -> operation == 1 && row == 190,
+        Frame::Mismatch { operation, row, rgb } -> {
+            let text: [u8; 6] = rgb_text(rgb);
+            operation == 1 && row == 190 && rgb == 0x03af19 && |qmp|::bytes_eq(@text[..], "03af19")
+        },
         _ -> false
     }
 }

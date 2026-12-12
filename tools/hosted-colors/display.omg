@@ -3,6 +3,8 @@ use {app}/operations.omg;
 use owner.omg;
 use {protocol}/main.omg as protocol;
 use scenario.omg;
+use {omega}/language/core/authority/process_authority.omg as auth;
+use {system}/console.omg;
 
 public machine poll(host: @mutable |scenario|::Host) -> |operations|::Completion {
     transition {
@@ -70,7 +72,7 @@ public machine image(host: @mutable |scenario|::Host, epoch: u64, surface: u64, 
 // Sample the rectangles submitted at the same points as desktop-colors.
 public machine present(host: @mutable |scenario|::Host, state: @|local_state|::State,
     epoch: u64, revision: u64, background: |operations|::Rectangle, indicator: |operations|::Rectangle
-) -> |operations|::Completion {
+) -> |operations|::Completion reaches |auth|::StandardOutput {
     let uncertain: bool = host.frames == 1 && host.mode in |scenario|::Case::LostReply;
     let error: bool = uncertain || (host.frames > 0 && |scenario|::rejected(host.mode));
     let blue: bool = host.mode in |scenario|::Case::Reopen || (host.frames > 0 && host.mode in |scenario|::Case::Toggle)
@@ -79,15 +81,37 @@ public machine present(host: @mutable |scenario|::Host, state: @|local_state|::S
     let expected: u64 = match blue { true -> 0x315ca8, false -> 0xd18b35 };
     let accent: u64 = match error { true -> 0xe96f6f, false -> 0xe5e7eb };
     let status: u64 = match error { true -> |protocol|::IO_ERROR, false -> 0 };
+    let sampled: bool = background.surface == 1 && covers(background, 13, 18);
+    match sampled && background.color <= 0xffffff {
+        true -> match host.mode {
+            |scenario|::Case::Toggle -> trace(match host.frames == 0 { true -> "open", false -> "toggle" }, background.color),
+            |scenario|::Case::Reopen -> trace("reopen", background.color),
+            _ -> {}
+        },
+        false -> {}
+    };
     host.frames = host.frames +| 1;
     transition {
         epoch != 1 || revision != host.frames || state.revision != confirmed
             || state.alternate != match blue { true -> 0u64, false -> 1u64 } || state.error != status -> |scenario|::failed(host),
-        !covers(background, 13, 18) || background.color != expected || background.surface != 1 -> |scenario|::failed(host),
+        !sampled || background.color != expected -> |scenario|::failed(host),
         !covers(indicator, 40, 50) || indicator.color != accent || indicator.surface != 2 -> |scenario|::failed(host),
         _ -> |scenario|::reply(|operations|::Reply::Presented { status: 0 })
     }
     machine covers(rect: |operations|::Rectangle, x: u64, y: u64) -> bool {
         rect.x <= x && rect.y <= y && x -| rect.x < rect.width && y -| rect.y < rect.height
+    }
+}
+
+machine trace(stage: @[u8], rgb: u64) reaches |auth|::StandardOutput {
+    let text: [u8; 6] = [digit(rgb >> 20), digit(rgb >> 16), digit(rgb >> 12), digit(rgb >> 8), digit(rgb >> 4), digit(rgb)];
+    |console|::Console::write("COLORS_HOST ");
+    |console|::Console::write(stage);
+    |console|::Console::write(" ");
+    |console|::Console::write_line(@text[..]);
+
+    machine digit(value: u64) -> u8 {
+        let n: u64 = value % 16;
+        match n < 10 { true -> (48 + n) as u8, false -> (87 + n) as u8 }
     }
 }

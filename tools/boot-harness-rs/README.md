@@ -94,6 +94,44 @@ fixed during a run. A change reversed between measurements can go
 undetected. Local build records provide no assurance against malicious
 changes to the checkout.
 
+### Comparing Colors with the desktop
+
+Capture one [hosted Colors](../hosted-colors/README.md) run and one
+`desktop-colors` run from the same revision. On Linux x86-64, for example,
+use these commands from the repository root with the usual compiler,
+QEMU and firmware paths.
+
+```sh
+build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors cached >build/colors-host.log 2>&1
+build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop-colors 240000 256 "$QEMU" "$OVMF" >build/colors-guest.log 2>&1
+build/tools/harness/omega-program --compare-colors build/colors-host.log build/colors-guest.log
+```
+
+Check each command's exit status. The [comparison](harness/colors.omg)
+works on failed runs too. It only compares the shared trace, so a match
+cannot establish a clean exit, a successful reboot or intact disk guards.
+Keep each log below 128 KiB. Choose `psi`, `native` or `cached` for the
+host. A `both` log contains two runs and is rejected as ambiguous.
+
+The host records the submitted background at (13, 18). The guest checks
+the same pixel on QEMU's virtual display. After the first
+boot sets up the disk, the second must open amber (`d18b35`), turn blue
+(`315ca8`) on Enter and reopen blue. The third boot independently checks
+that blue survived. Only the second boot emits `COLORS_GUEST` lines.
+
+If the guest opens blue, the runner stops before sending Enter. If a
+transition times out, it reports the failing operation, row and observed
+pixel and saves `display.png`. Compare the logs before rerunning. For
+example, withholding Enter leaves the guest amber and reports
+
+```text
+Colors first difference at toggle  host=315ca8  guest=d18b35  expected=315ca8
+```
+
+`missing` means the run stopped before that observation. `invalid`
+indicates malformed, repeated, out-of-order or wrong-side trace data.
+Unrelated output can appear between observations.
+
 ### Reading boot times
 
 See the [host and guest comparison](hosted-measurements.md) for example
