@@ -499,3 +499,20 @@ Cathedral normalizes the number to the DSDT Integer width, yielding
 0x55667788 for revision 1. This difference applies equally to Stall, Sleep
 and the Fatal argument. The fixed Fatal type and code keep their encoded
 width. [AML operand grammar](https://uefi.org/specs/ACPI/6.6/20_AML_Specification.html#deffatal)
+
+## Notification receivers at the service boundary
+
+Notify captures the receiver kind, its primary namespace path when present,
+and the evaluated Integer. Resolving the primary name before frame retirement
+preserves the declaring path through aliases and method-local Device names.
+An unnamed receiver carries its kind and value. Event delivery requires the
+host's notification handler. [ACPI 6.6 §19.6.95](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#notify-notify-object-of-event)
+
+For a nested Device named `\PARN.CHD0`, both an alias and a second calling
+method report the primary receiver and value 0x80. The Processor and
+ThermalZone cases report their own kinds. ACPICA's global handler observed
+all four notifications. A method-local Device named `\MAIN.TMP0` produces
+value 0x81 in both interpreters. Primary and nested table initialization
+retain the request across rollback. A bad receiver or value produces its
+operand error before a notification is recorded.
+[Native checks](../../../../../../tools/acpi-method-canary/notify_operands.omg)

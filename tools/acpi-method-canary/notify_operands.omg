@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // 173-byte iASL DSDT. NEXT records evaluation before each notification.
 use {aml}/model.omg;
+use {aml}/names.omg;
+use {execution}/engine.omg;
 use {execution}/execution_model.omg as exec;
 use {integers}/integers.omg;
 use {pipeline}/program.omg;
@@ -36,9 +38,9 @@ machine width(size: |integers|::IntegerSize) -> bool {
     |terms|::copy(@BODY[..], @mutable input, 0);
     mutable ready: |program|::Prepared = |program|::prepare_program(input, METHOD_BYTES, 1, 256, 256);
     let st: @mutable |program|::Program = @mutable ready.program;
-    let device: bool = |methods|::error(|methods|::call(st, size, DNOT), |exec|::ExecutionOutcome::UnresolvedService);
-    let processor: bool = |methods|::error(|methods|::call(st, size, PNOT), |exec|::ExecutionOutcome::UnresolvedService);
-    let zone: bool = |methods|::error(|methods|::call(st, size, TNOT), |exec|::ExecutionOutcome::UnresolvedService);
+    let device: bool = receiver(|methods|::call(st, size, DNOT), |model|::LevelKind::Device, 0x30564544);
+    let processor: bool = receiver(|methods|::call(st, size, PNOT), |model|::LevelKind::Processor, 0x30555043);
+    let zone: bool = receiver(|methods|::call(st, size, TNOT), |model|::LevelKind::ThermalZone, 0x304d4854);
     let calls: bool = |methods|::number(|methods|::call(st, size, READ), 3);
     // A Package in the notification-value position has the same width as NEXT.
     input[83] = 0x12; input[84] = 3; input[85] = 1; input[86] = 1;
@@ -56,6 +58,15 @@ machine width(size: |integers|::IntegerSize) -> bool {
 machine altered(input: [u8; 1024], size: |integers|::IntegerSize, expected: |exec|::ExecutionOutcome, count: u64) -> bool {
     mutable ready: |program|::Prepared = |program|::prepare_program(input, METHOD_BYTES, 1, 256, 256);
     let st: @mutable |program|::Program = @mutable ready.program;
-    let status: bool = |methods|::error(|methods|::call(st, size, DNOT), expected);
+    let result: |engine|::ExecutionResult = |methods|::call(st, size, DNOT);
+    let status: bool = |methods|::error(result, expected) && result.host_request in |exec|::HostRequest::None;
     ready.outcome == |model|::Outcome::Success && status && |methods|::number(|methods|::call(st, size, READ), count)
+}
+
+machine receiver(result: |engine|::ExecutionResult, expected: |model|::LevelKind, segment: u32) -> bool {
+    |methods|::error(result, |exec|::ExecutionOutcome::UnresolvedService) && match result.host_request {
+        |exec|::HostRequest::Notify {kind, named, path, value} ->
+            named && kind == expected && value == 0x80 && |names|::path_equal(path, |methods|::path(segment)),
+        _ -> false
+    }
 }

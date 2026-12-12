@@ -489,3 +489,12 @@ code and argument. Method failures exit with code 4. Initializer failures
 exit with code 3 and can report the same requests. The runner leaves the
 interpreter stopped at the pending operation.
 [Execution and argument checks](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#arguments-at-the-timing-and-fatal-service-boundary)
+
+### Notification service requests
+
+For Notify, `--service-request` prints the receiver kind, its absolute
+primary path when present, and the notification value. For example, an
+alias to a nested device can produce `Notify Device \PARN.CHD0
+0x0000000000000080` on one line. The request remains available after an
+initializer fails or a method's private names retire.
+[Receiver and alias checks](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#notification-receivers-at-the-service-boundary)
