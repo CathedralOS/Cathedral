@@ -297,6 +297,16 @@ reaches |fs_auth|::FilesystemContentRead
 
 // --- Session runner ---
 
+machine log_time(label: @[u8], tenths: u64) reaches |proc_auth|::StandardError {
+    mutable line: |qmp|::SmallBuf;
+    let ok: bool = |qmp|::buf_append(@mutable line, label)
+        && |qmp|::buf_append_tenths_ms(@mutable line, tenths);
+    transition ok {
+        true -> |stderr|::ErrorConsole::write_line(@line.bytes[0..|qmp|::clamp_u64(line.len, 1024)]),
+        false -> {}
+    }
+}
+
 machine run_desktop(slab: @ArgSlab) -> i32
 blocks?
 terminates?
@@ -568,6 +578,7 @@ reaches |proc_auth|::StandardOutput
                         st.healthy_fc = flags.healthy_fc;
                         st.step_count = 0;
                         st.steps_len = 0;
+                        let ready_at: |time|::Instant = |time|::instant_now();
                         let entered: bool = blocks? |dc|::enter_user_workspace(
                             @flow, qb, font, @mutable st, serial_s, ppm_s, png_s, out_dir,
                             timing_tool, lat_s, allowed_panic,
@@ -601,10 +612,15 @@ reaches |proc_auth|::StandardOutput
                             },
                             false -> false
                         };
-                        match ran {
+                        let rc: i32 = match ran {
                             true -> blocks? finish_session(flow, qb, proc, err_pipe, log_s),
                             false -> blocks? abort_session(flow, proc, err_pipe, log_s, "desktop-runner: workload failed")
-                        }
+                        };
+                        let drive: u64 = |ses|::duration_tenths_ms(|time|::elapsed_since(ready_at));
+                        log_time("boot launch_to_qmp_ms=", launch_tenths);
+                        log_time("boot qmp_to_marker_ms=", ready_tenths);
+                        log_time("boot scenario_and_shutdown_ms=", drive);
+                        rc
                     }
                 }
             },
