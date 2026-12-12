@@ -5,6 +5,7 @@ use {aml}/operation_regions.omg;
 use {aml}/name_text.omg;
 use {aml}/byte_storage.omg;
 use {pipeline}/program.omg;
+use {pipeline}/pci_region_address.omg;
 use {pipeline}/module_initialization.omg;
 use {pipeline}/secondary_tables.omg;
 use {execution}/engine.omg;
@@ -25,6 +26,7 @@ data Query [copy] {
     path: |model|::Path;
     named: bool;
     tables: bool;
+    pci_address: bool;
     indices: |package_query|::Indices;
 }
 
@@ -40,7 +42,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method [--tables] <32|64> [absolute-object-path [package-index ...]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--tables] <32|64> [absolute-object-path [package-index ... | --pci-address]] < table.aml");
             2
         }
     };
@@ -80,7 +82,12 @@ machine arguments(
         },
         |args|::ArgumentRead::Ok { length } -> {
             let path: |model|::PathResult = |name_text|::parse(@arg, length);
-            let indexed: bool = |package_query|::arguments(@mutable query.indices, 0, method_index + 1);
+            let option: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(method_index + 1, @mutable arg[..]);
+            query.pci_address = is_pci_option(option, @arg);
+            let indexed: bool = match query.pci_address {
+                true -> |args|::ProcessArgumentReader::read_argument(method_index + 2, @mutable arg[..]) in |args|::ArgumentRead::End,
+                false -> |package_query|::arguments(@mutable query.indices, 0, method_index + 1)
+            };
             match indexed && path.outcome == |model|::Outcome::Success && path.value.absolute && path.value.count > 0 {
                 true -> {
                     query.named = true;
@@ -98,6 +105,12 @@ machine arguments(
     query
 }
 
+machine is_pci_option(option: |args|::ArgumentRead, arg: @[u8; 256]) -> bool {
+    transition option {
+        |args|::ArgumentRead::Ok { length } -> argument_matches(arg, length, "--pci-address", 0),
+        _ -> false
+    }
+}
 machine argument_matches(arg: @[u8; 256], length: u64, expected: @[u8], at: u64) -> bool
     requires at <= expected.length terminates by expected.length - at {
     transition {
@@ -215,16 +228,44 @@ machine evaluate(
 ) -> i32 reaches |proc_auth|::StandardOutput {
     let found: |model|::Lookup = |namespace|::locate(state.store.space, query.path);
     let id: u64 = found.object;
-    transition query.named && found.outcome == |model|::Outcome::Success && id < 64 && id < state.store.space.object_count
-            && found.index < 32 && found.index < state.store.space.count && state.store.space.entries[found.index].has_object {
-        true -> {
+    let named: bool = query.named && found.outcome == |model|::Outcome::Success && id < 64 && id < state.store.space.object_count
+            && found.index < 32 && found.index < state.store.space.count && state.store.space.entries[found.index].has_object;
+    transition {
+        query.pci_address && !named -> { |report|::label(query.path, true); |console|::Console::write_line("MissingObject"); 4 },
+        query.pci_address -> pci(state, query.path, id),
+        named -> {
             let selected: |model|::ReferenceState = |package_query|::select(@state.store.space, id, @query.indices, 0);
             transition selected.outcome == |model|::Outcome::Success && selected.object < state.store.space.object_count && selected.object < 64 {
                 true -> object(state, query, size, selected.object),
                 false -> { |console|::Console::write_line("package element unavailable"); 4 }
             }
         },
-        false -> match query.indices.count > 0 { true -> { |console|::Console::write_line("package unavailable"); 4 }, false -> method(state, query, size) }
+        _ -> match query.indices.count > 0 { true -> { |console|::Console::write_line("package unavailable"); 4 }, false -> method(state, query, size) }
+    }
+}
+machine pci(state: @mutable |program|::Program, region: |model|::Path, id: u64) -> i32 reaches |proc_auth|::StandardOutput {
+    let result: |pci_region_address|::Observation = |pci_region_address|::identify(state, id, 1024);
+    transition result.outcome {
+        |pci_region_address|::Address::Declared { address, has_segment, has_bus, has_adr } -> {
+            |report|::label(region, true);
+            |console|::Console::write("declared PCI address "); |report|::hex(address.raw as u64);
+            match !has_segment { true -> |console|::Console::write_line("_SEG absent"), false -> {} };
+            match !has_bus { true -> |console|::Console::write_line("_BBN absent"), false -> {} };
+            match !has_adr { true -> |console|::Console::write_line("_ADR absent"), false -> {} };
+            0
+        },
+        |pci_region_address|::Address::NamespaceFailure { reason } -> {
+            |report|::label(result.path, true); |report|::namespace_reason(reason); |console|::Console::write_line(""); 4
+        },
+        |pci_region_address|::Address::ExecutionFailure { reason } -> {
+            let path: |model|::Path = match result.path.absolute { true -> result.path, false -> region };
+            |report|::label(path, true);
+            match result.method_fault {
+                true -> |report|::method_error(reason, result.fault_offset),
+                false -> { |report|::execution_reason(reason); |console|::Console::write_line(""); }
+            };
+            4
+        }
     }
 }
 machine object(state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize, id: u64) -> i32

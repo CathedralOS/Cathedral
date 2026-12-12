@@ -298,3 +298,15 @@ position rejects the table and discards the counter increment.
 [Native checks](../module_buffer_fields.omg)
 
 The DSDT runner starts with the standard scopes, the predefined `\_REV` Integer and the `\_GL` Mutex identity. The selected DSDT width applies to all input tables. [Initial namespace](../../../source/platform/libraries/acpi/pipeline/PORT.md#initial-firmware-namespace)
+
+### PCI configuration address declarations
+
+Pass `--pci-address` after an absolute OperationRegion path to evaluate its
+scope-local PCI address properties. With the original
+`test_region_in_pci_device` table, the command
+`upstream-method 32 '\TEST.MEM' --pci-address` reads the DSDT on standard
+input and reports 0x0000000000040311. The packed value places the segment
+in bits 31–16, the bus in 15–8, the device in 7–3 and the function in 2–0.
+The runner lists any absent properties that defaulted to zero. This mode
+also accepts a table set via the existing leading `--tables` option.
+[Evaluation semantics](../../../source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-region-address-metadata)
