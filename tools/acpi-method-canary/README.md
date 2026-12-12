@@ -360,3 +360,24 @@ The backing bytes begin 22 43 56, preserving neighboring bits. Two separate
 arithmetic controls produce 0x11 for One plus the String "10" and 0x1222
 for subtracting one Buffer from another. Zero width, an out-of-range end,
 a dynamic width and a truncated width operand all leave the namespace empty.
+
+## Relational operands
+
+The method fixture exercises LEqual, LLess, LGreater and their negated
+forms with Integer, String and Buffer operands. The first operand selects
+the comparison type. At both Integer widths, 16 equals the String "10".
+The String "10" compares unequal to 16 because the Integer converts to
+fixed-width hexadecimal text. A one-byte Buffer containing 01 compares
+unequal to Integer 1 in that order. In the opposite order the comparison
+succeeds. [Method fixture](relational_operands.omg)
+
+Buffer comparisons use byte order and then length when the shorter Buffer
+is an equal prefix. A Package fails operand admission. Successful predicates
+return Ones at the active DSDT width. The runtime uses detached conversions
+and retains the original operands.
+
+For implicit Buffer-to-String comparisons, Cathedral follows ACPI 6.6's
+“two-character hexadecimal numbers, each separated by a space.” Bytes
+41 00 compare equal to the String "41 00". ACPICA 20250404 instead compares
+them equal to "0x41 0x00". The fixture checks both spellings.
+[ACPI 6.6 implicit source operand conversion](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#implicit-source-operand-conversion)
