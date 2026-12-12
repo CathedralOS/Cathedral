@@ -183,6 +183,11 @@ If F5 builds with no QEMU window, check the terminal: pre-object-program images 
   [recovery profile](profiles/notes-recovery.json) also requires live
   storage replacement and lost-reply reconciliation. Both check disk guards,
   the two private notes, exact text, final revisions 4 and 2, history and quota.
+  The [Notes driver](qemu-runner/qmp_matrix_lifecycle.omg) waits up to 15
+  seconds per frame for both text and status. On timeout, inspect
+  `display.png` and the reported row. Operation 0 checks glyphs and
+  operation 1 checks the status color. An invalid query, unreadable font
+  or scanout read failure stops the test immediately.
 - `cathedral-harness --boot ... update-test`: runs [profiles/update.json](profiles/update.json) across two cold boots on a 32 MiB guarded CoW volume with two separately compiled native app ELFs (`native-v1`, `native-v2`) exercising failed candidate admission refusal, immutable v2 installation and atomic `CHBATCH1` `LaunchRef`/`ReleaseMeta` publication while v1 runs, unauthorized child `UPDATE_NOTIFY`/`UPDATE_STATUS` refusal, owner-authorized non-blocking `UPDATE_NOTIFY`/`UPDATE_PREPARE`/`UPDATE_STATUS` with checkpoint-and-restart vs explicit deferral, non-blocking timeout + late-reply drain + forged reply rejection + exit-on-prepare preservation + empty-slot `PEER_CLOSED`, nested Matrix subtree teardown, cold-reboot persistence, and `volume-cli verify-guards`.
 - `cathedral-harness --boot ... ipc-test`: runs [profiles/channels.json](profiles/channels.json) (channels, endpoint transfers, atomic initial-bundle rejection, ancestor CPU cap, sponsored channels, and recursive supervisor budgets).
 - `cathedral-harness --boot ... admission-test`: runs [profiles/admission.json](profiles/admission.json) (recursive executable pools, load rollback, account funding, sibling survival).

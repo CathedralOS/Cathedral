@@ -61,8 +61,17 @@ through a reboot. The three-boot `desktop-colors` suite passed on #903
 with blue on both reopen checks and intact disk guards. `notes-test` and
 `notes-recovery-test` then passed with the updated harness, including
 storage replacement, reconciliation and verification of the two private
-notes after reboot. The successful recovery run printed 186 transient
-pixel mismatches while waiting for the expected frames.
+notes after reboot.
+
+The [Notes scanout checks](tools/boot-harness-rs/qemu-runner/qmp_matrix_lifecycle.omg)
+now wait silently on pixel differences. A successful recovery run went
+from 186 temporary mismatch reports to zero. The 15-second limit and
+both predicates remain. Changing the expected green by one in a local
+control failed after 15.06 seconds, reported operation 1 at row 190 once
+and preserved the complete PNG. The restored Notes suite passed both
+boots. Runner self-tests and standalone checks covered a matching pixel,
+wrong pixels with and without PNG output, a malformed operation, a
+missing font and a truncated scanout.
 
 The [supervisor](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
 runs four successive parents in `omega-matrix-upstream-test`. A compact
