@@ -1,4 +1,5 @@
 use guest_tables.omg;
+use {tables}/sdt.omg;
 use {q35}/table_methods.omg;
 use {q35}/interrupt_model.omg;
 use {q35}/routing_table.omg;
@@ -15,7 +16,6 @@ use {hardware}/edu_discovery.omg;
 use {hardware}/hw_io.omg;
 use {hardware}/pci_config.omg as config;
 use {arch}/board/pci/pci.omg;
-use {acpi}/rsdp.omg;
 use {tables}/parser.omg;
 use {tables}/headers.omg;
 use {omega}/language/core/memory/extent.omg;
@@ -38,12 +38,25 @@ public machine efi_main(
     crashes? Abort
 {
     mutable prefix: [u8; 4096];
-    let read: bool = |rsdp|::snapshot(@session, system_table, @mutable prefix[0..36]);
-    let root: |headers|::RsdpResult = |parser|::parse_rsdp(@prefix, 36);
     mutable dsdt: [u8; 16384];
-    let chain: bool = read && root.error == 0 && root.value.xsdt_address != 0 && |guest_tables|::check(@session, system_table, root.value.xsdt_address, @mutable dsdt);
-    probe(chain, @mutable prefix, @dsdt);
+    let chain: bool = |guest_tables|::snapshot(@session, system_table, @mutable prefix, @mutable dsdt);
+    probe(chain && damaged_dsdt(@mutable dsdt), @mutable prefix, @dsdt);
     |firmware|::return_to_firmware(session, 0u64)
+}
+
+// Exercise the checksum failure on the owned copy after firmware access has ended.
+machine damaged_dsdt(dsdt: @mutable [u8; 16384]) -> bool {
+    let length: u64 = |bytes|::load_u32_le(@dsdt[..], 4) as u64;
+    transition length > 36 && length <= 16384 {
+        true -> {
+            let last: u8 = dsdt[length - 1];
+            dsdt[length - 1] = last +% 1;
+            let damaged: |headers|::SdtResult = |sdt|::parse(@dsdt[0..length], |headers|::SIGNATURE_DSDT);
+            dsdt[length - 1] = last;
+            damaged.error == |headers|::ERROR_CHECKSUM
+        },
+        false -> false
+    }
 }
 
 machine probe(
