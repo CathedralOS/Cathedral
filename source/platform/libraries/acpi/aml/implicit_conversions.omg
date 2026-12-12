@@ -141,17 +141,9 @@ public machine convert(
         kind: SourceKind
     ) -> ImplicitResult {
         transition kind {
-            SourceKind::Integer { number } -> integer_string(size, number),
+            SourceKind::Integer { number } -> from_integer(size, number, ConversionTarget::String),
             _ -> bytes_string(input, length, unit, store, object, kind)
         }
-    }
-    machine integer_string(
-        size: |integers|::IntegerSize,
-        number: u64
-    ) -> ImplicitResult {
-        let formatted: |implicit_strings|::StringResult = |implicit_strings|::from_integer(size, number);
-        let result: ImplicitResult = ic_string(formatted);
-        result
     }
     machine bytes_string(
         input: @[u8; 1024],
@@ -278,5 +270,25 @@ machine ic_storage_failure(
         |byte_storage|::ByteOutcome::ReferenceCycle -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::ReferenceCycle }),
         |byte_storage|::ByteOutcome::WorkLimit -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::WorkLimit }),
         _ -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+    }
+}
+
+// Immediate method operands have no namespace slot.
+public machine from_integer(
+    size: |integers|::IntegerSize,
+    number: u64,
+    target: ConversionTarget
+) -> ImplicitResult {
+    transition target {
+        ConversionTarget::Integer -> ImplicitResult::Integer { number: |integers|::normalize(size, number) },
+        ConversionTarget::Buffer -> {
+            mutable bytes: [u8; 256];
+            let result: |integers|::IntegerResult = |conversions|::integer_to_buffer(size, number, @mutable bytes);
+            ImplicitResult::Buffer { length: result.value, bytes: bytes }
+        },
+        ConversionTarget::String -> {
+            let formatted: |implicit_strings|::StringResult = |implicit_strings|::from_integer(size, number);
+            ic_string(formatted)
+        }
     }
 }

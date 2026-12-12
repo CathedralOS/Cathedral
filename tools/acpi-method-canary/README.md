@@ -167,3 +167,25 @@ A one-byte input on either side fails before updating the named target. READ
 returns the last complete result. Concatenating two vendor descriptors with
 128-byte payloads produces a 264-byte resource template in ACPICA. Cathedral
 reports Capacity at its 256-byte result limit and preserves the target.
+
+### Concatenate
+
+Opcode `0x73` converts both operands using the first operand's type and commits
+the resulting String or Buffer through the normal target machinery. The
+fixture runs these unoptimized ACPICA 20250404 method bodies with
+`TEXT = "ab"`, `DATA = Buffer () {0x41, 0x42}`, a three-byte named buffer
+`DEST`, and a one-element package `PKG0`. [Method fixture](concat.omg)
+
+| Expression | Eight-byte AML integer mode |
+|---|---|
+| `Concatenate (TEXT, "cd")` | String `abcd` |
+| `Concatenate (0x1122, 0x3344)` | Two little-endian eight-byte integers in one Buffer |
+| `Concatenate (TEXT, 0x2A, Local0)` | Local0 contains the String `ab000000000000002A` |
+| `Concatenate (DATA, "C")` | Buffer `41 42 43 00` |
+| `Concatenate (DATA, Buffer () {0x43}, DEST)` | DEST contains `41 42 43` |
+
+Cathedral and ACPICA agree on all five results. For
+`Concatenate (TEXT, PKG0)`, Cathedral uses the existing ACPI Table 19.31
+label and returns `ab[Package]`. ACPICA returned `ab[Package Object]`.
+Concatenating two 160-byte buffers exceeds Cathedral's 256-byte result
+limit. The failed method leaves the prior three bytes in DEST.
