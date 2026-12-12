@@ -532,12 +532,15 @@ reaches none {
     }
 }
 
-machine check_row_ops(q: @QueryList, font: @|scn|::FontTable, y: u64, row_px: @[u8]) -> u64
+machine check_row_ops(q: @QueryList, font: @|scn|::FontTable, y: u64, row_px: @[u8]) -> Frame
 requires row_px.length == |scn|::SCENE_ROW_BYTES && y < |scn|::SCENE_H
-ensures result <= MAX_OPS
 reaches none {
     let lim: u64 = |qmp|::clamp_u64(q.count, MAX_OPS);
-    walk(q, font, y, row_px, 0, lim)
+    let index: u64 = walk(q, font, y, row_px, 0, lim);
+    transition index == MAX_OPS {
+        true -> Frame::Matched,
+        false -> Frame::Mismatch { operation: index, row: y }
+    }
 
     machine walk(q: @QueryList, font: @|scn|::FontTable, y: u64, row_px: @[u8], k: u64, lim: u64) -> u64
     requires row_px.length == |scn|::SCENE_ROW_BYTES && y < |scn|::SCENE_H && k <= lim && lim <= MAX_OPS
@@ -674,12 +677,51 @@ reaches none {
     }
 }
 
+// Polling may retry a predicate mismatch. Bad inputs and I/O errors are
+// terminal. Keep the operation and row for the caller's final diagnostic.
+public data Frame [copy] {
+    case Matched;
+    case Mismatch(operation: u64, row: u64);
+    case Failed;
+}
+
+public machine report_mismatch(operation: u64, row: u64)
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write("check-ppm: op ");
+    |scn|::write_u64_err(operation);
+    |stderr|::ErrorConsole::write(" failed at row ");
+    |scn|::write_u64_err(row);
+    |stderr|::ErrorConsole::write_line("");
+}
+
 public machine cmd_check_ppm(
     ppm_path: @[u8],
     font_path: @[u8],
     out_png: @[u8],
     q: @QueryList
 ) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let result: Frame = blocks? inspect_ppm(ppm_path, font_path, out_png, q);
+    transition result {
+        Frame::Matched -> 0,
+        Frame::Mismatch { operation, row } -> { report_mismatch(operation, row); 1 },
+        Frame::Failed -> 1
+    }
+}
+
+public machine inspect_ppm(
+    ppm_path: @[u8],
+    font_path: @[u8],
+    out_png: @[u8],
+    q: @QueryList
+) -> Frame
 blocks?
 terminates?
 reaches |proc_auth|::StandardOutput
@@ -698,11 +740,11 @@ reaches |proc_auth|::StandardOutput
         true -> blocks? open_ppm(q, @font, ppm_path, out_png),
         false -> {
             |stderr|::ErrorConsole::write_line("check-ppm: failed to load bitmap font or invalid PPM path");
-            1
+            Frame::Failed
         }
     }
 
-    machine open_ppm(q: @QueryList, font: @|scn|::FontTable, ppm_path: @[u8], out_png: @[u8]) -> i32
+    machine open_ppm(q: @QueryList, font: @|scn|::FontTable, ppm_path: @[u8], out_png: @[u8]) -> Frame
     requires |byte_obs|::no_nul(ppm_path)
     blocks?
     terminates?
@@ -715,18 +757,18 @@ reaches |proc_auth|::StandardOutput
         let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(ppm_path as + |paths|::Path);
         transition o {
             |fs|::OpenResult::Ok { file } -> {
-                let code: i32 = blocks? verify_open(q, font, file, out_png);
+                let code: Frame = blocks? verify_open(q, font, file, out_png);
                 _ = blocks? |fs|::Filesystem::close(file);
                 code
             },
             _ -> {
                 |stderr|::ErrorConsole::write_line("check-ppm: failed to open display.ppm");
-                1
+                Frame::Failed
             }
         }
     }
 
-    machine verify_open(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File, out_png: @[u8]) -> i32
+    machine verify_open(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File, out_png: @[u8]) -> Frame
     blocks?
     terminates?
     reaches |proc_auth|::StandardOutput
@@ -748,12 +790,12 @@ reaches |proc_auth|::StandardOutput
             },
             false -> {
                 |stderr|::ErrorConsole::write_line("Expected 1024x768 P6 RGB scanout");
-                1
+                Frame::Failed
             }
         }
     }
 
-    machine verify_only(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File) -> i32
+    machine verify_only(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File) -> Frame
     blocks?
     terminates?
     reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
@@ -761,7 +803,7 @@ reaches |proc_auth|::StandardOutput
         blocks? loop_rows(q, font, in_f, @mutable row_buf, 0)
     }
 
-    machine loop_rows(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File, row_buf: @mutable [u8; 3072], y: u64) -> i32
+    machine loop_rows(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File, row_buf: @mutable [u8; 3072], y: u64) -> Frame
     requires y <= |scn|::SCENE_H
     blocks?
     terminates?
@@ -769,22 +811,22 @@ reaches |proc_auth|::StandardOutput
         transition y < |scn|::SCENE_H {
             true -> match blocks? |scn|::read_exact(in_f, @mutable row_buf[..], |scn|::SCENE_ROW_BYTES) {
                 true -> {
-                    let bad_op: u64 = check_row_ops(q, font, y, @row_buf[..]);
-                    transition bad_op == MAX_OPS {
+                    let result: Frame = check_row_ops(q, font, y, @row_buf[..]);
+                    transition result in Frame::Matched {
                         true -> blocks? loop_rows(q, font, in_f, row_buf, y + 1),
-                        false -> report_fail(bad_op, y)
+                        false -> result
                     }
                 },
                 false -> {
                     |stderr|::ErrorConsole::write_line("Truncated 1024x768 scanout");
-                    1
+                    Frame::Failed
                 }
             },
-            false -> 0
+            false -> Frame::Matched
         }
     }
 
-    machine verify_and_write_png(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File, out_png: @[u8]) -> i32
+    machine verify_and_write_png(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File, out_png: @[u8]) -> Frame
     requires |byte_obs|::no_nul(out_png)
     blocks?
     terminates?
@@ -800,11 +842,11 @@ reaches |proc_auth|::StandardOutput
                 |png|::build_png_prefix(|scn|::SCENE_W as u32, |scn|::SCENE_H as u32, @mutable prefix);
                 let ok_p: bool = blocks? |scn|::write_exact(file, @prefix[..]);
                 mutable row_buf: [u8; 3072];
-                let code: i32 = match ok_p {
+                let code: Frame = match ok_p {
                     true -> blocks? loop_both(q, font, in_f, file, @mutable row_buf, 0, |png|::adler32_init()),
                     false -> {
                         |stderr|::ErrorConsole::write_line("check-ppm: failed to write PNG header");
-                        1
+                        Frame::Failed
                     }
                 };
                 _ = blocks? |fs|::Filesystem::close(file);
@@ -812,7 +854,7 @@ reaches |proc_auth|::StandardOutput
             },
             _ -> {
                 |stderr|::ErrorConsole::write_line("check-ppm: failed to create output PNG");
-                1
+                Frame::Failed
             }
         }
     }
@@ -825,7 +867,7 @@ reaches |proc_auth|::StandardOutput
         row_buf: @mutable [u8; 3072],
         y: u64,
         adler: |png|::Adler32
-    ) -> i32
+    ) -> Frame
     requires y <= |scn|::SCENE_H
     blocks?
     terminates?
@@ -835,8 +877,8 @@ reaches |proc_auth|::StandardOutput
         transition y < |scn|::SCENE_H {
             true -> match blocks? |scn|::read_exact(in_f, @mutable row_buf[..], |scn|::SCENE_ROW_BYTES) {
                 true -> {
-                    let bad_op: u64 = check_row_ops(q, font, y, @row_buf[..]);
-                    transition bad_op == MAX_OPS {
+                    let result: Frame = check_row_ops(q, font, y, @row_buf[..]);
+                    transition result in Frame::Matched {
                         true -> {
                             let is_last: bool = y + 1 == |scn|::SCENE_H;
                             mutable rhdr: [u8; 14];
@@ -854,40 +896,30 @@ reaches |proc_auth|::StandardOutput
                                 true -> blocks? loop_both(q, font, in_f, out_f, row_buf, y + 1, a2),
                                 false -> {
                                     |stderr|::ErrorConsole::write_line("check-ppm: failed writing PNG row");
-                                    1
+                                    Frame::Failed
                                 }
                             }
                         },
-                        false -> report_fail(bad_op, y)
+                        false -> result
                     }
                 },
                 false -> {
                     |stderr|::ErrorConsole::write_line("Truncated 1024x768 scanout");
-                    1
+                    Frame::Failed
                 }
             },
             false -> {
                 mutable suffix: [u8; 28];
                 |png|::build_png_suffix(|png|::adler32_finish(adler), @mutable suffix);
                 match blocks? |scn|::write_exact(out_f, @suffix[..]) {
-                    true -> 0,
+                    true -> Frame::Matched,
                     false -> {
                         |stderr|::ErrorConsole::write_line("check-ppm: failed writing PNG suffix");
-                        1
+                        Frame::Failed
                     }
                 }
             }
         }
-    }
-
-    machine report_fail(op_idx: u64, y: u64) -> i32
-    reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write("check-ppm: op ");
-        |scn|::write_u64_err(op_idx);
-        |stderr|::ErrorConsole::write(" failed at row ");
-        |scn|::write_u64_err(y);
-        |stderr|::ErrorConsole::write_line("");
-        1
     }
 }
 
@@ -1606,6 +1638,26 @@ reaches |fs_auth|::FilesystemContentRead
     }
 }
 
+// A status pixel can disagree while the preceding predicate already holds.
+// Keep the exact operation and row until the caller decides to stop polling.
+machine frame_self_test() -> bool reaches none {
+    mutable q: QueryList;
+    query_init(@mutable q);
+    mutable font: |scn|::FontTable;
+    mutable pixels: [u8; 3072];
+    let valid: bool = query_push_op(@mutable q, "px:0,190,000000")
+        && query_push_op(@mutable q, "px:140,190,27664a");
+    let waiting: Frame = check_row_ops(@q, @font, 190, @pixels[..]);
+    pixels[420] = 0x27u8;
+    pixels[421] = 0x66u8;
+    pixels[422] = 0x4au8;
+    let ready: Frame = check_row_ops(@q, @font, 190, @pixels[..]);
+    valid && (ready in Frame::Matched) && match waiting {
+        Frame::Mismatch { operation, row } -> operation == 1 && row == 190,
+        _ -> false
+    }
+}
+
 public machine query_self_test() -> bool
 reaches |proc_auth|::StandardOutput {
     mutable q: QueryList;
@@ -1630,5 +1682,5 @@ reaches |proc_auth|::StandardOutput {
     let sample: @[u8] = "Cathedral Rust lab: Cathedral matrix: child 1 0000000000000001 0000000000000000\nCathedral matrix: chCathedral Rust lab: ild 2 0000000000000002 0000000000000001\nMatrix control: 0000000000000001 7 3 0000000000000000\nMatrix control: 0000000000000001 7 3 0000000000000009\nCathedral chooser: owner handshake failed\n";
     feed_chunk(@mutable acc, sample, false);
     // Expected 3 failures: child 2 (kind 2), Matrix control status 9, chooser owner handshake
-    ok_p && ok_box && ok_mix && q.count == 6 && q.needs_font && acc.found == 3
+    frame_self_test() && ok_p && ok_box && ok_mix && q.count == 6 && q.needs_font && acc.found == 3
 }

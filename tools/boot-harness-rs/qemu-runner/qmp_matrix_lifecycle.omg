@@ -4,6 +4,7 @@
 //   - `--run-lifecycle-test` (replaces `lifecycle_test.py::exercise`)
 
 use qmp.omg as qmp;
+use query.omg as qry;
 use qmp_colors_suites.omg as qcs;
 use qmp_pointer_session.omg as qps;
 use qmp_suites.omg as qs;
@@ -426,7 +427,12 @@ terminates? {
         transition ok1 {
             true -> {
                 let op1: @[u8] = @op1_b.bytes[0..|qmp|::clamp_u64(op1_b.len, 1024)];
-                blocks? poll(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf, op1, op2, |time|::instant_now())
+                mutable queries: |qry|::QueryList;
+                |qry|::query_init(@mutable queries);
+                transition |qry|::query_push_op(@mutable queries, op1) && |qry|::query_push_op(@mutable queries, op2) {
+                    true -> blocks? poll(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf, @queries, |time|::instant_now()),
+                    false -> |qps|::fail_msg("invalid Notes scanout query")
+                }
             },
             false -> |qps|::fail_msg("notes op buffer overflow")
         }
@@ -439,8 +445,7 @@ terminates? {
             png_s: @[u8],
             font_s: @[u8],
             sbuf: @mutable |qmp|::SerialBuf,
-            op1: @[u8],
-            op2: @[u8],
+            queries: @|qry|::QueryList,
             started: |time|::Instant
         ) -> bool
         blocks?
@@ -459,18 +464,21 @@ terminates? {
             transition |qmp|::contains(txt, "user panic:") || |qmp|::contains(txt, "CATHEDRAL_RS_PANIC") {
                 true -> |qps|::fail_msg("Notes process panicked"),
                 false -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
-                    true -> match blocks? |qcs|::check_two_ops(ppm_s, font_s, png_s, op1, op2) {
-                        true -> true,
-                        false -> {
+                    // Scan first. Encode a PNG only on success or the final mismatch.
+                    true -> match blocks? |qry|::inspect_ppm(ppm_s, font_s, "-", queries) {
+                        |qry|::Frame::Matched -> (blocks? |qry|::cmd_check_ppm(ppm_s, font_s, png_s, queries)) == 0,
+                        |qry|::Frame::Failed -> false,
+                        |qry|::Frame::Mismatch { operation, row } -> {
                             let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
                             transition elapsed >= 15000 {
                                 true -> {
+                                    |qry|::report_mismatch(operation, row);
                                     blocks? |qcs|::dump_ppm_to_png(ppm_s, png_s);
                                     |qps|::fail_msg("Notes text/status differs")
                                 },
                                 false -> {
                                     blocks? |time_host|::TimeHost::sleep(50);
-                                    blocks? poll(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf, op1, op2, started)
+                                    blocks? poll(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf, queries, started)
                                 }
                             }
                         }
