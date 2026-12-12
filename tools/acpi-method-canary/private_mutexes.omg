@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // iASL -oa. PAIR takes two private mutexes and reenters one in NEST.
 use {aml}/model.omg;
+use {aml}/names.omg;
+use {execution}/engine.omg;
 use {execution}/execution_model.omg as exec;
 use {integers}/integers.omg;
 use {pipeline}/program.omg;
@@ -57,7 +59,7 @@ machine width(input: [u8; 1024], size: |integers|::IntegerSize) -> bool {
     let held: bool = |methods|::error(|methods|::call(state, size, 0x4b41454c), |exec|::ExecutionOutcome::InvalidState);
     let level: bool = |methods|::error(|methods|::call(state, size, 0x5244524f), |exec|::ExecutionOutcome::InvalidState);
     let reverse: bool = |methods|::error(|methods|::call(state, size, 0x454d4153), |exec|::ExecutionOutcome::InvalidState);
-    let shared: bool = |methods|::error(|methods|::call(state, size, 0x54534f48), |exec|::ExecutionOutcome::UnresolvedSynchronization);
+    let shared: bool = shared_request(|methods|::call(state, size, 0x54534f48));
     let retry: bool = |methods|::number(|methods|::call(state, size, 0x52494150), 0);
     prepared.outcome == |model|::Outcome::Success && nested && unowned && held && level && reverse && shared && retry && entries == state.store.space.count && firmware(size)
 }
@@ -66,7 +68,28 @@ machine firmware(size: |integers|::IntegerSize) -> bool {
     mutable input: [u8; 1024];
     |terms|::copy(@GLOBAL[..], @mutable input, 0);
     mutable prepared: |init|::Initialized = |init|::prepare_firmware(input, GLOBAL.length, 1, size, 128, 128, |model|::DebugOutput::RequireService);
-    let poll: bool = |methods|::error(|methods|::call(@mutable prepared.program, size, 0x4c4c4f50), |exec|::ExecutionOutcome::UnresolvedSynchronization);
-    let drop: bool = |methods|::error(|methods|::call(@mutable prepared.program, size, 0x504f5244), |exec|::ExecutionOutcome::UnresolvedSynchronization);
-    prepared.outcome in |init|::InitializationOutcome::Loaded && poll && drop
+    let poll: |engine|::ExecutionResult = |methods|::call(@mutable prepared.program, size, 0x4c4c4f50);
+    let drop: |engine|::ExecutionResult = |methods|::call(@mutable prepared.program, size, 0x504f5244);
+    prepared.outcome in |init|::InitializationOutcome::Loaded
+        && |methods|::error(poll, |exec|::ExecutionOutcome::UnresolvedSynchronization)
+        && |methods|::error(drop, |exec|::ExecutionOutcome::UnresolvedSynchronization)
+        && match poll.host_request {
+            |exec|::HostRequest::MutexAcquire {target, timeout} -> target in |exec|::MutexTarget::FirmwareGlobal && timeout == 0,
+            _ -> false
+        }
+        && match drop.host_request {
+            |exec|::HostRequest::MutexRelease {target} -> target in |exec|::MutexTarget::FirmwareGlobal,
+            _ -> false
+        }
+}
+
+machine shared_request(result: |engine|::ExecutionResult) -> bool {
+    |methods|::error(result, |exec|::ExecutionOutcome::UnresolvedSynchronization) && match result.host_request {
+        |exec|::HostRequest::MutexAcquire {target, timeout} -> timeout == 1234 && match target {
+            |exec|::MutexTarget::Shared {named, path, sync_level} ->
+                named && sync_level == 0 && |names|::path_equal(path, |methods|::path(0x44524853)),
+            _ -> false
+        },
+        _ -> false
+    }
 }

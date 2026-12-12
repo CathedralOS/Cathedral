@@ -323,6 +323,21 @@ passes timeouts 0, 41983 and 65535 to the recording handler and releases
 the same handles. It contributes no integer result from Acquire, so the
 method's addition fails with an Uninitialized operand.
 
+## Shared mutex requests
+
+Explicit AML Acquire and Release on a shared mutex return
+`UnresolvedSynchronization`. The returned request identifies the operation,
+the mutex's primary absolute name when available and its four-bit SyncLevel.
+An alias selects the same receiver. The predefined firmware Global Lock
+has a distinct target, including when referenced through an alias. Acquire
+preserves its two-byte WordData timeout, including zero for a poll and
+65535 for an indefinite wait. Release carries only the target.
+
+The interpreter captures these values before a failed method or table load
+discards its namespace. A consumer can inspect the pending operation without
+acquiring a lock or retaining an object index into that namespace.
+[Public reporting](../../../../../../tools/acpi-method-canary/upstream/README.md#timing-and-fatal-service-requests) · [Mutex assertions](../../../../../../tools/acpi-method-canary/private_mutexes.omg)
+
 ## Method-private Serialized calls
 
 A Serialized method declared directly under its executing owner has one
