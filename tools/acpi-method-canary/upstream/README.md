@@ -296,3 +296,5 @@ three calls, Integer 0x65 for the byte field, and the one-byte Buffer `36`
 for the variable field. Both DSDT widths give the same results. An out-of-range
 position rejects the table and discards the counter increment.
 [Native checks](../module_buffer_fields.omg)
+
+The DSDT runner starts with the standard scopes and the predefined `\_REV` Integer. The selected DSDT width applies to all input tables. [Initial namespace](../../../source/platform/libraries/acpi/pipeline/PORT.md#initial-firmware-namespace)

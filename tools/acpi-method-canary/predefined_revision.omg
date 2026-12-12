@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// 92-byte iASL DSDT, Scope (_SB) methods read the root _REV.
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/secondary_tables.omg;
+use {integers}/integers.omg;
+use method_regions.omg as methods;
+use module_terms.omg as terms;
+const BODY: [u8; 56] = [
+    0x10, 0x21, 0x5c, 0x5f, 0x53, 0x42, 0x5f, 0x14, 0x0c, 0x52, 0x52, 0x45,
+    0x56, 0x00, 0xa4, 0x5c, 0x5f, 0x52, 0x45, 0x56, 0x14, 0x0d, 0x54, 0x52,
+    0x45, 0x56, 0x00, 0xa4, 0x8e, 0x5c, 0x5f, 0x52, 0x45, 0x56, 0x14, 0x15,
+    0x4d, 0x41, 0x49, 0x4e, 0x00, 0xa4, 0x74, 0x5c, 0x2e, 0x5f, 0x53, 0x42,
+    0x5f, 0x52, 0x52, 0x45, 0x56, 0x0a, 0x02, 0x00
+];
+const REV: u32 = 0x5645525f;
+public machine check() -> bool {
+    let standard: |model|::NamespaceResult = |namespace|::firmware_namespace();
+    let direct: |model|::Lookup = |namespace|::get(standard.space, |methods|::path(REV));
+    let value: bool = match |namespace|::object_at(standard.space, direct.object).value {
+        |model|::Value::Integer { number } -> number == 2,
+        _ -> false
+    };
+    let plain: |model|::Lookup = |namespace|::get(|namespace|::empty(), |methods|::path(REV));
+    value && direct.outcome == |model|::Outcome::Success && standard.outcome == |model|::Outcome::Success && standard.space.count == 7 && standard.space.object_count == 1
+        && plain.outcome == |model|::Outcome::MissingObject && width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+machine width(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@BODY[..], @mutable input, 0);
+    mutable prepared: |init|::Initialized = |init|::prepare_firmware(input, BODY.length, 1, size, 256, 256, |model|::DebugOutput::NoDebugger);
+    let main: bool = |methods|::number(|methods|::call(@mutable prepared.program, size, 0x4e49414d), 0);
+    // A secondary table reads the predefined object's type.
+    let secondary: [u8; 14] = [0x14, 0x0d, 0x54, 0x59, 0x50, 0x45, 0, 0xa4, 0x8e, 0x5c, 0x5f, 0x52, 0x45, 0x56];
+    let added: |init|::LoadResult = |secondary_tables|::append(@mutable prepared.program, 2, @secondary[..], 128, 128);
+    let typed: bool = |methods|::number(|methods|::call(@mutable prepared.program, size, 0x45505954), 1);
+    let count: u64 = prepared.program.store.space.count;
+    // Alias (TYPE, _REV) collides with the predefined binding.
+    let duplicate: [u8; 9] = [0x06, 0x54, 0x59, 0x50, 0x45, 0x5f, 0x52, 0x45, 0x56];
+    let rejected: |init|::LoadResult = |secondary_tables|::append(@mutable prepared.program, 3, @duplicate[..], 128, 128);
+    let rollback: bool = match rejected.outcome { |init|::InitializationOutcome::NamespaceFailure { reason } -> reason == |model|::Outcome::NameCollision, _ -> false };
+    prepared.outcome in |init|::InitializationOutcome::Loaded && main && added.outcome in |init|::InitializationOutcome::Loaded && typed && rollback
+        && prepared.program.store.space.count == count && prepared.program.sources.count == 2 && |methods|::number(|methods|::call(@mutable prepared.program, size, 0x4e49414d), 0)
+}

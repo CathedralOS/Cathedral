@@ -188,3 +188,20 @@ and the pinned Rust interpreter. The Cathedral checks cover both integer
 widths. A fourth table writes 99, declares a name and then requests a region
 read. The failed append preserves the counter, source ranges and object count.
 [Executable tables](../../../../../tools/acpi-method-canary/secondary_tables.omg)
+
+## Initial firmware namespace
+
+The hosted DSDT runner calls `prepare_firmware`. It starts with the root,
+the five standard scopes and the predefined Integer `\_REV` with value 2.
+This consumes seven of the 32 namespace entries and one of the 64 object
+slots. A secondary table uses the same objects. An attempted Alias with
+`\_REV` as its destination fails with `NameCollision` and rolls back. The isolated `prepare` and
+`prepare_with_debug_output` entry points start with only the root.
+
+ACPI 6.6 §5.7.4 defines a value of 2 for an implementation that supports
+ACPI 2 or later. Both DSDT integer widths observe that value. The
+implementation-specific Revision opcode has its own definition. A
+92-byte DSDT reopens the system-bus scope and reads the root value.
+The pinned Rust interpreter and ACPICA both report 2. ACPICA also reports
+object type 1. The OS identity strings and the host Global Lock have
+separate policy and adapter requirements.
