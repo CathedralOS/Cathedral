@@ -510,6 +510,9 @@ read the field at the DSDT Integer width. [Field reference checks](tools/acpi-me
 Packages constructed by methods capture named BufferField values, including aliases and
 width-dependent QWord fields. [Package field fixture](tools/acpi-method-canary/README.md#named-fields-in-method-created-packages)
 
+VarPackage now evaluates runtime count expressions within the AML envelope. The shared
+work budget covers surplus initializer validation. [Runtime count cases](tools/acpi-method-canary/README.md#runtime-varpackage-counts)
+
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
 executes a 214-byte AML term list through the public program API. Native SizeOf
