@@ -382,8 +382,9 @@ The kernel's exclusive interrupt work owns the scheduler RAM. A register driver
 also needs the bounded EDU register grant to remain live across syscalls. One
 implementation borrows the existing RAM run and retains the grant beside that
 borrow. Its static callback takes a state type parameterized by the RAM
-lifetime. Stock Omega resolves a direct call on this type but rejects passing
-that same method as a static callback.
+lifetime. The earlier guest compiler resolves a direct call on this type but
+rejects passing the method as a static callback. Omega 2bc3a70c706 accepts
+the Linux case. [Compiler and firmware results](#lifetime-qualified-work-on-omega-2bc3a70c706)
 
 This Linux program isolates the compiler dependency using one borrowed integer.
 Save it as `main.omg`.
@@ -589,6 +590,48 @@ lifetime survives callback installation alongside scheduler RAM. Its live
 qualification requires the driver to read inverted liveness, wake on its
 interrupt, acknowledge it, cancel a blocked wait on retirement, and obtain
 a fresh grant on relaunch.
+
+
+### Lifetime-qualified work on Omega 2bc3a70c706
+
+With the matching bundled library, the unmodified single-borrow program
+above checked, built and exited zero. The direct-call and owned-word
+controls also exited zero. The hosted two-borrow program passes the
+original RAM lifetimes to a static callback that copies a word into the
+caller's observation slot. It repeats the call with a second value and checks
+both results. To run it from
+the Cathedral root, use the selected compiler and its library.
+
+```sh
+omega --target linux_x86_64 --build-dir build/edu-borrowed-work tools/edu-register-canary/borrowed-work/build.omg
+build/edu-borrowed-work/omega-program
+```
+
+The firmware comparison used Cathedral `26406a21`. The direct EDU firmware
+probe published an EFI image and passed all seven q35/OVMF placements.
+In the alternate probe the callback retained
+an already opened `CLayout<Registers> in Mediated` and a mutable RAM word.
+Its first register operation copied the identification value into RAM.
+Both the static callback and a direct call on that same record reached
+native compilation, where the compiler could not establish the placed
+register read's backing. The static variant passed the 319-file source
+check. The dedicated driver's interrupt wait and regrant still require
+a live ring-3 qualification.
+[Hosted control](borrowed-work/main.omg) · [Omega callback change](https://github.com/CathedralOS/Omega/pull/14690)
+
+In the kernel experiment, both a retained extent and a pre-opened register
+view reached the diagnostic “substituted service lacks a portable application
+identity”. On Linux a `boundary trait Work<T>` with an explicit
+`invokes Work<T>` reproduced it. Removing that invocation in the isolated
+control or passing owned scalar state allowed source checking. Omega later
+changed how it identifies these services. [Omega service-identity change](https://github.com/CathedralOS/Omega/pull/14743)
+
+The unchanged kernel sources at Cathedral `c8e37c4e` passed the 269-file
+check. The normal kernel builder emitted the terminal Psi and supplied its
+reviewed bootstrap and interrupt-delivery assumptions. Native composition
+then rejected the placement of installed handler `MachineId(21)` because
+the function padding differed. This compiler produced no full kernel EFI
+image for a ring-3 boot.
 
 ### Full kernel boots after the AML changes
 
