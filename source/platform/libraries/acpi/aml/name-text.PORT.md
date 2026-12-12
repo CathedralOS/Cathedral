@@ -140,3 +140,17 @@ labels the 47-byte resource Buffer `\_SB_.TPD0._CRS`. Sixteen name
 segments reach method lookup. Seventeen segments, a parent-relative or bare
 root path, an empty segment and an oversized argument fail before execution.
 [Named method runs](../../../../../tools/acpi-method-canary/upstream/README.md#named-methods-in-pinned-fixtures)
+
+## Ordered component text
+
+The raw formatter accepts the original sequence of Root, Prefix and Segment
+values. It retains interior prefixes and roots, including the dot after a
+segment followed by either marker. Each valid segment contributes its four
+original ASCII bytes. Normalized paths continue to use the existing formatter.
+
+Fifteen inputs match the pinned Rust `AmlName::as_string` byte for byte.
+They include the empty name, a relative segment, consecutive roots, a trailing
+prefix and a segment followed by a root. The native loader also checks the
+256-byte output boundary, an invalid leading NameSeg digit and the 1,024-input
+work limit. Failures return an outcome without a partial string.
+[Formatter](name_text.omg) · [Native cases](../../../../../tools/acpi-loader-canary/raw_name_text.omg)

@@ -414,6 +414,9 @@ ACPI-004 normalizes ordered AML name components and shares the one-segment
 search predicate across namespace, interpreter and routing lookups.
 [242 pinned Rust path results](source/platform/libraries/acpi/aml/PORT.md#component-path-normalization)
 
+Raw AML name formatting now preserves the original components, including interior
+prefixes. [Source and bounded cases](source/platform/libraries/acpi/aml/name-text.PORT.md#ordered-component-text)
+
 The namespace cursor traverses levels in NameSeg byte order and supports
 skipping a subtree. Five complete visit sequences match the pinned Rust
 traversal. [Cursor semantics and checks](source/platform/libraries/acpi/aml/PORT.md#namespace-level-traversal)

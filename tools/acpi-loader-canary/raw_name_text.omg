@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Render raw ordered components from the pinned AmlName formatter.
+use {aml}/model.omg;
+use {aml}/name_text.omg as text_names;
+use {aml}/path_components.omg as parts;
+
+public machine check() -> bool {
+    example("", "")
+        && example("R", "\\")
+        && example("P", "^")
+        && example("S", "A1_B")
+        && example("RS", "\\A1_B")
+        && example("PS", "^A1_B")
+        && example("SS", "A1_B.A1_B")
+        && example("SP", "A1_B.^")
+        && example("SR", "A1_B.\\")
+        && example("SRP", "A1_B.\\^")
+        && example("SPS", "A1_B.^A1_B")
+        && example("RPS", "\\^A1_B")
+        && example("RSS", "\\A1_B.A1_B")
+        && example("RRSP", "\\\\A1_B.^")
+        && example("PPSP", "^^A1_B.^") && boundaries()
+}
+machine example(symbols: @[u8], expected: @[u8]) -> bool {
+    mutable input: [|parts|::Component; 4];
+    transition symbols.length <= 4 {
+        false -> false,
+        true -> {
+            fill(symbols, @mutable input, 0);
+            match |text_names|::format_components(@input[0..symbols.length]) {
+                |text_names|::TextResult::Text { length, bytes } -> length == expected.length && same(expected, @bytes, 0),
+                _ -> false
+            }
+        }
+    }
+}
+machine fill(symbols: @[u8], input: @mutable [|parts|::Component; 4], at: u64)
+    requires at <= 4
+    terminates by 4 - at
+{
+    transition at < 4 && at < symbols.length {
+        true -> {
+            input[at] = match symbols[at] { 82 -> |parts|::Component::Root, 80 -> |parts|::Component::Prefix, _ -> |parts|::Component::Segment { value: 0x425f3141 } };
+            fill(symbols, input, at + 1)
+        },
+        false -> {}
+    }
+}
+machine same(expected: @[u8], bytes: @[u8; 256], at: u64) -> bool
+    requires at <= 256
+    terminates by 256 - at
+{
+    transition { at >= expected.length -> (at == expected.length), at >= 256 -> false, bytes[at] != expected[at] -> false, _ -> same(expected, bytes, at + 1) }
+}
+machine boundaries() -> bool {
+    mutable input: [|parts|::Component; 1025];
+    // Default components are Root. Fill the final four bytes with one Segment.
+    input[252] = |parts|::Component::Segment { value: 0x425f3141 };
+    let exact: bool = match |text_names|::format_components(@input[0..253]) {
+        |text_names|::TextResult::Text { length, bytes } -> length == 256 && bytes[0] == 92 && bytes[251] == 92 && bytes[252] == 65 && bytes[255] == 66,
+        _ -> false
+    };
+    let overflow: bool = failed(|text_names|::format_components(@input[0..254]), |model|::Outcome::Capacity);
+    input[0] = |parts|::Component::Segment { value: 0x41414130 };
+    exact && overflow && failed(|text_names|::format_components(@input[0..1]), |model|::Outcome::InvalidName)
+        && failed(|text_names|::format_components(@input[..]), |model|::Outcome::WorkLimit)
+}
+machine failed(result: |text_names|::TextResult, expected: |model|::Outcome) -> bool {
+    match result { |text_names|::TextResult::Failure { error } -> error == expected, _ -> false }
+}
