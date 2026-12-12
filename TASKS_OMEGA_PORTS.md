@@ -416,6 +416,9 @@ The canonical loader retains iASL's constant-false External declarations as
 import metadata and the full-table scanner traverses the same blocks. A q35 DSDT with two externals preserved both routing packages and
 the local GSIF alias. [External declaration fixtures](source/platform/libraries/acpi/aml/PORT.md#external-declarations-in-full-tables).
 
+The full-table scanner also traverses Noop and Name objects with literal-count VarPackage
+initializers. [Full-table package checks](source/platform/libraries/acpi/aml/PORT.md#noop-and-varpackage-declarations-in-full-tables)
+
 The bounded loader installs the five fixed-width Create*Field declarations
 from named source Buffers and literal offsets. The fixture exercises an alias,
 an enclosing-scope lookup and the final valid byte. Its six field values and

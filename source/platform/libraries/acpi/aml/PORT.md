@@ -312,6 +312,22 @@ Consumers evaluating the value select the DSDT integer width. ACPICA
 20250404 returned `FFFFFFFF` and `76543210` for Ones and the low half of
 `FEDCBA9876543210` in revision 1. Revision 2 retained all 64 bits.
 
+### Noop and VarPackage declarations in full tables
+
+The reader advances over a module-level Noop using one traversal step. For
+Name initializers encoded as VarPackage, it checks the package boundary and
+reads the literal count within that boundary. Nested initializer bytes stay
+inside the named object. The test Buffer contains a decoy Name(TAIL, One).
+The reader finds the actual TAIL and the method following it. A truncated
+count or a dynamic count stops the static lookup. The special If(Zero)
+External metadata envelope still accepts only External declarations.
+[Scanner fixture](../../../../../tools/edu-register-canary/static_package_checks.omg)
+
+ACPIExec 20250404 returned 42 from TAIL and "item" from PICK in the 57-byte
+TermList. Adding it to a captured q35 DSDT produced an 8,372-byte checksummed
+table. The host route reader resolved slots 1 and 2 to GSIs 21 and 22. The
+previous reader rejected that table at the first Noop.
+
 ### Fixed-width buffer fields in full tables
 
 The static reader consumes CreateBitField, CreateByteField, CreateWordField,

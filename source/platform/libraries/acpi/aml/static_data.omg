@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Extents of constant DataRefObjects in a load-time Name declaration.
 use bytes.omg;
+use opcodes.omg;
 use {integer_helpers}/integers.omg;
 use model.omg;
 
@@ -65,16 +66,34 @@ public machine span(
     transition {
         tag.outcome != |model|::Outcome::Success -> tag,
         tag.value == 0x0d && tag.next <= end -> string_end(input, end, tag.next),
-        tag.value == 0x11 || tag.value == 0x12 -> {
+        tag.value == 0x11 || tag.value == 0x12 || tag.value == |opcodes|::OP_VarPackage as u64 -> {
             let package: |model|::Envelope = |bytes|::envelope_slice(input, end, tag.next);
-            transition package.outcome == |model|::Outcome::Success && package.body >= package.end {
-                true -> |model|::Read {
+            transition {
+                package.outcome != |model|::Outcome::Success -> |model|::Read {
+                        outcome: package.outcome,
+                        value: 0,
+                        next: 0,
+                        offset: package.offset
+                    },
+                package.body >= package.end -> |model|::Read {
                         outcome: |model|::Outcome::Truncated,
                         value: 0,
                         next: 0,
                         offset: package.body
                     },
-                false -> |model|::Read {
+                tag.value == |opcodes|::OP_VarPackage as u64 -> {
+                    let count: |model|::Read = integer(input, package.end, package.body);
+                    transition count.outcome == |model|::Outcome::Success {
+                        true -> |model|::Read {
+                                outcome: count.outcome,
+                                value: 0,
+                                next: package.end,
+                                offset: 0
+                            },
+                        false -> count
+                    }
+                },
+                _ -> |model|::Read {
                         outcome: package.outcome,
                         value: 0,
                         next: package.end,
