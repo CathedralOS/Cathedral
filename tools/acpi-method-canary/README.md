@@ -302,3 +302,17 @@ Explicit DerefOf of a RefOf to a named BufferField remains separate work.
 ACPIExec reports ObjectType 14 for that expression and converts it to an
 Integer when used in Add. Its debugger rejects the bare BufferField return
 with AE_TYPE.
+
+## Named buffer field Store destinations
+
+The fixture loads 259 bytes of AML assembled by iASL 20250404. Cathedral
+and ACPIExec agree on the following reads after Store. Writing 0x4321 to
+a byte field leaves 0x21 in the field. Writing the two bytes 45 67 through
+a Word alias produces 0x6745. The String "AB" produces 0x4241. Clearing
+bit 1 leaves 0x10 in its backing byte, and the adjacent byte at index 3
+remains 0x78. [Method fixture](named_field_stores.omg)
+
+Return(Store(...)) preserves the full Integer 0x4321, the one-byte Buffer
+45, and the String "XY". Passing a Package to the same Word destination
+fails in both interpreters. The following method still reads 0x5958, the
+value written by "XY" before the failed call.
