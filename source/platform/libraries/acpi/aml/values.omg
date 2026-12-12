@@ -261,6 +261,16 @@ machine fail(
     updated_value_state.done = true;
     updated_value_state
 }
+// Preserve the original syntax error for static callers. An initializing
+// Program may execute the size TermArg in the table frame.
+machine size_failure(
+    value: |model|::ValueState,
+    offset: u64
+) -> |model|::ValueState {
+    mutable stopped: |model|::ValueState = fail(value, |model|::Outcome::UnsupportedSyntax, offset);
+    stopped.pending_size = true;
+    stopped
+}
 public machine parse_value(
     input: @[u8; 1024],
     end: u64,
@@ -272,6 +282,7 @@ public machine parse_value(
     budget: u64
 ) -> |model|::ValueState {
     let initial: |model|::ValueState = |model|::ValueState {
+        pending_size: false,
         outcome: |model|::Outcome::Success,
         offset: 0,
         space: space,
@@ -298,6 +309,7 @@ public machine parse_value(
         true -> finish_value(input, initial, budget),
         _ ->
             (|model|::ValueState {
+                pending_size: false,
                 outcome: |model|::Outcome::InvalidState,
                 offset: at,
                 space: space,
@@ -398,6 +410,7 @@ machine extra_members(
     terminates by fuel
 {
     transition {
+        scratch.pending_size -> size_failure(prefix, scratch.offset),
         scratch.outcome != |model|::Outcome::Success -> fail(prefix, scratch.outcome, scratch.offset),
         fuel == 0 -> fail(prefix, |model|::Outcome::WorkLimit, scratch.at),
         scratch.done && scratch.at == prefix.end -> {
@@ -528,17 +541,19 @@ public machine value_step(
         transition token.value {
             18 -> open(input, value, end, token, false),
             19 -> open(input, value, end, token, true),
-            _ -> literal(input, value, end)
+            _ -> literal(input, value, end, token.value == 0x11)
         }
     }
     machine literal(
         input: @[u8; 1024],
         value: |model|::ValueState,
-        end: u64
+        end: u64,
+        buffer: bool
     ) -> |model|::ValueState {
         let parsed: |model|::ValueRead = atom(input, end, value.at, value.unit, value.scope, value.allow_reference || value.depth > 0);
-        transition parsed.outcome == |model|::Outcome::Success {
-            true -> call_store_2(value, parsed.value, parsed.next),
+        transition {
+            buffer && parsed.outcome == |model|::Outcome::UnsupportedSyntax -> size_failure(value, parsed.offset),
+            parsed.outcome == |model|::Outcome::Success -> call_store_2(value, parsed.value, parsed.next),
             _ -> call_fail_3(value, parsed.outcome, parsed.offset)
         }
     }
@@ -581,8 +596,10 @@ public machine value_step(
         package: |model|::Envelope
     ) -> |model|::ValueState {
         let count: |model|::Read = integer(input, package.end, package.body);
-        let result: |model|::ValueState = open_package(value, package, count);
-        result
+        match count.outcome == |model|::Outcome::UnsupportedSyntax {
+            true -> size_failure(value, count.offset),
+            false -> open_package(value, package, count)
+        }
     }
 
     machine call_fail_0(
@@ -965,7 +982,7 @@ machine sized_declaration(
                                 }
                             }
                         },
-                        _ -> fail(value, |model|::Outcome::UnsupportedSyntax, body.body)
+                        _ -> size_failure(value, body.body)
                     }
             }
         }

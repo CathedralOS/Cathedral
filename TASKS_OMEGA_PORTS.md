@@ -517,7 +517,9 @@ and restoration on Break and Continue. [Scope and depth checks](tools/acpi-metho
 
 The width-aware module loader snapshots named Integer sizes for Buffer and
 VarPackage declarations. The pinned package.asl reproduces both package
-sizes and all 15 members around a Store to the size object.
+sizes and all 15 members around a Store to the size object. Computed sizes
+in table Names also execute under the table’s work budget and preserve the
+namespace and source transaction on failure.
 [Original table and bounds](tools/acpi-method-canary/upstream/README.md#named-sizes-in-module-declarations)
 
 All 19 pinned AML assets have recorded verification outcomes. The original
