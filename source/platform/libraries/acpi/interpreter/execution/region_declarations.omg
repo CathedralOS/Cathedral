@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Executable declarations retain only AML metadata in the current invocation.
+// Executable region declarations evaluate their operands into inert AML metadata.
 use {aml}/bytes.omg;
 use {aml}/names.omg;
 use {aml}/model.omg;
@@ -120,21 +120,15 @@ machine retire(
                         name.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(name.outcome),
                         region_space.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(region_space.outcome),
                         _ -> {
-                            mutable candidate: |model|::Namespace = store.space;
                             let region: |model|::Value = |model|::Value::OperationRegion {
                                 space: (region_space.value & 255) as u8,
                                 base: base.slot.number,
                                 length: length.slot.number,
                                 scope: frame.scope
                             };
-                            let allocation: |model|::Read = |namespace|::allocate_mut(@mutable candidate, region);
-                            let bound: |model|::Outcome = match allocation.outcome == |model|::Outcome::Success {
-                                true -> |namespace|::bind_created(@mutable candidate, frame.scope, name.value, allocation.value),
-                                false -> allocation.outcome
-                            };
+                            let bound: |model|::Outcome = publish_region(@mutable store.space, frame, name.value, region);
                             match bound == |model|::Outcome::Success {
                                 true -> {
-                                    store.space = candidate;
                                     frame.cache_count = 0;
                                 },
                                 false -> {
@@ -149,6 +143,38 @@ machine retire(
     }
 }
 
+// Table declarations follow the loader's normal name binding. Method calls
+// keep their existing temporary namespace and collision checks.
+machine publish_region(
+    space: @mutable |model|::Namespace,
+    frame: @|execution|::Frame,
+    name: |model|::Path,
+    region: |model|::Value
+) -> |model|::Outcome {
+    transition frame.table_declarations {
+        true -> {
+            let installed: |model|::NamespaceResult = |namespace|::insert($space, name, region);
+            $space = installed.space;
+            installed.outcome
+        },
+        false -> {
+            mutable candidate: |model|::Namespace = $space;
+            let allocation: |model|::Read = |namespace|::allocate_mut(@mutable candidate, region);
+            let bound: |model|::Outcome = match allocation.outcome == |model|::Outcome::Success {
+                true -> |namespace|::bind_created(@mutable candidate, frame.scope, name, allocation.value),
+                false -> allocation.outcome
+            };
+            match bound == |model|::Outcome::Success {
+                true -> {
+                    $space = candidate;
+                },
+                false -> {
+                }
+            };
+            bound
+        }
+    }
+}
 machine install(
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
