@@ -148,3 +148,22 @@ for TINT through TLEN. The tests exercise source and length conversions,
 maximum length, early NUL and replacement of an Integer target with a String.
 ACPICA returned the byte 0xFE for TERR. Cathedral’s bounded ASCII profile
 returns Encoding and TGET confirms that DEST still contains `A`.
+
+## ConcatenateResTemplate
+
+The [native resource fixture](resource_concat.omg) contains AML assembled by
+ACPICA 20250404 with `iasl -oa`. LEFT describes IRQ 5. RGHT describes an
+eight-port I/O range at 0x3F8. PAIR returns their concatenation, LOCL writes
+the reverse order through Local0, and SAVE stores the forward result in a
+13-byte named Buffer. ACPICA and Cathedral returned the same bytes.
+
+| Method | Returned Buffer in hexadecimal |
+| --- | --- |
+| PAIR, SAVE and READ | `22 20 00 47 01 F8 03 F8 03 01 08 79 00` |
+| LOCL | `47 01 F8 03 F8 03 01 08 22 20 00 79 00` |
+| EMPT, two empty Buffers | `79 00` |
+
+A one-byte input on either side fails before updating the named target. READ
+returns the last complete result. Concatenating two vendor descriptors with
+128-byte payloads produces a 264-byte resource template in ACPICA. Cathedral
+reports Capacity at its 256-byte result limit and preserves the target.

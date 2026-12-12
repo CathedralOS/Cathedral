@@ -55,3 +55,12 @@ the full-buffer checks belong to the separate checked execution stage. The
 reference includes 23 private result-block mirrors and nine accepted-profile
 byte agreements. Native Omega, firmware, complete AML dispatch and
 resource acquisition remain outside this component.
+
+## Native AML execution
+
+The [method fixture](../../../../../tools/acpi-method-canary/README.md#concatenaterestemplate)
+now reaches this composition helper through opcode 0x84, including left and
+right descriptor validation, the output limit and Store into a named Buffer.
+The final byte-write helper explicitly requires both EndTag indexes to be below
+4096. Its caller checks those bounds before writing. The component receipts
+above describe the earlier source revision.
