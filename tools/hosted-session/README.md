@@ -15,7 +15,7 @@ in the race, independent of backend speed.
 [Virtual clock checks](virtual_clock.omg) cover tagged and ordinary spawn
 records, denial without a clock grant and timed receive across wraparound.
 [Diagnostic routing](diagnostics.omg) exercises actual copied IPC, bad
-ranges, oversized messages and a closed sender. Run
+ranges, oversized messages, a full queue and a closed sender. Run
 `omega-matrix-upstream-test` for the corresponding installed executables,
 including the launch transfer, a timed park and reclamation.
 
