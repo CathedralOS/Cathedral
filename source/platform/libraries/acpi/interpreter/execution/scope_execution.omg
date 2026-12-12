@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A typed namespace level created by a method lives until that invocation exits.
+use {aml}/model.omg;
+use {aml}/scope_declarations.omg;
+use {aml}/namespace.omg;
+use execution_model.omg as execution;
+use execution_names.omg;
+use control.omg;
+
+machine enter(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    token: |model|::Read
+) -> |execution|::ExecutionOutcome {
+    let kind: |model|::LevelKind = match token.value {
+        0x10 -> |model|::LevelKind::Scope,
+        0x5b82 -> |model|::LevelKind::Device,
+        0x5b83 -> |model|::LevelKind::Processor,
+        0x5b84 -> |model|::LevelKind::PowerResource,
+        _ -> |model|::LevelKind::ThermalZone
+    };
+    let parsed: |scope_declarations|::Declaration = |scope_declarations|::read(input, frame.end, token.next, frame.scope, kind, @store.space);
+    transition {
+        frame.operation_count != 0 -> |execution|::ExecutionOutcome::BadEncoding,
+        parsed.name.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(parsed.name.outcome),
+        frame.block_count >= 8 -> |execution|::ExecutionOutcome::Depth,
+        kind == |model|::LevelKind::Scope -> {
+            let level: |model|::Lookup = |namespace|::level(store.space, parsed.name.value);
+            match level.outcome == |model|::Outcome::Success {
+                true -> |control|::enter_scope(frame, parsed.name.value, parsed.name.next, parsed.package.end),
+                false -> |execution_names|::declaration_outcome(level.outcome)
+            }
+        },
+        _ -> publish(store, frame, kind, parsed)
+    }
+}
+machine publish(
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    kind: |model|::LevelKind,
+    parsed: |scope_declarations|::Declaration
+) -> |execution|::ExecutionOutcome {
+    mutable candidate: |model|::Namespace = store.space;
+    let index: u64 = candidate.count;
+    let object: |model|::Read = |namespace|::allocate_mut(@mutable candidate, parsed.object);
+    let bound: |model|::Outcome = match object.outcome == |model|::Outcome::Success {
+        true -> |namespace|::bind_created(@mutable candidate, |control|::method_scope(frame), parsed.name.value, object.value),
+        false -> object.outcome
+    };
+    transition {
+        bound != |model|::Outcome::Success -> |execution_names|::declaration_outcome(bound),
+        index >= 32 || candidate.count != index + 1 -> |execution|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let entered: |execution|::ExecutionOutcome = |control|::enter_scope(frame, parsed.name.value, parsed.name.next, parsed.package.end);
+            match entered == |execution|::ExecutionOutcome::Success && index < 32 {
+                true -> {
+                    candidate.entries[index].has_level = true;
+                    candidate.entries[index].level = kind;
+                    store.space = candidate;
+                },
+                false -> {
+                }
+            };
+            entered
+        }
+    }
+}

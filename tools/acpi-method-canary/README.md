@@ -652,3 +652,19 @@ The original 195-byte TermList in the pinned Rust forward-reference test
 selects the later LATE device from another scope. GET0 returns Device, TYP0
 returns 6 and SIZ0 rejects the unsized operand.
 [Native checks](device_result.omg) · [Upstream runner](upstream/README.md#named-methods-in-pinned-fixtures)
+
+### Namespace scopes inside methods
+
+A method can open an existing Scope or create a Device, Processor, PowerResource
+or ThermalZone. The loader and interpreter share the package, NameString and
+fixed header decoder. On leaving the block the interpreter restores the outer
+scope. Returning from the method retires the new names, including children of
+a reopened global Device.
+
+The 256-byte DSDT declares a Device with a ThermalZone child, a parent-relative
+Name, a Processor and a PowerResource. META returns 0x66. MAIN calls META twice
+and returns 0xCC. A second 115-byte DSDT opens a global Device, adds a temporary
+name and reads a value already in the Device. Calling its method twice produces
+0x82. The pinned Rust interpreter and ACPIExec produce those results. The
+native fixture checks both integer widths and compares namespace counts after
+return and after division by zero. [Scoped method fixtures](method_scopes.omg)

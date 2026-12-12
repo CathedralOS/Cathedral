@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Decode the namespace path and any fixed metadata before entering a scoped TermList.
+use model.omg;
+use bytes.omg;
+use names.omg;
+use namespace_levels.omg;
+public data Declaration [copy] {
+    name: |model|::PathResult;
+    package: |model|::Envelope;
+    object: |model|::Value;
+}
+
+public machine read(
+    input: @[u8; 1024],
+    end: u64,
+    next: u64,
+    scope: |model|::Path,
+    kind: |model|::LevelKind,
+    space: @|model|::Namespace
+) -> Declaration {
+    mutable result: Declaration;
+    result.package = |bytes|::envelope(input, end, next);
+    transition result.package.outcome == |model|::Outcome::Success {
+        false -> {
+            result.name.outcome = result.package.outcome;
+            result.name.offset = result.package.offset;
+            result
+        },
+        true -> {
+            result.name = scoped_name(input, result.package.end, result.package.body, scope, kind, space);
+            match result.name.outcome == |model|::Outcome::Success {
+                true -> metadata(input, result, kind),
+                false -> result
+            }
+        }
+    }
+}
+machine metadata(
+    input: @[u8; 1024],
+    parsed: Declaration,
+    kind: |model|::LevelKind
+) -> Declaration {
+    mutable result: Declaration = parsed;
+    match kind {
+        |model|::LevelKind::Processor -> {
+            let fields: |model|::Read = |bytes|::read_le(input, parsed.package.end, parsed.name.next, 6);
+            result.object = |model|::Value::Processor {
+                id: (fields.value & 255) as u8,
+                address: ((fields.value >> 8) & 0xffffffff) as u32,
+                length: ((fields.value >> 40) & 255) as u8
+            };
+            advance(result, fields)
+        },
+        |model|::LevelKind::PowerResource -> {
+            let fields: |model|::Read = |bytes|::read_le(input, parsed.package.end, parsed.name.next, 3);
+            result.object = |model|::Value::PowerResource {
+                system_level: (fields.value & 255) as u8,
+                order: ((fields.value >> 8) & 0xffff) as u16
+            };
+            advance(result, fields)
+        },
+        |model|::LevelKind::Device -> {
+            result.object = |model|::Value::Device;
+            result
+        },
+        |model|::LevelKind::ThermalZone -> {
+            result.object = |model|::Value::ThermalZone;
+            result
+        },
+        _ -> result
+    }
+}
+machine advance(
+    parsed: Declaration,
+    fields: |model|::Read
+) -> Declaration {
+    mutable result: Declaration = parsed;
+    result.name.outcome = fields.outcome;
+    result.name.offset = fields.offset;
+    result.name.next = fields.next;
+    result
+}
+
+// Scope reopens the nearest existing namespace entry. The static loader
+// retains its local level-creation behavior when no such entry exists.
+machine reopening_scope(
+    space: @|model|::Namespace,
+    scope: |model|::Path,
+    raw: |model|::PathResult,
+    fallback: |model|::PathResult
+) -> |model|::PathResult {
+    let found: |model|::PathResult = |namespace_levels|::enclosing(space, raw.value, scope, |namespace_levels|::Match::Entry);
+    transition found.outcome == |model|::Outcome::Success {
+        true -> |model|::PathResult {
+                outcome: found.outcome,
+                value: found.value,
+                next: raw.next,
+                offset: raw.offset
+            },
+        false -> fallback
+    }
+}
+machine scoped_name(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    scope: |model|::Path,
+    kind: |model|::LevelKind,
+    space: @|model|::Namespace
+) -> |model|::PathResult {
+    let raw: |model|::PathResult = |names|::namestring(input, end, at);
+    transition {
+        raw.outcome != |model|::Outcome::Success -> raw,
+        kind == |model|::LevelKind::Scope && !raw.value.absolute && raw.value.parents == 0 && raw.value.count == 1 ->
+            reopening_scope(space, scope, raw, full(raw, scope, kind)),
+        _ -> full(raw, scope, kind)
+    }
+    machine full(
+        raw: |model|::PathResult,
+        scope: |model|::Path,
+        kind: |model|::LevelKind
+    ) -> |model|::PathResult {
+        let result: |model|::PathResult = |names|::resolve(raw.value, scope);
+        mutable out: |model|::PathResult = result;
+        out.next = raw.next;
+        transition kind {
+            |model|::LevelKind::Scope -> (out),
+            _ -> nonempty(raw, out)
+        }
+    }
+    machine nonempty(
+        raw: |model|::PathResult,
+        out: |model|::PathResult
+    ) -> |model|::PathResult {
+        transition raw.value.count > 0 {
+            true -> (out),
+            _ ->
+                (|model|::PathResult {
+                    outcome: |model|::Outcome::InvalidName,
+                    value: |model|::Path {
+                        absolute: false,
+                        parents: 0,
+                        count: 0,
+                        segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                    },
+                    next: 0,
+                    offset: raw.next
+                })
+        }
+    }
+}
