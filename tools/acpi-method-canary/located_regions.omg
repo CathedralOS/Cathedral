@@ -31,6 +31,14 @@ const BODY: [u8; 191] = [
     0x0b, 0x46, 0x49, 0x4c, 0x44, 0x00, 0xa4, 0x48, 0x44, 0x52, 0x30
 ];
 
+// The region starts 16 bytes before the supplied SDT. TAIL needs a full DWord.
+const OVERLAP: [u8; 60] = [
+    0x5b, 0x80, 0x4d, 0x45, 0x4d, 0x30, 0x00, 0x0b, 0xf0, 0x0f, 0x0a, 0x80,
+    0x5b, 0x81, 0x16, 0x4d, 0x45, 0x4d, 0x30, 0x03, 0x00, 0x40, 0x08, 0x48,
+    0x45, 0x41, 0x44, 0x20, 0x00, 0x40, 0x1a, 0x54, 0x41, 0x49, 0x4c, 0x08,
+    0x14, 0x0b, 0x47, 0x4f, 0x4f, 0x44, 0x00, 0xa4, 0x48, 0x45, 0x41, 0x44,
+    0x14, 0x0b, 0x45, 0x4e, 0x44, 0x30, 0x00, 0xa4, 0x54, 0x41, 0x49, 0x4c
+];
 const BASE: u64 = 0x100001000;
 public machine check() -> bool {
     admissions() && width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
@@ -64,7 +72,7 @@ machine width(size: |integers|::IntegerSize) -> bool {
         |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == |exec|::ExecutionOutcome::MissingObject && !failed.program.loaded && failed.program.store.space.count == 0,
         _ -> false
     };
-    installed && other && result.outcome in |init|::InitializationOutcome::Loaded && top && child && main && absent && count && field && rolled && before == result.program.store.space.count
+    installed && other && result.outcome in |init|::InitializationOutcome::Loaded && top && child && main && absent && count && field && rolled && before == result.program.store.space.count && overlapping(size)
 }
 machine describes(store: @|model|::ObjectStore, path: |model|::Path, expected: |model|::Path) -> bool {
     let found: |model|::Lookup = |namespace|::get(store.space, path);
@@ -94,4 +102,17 @@ machine admissions() -> bool {
     let overflow: bool = |located_tables|::add(@mutable locations, @|images|::ONE[..], range.base, range) == |exec|::ExecutionOutcome::Bounds;
     locations.count = 16;
     denied && outside && below && checksum && short && unchanged && exact && overflow && |located_tables|::add(@mutable locations, @|images|::ONE[..], BASE, range) == |exec|::ExecutionOutcome::Capacity
+}
+
+machine overlapping(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@OVERLAP[..], @mutable input, 0);
+    mutable loaded: |init|::Initialized = |init|::prepare(input, OVERLAP.length, 1, size, 256, 128);
+    let good: |engine|::ExecutionResult = |methods|::call(@mutable loaded.program, size, 0x444f4f47);
+    let edge: |engine|::ExecutionResult = |methods|::call(@mutable loaded.program, size, 0x30444e45);
+    let range: |tables|::MemoryRange = |tables|::MemoryRange {base: 0x1000, length: |images|::ONE.length, kind: |tables|::MemoryKind::AddressRangeReserved};
+    let first: |table_field_read|::Result = |table_field_read|::decode(@good.field_request, size, @|images|::ONE[..], 0x1000, range);
+    loaded.outcome in |init|::InitializationOutcome::Loaded
+        && match first { |table_field_read|::Result::Integer {value} -> value == 0x314d454f, _ -> false }
+        && |table_field_read|::decode(@edge.field_request, size, @|images|::ONE[..], 0x1000, range) in |table_field_read|::Result::OutsideTable
 }
