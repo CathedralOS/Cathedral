@@ -11195,17 +11195,24 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   now resolves the enumerated device and interrupt pin through the selected
   APIC routing package and the link's current resource. Slots 01.0, 02.0,
   03.0, 19.0 and 02.1 emitted GSIs 21, 22, 23, 16 and 22 respectively.
-  Absent and duplicate configurations emitted no GSI. A
-  [post-switch CPU snapshot](tools/edu-register-canary/README.md#cache-type-of-the-kernels-edu-register-page)
+  Absent and duplicate configurations emitted no GSI.  A [post-switch CPU snapshot](tools/edu-register-canary/README.md#cache-type-of-the-kernels-edu-register-page)
   shows the first EDU page has effective UC type in the q35/Haswell guest.
-  The stock EFI backend still needs an architectural footprint for reading
-  MTRRs to check the same state in the kernel. Before ExitBootServices, the
+  After Omega [#14105](https://github.com/CathedralOS/Omega/pull/14105) added
+  MTRR MSR read footprints and [#14797](https://github.com/CathedralOS/Omega/pull/14797)
+  fixed placed handler padding verification, the UEFI kernel now reads live
+  `IA32_MTRRCAP`, `IA32_MTRR_DEF_TYPE`, variable MTRR pairs, and `IA32_PAT`
+  after its W^X CR3 switch and verifies effective UC via
+  `mtrr::effective_uncacheable_page` (`EDU hardware MTRR UC verified`),
+  required by `edu-window-test` alongside supervisor translation and firmware
+  UC MMIO handoff.
+  [Live kernel MTRR and PAT check](tools/edu-register-canary/README.md#live-hardware-mtrr-and-pat-uc-check-in-the-kernel).
+  Before ExitBootServices, the
   EFI guest independently queries PI DXE for current cache attributes and
   checks UC MMIO for the selected BAR and WB system RAM for its stack.
   [Firmware cache query](tools/edu-register-canary/README.md#firmware-cache-attributes-before-exitbootservices).
   All 128 host-side slot/pin queries matched ACPICA. The kernel now verifies the selected BAR's
   identity-mapped, writable, supervisor-only, execute-disabled register page
-  under its active CR3. The dedicated IPC profile requires both witnesses.
+  under its active CR3. The dedicated IPC profile requires all three witnesses.
   [Guest translation checks](tools/edu-register-canary/README.md#kernel-translation-of-the-selected-register-page).
   The version 4 boot record also carries the firmware's UC MMIO intervals.
   After switching CR3 the kernel requires an interval covering the entire

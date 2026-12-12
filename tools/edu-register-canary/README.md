@@ -730,3 +730,29 @@ On q35, moving EDU to 18.0 produced both the supervisor translation and UC
 MMIO witnesses. With EDU absent, the shared IPC guest returned zero and
 device verification failed. Firmware-reported attributes and the CPU PAT/MTRR
 observations above were collected independently. [Boot record](../../source/kernel/boot/uefi/handoff/README.md)
+
+### Live hardware MTRR and PAT UC check in the kernel
+
+With architectural MTRR MSR read footprints in Omega
+([#14105](https://github.com/CathedralOS/Omega/pull/14105)) and full placed
+handler padding verification
+([#14797](https://github.com/CathedralOS/Omega/pull/14797)), the UEFI kernel
+now reads `IA32_MTRRCAP` (`0xfe`), `IA32_MTRR_DEF_TYPE` (`0x2ff`), variable
+MTRR pairs (`0x200..=0x213`), and `IA32_PAT` (`0x277`) directly via `rdmsr`
+after switching to its W^X CR3. It combines the leaf's PAT index (`PWT`, `PCD`,
+and 4 KiB/huge-page `PAT`) with the hardware MTRR type through
+`mtrr::effective_uncacheable_page` (Intel SDM Vol. 3A Table 11-7), failing
+closed on WC overrides, reserved PAT encodings, or out-of-range MTRR counts.
+
+In `edu-window-test` on QEMU 8.2.2 q35/Haswell with OVMF and 256 MiB RAM
+(EFI image SHA-256 `d363b5ab3677b5331d5ca5cac50f88a7ff526f8ae5ade01741da871459b0edcd`),
+the kernel emitted all three ordered witnesses before entering the scheduler:
+
+- `EDU supervisor translation verified`
+- `EDU firmware UC MMIO handoff verified`
+- `EDU hardware MTRR UC verified`
+
+`qemu-runner --edu-protocol` now requires `EDU hardware MTRR UC verified`
+before passing. `smoke` passed on the same EFI image, and `cache_checks.omg`
+adds host-side positive and negative PAT/MTRR combination checks.
+

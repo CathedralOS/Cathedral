@@ -22,6 +22,40 @@ public machine uncacheable_page(
         _ -> check(map, page, 0, false)
     }
 }
+public machine pat_entry(
+    pat_msr: u64,
+    pat_index: u64
+) -> u64
+    requires pat_index < 8
+{
+    (pat_msr >>(pat_index * 8)) & 255
+}
+
+// Intel SDM Vol. 3A Table 11-7 ("Effective Memory Type"):
+// - PAT = UC (0) yields effective UC regardless of MTRR.
+// - PAT in { WT (4), WP (5), WB (6), UC- (7) } combines with MTRR UC to yield
+//   effective UC.
+// - PAT = WC (1) overrides MTRR UC to WC; reserved PAT encodings (2, 3, >= 8)
+//   and out-of-range indices fail closed.
+public machine effective_uncacheable_page(
+    map: @VariableMap,
+    pat_msr: u64,
+    pat_index: u64,
+    page: u64
+) -> bool {
+    transition {
+        page < 0x100000 || page > 0xfffff000 || (page & 4095) != 0 || pat_index >= 8 -> false,
+        _ -> {
+            let pat: u64 = pat_entry(pat_msr, pat_index);
+            transition {
+                pat == 0 -> true,
+                pat == 4 || pat == 5 || pat == 6 || pat == 7 -> uncacheable_page(map, page),
+                _ -> false
+            }
+        }
+    }
+}
+
 machine check(
     map: @VariableMap,
     page: u64,
