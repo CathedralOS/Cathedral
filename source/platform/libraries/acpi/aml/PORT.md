@@ -321,6 +321,20 @@ uses an ACPICA 20250404 SSDT with nested Devices. ACPICA returned 0x11 for
 the inherited source, 0x22 for the shadowing source and 0x11 for the explicit
 grandparent. Removing the root name makes the load fail atomically.
 
+### External declarations in full tables
+
+The full-table declaration walker reads a bare External or the module-level
+`If (Zero)` block emitted by iASL for multiple Externals. It validates each
+NameString, ObjectType and ArgumentCount, then continues searching the
+surrounding scope. An External describes an object defined elsewhere and
+creates no local binding. Each declaration consumes scanner fuel. A dynamic
+predicate or a different opcode inside the block returns UnsupportedSyntax.
+
+The [native fixture](../../../../../tools/edu-register-canary/static_external_checks.omg)
+contains two Externals, one Device and one two-argument method. ACPICA
+20250404 evaluated READ to 42. The full-table reader located the same
+integer and found no local binding for the external Device.
+
 ### Reopening an existing scope
 
 The [native loader canary](../../../../../tools/acpi-loader-canary/scope_reopen.omg)
