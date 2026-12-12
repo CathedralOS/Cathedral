@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// DataTableRegion consumes its selectors without introducing a mapped region.
+use {aml}/model.omg;
+use {pipeline}/program.omg;
+use {pipeline}/module_initialization.omg as init;
+use {execution}/execution_model.omg as execution;
+use {integers}/integers.omg;
+use method_regions.omg as methods;
+use module_terms.omg as terms;
+const BODY: [u8; 64] = [
+    0x08, 0x43, 0x4e, 0x54, 0x30, 0x00, 0x14, 0x12, 0x53, 0x49, 0x47, 0x4e,
+    0x00, 0x75, 0x43, 0x4e, 0x54, 0x30, 0xa4, 0x0d, 0x46, 0x41, 0x43, 0x50,
+    0x00, 0x14, 0x1a, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0x5b, 0x88, 0x44, 0x52,
+    0x45, 0x47, 0x53, 0x49, 0x47, 0x4e, 0x0d, 0x00, 0x0d, 0x00, 0xa4, 0x8e,
+    0x44, 0x52, 0x45, 0x47, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44, 0x00, 0xa4,
+    0x43, 0x4e, 0x54, 0x30
+];
+
+const MODULE: [u8; 16] = [0x5b, 0x88, 0x52, 0x45, 0x47, 0x30, 0x0d, 0x46, 0x41, 0x43, 0x50, 0, 0x0d, 0, 0x0d, 0];
+public machine check() -> bool {
+    width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+machine width(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@BODY[..], @mutable input, 0);
+    mutable ready: |program|::Prepared = |program|::prepare_program(input, BODY.length, 1, 128, 128);
+    let st: @mutable |program|::Program = @mutable ready.program;
+    let count: u64 = st.store.space.count;
+    let boundary: bool = |methods|::error(|methods|::call(st, size, 0x4e49414d), |execution|::ExecutionOutcome::UnresolvedService);
+    let once: bool = |methods|::number(|methods|::call(st, size, 0x44414552), 1);
+    |terms|::copy(@MODULE[..], @mutable input, 0);
+    let table: bool = rejected(input, MODULE.length, size, |execution|::ExecutionOutcome::UnresolvedService);
+    let truncated: bool = rejected(input, MODULE.length - 2, size, |execution|::ExecutionOutcome::Truncated);
+    input[14] = 0;
+    let wrong_type: bool = rejected(input, MODULE.length - 1, size, |execution|::ExecutionOutcome::UnsupportedValue);
+    ready.outcome == |model|::Outcome::Success && boundary && once && st.store.space.count == count && table && truncated && wrong_type
+}
+machine rejected(input: [u8; 1024], length: u64, size: |integers|::IntegerSize, expected: |execution|::ExecutionOutcome) -> bool {
+    let attempt: |init|::Initialized = |init|::prepare(input, length, 1, size, 128, 128);
+    match attempt.outcome {
+        |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == expected && !attempt.program.loaded && attempt.program.store.space.count == 0,
+        _ -> false
+    }
+}

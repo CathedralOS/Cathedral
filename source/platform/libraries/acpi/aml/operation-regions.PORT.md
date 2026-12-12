@@ -53,3 +53,21 @@ length 4096, matching ACPIExec's descriptor dump. An independent fixture
 changes the indexed byte to 0x38, verifies that exact base and confirms that
 an out-of-range index rolls back the table.
 [Native fixtures](../../../../../tools/acpi-method-canary/module_regions.omg)
+
+## DataTableRegion
+
+DefDataRegion (0x5B88) reads its NameString and evaluates the signature,
+OEM ID and OEM table ID in order, using the ordinary bounded method stack.
+Each selector must be a String. A missing operand yields Truncated. A valid
+request reaches UnresolvedService because the interpreter has no table
+provider. It publishes no region. Failed table initialization discards its
+partial namespace.
+
+In the 100-byte DSDT, SIGN increments CNT0 and returns the FACP signature.
+Both OEM selectors are empty. ACPIExec uses its installed FADT and returns
+ObjectType 10. READ reports one call to SIGN. The pinned Rust interpreter
+also returns 10, though its source constructs a zero-base, zero-length
+SystemMemory placeholder. Cathedral reaches its service boundary at
+TermList offset 0x2e. The native fixture checks both AML integer widths
+and the separate module-initialization failure path.
+[DataTableRegion tests](../../../../../tools/acpi-method-canary/table_regions.omg)

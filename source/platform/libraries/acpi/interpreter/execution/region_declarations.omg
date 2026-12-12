@@ -10,6 +10,7 @@ use {integer_helpers}/integers.omg;
 use execution_model.omg as execution;
 use execution_names.omg;
 use operands.omg;
+use generic_values.omg;
 use implicit_integer_operand.omg;
 
 machine begin(
@@ -20,6 +21,26 @@ machine begin(
 ) -> |execution|::ExecutionOutcome {
     transition {
         frame.operation_count != 0 -> |execution|::ExecutionOutcome::BadEncoding,
+        token.value == 0x5b88 -> {
+            let name: |model|::PathResult = |names|::declared(@input[..], frame.end, token.next, frame.scope);
+            transition name.outcome == |model|::Outcome::Success {
+                false -> |execution_names|::declaration_outcome(name.outcome),
+                true -> {
+                    mutable op: |execution|::Operation;
+                    op.opcode = token.value;
+                    op.value_arity = 3;
+                    let pushed: |execution|::ExecutionOutcome = |operands|::push_operation(frame, op);
+                    match pushed == |execution|::ExecutionOutcome::Success {
+                        true -> {
+                            frame.pc = name.next;
+                        },
+                        false -> {
+                        }
+                    };
+                    pushed
+                }
+            }
+        },
         token.value == 0x5b80 -> {
             let name: |model|::PathResult = |names|::declared(@input[..], frame.end, token.next, frame.scope);
             transition name.outcome == |model|::Outcome::Success {
@@ -215,6 +236,43 @@ public machine retire_bank(
                     );
                     frame.end = op.parent_end;
                     install(store, frame, parsed)
+                }
+            }
+        }
+    }
+}
+
+// A matching ACPI table and its backing must be supplied by a separately
+// granted service. Evaluate the three String selectors before reaching it.
+machine table_region(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    op: |execution|::Operation,
+    at: u64
+) -> |execution|::ExecutionOutcome
+    requires at <= 3
+    terminates by 3 - at
+{
+    transition at < 3 {
+        false -> |execution|::ExecutionOutcome::UnresolvedService,
+        true -> {
+            let value: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[at]);
+            transition {
+                value.outcome != |execution|::ExecutionOutcome::Success -> value.outcome,
+                !(value.value in |model|::Value::String) -> |execution|::ExecutionOutcome::UnsupportedValue,
+                _ -> {
+                    let checked: |execution|::ExecutionOutcome = |generic_values|::validate_operand(
+                        input,
+                        frame.source_length,
+                        frame.body.unit,
+                        store,
+                        op.operands[at]
+                    );
+                    match checked == |execution|::ExecutionOutcome::Success {
+                        true -> table_region(input, store, frame, op, at + 1),
+                        false -> checked
+                    }
                 }
             }
         }
