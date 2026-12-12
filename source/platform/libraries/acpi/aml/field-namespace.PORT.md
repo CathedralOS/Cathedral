@@ -182,3 +182,33 @@ invocations retire their names. These bytes describe the AML operand. A
 consumer must validate the resource and its relationship to the region
 before using it to plan a transfer.
 [Native checks](../../../../../tools/acpi-method-canary/connected_fields.omg) · [ACPI 6.6 Connection](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#connection-declare-field-connection-attributes)
+
+## Pins selected by a GPIO Field
+
+A GPIO descriptor can name several pins. The FieldList walker records the
+absolute bit interval from each Connection to the next Connection or the end
+of the list. This includes reserved bits. Reusing a named descriptor starts
+a fresh interval. The detached query requires ByteAcc, checks the group
+against the descriptor pin count and the region length, then selects only
+the requested field's pin indices in declaration order. The GPIO region's
+base is ignored. The request retains its access direction and lock flag.
+[ACPI 6.6 §5.5.2.4.6.1](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html#declaring-generalpurposeio-fields)
+· [Field query](../pipeline/gpio_field.omg)
+
+An original 320-byte DSDT declares the region under the controller and the
+fields under a second device. The first group reserves the middle of three
+pins. The two fields select 11 and 72. An inline five-pin group splits into
+600, 12 and 41, 9, 384. The third connection reuses the first descriptor and
+selects all three pins. A Store of 5 selects the same three pins as its read.
+The native suite checks the ranges at both integer widths. The public runner
+also checks the selected pin numbers with the controller and fields split
+across a DSDT and SSDT, plus mismatched bit counts, invalid access width and
+region-length failures. [Native cases](../../../../../tools/acpi-method-canary/gpio_pins.omg)
+
+ACPICA 20250404 accepted the table and returned the original connection
+Buffer. Its simulated region handler reported a starting address of 0 for
+the first named field and 1 for the second in each group, including after
+the reserved bit or a two-bit field. Cathedral uses the Field's bit offset
+within its group, giving 2 for those second fields. Both restart at 0 for
+the reused descriptor. The Rust pin leaves ConnectField unimplemented.
+Executing any of the six accesses in Cathedral returns UnresolvedRegion.

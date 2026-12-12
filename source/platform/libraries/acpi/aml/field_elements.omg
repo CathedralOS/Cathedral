@@ -8,6 +8,7 @@ use names.omg;
 use values.omg;
 use field_model.omg;
 use field_flags.omg;
+use connection_groups.omg;
 
 public machine parse_list(
     input: @[u8; 1024],
@@ -39,6 +40,7 @@ public machine parse_list(
                 bit_offset: 0,
                 bit_limit: 0,
                 count: 0,
+                connection_first_field: 0,
                 fields: [
                     |field_model|::Field {
                         name: |model|::Path {
@@ -779,6 +781,7 @@ public machine parse_list(
             bit_offset: 0,
             bit_limit: bit_limit,
             count: 0,
+            connection_first_field: 0,
             fields: [
                 |field_model|::Field {
                     name: |model|::Path {
@@ -1492,7 +1495,14 @@ public machine parse_list(
         let result: |model|::Outcome = field_list_driver(input, @mutable field_list_state, 0, budget);
         transition result == |model|::Outcome::Success && field_list_state.at != field_list_state.end {
             true -> exhausted(field_list_state),
-            _ -> (field_list_state)
+            false -> {
+                match result == |model|::Outcome::Success {
+                    true -> |connection_groups|::finish(@mutable field_list_state),
+                    false -> {
+                    }
+                };
+                field_list_state
+            }
         }
     }
     machine exhausted(
@@ -1584,6 +1594,8 @@ machine field_element(
         field_list_state: @mutable |field_model|::ListState,
         at: u64
     ) -> |model|::Outcome {
+        |connection_groups|::finish(field_list_state);
+        field_list_state.connection_first_field = field_list_state.count;
         let result: |model|::Outcome = connect_field(input, field_list_state, at);
         result
     }
@@ -1833,7 +1845,13 @@ machine connect_field(
         field_list_state: @mutable |field_model|::ListState,
         name: |model|::PathResult
     ) -> |model|::Outcome {
-        field_list_state.connection = |field_model|::Connection::Name { connection_name: name.value };
+        field_list_state.connection = |field_model|::Connection::Name {
+            connection_name: name.value,
+            bits: |field_model|::ConnectionBits {
+                start: field_list_state.bit_offset,
+                end: field_list_state.bit_offset
+            }
+        };
         field_list_state.at = name.next;
         |model|::Outcome::Success
     }
@@ -1869,6 +1887,10 @@ machine connect_field(
         size: |model|::Read
     ) -> |model|::Outcome {
         field_list_state.connection = |field_model|::Connection::Buffer {
+            bits: |field_model|::ConnectionBits {
+                start: field_list_state.bit_offset,
+                end: field_list_state.bit_offset
+            },
             buffer_encoding: |model|::Span { unit: field_list_state.unit, start: start, end: body.end },
             size_known: true,
             declared_size: size.value,
@@ -1883,6 +1905,10 @@ machine connect_field(
         body: |model|::Envelope
     ) -> |model|::Outcome {
         field_list_state.connection = |field_model|::Connection::Buffer {
+            bits: |field_model|::ConnectionBits {
+                start: field_list_state.bit_offset,
+                end: field_list_state.bit_offset
+            },
             buffer_encoding: |model|::Span { unit: field_list_state.unit, start: start, end: body.end },
             size_known: false,
             declared_size: 0,
