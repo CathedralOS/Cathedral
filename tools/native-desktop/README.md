@@ -48,6 +48,8 @@ cursor preferences and settings persistence need their installed services.
 
 For the full startup path or an independently built Cathedral ELF use the
 [interactive guest](../boot-harness-rs/README.md#try-an-independently-built-app).
-A foreign runtime admitting those binaries needs to enforce the
+A future runtime could launch the same
+[Cathedral executable](../../wiki/spec/execution/executables.md) as the guest
+on a compatible CPU. It must isolate each independent program and enforce the
 [virtual kernel contract](../../wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
 even for direct instructions outside the supplied gate.

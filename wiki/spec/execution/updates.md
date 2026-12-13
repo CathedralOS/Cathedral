@@ -18,6 +18,10 @@ launch or boot references. It never overwrites executable backing beneath a
 running instance. Old and new versions coexist, while live execution, mappings,
 and other obligations keep old backing pinned until safe reclamation.
 
+The same rules apply when [changing executable encodings](executables.md#changing-encodings).
+An updater may install a new representation of an existing release without
+activating it in any running instance.
+
 Published references always select an admitted complete artifact, never a
 partial download. Failures before publication leave the prior version usable.
 Installing a candidate and selecting it are separate outcomes, so the system may

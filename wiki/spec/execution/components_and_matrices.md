@@ -44,6 +44,10 @@ Ancestors never have to forward each allocation hop by hop.
 
 ## Native gate issuance and hosted execution
 
+The [native executable contract](executables.md) lets a compatible host
+launch the same program image as an installed kernel. The environment
+and its grants are chosen separately for each launch.
+
 A matrix may provide a virtual kernel to its descendants. A compatible
 foreign host may also implement the Cathedral syscall ABI. Both can choose
 the results of virtual operations, create local objects and supply synthetic

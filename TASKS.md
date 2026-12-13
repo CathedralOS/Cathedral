@@ -13,6 +13,7 @@ reference workspace (`source-rs/`) has been retired. Keep F5 usable throughout.
 | Work | Start here | Source |
 | --- | --- | --- |
 | Active OS verification & handoff | [Tasks and handoff](TASKS_RUST.md) | `source/` (`source-rs/` retired) |
+| Native executable format and transition from ELF | [Design milestone](TASKS_RUST.md#cathedral-native-executable-design) | [Execution contract](wiki/spec/execution/executables.md) · [Omega producer](tools/omega-user/README.md) · [Kernel validator](source/kernel/core/user_tasks/elf.omg) |
 | App, session and Matrix tests | [Choose a test](tools/boot-harness-rs/README.md#choosing-a-test) · [Latest results](TASKS_RUST.md#hosted-session-replay) | Hosted checks, installed programs with controlled services and cold guest checks |
 | Shared-memory service transport and capability-controlled parking | [IPC and notification outcome](TASKS_RUST.md#shared-memory-ipc-and-notification-outcome) | Kernel mechanisms, platform protocols and ordinary desktop consumers |
 | Launch-established Matrix connection and service acquisition | [Matrix connection outcome](TASKS_RUST.md#launch-established-matrix-connection-and-service-acquisition) | Funded bootstrap backing, syscall retrieval and accepted service-resource grants |

@@ -2,11 +2,12 @@
 
 > A package is a proof-carrying object, not a tarball plus scripts. Installing it is a declarative, checked state transition, never code execution.
 
-The accepted [installation and activation contract](../../spec/execution/updates.md)
-governs update completion. Installing a package publishes new immutable versions
-and updates future-launch references; each running instance adopts them under
-its own owner. The packaging details below are design direction, not a shipped
-updater.
+The [installation and activation contract](../../spec/execution/updates.md)
+governs update completion. An updater can publish a new immutable version for
+future launches while each instance owner controls adoption. The
+[native executable contract](../../spec/execution/executables.md) applies to
+programs in the package, including the transition from ELF. The packaging
+details below describe design direction.
 
 ## The Legacy Model
 

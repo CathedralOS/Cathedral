@@ -69,6 +69,26 @@ The host observes the submitted rectangles and the peer's in-memory record.
 Use the [guest checks](../../../tools/boot-harness-rs/README.md#reading-boot-times)
 to test actual pixels, cold persistence, and isolation.
 
+### Loading an independently built program
+
+The [Windows workspace](../../../tools/native-desktop/README.md) links its
+apps into one executable. The [interactive guest](../../../tools/boot-harness-rs/README.md#try-an-independently-built-app)
+can already launch an independently built Colors ELF. The next test for an
+isolated foreign host is to give both environments the same Colors
+artifact without rebuilding the host. Launch it with equivalent services,
+toggle the color, reopen the app and compare the saved value.
+
+Keep [program image validation](../../spec/execution/executables.md#validated-program-image)
+independent of how the host implements syscalls. A decoder supplies the
+regions, entry point and startup requirements. The host must still isolate
+the program, mediate its operations and supply its Matrix connection under
+the launch policy. Repeat the test with a restricted provider and verify
+that the app cannot acquire the original provider through the host.
+
+When a Cathedral encoding is available, run both versions of Colors through
+the same checks. This separates a change in how code is stored from a change
+in the behavior of the virtual kernel.
+
 ### Running several scenarios in one boot
 
 Test a service by running its clients under a parent that supplies a

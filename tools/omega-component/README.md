@@ -1,5 +1,11 @@
 # Packaging native Omega applications
 
+An intermediate object used to link a component and a standalone program
+can both use ELF. Only the standalone program targets the
+[Cathedral executable contract](../../wiki/spec/execution/executables.md).
+Changing the installed encoding leaves the choice of intermediate format
+to the toolchain.
+
 The pure-Omega host tools in this directory package and validate native Omega
 components without Python:
 
