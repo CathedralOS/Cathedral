@@ -871,3 +871,30 @@ an EFI application on each compiler. The mode check therefore has no guest
 result yet. A stopped q35 guest reported an enabled local APIC through
 QEMU; the guest kernel still needs its own checked mode observation before
 it can use the local EOI register. [Omega's x86-64 MSR model](https://github.com/CathedralOS/Omega/blob/63ed2c66b7180b8c4f19b6bbf70788b86c503e6d/source-rust/subsystems/compiler/psi-to-native/targets/target-x86_64/src/model_specific_state.rs)
+
+### Retaining the EDU register view on Omega 63ed2c66b718
+
+The stock controller kernel built with this compiler and its matching standard
+library. One q35 boot finished the existing EDU IPC bundle at slot 19.0 and
+reported GSI 16. A second boot passed the stock smoke verifier, including
+eight timer wakes and ring-3 fault containment. The EFI image SHA-256 was
+`2519609cad55ceb48234dd7e95d80810797af7a3cd9a4a218bdf4120bc342f34`.
+
+All four small Linux programs also built and ran. They cover a selected service
+with and without an explicit invocation declaration, owned state, and a callback
+receiving two borrows. In the full register-lease candidate the separate
+register bundle built, the hosted session passed and the 120-entry ABI check
+passed. On the direct-field version the registrar retains the mediated BAR view
+and RAM as separate record fields. Its timer callback reborrows both fields
+before entering the device-aware session loop.
+
+The kernel build stops at the first `--emit-psi` step in
+`install_bootstrap_interrupts` with “a helper's memory accesses are
+unresolved”. The nested mapping and the registrar taking the view separately
+also stopped there. The register-lease guest still needs a compiler that
+checks the full selected registrar and publishes an EFI image. The live
+qualification then requires the ring-3 bundle to pass ID, inverted liveness,
+partial acknowledgement and retirement/relaunch through the checked gate.
+[Compiler change](https://github.com/CathedralOS/Omega/pull/14885) ·
+[Exact direct-field candidate](https://github.com/CathedralOS/Cathedral/tree/c6edc84fffcaef54d2a6ff199f8aaddfd04e6cdb) ·
+[Stock kernel control](https://github.com/CathedralOS/Cathedral/commit/2c40896f18e460beb1e632e0f74681d15b77ecea)
