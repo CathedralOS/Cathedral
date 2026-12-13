@@ -40,7 +40,7 @@ machine entry_start() blocks? terminates? {
     let temporary: [u8; 41] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,116,101,109,112,111,114,97,114,121,41,0];
     let persistent: [u8; 37] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,115,97,118,101,100,41,0];
     let title: @[u8] = match saved { true -> @persistent[..], false -> @temporary[..] };
-    let window: u64 = |gui|::WindowsGuiHost::window_create_client(@class_name[..], title, 0x10cf0000, 80, 60, 800, 640);
+    let window: u64 = |gui|::WindowsGuiHost::window_create_client(@class_name[..], title, 0x10cf0000, 80, 60, 800, 600);
     transition window != 0 {
         true -> {
             let ready: bool = !saved || (blocks? |storage|::mount(@mutable d.store, @mutable d.session));
@@ -143,9 +143,11 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
             };
             match d.surface.dirty {
                 true -> {
-                    |controls|::draw(@mutable d.surface, d.session.user, d.session.depth, d.session.refused,
-                        d.store.saved && d.session.changed, d.store.recovered, d.session.io.failed,
-                        d.session.seat.withheld_at != 0, d.session.read_only_at != 0, d.session.live > d.session.depth);
+                    match d.frame.extra && !d.inspector.visible {
+                        true -> |controls|::warning(@mutable d.surface, d.session.io.failed,
+                            d.store.saved && d.session.changed, d.store.recovered && d.session.depth == 0),
+                        false -> {}
+                    };
                     match d.inspector.visible {
                         true -> inspect(window, d),
                         false -> present(window, @d.surface, d.frame, d.width, d.height)
@@ -174,11 +176,13 @@ machine inspect(window: u64, d: @Desktop) terminates? {
 machine measure(window: u64, d: @mutable Desktop) {
     mutable rect: |gui|::WindowsRectangle;
     let ok: i32 = |gui|::WindowsGuiHost::client_rectangle(window, @mutable rect);
-    match ok != 0 && (rect.right != d.width || rect.bottom != d.height) {
+    let extra: bool = d.inspector.visible || d.session.refused || d.session.io.failed
+        || (d.store.saved && d.session.changed) || (d.store.recovered && d.session.depth == 0);
+    match ok != 0 && (rect.right != d.width || rect.bottom != d.height || d.frame.extra != extra) {
         true -> {
             d.width = rect.right;
             d.height = rect.bottom;
-            d.frame = |viewport|::fit(rect.right, rect.bottom);
+            d.frame = |viewport|::fit(rect.right, rect.bottom, extra);
             d.surface.dirty = true;
         },
         false -> {}
@@ -220,7 +224,6 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
     let x: u64 = arg & 0xffff;
     let y: u64 = (arg >> 16) & 0xffff;
     let strip: bool = kind == 513 && y >= 600 && y < 640;
-    let info: bool = !d.inspector.visible && strip && x >= 240 && x < 352;
     let back: bool = d.inspector.visible && ((press && key == 27) || (strip && x >= 590));
     transition {
         d.sample.visible && (back || (press && key == 117)) -> {
@@ -241,7 +244,7 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
             let changed: bool = |sandbox|::deliver(@mutable d.sample, kind, translate(key), arg);
             d.surface.dirty = d.surface.dirty || changed;
         },
-        !d.down && ((press && key == 117) || info || back) -> {
+        !d.down && ((press && key == 117) || back) -> {
             d.inspector.visible = !d.inspector.visible;
             d.surface.dirty = true;
         },
@@ -274,7 +277,7 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
         },
         d.inspector.visible && kind != 15 && kind != 257 -> {},
         d.session.refused && d.session.depth > 0 && !d.down &&
-            ((press && key == 119) || (strip && x >= 508 && x < 640 && y >= 606 && y < 635))
+            press && key == 119
             && !|workspace|::can_leave(@d.session, d.session.depth -| 1) -> {
             match blocks? |win|::discard_subtree(window) {
                 true -> |workspace|::discard_subtree(@mutable d.session, @mutable d.surface),
@@ -283,7 +286,7 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
             d.surface.dirty = true;
         },
         !d.down && !d.inspector.visible && d.session.depth > 1 &&
-            ((press && key == 118) || (strip && x >= 160 && x < 229 && !d.session.refused && !(d.store.saved && d.session.changed))) -> {
+            press && key == 118 -> {
             |workspace|::up(@mutable d.session, @mutable d.surface);
             d.surface.dirty = true;
         },
@@ -296,17 +299,7 @@ machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates?
     let y: u64 = (arg >> 16) & 0xffff;
     transition {
         kind == 15 -> { d.surface.dirty = true; },
-        kind == 513 && y >= 600 -> {
-            d.down = false;
-            d.surface.dirty = true;
-            transition {
-                y < 606 || y >= 635 -> {},
-                x >= 368 && x < 500 -> |workspace|::shortcut(@mutable d.session, @mutable d.surface, 2),
-                x >= 508 && x < 640 -> |workspace|::leave(@mutable d.session, @mutable d.surface, false),
-                x >= 648 && x < 780 -> |workspace|::leave(@mutable d.session, @mutable d.surface, true),
-                _ -> {}
-            }
-        },
+        kind == 513 && y >= 600 -> {},
         kind == 513 || kind == 514 -> {
             transition kind == 513 {
                 true -> {
@@ -368,14 +361,15 @@ machine present(window: u64, s: @|screen|::Screen, frame: |viewport|::Frame, wid
     transition frame.width > 0 && frame.width <= 32767 && frame.height > 0 && frame.height <= 32767
         && frame.left <= 32767 && frame.top <= 32767 {
         true -> paint(window, s, frame.left as i32, frame.top as i32, frame.width as i32,
-            frame.height as i32, width, height),
+            frame.height as i32, width, height, frame.extra),
         false -> {}
     }
 }
 
-machine paint(window: u64, s: @|screen|::Screen, x: i32, y: i32, w: i32, h: i32, width: i32, height: i32) {
+machine paint(window: u64, s: @|screen|::Screen, x: i32, y: i32, w: i32, h: i32, width: i32, height: i32, extra: bool) {
     let device: u64 = |gui|::WindowsGuiHost::get_dc(window);
-    let info: [i32; 11] = [40,800,-640,1572865,0,0,0,0,0,0,0];
+    let rows: i32 = match extra { true -> 640, false -> 600 };
+    let info: [i32; 11] = [40,800,match extra { true -> -640, false -> -600 },1572865,0,0,0,0,0,0,0];
     // PatBlt BLACKNESS touches only the unused margins.
     match width > w {
         true -> {
@@ -391,6 +385,6 @@ machine paint(window: u64, s: @|screen|::Screen, x: i32, y: i32, w: i32, h: i32,
         },
         false -> {}
     };
-    _ = |win|::Display::blit(device, x, y, w, h, 0, 0, 800, 640, @s.pixels, @info, 0, 0x00cc0020);
+    _ = |win|::Display::blit(device, x, y, w, h, 0, 0, 800, rows, @s.pixels, @info, 0, 0x00cc0020);
     _ = |gui|::WindowsGuiHost::release_dc(window, device);
 }

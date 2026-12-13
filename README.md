@@ -87,9 +87,12 @@ remembers your last choice. Only **Keep changes on saved disk** opens
 `build/boot-harness-rs/cathedral-storage.raw`.
 
 For quick app and UX changes on Windows, start with **Users and nested
-Matrices**. Click **New User**, then **User 1**. F10 opens Notes, F1 saves,
-F11 enters a child, F7 returns to the parent and F8 closes the current
-subtree. The title-bar X exits the Windows session. F6 opens the inspector.
+Matrices**. Click **New User**, then **User 1**. F10 opens Notes and F1 saves.
+Click **Nested** (the third icon) to open another desktop above the
+parent's bar. Click Nested on the new bar to go another level deeper.
+Each bar controls its own Matrix. F11 also enters a child, F7 returns
+to the parent and F8 closes the current subtree. The title-bar X exits
+the Windows session. F6 opens the inspector.
 In the inspector F8 opens a Windows file picker. F7 reloads the selected
 file or reads `build/preview.elf` if you haven't chosen one. F5 starts an
 [interpreted preview](tools/native-desktop/README.md#run-an-independent-program)

@@ -16,8 +16,8 @@ data choose **Temporary workspace** or omit `--saved`. The original
 No QEMU, firmware or guest disk is involved.
 
 Drag an edge or maximize the window to enlarge the desktop. The
-[viewport](viewport.omg) fits the 800 × 640 frame to the window,
-including the host strip. The guest still sees an 800 × 600 workspace.
+[viewport](viewport.omg) fits the 800 × 600 desktop to the window.
+The inspector and exceptional notices use a separate 800 × 640 frame.
 Clicks in black margins have no effect. A button released over a margin
 or outside the window still reaches the app that captured the press.
 
@@ -53,13 +53,15 @@ at the picker regardless of the last destination.
    F10. Type letters, digits, spaces and Enter. Backspace edits, F1 saves,
    F2 reloads, F3 copies and F4 cycles through notes. Each level has eight
    note slots. Switch to Colors with F9.
-3. Select **Nested** or press F11. The child gets its own launcher, Colors
-   and Notes. Save a different note here. Nest again to reach level three.
-4. Leave a draft in the child and press **F7 Up** to return to its
-   parent. Type in the parent, then press **F11 Back** to resume the same
-   child. Its draft, Settings and restrictions stay in memory. You can
-   do this twice to move between the root and a grandchild. The launcher
-   keeps the same Nested instance ticket. This host pauses inactive apps.
+3. Click **Nested**, the third icon with a purple rectangle, or press
+   **F11**. The child opens inside the app area. Its own Chooser bar
+   appears just above the parent's. Click **Nested on the new bar** to
+   enter the third level. All three bars remain visible.
+4. Click Notes on a lower bar to work in that Matrix. Click its Nested
+   icon again to return to the same subtree. Drafts, Settings and
+   restrictions stay in memory. **F7** moves up one level. **F11**
+   reopens the child. The X on a Nested task closes its subtree if
+   every affected level can close safely.
 5. **F8 Close** retires the current level and all its children. Reopen the
    same child to check that its saved note survived. **F12 Users** returns
    to the user picker. Both check for unsaved Notes and Settings in every
@@ -80,7 +82,9 @@ with the minus and plus buttons, or use the arrow keys and Enter.
 **Save** applies the change immediately. **Cancel** returns to the
 launcher and discards any changes since the last save. App shortcuts
 are paused while the launcher is editing. Each profile and nested
-level has its own layout.
+level has its own layout. If the saved bar and spacing would leave
+fewer than 64 rows for the app, that level uses the default compact
+layout until there is enough room again. Its saved values stay intact.
 
 The [settings adapter](settings.omg) serves the Chooser's revisioned
 Matrix configuration and checks the live request with the stock
@@ -89,7 +93,7 @@ The same placement controls the app's view, clipped drawing and input.
 
 ## Inspect a running workspace or a local program
 
-Press **F6** or click **F6 Info**. The desktop keeps its current view
+Press **F6**. The desktop keeps its current view
 and drafts while you inspect the user, nesting depth, IPC replies, memory
 objects sent and kernel turns. These counters cover all linked roles since
 window startup. Try F1 on an edited note and F2 to read it back. Each
@@ -114,7 +118,8 @@ a file, cycle F2 to **Live apps** to see this table again.
 To start a child without app storage, press **F6**, then **F1**. The
 inspector shows **Next child app storage off**. Return with Escape and
 press F11 to create a new child. A running child keeps its original
-offer, so close it with F8 first if you see **F11 Back**.
+offer. If the parent already has a **Nested** task, save any drafts
+in that branch and close it with the X on that task before relaunching.
 
 The linked launch checks the stock Matrix import policy. **Notes** can
 start without storage. It opens in temporary mode and sees no saved
@@ -125,7 +130,7 @@ fresh child to work with the saved data again.
 
 ### Change access while a Matrix runs
 
-Open a user or nested Matrix, then open **F6 Info**. The two switches
+Open a user or nested Matrix, then press **F6**. The two switches
 apply immediately to this level and any children you open below it.
 The host keeps its own shortcuts and controls so you can always return.
 
@@ -263,7 +268,7 @@ It is independent of the QEMU disk. Keep a copy outside `build/` before
 cleaning build products if you want to keep the data.
 
 After a change the host writes and flushes the alternate 20 KiB slot. If
-writing fails, the strip reports the pending change. Press F5 in the window
+writing fails, a warning appears below the desktop. Press F5 in the window
 to retry. At startup the host checks both generations and reports recovery
 when a damaged slot leaves a usable one. If neither slot is usable the host
 refuses to open a nonempty file. Move it aside to start fresh. The checksum
@@ -283,7 +288,9 @@ through the picker and each visible level using Cathedral's
 [World library](../../source/platform/libraries/matrix/world/level.omg).
 World assigns local group and channel names and captures a press for the
 original child. Windows capture keeps releases outside the window visible.
-The bottom strip belongs to the host. [Task management](tasks.omg)
+Each owner delegates only its application rectangle to a nested Matrix.
+Its Chooser keeps a separate grant for its bar and can receive clicks
+while its child has keyboard focus. [Task management](tasks.omg)
 uses the stock Matrix [instance catalogue](../../source/distribution/matrix/service/children/workspace/catalogue.omg)
 and [close decisions](../../source/distribution/matrix/service/children/control/main.omg).
 [Directory replies](directory.omg) supply the linked entries and user
@@ -334,7 +341,7 @@ the reply and eventually parks when the application waits for input.
   The provider stores the records locally. Raster images, Colors
   rectangles and owner queries still use local calls.
 - The host completes each turn synchronously. An IPC failure stops the
-  session and is reported in the host strip. Restart the window to recover.
+  session and displays a warning. Restart the window to recover.
 
 These scheduler slots share one trusted process. The installed Matrix
 process, native trap entry, independent address spaces, hardware drivers,
@@ -348,7 +355,9 @@ even for direct instructions outside the supplied gate.
 ## Regression check
 
 The Linux x86-64 target runs a [workspace check](check.omg) with the same
-picker, task catalogue, editor, presentation and close logic. It also
+picker, task catalogue, editor, presentation and close logic. Mouse
+checks sample the three launchers, switch at an ancestor, protect a
+draft, reopen the branch and close it from the parent. The suite also
 checks per-task IPC counters, scoped reads and writes, malformed
 catalogue rows and short receive limits, released page
 charges and the effect of closing a launcher endpoint on nested launch.

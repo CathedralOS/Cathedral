@@ -25,9 +25,11 @@ For a user-installed LLVM toolchain, append its binary directory after the Omega
 
 Choose a [launch](../../.vscode/launch.json) in Run and Debug before pressing
 F5. **Native Windows** opens the [interactive workspace](../native-desktop/README.md)
-with the user picker, three levels of nesting and linked apps. After
+with the user picker, up to three visible Matrices and linked apps. After
 building once, use **Resume last app and Matrix** to return directly to
-your saved work. F7 moves to the parent and F11 resumes a running child.
+your saved work. Click the Nested icon to open a child with its own bar.
+The parent bar remains clickable below it. F7 moves to the parent and
+F11 resumes a running child.
 In the F6 inspector, F7 instead loads a local image for inspection.
 The QEMU choices below use the full distribution and AC'97 audio.
 Close the previous window before starting another run.
