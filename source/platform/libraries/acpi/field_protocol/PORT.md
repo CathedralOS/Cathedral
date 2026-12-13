@@ -199,3 +199,21 @@ Its 72-bit register variant reads all three native words before selecting
 the next index. Replies carry the outer datum number so a delayed reply for
 the same physical register cannot advance a later selection.
 [IndexField reader](../pipeline/index_field_read.omg) · [Native checks](../../../../../tools/acpi-method-canary/index_read_transfers.omg)
+
+## IndexField Store completions
+
+The indexed Store uses the outer Field's update rule to determine whether
+each aligned datum needs a previous value. It writes the byte offset to
+IndexName before each outer read or write. DataName then runs its own normal
+Field transfer, which can itself require more than one native word or a
+Preserve read. The source pass and outer field determine the datum. A narrow
+DataName receives its low bits and a wider DataName receives zero extension.
+
+The misaligned eight-bit B in the original Rust fixture spans indices 1
+and 2. With prior bytes 0x0a and 0xf0, a Store of 0xb6 writes 0x6a and
+0xfb. The native test checks all four selections and all four data operations.
+Further cases use a four-bit data register, separate SystemIO and SystemMemory
+registers, and a 72-bit DataName receiving an eight-byte Buffer at either AML
+Integer width. Each reply identifies the register stage, outer operation
+serial and native request. A provider refusal terminates the active pass.
+[IndexField Store](../pipeline/index_store_pass.omg) · [Native sequences](../../../../../tools/acpi-method-canary/index_store_transfers.omg)
