@@ -9,6 +9,8 @@ use {system}/console.omg;
 use {system}/stderr.omg;
 use tools.omg as reg;
 use util.omg as u;
+use preview_disk.omg;
+use {omega}/language/core/cryptography/blake3.omg as hash;
 
 const DIR_CAP: u64 = 160;
 const TITLE_CAP: u64 = 64;
@@ -63,6 +65,7 @@ data EntryPlan {
 
 data ToolPaths {
     reuse: bool;
+    replacement: |u|::PathBuf;
     bundle_v2: |u|::PathBuf;
     qemu_runner: |u|::PathBuf;
     res_budgets: |u|::PathBuf;
@@ -770,9 +773,73 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         && (blocks? existing(repo, target, "volume-cli", @mutable tp.volume_cli))
         && (blocks? existing(repo, target, "storage-lab", @mutable tp.storage_lab))
         && (blocks? existing(repo, target, "qemu-runner", @mutable tp.qemu_runner))
-        && |u|::p_set(qr_bin, |u|::pslice(@tp.qemu_runner));
-    res.ok = ready && (blocks? stage_disk_volume(repo, out_dir, mode, @plan, @tp, false, false, res));
+        && |u|::p_set(qr_bin, |u|::pslice(@tp.qemu_runner))
+        && (blocks? stage_preview(repo, out_dir, @tp, @mutable path));
+    tp.replacement = path;
+    let ok: bool = ready && (blocks? install_or_reuse(repo, out_dir, mode, @plan, @tp, |u|::oslice(@raw), res));
+    res.ok = ok;
     res.ok && res.has_disk
+
+    machine install_or_reuse(repo: @[u8], out_dir: @[u8], mode: @[u8], plan: @EntryPlan, tp: @ToolPaths,
+        raw: @[u8], res: @mutable StageResult) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable key: |hash|::Hasher = |hash|::init();
+        |hash|::update_field(@mutable key, "Cathedral preview disk 1");
+        |hash|::update_field(@mutable key, raw);
+        mutable stamp: |u|::PathBuf;
+        mutable labels: |u|::PathBuf;
+        let measured: bool = |u|::p_join(out_dir, "preview-refresh.inputs", @mutable stamp)
+            && |u|::p_join(out_dir, "preview-refresh.raw", @mutable res.disk_path)
+            && (blocks? |preview_disk|::add(@mutable key, |u|::pslice(@tp.replacement)))
+            && (!plan.has_mig || (|u|::p_join3(repo, "source", dslice(@plan.mig_path), @mutable labels)
+                && (blocks? |preview_disk|::add(@mutable key, |u|::pslice(@labels)))))
+            && (blocks? programs(out_dir, plan, @mutable key, 0));
+        let inputs: [u8; 32] = |hash|::finalize(@key);
+        transition {
+            !measured -> (false),
+            blocks? |preview_disk|::matches(@inputs, |u|::pslice(@res.disk_path), |u|::pslice(@stamp)) -> {
+                |u|::info("Reusing verified Preview disk with temporary guest writes");
+                res.has_disk = true;
+                true
+            },
+            _ -> {
+                mutable record: |u|::PathBuf;
+                let installed: bool = (blocks? |u|::remove_file_if_exists(|u|::pslice(@stamp)))
+                    && (blocks? stage_disk_volume(repo, out_dir, mode, plan, tp, false, false, res));
+                match installed && (blocks? |preview_disk|::record(@inputs, |u|::pslice(@res.disk_path), @mutable record)) {
+                    true -> { _ = blocks? |u|::write_file(|u|::pslice(@stamp), |u|::pslice(@record)); },
+                    false -> {}
+                };
+                installed
+            }
+        }
+    }
+
+    machine programs(out_dir: @[u8], plan: @EntryPlan, key: @mutable |hash|::Hasher, i: u64) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        let r: u64 = i -| plan.prog_count;
+        mutable path: |u|::PathBuf;
+        transition {
+            i >= plan.prog_count && r >= plan.realm_count -> (true),
+            i >= plan.prog_count && r < MAX_REALM && !plan.realms[r].is_pkg ->
+                blocks? programs(out_dir, plan, key, i +| 1),
+            _ -> {
+                let ok: bool = match i < plan.prog_count {
+                    true -> trimmed_item_path(out_dir, "prog-", i, @mutable path),
+                    false -> trimmed_item_path(out_dir, "realm-", r, @mutable path)
+                };
+                transition ok && (blocks? |preview_disk|::add(key, |u|::pslice(@path))) {
+                    true -> blocks? programs(out_dir, plan, key, i +| 1),
+                    false -> (false)
+                }
+            }
+        }
+    }
 
     machine existing(repo: @[u8], target: @[u8], name: @[u8], dst: @mutable |u|::PathBuf) -> bool
     blocks? terminates?
@@ -896,7 +963,10 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         let ok_tp: bool = ok_pd && (tp.reuse || (blocks? trim_progs(repo, out_dir, mode, plan, tp, 0, np)));
         let ok_tr: bool = ok_tp && (tp.reuse || (blocks? trim_realms(repo, out_dir, plan, tp, 0, nr)));
         mutable preview: |u|::PathBuf;
-        let extra: bool = !preview_mode(mode) || (plan.realm_count < MAX_REALM && (blocks? stage_preview(repo, out_dir, tp, @mutable preview)));
+        let extra: bool = match tp.reuse {
+            true -> |u|::p_set(@mutable preview, |u|::pslice(@tp.replacement)),
+            false -> !preview_mode(mode) || (plan.realm_count < MAX_REALM && (blocks? stage_preview(repo, out_dir, tp, @mutable preview)))
+        };
         transition ok_tr && extra {
             true -> blocks? write_and_install(repo, out_dir, disk_p, plan, tp, |u|::pslice(@preview), write_verify, res),
             false -> false

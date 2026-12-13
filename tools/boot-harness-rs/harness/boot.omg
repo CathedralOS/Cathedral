@@ -335,10 +335,13 @@ reaches none {
     }
 }
 
-// Format QEMU `-drive if=none,id=cathedral-data,format=raw,cache=writeback,file=<escaped>` value.
-machine format_disk_drive_arg(disk_path: @[u8], dst: @mutable |u|::PathBuf) -> bool
+// The verified Preview disk is an immutable base for disposable runs.
+machine format_disk_drive_arg(disk_path: @[u8], snapshot: bool, dst: @mutable |u|::PathBuf) -> bool
 reaches none {
-    let ok0: bool = |u|::p_set(dst, "if=none,id=cathedral-data,format=raw,cache=writeback,file=");
+    let ok0: bool = |u|::p_set(dst, match snapshot {
+        true -> "if=none,id=cathedral-data,format=raw,snapshot=on,file=",
+        false -> "if=none,id=cathedral-data,format=raw,cache=writeback,file="
+    });
     match ok0 {
         true -> append_escaped(dst, disk_path, 0),
         false -> false
@@ -786,7 +789,7 @@ reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::Stand
                 parse_lines_4(|u|::oslice(@cap), @mutable oa);
                 mutable disk_arg: |u|::PathBuf;
                 let ok_da: bool = match staged.has_disk {
-                    true -> format_disk_drive_arg(|u|::pslice(@staged.disk_path), @mutable disk_arg),
+                    true -> format_disk_drive_arg(|u|::pslice(@staged.disk_path), |u|::bytes_eq(compiler, "reuse-preview"), @mutable disk_arg),
                     false -> { disk_arg.len = 0; true }
                 };
                 transition (oa.count == 2 || oa.count == 4) && ok_da {
@@ -3581,7 +3584,9 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
 public machine self_test() -> bool
 reaches none {
     mutable darg: |u|::PathBuf;
-    let ok_d: bool = format_disk_drive_arg("/tmp/a,b/guest.raw", @mutable darg)
+    let ok_d: bool = format_disk_drive_arg("/tmp/a,b/preview-refresh.raw", true, @mutable darg)
+        && |u|::bytes_eq(|u|::pslice(@darg), "if=none,id=cathedral-data,format=raw,snapshot=on,file=/tmp/a,,b/preview-refresh.raw")
+        && format_disk_drive_arg("/tmp/a,b/guest.raw", false, @mutable darg)
         && |u|::bytes_eq(|u|::pslice(@darg), "if=none,id=cathedral-data,format=raw,cache=writeback,file=/tmp/a,,b/guest.raw");
     mutable aarg: |u|::PathBuf;
     let ok_a: bool = format_audio_dev_arg("/tmp/a,b/audio.wav", @mutable aarg)
