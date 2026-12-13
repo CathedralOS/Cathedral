@@ -1,3 +1,4 @@
+use lab/memory/plain_install.omg;
 use {bootstrap_interrupts}/mmio_word.omg;
 use lab/memory/mapping/device_window.omg;
 use {boot_geometry}/address_geometry.omg;
@@ -1917,39 +1918,39 @@ machine enter(
         crash Trap;
     }
 
-    machine enter_work<'ram>(storage: @mutable |task_state|::TaskStateStorage, root: u64, ram: @'ram mutable |rstate|::KernelWorkState, device_base: u64)
+    machine enter_work<'ram>(
+        storage: @mutable |task_state|::TaskStateStorage,
+        root: u64,
+        ram: @'ram mutable |rstate|::KernelWorkState,
+        device_base: u64
+    )
         requires address::Bound == 18446744073709551616
-        crashes? Trap crashes? Abort terminates? {
+        crashes? Trap
+        crashes? Abort
+        terminates?
+    {
         transition device_base == 0 {
-            true -> install_work(storage, root, ram, |edu_lease|::Mapping::Absent),
+            true -> |plain_install|::install_bootstrap_interrupts(storage, ram),
             false -> {
                 mutable grant: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
-                    base: |address_geometry|::address_at(device_base), length: |edu_aperture|::BYTES
+                    base: |address_geometry|::address_at(device_base),
+                    length: |edu_aperture|::BYTES
                 }) as + |extent|::Extent::Granted;
                 match |edu_aperture|::open(@mutable grant) {
-                    |layout|::AccessOutcome::Ready {view} -> {
+                    |layout|::AccessOutcome::Ready { view } -> {
                         let identified: bool = match |edu_aperture|::read(view, 0, 4) {
-                            |edu_aperture|::Read::Value {bits} -> (bits & 0xffff) == 0xed,
+                            |edu_aperture|::Read::Value { bits } -> (bits & 0xffff) == 0xed,
                             _ -> false
                         };
                         transition identified {
-                            true -> install_work(storage, root, ram, |edu_lease|::Mapping::Present {view: view}),
-                            false -> install_work(storage, root, ram, |edu_lease|::Mapping::Absent)
+                            true -> |install|::install_bootstrap_interrupts(storage, root, ram, view),
+                            false -> |plain_install|::install_bootstrap_interrupts(storage, ram)
                         }
                     },
-                    _ -> install_work(storage, root, ram, |edu_lease|::Mapping::Absent)
+                    _ -> |plain_install|::install_bootstrap_interrupts(storage, ram)
                 }
             }
         }
-    }
-
-    machine install_work<'ram, 'bar>(storage: @mutable |task_state|::TaskStateStorage, root: u64,
-        ram: @'ram mutable |rstate|::KernelWorkState, mapping: |edu_lease|::Mapping<'bar>)
-        requires address::Bound == 18446744073709551616
-        crashes? Trap crashes? Abort terminates? ensures false {
-        mutable work: |rstate|::InterruptWork<'ram, 'bar> = |rstate|::InterruptWork {ram: ram, edu: move mapping};
-        |install|::install_bootstrap_interrupts(storage, root, @mutable work);
-        crash Trap;
     }
 
     machine populate_and_install(
@@ -1967,7 +1968,9 @@ machine enter(
     {
         transition work_slice.length >= 1u64 {
             true -> fill_and_enter(context, storage, @mutable work_slice[0], pool_base, kpml4_e0, retained),
-            _ -> {crash Trap;}
+            _ -> {
+                crash Trap;
+            }
         }
     }
 
@@ -1980,7 +1983,9 @@ machine enter(
         retained: @mutable |mapping|::RetainedActiveWx
     )
         requires address::Bound == 18446744073709551616
-        crashes? Abort crashes? Trap terminates?
+        crashes? Abort
+        crashes? Trap
+        terminates?
     {
         let device_base: u64 = fill(context, ram, pool_base, kpml4_e0, retained);
         enter_work(storage, context.wx_root, ram, device_base);

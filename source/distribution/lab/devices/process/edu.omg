@@ -8,14 +8,35 @@ use supervisor.omg;
 const READ32: u64 = 6;
 const WRITE32: u64 = 7;
 
-machine read(gate: @|kernel|::Gate, device: u64, offset: u64) -> u64 reaches none blocks? {
+machine read(
+    gate: @|kernel|::Gate,
+    device: u64,
+    offset: u64
+) -> u64
+    reaches none
+    blocks?
+{
     blocks? |kernel|::Kernel::device_op(gate, READ32, device, offset, 0)
 }
-machine write(gate: @|kernel|::Gate, device: u64, offset: u64, bits: u64) -> u64 reaches none blocks? {
+machine write(
+    gate: @|kernel|::Gate,
+    device: u64,
+    offset: u64,
+    bits: u64
+) -> u64
+    reaches none
+    blocks?
+{
     blocks? |kernel|::Kernel::device_op(gate, WRITE32, device, offset, bits)
 }
 
-public machine supervise(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+public machine supervise(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let denied: u64 = blocks? |kernel|::Kernel::device_op(gate, |uart|::OP_HANDLE, 0, 0, 0);
     let launch: u64 = |kernel|::Kernel::launch_at(gate, 0);
     let port: u64 = |kernel|::Kernel::task_port(gate, 0);
@@ -25,7 +46,16 @@ public machine supervise(gate: @|kernel|::Gate) -> u64 reaches none blocks? term
     }
 }
 
-machine admit(gate: @|kernel|::Gate, launch: u64, port: u64, previous: u64) -> u64 reaches none blocks? terminates? {
+machine admit(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    port: u64,
+    previous: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, previous);
     let first: u64 = |kernel|::Kernel::task_connect(gate, port);
     transition |uart|::is_ok(child) && first < |kernel|::ERROR_BASE {
@@ -41,13 +71,19 @@ machine admit(gate: @|kernel|::Gate, launch: u64, port: u64, previous: u64) -> u
                     let sent: u64 = |kernel|::Kernel::send(gate, tx, @message, 8);
                     let exited: |task|::Exit = blocks? |task|::wait(gate, child);
                     transition exited {
-                        |task|::Exit::Returned {status} -> match sent == 8 && status == 0 {
-                            true -> match previous == 0 {
-                                true -> blocks? admit(gate, launch, port, name),
-                                false -> match |supervisor|::write_line(gate, "EDU register lease, partial acknowledgement and relaunch passed\n") {true -> 0, false -> 5}
+                        |task|::Exit::Returned { status } ->
+                            match sent == 8 && status == 0 {
+                                true ->
+                                    match previous == 0 {
+                                        true -> blocks? admit(gate, launch, port, name),
+                                        false ->
+                                            match |supervisor|::write_line(gate, "EDU register lease, partial acknowledgement and relaunch passed\n") {
+                                                true -> 0,
+                                                false -> 5
+                                            }
+                                    },
+                                false -> 6
                             },
-                            false -> 6
-                        },
                         _ -> 4
                     }
                 },
@@ -58,7 +94,14 @@ machine admit(gate: @|kernel|::Gate, launch: u64, port: u64, previous: u64) -> u
     }
 }
 
-public machine driver(gate: @|kernel|::Gate, previous: u64) -> u64 reaches none blocks? terminates? {
+public machine driver(
+    gate: @|kernel|::Gate,
+    previous: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let device: u64 = blocks? |kernel|::Kernel::device_op(gate, |uart|::OP_HANDLE, 0, 0, 0);
     let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0);
     let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1);
@@ -67,14 +110,18 @@ public machine driver(gate: @|kernel|::Gate, previous: u64) -> u64 reaches none 
     let sent: u64 = |kernel|::Kernel::send(gate, tx, @message, 8);
     let received: u64 = blocks? |kernel|::Kernel::receive(gate, rx, @mutable message);
     let stale: u64 = blocks? read(gate, previous, 0);
-    transition sent == 8 && received == 8 && |uart|::is_ok(device) && device != previous
-        && message[0] == device && stale == |kernel|::BAD_HANDLE {
+    transition sent == 8 && received == 8 && |uart|::is_ok(device) && device != previous && message[0] == device && stale == |kernel|::BAD_HANDLE {
         true -> blocks? registers(gate, device),
         false -> 1
     }
 }
 
-machine registers(gate: @|kernel|::Gate, device: u64) -> u64 reaches none blocks? {
+machine
+    registers(gate: @|kernel|::Gate, device: u64)
+    -> u64
+    reaches none
+    blocks?
+{
     let id: u64 = blocks? read(gate, device, 0);
     let original: u64 = blocks? read(gate, device, 4);
     let clean: u64 = blocks? read(gate, device, 0x24);
@@ -86,14 +133,13 @@ machine registers(gate: @|kernel|::Gate, device: u64) -> u64 reaches none blocks
     let ack: u64 = blocks? write(gate, device, 0x64, 1);
     let partial: u64 = blocks? read(gate, device, 0x24);
     let invalid: u64 = |kernel|::INVALID_ARGUMENT;
-    let refused: bool = blocks? read(gate, device, 1) == invalid && blocks? read(gate, device, 0x60) == invalid
-        && blocks? write(gate, device, 0, 1) == invalid && blocks? write(gate, device, 0x98, 1) == invalid
-        && blocks? |uart|::read8(gate, device, 4) == |kernel|::DENIED;
+    let refused: bool = blocks? read(gate, device, 1) == invalid && blocks? read(gate, device, 0x60) == invalid && blocks? write(gate, device, 0, 1) == invalid
+        && blocks? write(gate, device, 0x98, 1) == invalid && blocks? |uart|::read8(gate, device, 4) == |kernel|::DENIED;
     // Release while bit 5 is pending. The next incarnation must see clean status.
     let released: u64 = blocks? |uart|::release(gate, device);
     let retired: u64 = blocks? read(gate, device, 0);
-    transition (id & 0xffff) == 0xed && original <= 0xffffffff && clean == 0 && written == 0 && inverted == 0xc693f71e
-        && restored == 0 && raise == 0 && both == 0x21 && ack == 0 && partial == 0x20 && refused && released == 0 && retired == |kernel|::BAD_HANDLE {
+    transition (id & 0xffff) == 0xed && original <= 0xffffffff && clean == 0 && written == 0 && inverted == 0xc693f71e && restored == 0 && raise == 0
+            && both == 0x21 && ack == 0 && partial == 0x20 && refused && released == 0 && retired == |kernel|::BAD_HANDLE {
         true -> 0,
         false -> 2
     }
