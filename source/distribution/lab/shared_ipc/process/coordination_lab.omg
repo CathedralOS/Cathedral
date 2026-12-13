@@ -217,14 +217,18 @@ public machine run_participant(
         let ep_rx: u64 = blocks? |c|::recv_ep(gate, rx);
         let alloc: |mem|::Allocation = blocks? |mem|::allocate(gate, 1u64);
         let cr: |notif|::Creation = |notif|::create(gate);
-        let ok: bool = blocks? setup_p2p(gate, link, ep_tx, ep_rx, alloc, cr, is_initiator != 0u64);
-        let _rep: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_COORD_ACCEPT_PEER, bool_u64(ok), 0u64, 0u64);
-        blocks? loop_cmd(gate, rx, tx, link, rem)
+        let ok: bool = |c|::is_ok(ep_tx) && |c|::is_ok(ep_rx) && (blocks? setup_p2p(gate, link, tx, ep_tx, ep_rx, alloc, cr, is_initiator != 0u64));
+        let replied: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_COORD_ACCEPT_PEER, bool_u64(ok), 0u64, 0u64);
+        transition ok && replied {
+            true -> blocks? loop_cmd(gate, rx, tx, link, rem),
+            _ -> (53u64)
+        }
     }
 
     machine setup_p2p(
         gate: @|kernel|::Gate,
         link: @mutable PeerLink,
+        control: u64,
         ep_tx: u64,
         ep_rx: u64,
         alloc: |mem|::Allocation,
@@ -235,7 +239,7 @@ public machine run_participant(
         blocks?
     {
         transition alloc {
-            |mem|::Allocation::Ready { writer } -> blocks? unwrap_bell(gate, link, ep_tx, ep_rx, writer, cr, initiator),
+            |mem|::Allocation::Ready { writer } -> blocks? unwrap_bell(gate, link, control, ep_tx, ep_rx, writer, cr, initiator),
             _ -> (false)
         }
     }
@@ -243,6 +247,7 @@ public machine run_participant(
     machine unwrap_bell(
         gate: @|kernel|::Gate,
         link: @mutable PeerLink,
+        control: u64,
         ep_tx: u64,
         ep_rx: u64,
         writer: |mem|::Writer,
@@ -253,7 +258,12 @@ public machine run_participant(
         blocks?
     {
         transition cr {
-            |notif|::Creation::Ready { bell } -> blocks? exchange_p2p(gate, link, ep_tx, ep_rx, writer.handle, bell, initiator),
+            |notif|::Creation::Ready { bell } -> {
+                // A receiver carrying a queued message cannot be moved. Confirm
+                // both receives before the broker lets the initiator start.
+                let ready: bool = initiator || (blocks? |c|::send_cmd(gate, control, |c|::OP_COORD_RECEIVER_READY, 1u64, 0u64, 0u64));
+                ready && (blocks? exchange_p2p(gate, link, ep_tx, ep_rx, writer.handle, bell, initiator))
+            },
             _ -> blocks? fail_w(gate, writer.handle)
         }
     }
@@ -857,25 +867,68 @@ machine run_intro_p2p_and_revoke(
         reaches none
         blocks?
     {
-        // Tell A1 (initiator=1) and A2 (initiator=0) to accept peer endpoints and establish direct shm+bell.
-        let g1: bool = blocks? |c|::send_cmd(gate, a1.tx, |c|::OP_COORD_ACCEPT_PEER, 1u64, 0u64, 0u64);
-        let e1: bool = blocks? |c|::send_ep_retry(gate, a1.tx, tx12);
-        let e2: bool = blocks? |c|::send_ep_retry(gate, a1.tx, rx21);
-        let g2: bool = blocks? |c|::send_cmd(gate, a2.tx, |c|::OP_COORD_ACCEPT_PEER, 0u64, 0u64, 0u64);
-        let e3: bool = blocks? |c|::send_ep_retry(gate, a2.tx, tx21);
-        let e4: bool = blocks? |c|::send_ep_retry(gate, a2.tx, rx12);
-        // Broker closes ALL four endpoints immediately — zero broker involvement in peer traffic!
+        let responder_sent: bool = blocks? send_peer(gate, a2.tx, 0u64, tx21, rx12);
+        let installed: bool = responder_sent && (blocks? peer_reply(gate, a2.rx, |c|::OP_COORD_RECEIVER_READY));
+        let initiator_sent: bool = installed && (blocks? send_peer(gate, a1.tx, 1u64, tx12, rx21));
+        // Successful transfers move the handle. Close anything the broker still owns.
         let _c1: u64 = |kernel|::Kernel::close(gate, tx12);
         let _c2: u64 = |kernel|::Kernel::close(gate, rx12);
         let _c3: u64 = |kernel|::Kernel::close(gate, tx21);
         let _c4: u64 = |kernel|::Kernel::close(gate, rx21);
 
-        let r1: |c|::Msg = blocks? |c|::recv_msg(gate, a1.rx);
-        let r2: |c|::Msg = blocks? |c|::recv_msg(gate, a2.rx);
-        let est_ok: bool = g1 && e1 && e2 && g2 && e3 && e4 && r1.ok && r1.w1 == 1u64 && r2.ok && r2.w1 == 1u64;
+        let established: bool = initiator_sent && (blocks? peer_reply(gate, a1.rx, |c|::OP_COORD_ACCEPT_PEER)) && (blocks? peer_reply(
+            gate,
+            a2.rx,
+            |c|::OP_COORD_ACCEPT_PEER
+        ));
+        transition established {
+            true -> blocks? rounds_after_handoff(gate, reg, a1, a2),
+            _ -> {
+                // A participant may still be waiting for an endpoint or peer.
+                _ = blocks? |task|::cancel(gate, a1.child);
+                _ = blocks? |task|::cancel(gate, a2.child);
+                false
+            }
+        }
+    }
 
+    machine send_peer(
+        gate: @|kernel|::Gate,
+        control: u64,
+        initiator: u64,
+        sender: u64,
+        receiver: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        (blocks? |c|::send_cmd(gate, control, |c|::OP_COORD_ACCEPT_PEER, initiator, 0u64, 0u64)) && (blocks? |c|::send_ep_retry(gate, control, sender))
+            && (blocks? |c|::send_ep_retry(gate, control, receiver))
+    }
+
+    machine peer_reply(
+        gate: @|kernel|::Gate,
+        receiver: u64,
+        expected: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let reply: |c|::Msg = blocks? |c|::recv_msg(gate, receiver);
+        reply.ok && reply.w0 == expected && reply.w1 == 1u64
+    }
+
+    machine rounds_after_handoff(
+        gate: @|kernel|::Gate,
+        reg: @mutable |creg|::CoordinationRegistry,
+        a1: ChildProc,
+        a2: ChildProc
+    ) -> bool
+        reaches none
+        blocks?
+    {
         // Direct P2P round 1 (turn = 77) between A1 and A2 with ZERO broker relay.
-        let rd1: bool = est_ok && (blocks? run_p2p_round(gate, a1, a2, 77u64));
+        let rd1: bool = blocks? run_p2p_round(gate, a1, a2, 77u64);
 
         // Revoke A2's discovery authority -> new join MUST fail with ST_DENIED.
         let rev_ok: bool = |creg|::registry_revoke_discovery(reg, SLOT_A2);
