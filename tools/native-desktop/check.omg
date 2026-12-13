@@ -7,12 +7,19 @@ use tasks.omg;
 use snapshot.omg;
 use routing.omg;
 use settings.omg;
+use bus.omg;
+use {hosted}/channel.omg;
+use {session}/session.omg;
+use {contracts}/user.omg;
 
 machine entry() crashes? Trap terminates? {
     routed();
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
     |workspace|::start(@mutable w, @mutable s);
+    check(!w.io.failed && w.io.exchanges > 0 && !w.io.kernel.scheduler.has_current);
+    check(w.io.kernel.tasks[0].report.ipc_sent == w.io.exchanges);
+    check(w.io.kernel.tasks[1].report.ipc_received == w.io.exchanges);
     click(@mutable w, @mutable s, 400, 300);
     key(@mutable w, @mutable s, 5);
     check(w.user == 1 && w.depth == 1 && |tasks|::active(@w.levels[0].bar.owner) == 2);
@@ -47,7 +54,32 @@ machine entry() crashes? Trap terminates? {
     |workspace|::shortcut(@mutable w, @mutable s, 1);
     check(w.user == 2 && w.levels[0].notes.app.length == 0);
     check(w.levels[0].bar.view.bar.height == 80);
+    check(!w.io.failed && !w.io.kernel.scheduler.has_current);
+    check(w.io.kernel.tasks[2].report.ipc_sent > 0 && w.io.kernel.tasks[8].report.ipc_sent > 0);
+    check(w.io.kernel.tasks[14].report.ipc_sent > 0);
+    check(w.io.kernel.tasks[4].report.ipc_sent > 0 && w.io.kernel.tasks[6].report.ipc_received > 0);
+    check(w.io.kernel.tasks[12].report.ipc_received > 0 && w.io.kernel.tasks[16].report.ipc_sent > 0);
+    |console|::Console::write_line("PASS: scheduled picker and three launcher IPC pairs returned to idle");
     |console|::Console::write_line("PASS: user selection, nested Notes, protected close, ticket retirement and profile separation");
+    disconnected(@mutable w, @mutable s);
+}
+
+// Closing the launcher's request channel must not silently fall back to
+// calling the owner in-process. Try to open a child from the current level.
+machine disconnected(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
+crashes? Trap terminates? {
+    let pair: u64 = w.levels[0].bar.pair;
+    check(|bus|::enter(@mutable w.io, pair));
+    let slot: u64 = w.io.kernel.scheduler.current;
+    let tick: u64 = w.io.tick;
+    let request: |session|::SyscallOutcome = |channel|::simple(@mutable w.io.kernel, slot,
+        |user|::IPC_HANDLE, 0, 0, tick);
+    check(request.ok && |channel|::simple(@mutable w.io.kernel, slot, |user|::IPC_CLOSE, request.value, 0, tick).ok);
+    |bus|::leave(@mutable w.io);
+    let count: u64 = w.io.exchanges;
+    |workspace|::shortcut(w, s, 2);
+    check(w.depth == 1 && w.io.failed && w.io.exchanges == count);
+    |console|::Console::write_line("PASS: closed kernel endpoint prevented a nested launch");
 }
 
 machine configure(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {

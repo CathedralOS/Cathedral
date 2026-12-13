@@ -1,0 +1,149 @@
+// The interactive runtime has one linked client and provider pair for the
+// picker, and one for each linked role in each level. These are long-lived
+// adapters. App instance tickets remain scoped to the Matrix catalogue.
+use {session}/session.omg;
+use {session}/composition.omg;
+use {scheduler}/scheduler.omg as sch;
+use {scheduler}/shares.omg;
+use {ipc}/table.omg;
+use {ipc}/link.omg;
+use {user_tasks}/regions.omg;
+use {hosted}/channel.omg;
+use {contracts}/user.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Bus {
+    kernel: |session|::Session;
+    tick: u64;
+    exchanges: u64;
+    failed: bool;
+}
+const PAIRS: u64 = 10;
+public machine start(b: @mutable Bus) -> bool {
+    mutable endpoints: [|table|::EndpointSpec; 20];
+    connect(@mutable endpoints, 0);
+    let supervisors: [|composition|::SupervisionSpec; 0] = [];
+    let links: [|link|::LinkSpec; 0] = [];
+    let grants: [|regions|::MemoryGrant; 0] = [];
+    let empty: [u64; 0] = [];
+    let prepared: |composition|::PrepareOutcome = |composition|::composition_prepare(
+        @mutable b.kernel, 20, 0, 0, @supervisors[..], @endpoints[..], @links[..],
+        @empty[..], @empty[..], @grants[..], @empty[..], 0, false, false);
+    b.failed = !(prepared in |composition|::PrepareOutcome::Ok);
+    !b.failed
+}
+machine connect(endpoints: @mutable [|table|::EndpointSpec; 20], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(10u64) {
+    transition i < PAIRS {
+        true -> {
+            let slot: u64 = i * 2;
+            endpoints[slot] = |table|::EndpointSpec { sender: slot, receiver: slot + 1, has_revoker: false, revoker: 0 };
+            endpoints[slot + 1] = |table|::EndpointSpec { sender: slot + 1, receiver: slot, has_revoker: false, revoker: 0 };
+            transition { _ -> connect(endpoints, i + 1) }
+        },
+        false -> {}
+    }
+}
+
+// A linked continuation runs only after the kernel schedules its adapter.
+// During a request the client blocks until the provider sends its reply.
+public machine enter(b: @mutable Bus, pair: u64) -> bool {
+    let good: bool = !b.failed && pair < PAIRS && !b.kernel.scheduler.has_current
+        && activate(b, pair *| 2, |sch|::Event::Continue);
+    b.failed = !good;
+    good
+}
+public machine leave(b: @mutable Bus) {
+    let client: bool = b.kernel.scheduler.current % 2 == 0;
+    let idle: bool = b.kernel.scheduler.has_current &&
+        |sch|::scheduler_advance(@mutable b.kernel.scheduler, |sch|::Event::Block, b.tick, false)
+            in |shares|::SlotOutcome::None;
+    b.failed = b.failed || !idle || !client;
+}
+machine activate(b: @mutable Bus, wanted: u64, event: |sch|::Event) -> bool {
+    b.tick = b.tick +| 1;
+    transition wanted < 20 {
+        true -> {
+            match b.kernel.scheduler.states[wanted] {
+                |sch|::TaskState::Vacant -> { _ = |sch|::scheduler_admit(@mutable b.kernel.scheduler, wanted); },
+                |sch|::TaskState::Blocked -> |sch|::scheduler_unblock(@mutable b.kernel.scheduler, wanted),
+                _ -> {}
+            };
+            transition |sch|::scheduler_advance(@mutable b.kernel.scheduler, event, b.tick, false) {
+                |shares|::SlotOutcome::Some { slot } -> (slot == wanted),
+                _ -> (false)
+            }
+        },
+        false -> (false)
+    }
+}
+
+// Transfer one actual eight-word frame. Both directions use each caller's
+// own bootstrap handle, and only the received bytes reach the next role.
+public machine request(b: @mutable Bus, words: @mutable [u64; 8]) -> bool {
+    let from: u64 = b.kernel.scheduler.current;
+    let good: bool = !b.failed && from % 2 == 0 && transfer(b, words, from, 0);
+    b.failed = !good;
+    good
+}
+public machine reply(b: @mutable Bus, words: @mutable [u64; 8]) -> bool {
+    let from: u64 = b.kernel.scheduler.current;
+    let good: bool = !b.failed && from % 2 == 1 && transfer(b, words, from, 1);
+    b.failed = !good;
+    match good { true -> { b.exchanges = b.exchanges +| 1; }, false -> {} };
+    good
+}
+machine transfer(b: @mutable Bus, words: @mutable [u64; 8], from: u64, index: u64) -> bool {
+    let peer: u64 = from ^ 1;
+    mutable bytes: [u8; 64];
+    encode(words, @mutable bytes, 0);
+    transition b.kernel.scheduler.has_current && from < 20 && send(@mutable b.kernel, from, index, @bytes[..], b.tick)
+        && activate(b, peer, |sch|::Event::Block) {
+        true -> receive(@mutable b.kernel, peer, index, words, b.tick),
+        false -> (false)
+    }
+}
+machine send(k: @mutable |session|::Session, slot: u64, index: u64, bytes: @[u8], tick: u64) -> bool {
+    let handle: |session|::SyscallOutcome = |channel|::simple(k, slot, |user|::IPC_HANDLE, index, 0, tick);
+    transition handle.ok {
+        true -> {
+            let out: |session|::SyscallOutcome = |channel|::invoke(k, slot, |user|::IPC_SEND, handle.value,
+                bytes.length, bytes, 0, tick);
+            out.ok && out.value == bytes.length
+        },
+        false -> (false)
+    }
+}
+machine receive(k: @mutable |session|::Session, slot: u64, index: u64, words: @mutable [u64; 8], tick: u64) -> bool {
+    let handle: |session|::SyscallOutcome = |channel|::simple(k, slot, |user|::IPC_HANDLE, index, 0, tick);
+    transition handle.ok {
+        true -> {
+            let out: |session|::SyscallOutcome = |channel|::simple(k, slot, |user|::IPC_RECEIVE, handle.value, 64, tick);
+            transition out.ok && out.copyout_len == 64 && out.value == 64 {
+                true -> { decode(words, @out.copyout, 0); true },
+                false -> (false)
+            }
+        },
+        false -> (false)
+    }
+}
+machine encode(words: @[u64; 8], bytes: @mutable [u8; 64], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+    transition i < 64 {
+        true -> {
+            bytes[i] = ((words[i / 8] >> ((i % 8) * 8)) & 255) as u8;
+            transition { _ -> encode(words, bytes, i + 1) }
+        },
+        false -> {}
+    }
+}
+machine decode(words: @mutable [u64; 8], bytes: @[u8; 80], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+    transition i < 8 {
+        true -> {
+            words[i] = |channel|::word(bytes, i * 8);
+            transition { _ -> decode(words, bytes, i + 1) }
+        },
+        false -> {}
+    }
+}

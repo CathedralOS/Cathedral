@@ -40,6 +40,22 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [linked transport](tools/native-desktop/bus.omg) uses the Cathedral
+kernel session, scheduler and IPC syscall handlers. Chooser exchanges its
+interaction and storage frames. Colors and Notes exchange view, poll and
+surface creation frames and use the installed reply decoders. Bulk data,
+app storage, painting and owner surveys still use shared or local state.
+One session has ten fixed client/provider pairs. They belong to the
+trusted adapters, independent of the Matrix app instance tickets.
+
+Linux checked per-task IPC counts, parking after dispatch and a closed
+launcher endpoint blocking a nested launch. Wine restored the adjusted
+layout and three levels, refused F8 on a draft, saved it and restored the
+third-level note after closing and reopening. The title-bar X exited.
+Omega sized the Windows loader stack to the checked frames, allowing the
+full BGR24 framebuffer alongside the kernel state. Layout and boundary
+checks passed. These tests exercise no separate address spaces.
+
 The [Settings panel](tools/native-desktop/README.md#adjust-a-workspace)
 now saves per-profile and per-level layout changes. Stock placement drives
 both drawing and input. The panel displays status clear of Cancel. Wine
