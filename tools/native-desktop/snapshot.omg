@@ -2,6 +2,7 @@
 // 64-byte header followed by 9 fixed 2240-byte realms. Only committed
 // records cross this boundary. No app memory or native pointers are saved.
 use workspace.omg;
+use settings.omg;
 use {notes}/document/encoding.omg;
 use {colors}/storage/record.omg as colors;
 
@@ -29,6 +30,10 @@ machine write_realms(w: @|workspace|::Session, out: @mutable Image, i: u64) term
             copy_in(out, base + 8, @w.realms[i].color[..], 6, 0);
             put(out, base + 16, w.realms[i].notes.count, 0);
             write_notes(@w.realms[i], out, base + 32, 0);
+            // The previous writer zero-filled the reserved realm tail.
+            put(out, base + 2144, w.realms[i].config.revision, 0);
+            put(out, base + 2152, w.realms[i].config.margin, 0);
+            put(out, base + 2160, w.realms[i].config.height, 0);
             transition { _ -> write_realms(w, out, i + 1) }
         },
         false -> {}
@@ -74,7 +79,10 @@ machine read_realms(w: @mutable |workspace|::Session, src: @Image, i: u64) -> bo
             r.revision = word(src, base);
             copy_out(src, base + 8, @mutable r.color[..], 6, 0);
             r.notes.count = word(src, base + 16);
-            transition r.notes.count <= 8 && (r.revision == 0 || |colors|::valid(6, @r.color))
+            r.config = |settings|::Record { revision: word(src, base + 2144),
+                margin: word(src, base + 2152), height: word(src, base + 2160) };
+            let original: bool = r.config.revision == 0 && r.config.margin == 0 && r.config.height == 0;
+            transition (original || |settings|::valid(r.config)) && r.notes.count <= 8 && (r.revision == 0 || |colors|::valid(6, @r.color))
                 && read_notes(@mutable r, src, base + 32, 0) {
                 true -> {
                     w.realms[i] = r;

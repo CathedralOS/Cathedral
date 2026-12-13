@@ -10,9 +10,12 @@ use {world}/input/pointer.omg;
 use {world}/input/keys.omg;
 use {protocol}/main.omg as protocol;
 use screen.omg;
+use settings.omg;
 use {omega}/language/core/math/nat.omg;
 
 public data Seat {
+    layout: |settings|::Layout;
+    editing: bool;
     path: [|level|::World; 4];
     depth: u64;
     epoch: u64;
@@ -53,7 +56,9 @@ requires i <= 3 terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
     let nested: bool = i < seat.depth;
     let picker: bool = seat.depth == 0;
     let app: u64 = match nested { true -> seat.epoch, false -> ticket };
-    let reply: Delivery = deliver(@mutable seat.path[i], view, nested, picker, app, event);
+    let current: |settings|::Layout = seat.layout;
+    let editing: bool = seat.editing && !nested;
+    let reply: Delivery = deliver(@mutable seat.path[i], view, nested, picker, app, current, editing, event);
     let child: |geometry|::Grant = seat.path[i].children[0].grant;
     transition {
         reply.event.kind == 0 || !nested -> (reply),
@@ -63,24 +68,28 @@ requires i <= 3 terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
 }
 
 machine deliver(world: @mutable |level|::World, view: |geometry|::Grant, nested: bool, picker: bool,
-    app: u64, event: |screen|::Event) -> Delivery {
+    app: u64, current: |settings|::Layout, editing: bool, event: |screen|::Event) -> Delivery {
     world.slots = 2;
     |level|::inherit(world, view);
-    let placed: bool = arrange(world, view, nested, picker, app);
+    let placed: bool = arrange(world, view, nested, picker, app, current);
     let channel: |names|::Name = |names|::upstream(event.kind >> 32);
     let group: |names|::Name = |names|::upstream((event.kind >> 17) & 0x7fff);
     let stream: |streams|::Admitted = |streams|::bind(@mutable world.input, channel, group);
     transition placed && stream in |streams|::Admitted::Slot {
-        true -> send(world, channel, app, event),
+        true -> send(world, channel, app, editing, event),
         false -> empty()
     }
 }
 machine arrange(world: @mutable |level|::World, view: |geometry|::Grant,
-    nested: bool, picker: bool, app: u64) -> bool {
-    let height: u64 = match nested { true -> 600, false -> |screen|::HEIGHT };
-    let top: u64 = match picker { true -> 0, false -> |screen|::HEIGHT };
-    let pane: |geometry|::Rect = |geometry|::Rect { x: 0, y: 0, width: 800, height: height };
-    let chrome: |geometry|::Rect = |geometry|::Rect { x: 0, y: top, width: 800, height: 600 -| top };
+    nested: bool, picker: bool, app: u64, current: |settings|::Layout) -> bool {
+    let pane: |geometry|::Rect = match nested {
+        true -> |geometry|::Rect { x: 0, y: 0, width: view.width, height: view.height },
+        false -> |geometry|::Rect { x: current.app.x, y: current.app.y, width: current.app.width, height: current.app.height }
+    };
+    let chrome: |geometry|::Rect = match picker {
+        true -> |geometry|::Rect { x: 0, y: 0, width: view.width, height: view.height },
+        false -> |geometry|::Rect { x: current.bar.x, y: current.bar.y, width: current.bar.width, height: current.bar.height }
+    };
     let foreground: bool = match app != 0 {
         true -> |level|::identify(world, 0, app) && |level|::place(world, 0, pane, view.keys) == 0,
         false -> |level|::revoke(world, 0) == 0
@@ -91,11 +100,11 @@ machine arrange(world: @mutable |level|::World, view: |geometry|::Grant,
     };
     foreground && bar
 }
-machine send(world: @mutable |level|::World, channel: |names|::Name, app: u64,
+machine send(world: @mutable |level|::World, channel: |names|::Name, app: u64, editing: bool,
     event: |screen|::Event) -> Delivery {
     // One group. The owner's selection determines keyboard focus, even
     // when the most recent pointer press was on its launcher.
-    let focus: u64 = match app == 0 { true -> 2, false -> 1 };
+    let focus: u64 = match app == 0 || editing { true -> 2, false -> 1 };
     |level|::select_group(world, 0, focus);
     let status: u64 = match event.kind & 255 {
         |protocol|::POINTER -> |pointer|::route(world, channel, event.a, event.b, (event.kind >> 8) & 7, false),
