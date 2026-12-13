@@ -67,7 +67,9 @@ under `build/omega-user/distribution/applications/colors/native/` after a
 desktop build. Choose **Desktop · QEMU · Try build/preview.elf · Fresh disk**
 and press **F5**. Create a user and enter that workspace. Use the arrow at
 the right edge of the last app tile to page through the catalogue. Open
-**Preview** on the second page, next to Tone.
+**Preview** on the second page, next to Tone. For Colors, click inside
+the app before pressing Enter to toggle its background. Pressing Enter
+with the launcher focused can open a second instance.
 Replace the file between runs to try a different program.
 
 Only these two modes read that file. The installer trims a copy, assigns a

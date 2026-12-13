@@ -59,17 +59,25 @@ The [upstream Matrix profile](source/distribution/lab/supervision/README.md#one-
 tests grant reuse across launches. General syscall delegation and an
 isolated foreign ELF runtime remain open.
 
-Omega `a2c7dfc721a` passed the hosted session checks and the boot harness
-self-test on Linux x86-64 and as Windows x86-64 executables under Wine.
-Source layout and boundary checks passed. This compiler lacks the MSR
-read footprints needed for the current UEFI kernel. Guest verification
-of the new launch policy is pending a newer compiler.
+Omega `a2c7dfc721a` passed the hosted session checks in Psi and native
+Linux x86-64 and as a Windows x86-64 executable under Wine. Both host
+harness self-tests, source layout (846 Omega edges) and boundary checks
+passed. This compiler lacks the MSR read footprints needed for the current
+UEFI kernel. In a separate checkout the seven kernel file changes applied
+to `5dda579f` built a UEFI image (SHA-256 prefix `60dda59dc9871ae4`).
+A temporary harness supplied that image at the kernel build step. Under
+QEMU 8.2 TCG the four installed upstream Matrix scenarios passed, including
+the shifted clock, IPC write, stalled subtree cancellation and restoration.
+Recheck the complete firmware build on current Omega.
 
 The [preview launch](tools/boot-harness-rs/README.md#try-an-independently-built-app)
-installs an extra ELF on a fresh disk. A manually staged Colors ELF opened
-as Preview on the second page under QEMU 8.2 with an earlier kernel. WHPX
-and KVM selection have harness coverage only. Neither accelerator is
-available on this builder.
+installed a separate Colors ELF on a fresh disk (1,171 verified records).
+An earlier login timed out under compiler load. With compilation paused
+and the patched image above, creating a user, entering the workspace and
+opening Preview twice on the second page succeeded. Clicking the app
+and pressing Enter changed blue to amber. Linux hardware staging used
+`-cpu host -accel kvm` and omitted Preview (1,163 records). WHPX selection
+has self-test coverage only. Neither accelerator is available on this builder.
 
 ### Hosted session replay
 
