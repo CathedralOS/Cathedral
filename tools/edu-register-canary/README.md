@@ -104,6 +104,10 @@ and route the selected GSI to an interrupt waiter.
 The 200-byte DSDT in the pinned Rust test
 `package_name_references.rs::prt_source_name_is_resolved_to_a_link_object`
 exercises three routes. Assemble that test's ASL using iASL -oa, then run
+The built-in native regression runs both the original 200-byte PRTTST table
+and the method/alias variant. Individual changes to either IRQ mask or the
+direct GSI each fail the original three-route check.
+[Original DSDT and route assertions](pinned_link_objects.omg)
 
 ~~~sh
 build/edu-register-canary/omega-program links < /tmp/prt-links.aml

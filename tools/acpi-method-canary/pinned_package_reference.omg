@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// rust-osdev/acpi 257aa561, tests/package_name_references.rs, copyright 2018 Isaac Woods.
+// Original iASL 20250404 TermList from forward_reference_in_package_uses_declaration_scope.
+use {aml}/model.omg;
+use {aml}/names.omg;
+use {aml}/namespace.omg;
+use {aml}/object_references.omg;
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/program.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/engine.omg;
+use {integers}/integers.omg;
+use method_regions.omg as methods;
+use module_terms.omg as terms;
+
+const TABLE: [u8; 195] = [
+    0x10, 0x42, 0x0c, 0x5c, 0x5f, 0x53, 0x42, 0x5f, 0x5b, 0x82, 0x21, 0x4f,
+    0x57, 0x4e, 0x52, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d, 0x54, 0x45, 0x53,
+    0x54, 0x30, 0x30, 0x30, 0x31, 0x00, 0x08, 0x50, 0x4b, 0x47, 0x30, 0x12,
+    0x07, 0x01, 0x5e, 0x4c, 0x41, 0x54, 0x45, 0x5b, 0x82, 0x14, 0x4c, 0x41,
+    0x54, 0x45, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d, 0x54, 0x45, 0x53, 0x54,
+    0x30, 0x30, 0x30, 0x32, 0x00, 0x5b, 0x82, 0x40, 0x08, 0x55, 0x53, 0x45,
+    0x52, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d, 0x54, 0x45, 0x53, 0x54, 0x30,
+    0x30, 0x30, 0x33, 0x00, 0x5b, 0x82, 0x49, 0x06, 0x53, 0x55, 0x42, 0x30,
+    0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d, 0x54, 0x45, 0x53, 0x54, 0x30, 0x30,
+    0x30, 0x34, 0x00, 0x14, 0x1b, 0x47, 0x45, 0x54, 0x30, 0x00, 0xa4, 0x83,
+    0x88, 0x5c, 0x2f, 0x03, 0x5f, 0x53, 0x42, 0x5f, 0x4f, 0x57, 0x4e, 0x52,
+    0x50, 0x4b, 0x47, 0x30, 0x0a, 0x00, 0x00, 0x14, 0x1b, 0x54, 0x59, 0x50,
+    0x30, 0x00, 0xa4, 0x8e, 0x88, 0x5c, 0x2f, 0x03, 0x5f, 0x53, 0x42, 0x5f,
+    0x4f, 0x57, 0x4e, 0x52, 0x50, 0x4b, 0x47, 0x30, 0x0a, 0x00, 0x00, 0x14,
+    0x1b, 0x53, 0x49, 0x5a, 0x30, 0x00, 0xa4, 0x87, 0x88, 0x5c, 0x2f, 0x03,
+    0x5f, 0x53, 0x42, 0x5f, 0x4f, 0x57, 0x4e, 0x52, 0x50, 0x4b, 0x47, 0x30,
+    0x0a, 0x00, 0x00
+];
+
+public machine check() -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@TABLE[..], @mutable input, 0);
+    width(input, |integers|::IntegerSize::FourBytes) && width(input, |integers|::IntegerSize::EightBytes)
+}
+
+machine width(input: [u8; 1024], size: |integers|::IntegerSize) -> bool {
+    mutable loaded: |init|::Initialized = |init|::prepare_firmware(input, TABLE.length, 1, size, 256, 256, |model|::DebugOutput::NoDebugger);
+    let st: @mutable |program|::Program = @mutable loaded.program;
+    let sb: |model|::Path = |methods|::path(0x5f42535f);
+    let owner: |model|::Path = |namespace|::child(sb, 0x524e574f).value;
+    let package: |model|::Lookup = |namespace|::get(st.store.space, |namespace|::child(owner, 0x30474b50).value);
+    let device: |model|::Lookup = |namespace|::get(st.store.space, |namespace|::child(sb, 0x4554414c).value);
+    let user: |model|::Path = |namespace|::child(sb, 0x52455355).value;
+    let scope: |model|::Path = |namespace|::child(user, 0x30425553).value;
+    let declared: bool = package.outcome == |model|::Outcome::Success && member(@st.store.space, package.object, owner);
+    mutable args: [|model|::Value; 7];
+    let get: |engine|::ExecutionResult = |program|::run_program(st, |namespace|::child(scope, 0x30544547).value, @args, 0, size, 256);
+    let typ: |engine|::ExecutionResult = |program|::run_program(st, |namespace|::child(scope, 0x30505954).value, @args, 0, size, 256);
+    let siz: |engine|::ExecutionResult = |program|::run_program(st, |namespace|::child(scope, 0x305a4953).value, @args, 0, size, 256);
+    loaded.outcome in |init|::InitializationOutcome::Loaded && declared && device.outcome == |model|::Outcome::Success
+        && get.outcome == |exec|::ExecutionOutcome::Success && get.has_value
+        && match get.operand { |exec|::Operand::Object {object_id} -> object_id == device.object, _ -> false }
+        && |methods|::number(typ, 6) && |methods|::error(siz, |exec|::ExecutionOutcome::UnsupportedValue)
+}
+
+machine member(space: @|model|::Namespace, package: u64, owner: |model|::Path) -> bool {
+    let found: |model|::ReferenceState = |object_references|::package_element(space, package, 0, 64);
+    let index: u64 = found.object;
+    transition found.outcome == |model|::Outcome::Success && index < space.object_count && index < 64 {
+        true -> match space.objects[index].value {
+            |model|::Value::NameReference {name, scope} -> !name.absolute && name.parents == 1 && name.count == 1
+                && name.segments[0] == 0x4554414c && |names|::path_equal(scope, owner),
+            _ -> false
+        },
+        false -> false
+    }
+}
