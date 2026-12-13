@@ -321,10 +321,10 @@ Consumers evaluating the value select the DSDT integer width. ACPICA
 
 The reader advances over a module-level Noop using one traversal step. For
 Name initializers encoded as VarPackage, it checks the package boundary and
-reads the literal count within that boundary. Nested initializer bytes stay
+reads a literal count or the NameString of a count object within that boundary. Nested initializer bytes stay
 inside the named object. The test Buffer contains a decoy Name(TAIL, One).
 The reader finds the actual TAIL and the method following it. A truncated
-count or a dynamic count stops the static lookup. The special If(Zero)
+count or an unsupported count expression stops the static lookup. The special If(Zero)
 External metadata envelope still accepts only External declarations.
 [Scanner fixture](../../../../../tools/edu-register-canary/static_package_checks.omg)
 
@@ -332,6 +332,13 @@ ACPIExec 20250404 returned 42 from TAIL and "item" from PICK in the 57-byte
 TermList. Adding it to a captured q35 DSDT produced an 8,372-byte checksummed
 table. The host route reader resolved slots 1 and 2 to GSIs 21 and 22. The
 previous reader rejected that table at the first Noop.
+
+A 130-byte TermList covers count names in local, root and parent scope.
+The scanner finds each package, a method after all three, and the outer TAIL
+name after a Buffer containing the same name bytes. ACPICA evaluated the
+package sizes as three and two, and the method reading the root-count package
+returned 0x21. PkgLength also bounds the entire count NameString. A truncated
+segment, malformed segment or root-only path fails before later declarations.
 
 ### Fixed-width buffer fields in full tables
 
