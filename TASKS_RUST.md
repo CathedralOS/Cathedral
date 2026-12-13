@@ -11247,6 +11247,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   still stops in the compiler's structural checker at the selected interrupt
   registrar. The exact source and acceptance conditions are recorded in the
   [compiler qualification](tools/edu-register-canary/README.md#retaining-the-edu-register-view-on-omega-63ed2c66b718).
+  Under the active kernel page tables, the dedicated profile also verifies
+  identification and inverted liveness through four-byte grants, then restores
+  liveness and PCI command. Pending interrupts and an occupied route remain
+  intact. [Five post-exit guest checks](tools/edu-register-canary/README.md#edu-register-liveness-after-exitbootservices)
   The [register canary and q35 observations](tools/edu-register-canary/README.md) cover the aperture, liveness and IRQ status. Three slot placements asserted different IOAPIC inputs with PCI interrupt line 255. The native ACPI resource decoder resolves the captured link buffers to the same GSIs. The native row decoder and selector now resolve all 128 captured four-field q35 packages by device and pin through their declared link scope. The native declaration walker finds the 1,852-byte APIC-mode package by its absolute path in the complete DSDT. The same 128 queries pass after inserting another declaration ahead of the routing packages. The EFI witness now evaluates the firmware methods that choose the routing package.
   A stopped-VM qtest also verified level-triggered delivery to CPU 0's local APIC in all three slots, including remote IRR and acknowledgement. The native board encoder covers the corresponding redirection entries. The EFI guest now programs the
   resolved I/O APIC input while masked, reads back vector 81 with a level
