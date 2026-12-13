@@ -40,6 +40,14 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+**Saved workspace** and **Saved workspace · Run last build** use
+[`build/native-workspace.bin`](tools/native-desktop/README.md#what-survives-a-restart).
+On Wine the Windows executable restored a user, a Colors choice and
+different root and nested Notes after a process restart. A second writer
+was refused. The temporary launch preserved the saved file hash.
+Truncating the newer slot in a copy selected the older save and allowed a
+new write. A copy with no complete slot was refused without modification.
+
 The [nested workspace](tools/native-desktop/README.md#try-a-nested-desktop)
 uses the stock Chooser picker, Matrix instance catalogue and close policy.
 Omega `a2c7dfc721a` built both targets. The Linux regression check covered
@@ -54,7 +62,7 @@ programs and hardware isolation remain separate work.
 [The native window](tools/native-desktop/README.md) runs the linked Chooser,
 Colors and Notes application packages with local services. F5 builds them.
 **Run last build** launches the existing executable without a source check.
-Session data lives in memory. The Windows x86-64 build with Omega
+Temporary sessions live in memory. The Windows x86-64 build with Omega
 `a2c7dfc721a` ran under Wine on a private X display. Verified a Colors
 toggle, launcher clicks, Notes input, save, reload, copy, tab switching,
 app close and reopen. A separate Wine desktop test reproduced the title-bar

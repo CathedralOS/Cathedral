@@ -1,17 +1,19 @@
 # Interactive Windows workspace
 
-Select **Desktop · Native Windows · Chooser, Colors and Notes · Temporary workspace**
+Select **Desktop · Native Windows · Users and nested Matrices · Saved workspace**
 in VS Code and press F5. On Windows x86-64 with Omega on PATH you can
 also run these commands from the Cathedral root.
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/native-desktop tools/native-desktop/build.omg
-.\build\native-desktop\omega-program.exe
+.\build\native-desktop\omega-program.exe --saved
 ```
 
-For a fast restart select **Desktop · Native Windows · Run last build**
-or run the second command. Rebuild after editing sources. No QEMU, firmware
-or guest disk is involved. Closing this temporary window discards its data.
+For a fast restart select **Desktop · Native Windows · Saved workspace · Run last build**
+or run the second command. Rebuild after editing sources. For disposable
+data choose **Temporary workspace** or omit `--saved`. The original
+**Desktop · Native Windows · Run last build** also starts a temporary window.
+No QEMU, firmware or guest disk is involved.
 
 ## Try a nested desktop
 
@@ -30,6 +32,27 @@ or guest disk is involved. Closing this temporary window discards its data.
    Save or discard through the editor before retrying.
 5. The X inside an app closes just that app. The title-bar X closes the
    Windows workspace and asks before discarding an unsaved draft.
+6. Restart the saved workspace. Select the same user, open Nested and press
+   F10. The saved child note is available again. A temporary launch starts
+   with an empty picker and leaves the saved file alone.
+
+## What survives a restart
+
+The [Windows storage adapter](storage.omg) exclusively opens
+`build/native-workspace.bin` relative to the working directory. Start
+from the repository root after building. Close an existing saved window
+before opening another. The [checkpoint](snapshot.omg) contains profiles,
+Colors records and saved Notes for each user and level. Drafts, active tasks
+and window state stay in memory. The file contains plaintext developer data.
+It is independent of the QEMU disk. Keep a copy outside `build/` before
+cleaning build products if you want to keep the data.
+
+After a change the host writes and flushes the alternate 20 KiB slot. If
+writing fails, the strip reports the pending change. Press F5 in the window
+to retry. At startup the host checks both generations and reports recovery
+when a damaged slot leaves a usable one. If neither slot is usable the host
+refuses to open a nonempty file. Move it aside to start fresh. The checksum
+detects accidental corruption and provides no authentication.
 
 ## Execution boundary
 

@@ -25,6 +25,7 @@ public data Session {
     depth: u64;
     levels: [Level; 3];
     realms: [Realm; 9];
+    changed: bool;
     refused: bool;
 }
 
@@ -48,7 +49,9 @@ public machine input(w: @mutable Session, s: @mutable |screen|::Screen, bar: boo
         _ -> {}
     }
     machine pick(w: @mutable Session, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
+        let count: u64 = w.picker.directory.users;
         |launcher|::run(@mutable w.picker, s, e);
+        w.changed = w.changed || count != w.picker.directory.users;
         let user: u64 = |tasks|::active(@w.picker.owner) -| 1;
         transition user > 0 && user <= w.picker.directory.users && user <= 3 {
             true -> {
@@ -60,7 +63,13 @@ public machine input(w: @mutable Session, s: @mutable |screen|::Screen, bar: boo
     }
     machine current(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, bar: bool, e: |screen|::Event)
     requires i < 3 terminates? {
+        let notes: u64 = w.levels[i].notes.files.writes;
+        let colors: u64 = w.levels[i].colors.revision;
         let into_child: bool = step(@mutable w.levels[i], s, bar, e);
+        match notes != w.levels[i].notes.files.writes || colors != w.levels[i].colors.revision {
+            true -> publish(w, i),
+            false -> {}
+        };
         transition into_child { true -> enter(w, s), false -> {} }
     }
 }
@@ -197,13 +206,23 @@ public machine leave(w: @mutable Session, s: @mutable |screen|::Screen, all: boo
         transition { _ -> show(l, s) }
     }
 }
-machine retire(w: @mutable Session, first: u64) terminates? {
-    let i: u64 = w.depth -| 1;
+// A service publishes only committed app records. A live draft never enters
+// the image, even when another app or a descendant commits a change.
+machine publish(w: @mutable Session, i: u64) requires i < 3 {
     let realm: u64 = (w.user -| 1) *| 3 +| i;
-    transition w.depth > first && i < 3 && realm < 9 {
+    transition realm < 9 {
         true -> {
             w.realms[realm] = Realm { notes: w.levels[i].notes.files,
                 color: w.levels[i].colors.bytes, revision: w.levels[i].colors.revision };
+            w.changed = true;
+        },
+        false -> {}
+    }
+}
+machine retire(w: @mutable Session, first: u64) terminates? {
+    let i: u64 = w.depth -| 1;
+    transition w.depth > first && i < 3 {
+        true -> {
             mutable fresh: Level;
             w.levels[i] = fresh;
             w.depth = i;
