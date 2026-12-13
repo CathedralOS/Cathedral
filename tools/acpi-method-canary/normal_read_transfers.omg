@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {execution}/field_request.omg as fields;
+use {pipeline}/normal_field_read.omg as reads;
+use {integers}/integers.omg;
+use {aml}/field_model.omg;
+
+public machine check(request: @|fields|::Request, size: |integers|::IntegerSize) -> bool {
+    match request {
+        |fields|::Request::Normal {region,field,access} -> {
+            mutable wide: |field_model|::Field = field;
+            wide.bit_length = 72;
+            let words: |fields|::Request = |fields|::Request::Normal {region:region,field:wide,access:access};
+            match |reads|::begin(@words,size,47) {
+                |reads|::Admission::Ready {first,last,transfer} -> {
+                    mutable reader: |reads|::Transfer = transfer;
+                    first == 0x1000 && last == 0x100b
+                        && sample(@mutable reader,0,0x1000,0x44332211)
+                        && sample(@mutable reader,1,0x1004,0x88776655)
+                        && sample(@mutable reader,2,0x1008,0xccbbaa99)
+                        && match |reads|::step(@reader) {
+                            |reads|::Step::Buffer {length,bytes} -> length == 9 && bytes[0] == 0x11 && bytes[3] == 0x44
+                                && bytes[4] == 0x55 && bytes[7] == 0x88 && bytes[8] == 0x99,
+                            _ -> false
+                        }
+                }, _ -> false
+            }
+        }, _ -> false
+    }
+}
+machine sample(reader: @mutable |reads|::Transfer, index:u64, address:u64, value:u64) -> bool {
+    match |reads|::step(reader) {
+        |reads|::Step::Pending {request} -> {
+            mutable wrong: |reads|::WordRequest = request;
+            wrong.width = 1;
+            let width: bool = !|reads|::accept(reader,wrong,value);
+            wrong = request;
+            wrong.correlation = 48;
+            let correlation: bool = !|reads|::accept(reader,wrong,value);
+            wrong = request;
+            wrong.address = 0;
+            let location: bool = !|reads|::accept(reader,wrong,value);
+            wrong = request;
+            wrong.index = 256;
+            request.correlation == 47 && request.index == index && request.address == address && request.width == 4
+                && width && correlation && location && !|reads|::accept(reader,wrong,value) && reader.count == index
+                && |reads|::accept(reader,request,value) && !|reads|::accept(reader,request,value)
+        }, _ -> false
+    }
+}

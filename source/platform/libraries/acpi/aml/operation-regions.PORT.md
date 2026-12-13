@@ -122,3 +122,18 @@ checks covered both Integer widths, two table contents and both admitted memory
 kinds. A further 96 queries exercised the lower and upper bounds, locked fields
 and Stores.
 [Snapshot reader](../pipeline/table_field_read.omg) · [Native regression](../../../../../tools/acpi-method-canary/located_regions.omg)
+
+## Completing a normal Field read
+
+A caller can begin a pending SystemMemory, SystemIO or EmbeddedControl read and
+inspect each required native word address and width. The caller identifies
+the transfer with its own correlation. Supplying a word for a different
+address, width, correlation or ordinal leaves the current request outstanding.
+The last accepted word produces the AML Integer or Buffer value. A Global
+Lock requirement prevents a native request.
+
+The copied-table reader uses this sequence for SystemMemory. It validates the
+SDT and the full field footprint before reading any bytes from the copy. The
+same DWord field changed to 72 bits requires three words. Only the low byte
+of the third word enters the nine-byte result.
+[Read transfer](../pipeline/normal_field_read.omg) · [Word and replay checks](../../../../../tools/acpi-method-canary/normal_read_transfers.omg)
