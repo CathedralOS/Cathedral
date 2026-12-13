@@ -629,3 +629,20 @@ with both 32-bit and 64-bit tables. It included empty strings, embedded zero
 bytes, both Divide targets, explicit conversion, and a method-local Buffer.
 The public runner also retained the first request when initialization entered
 one or two nested Load operations.
+
+## Region fields reached by DerefOf
+
+A String path or a Package NameString reached through Index can identify a
+normal, banked or indexed Field. A value consumer receives the corresponding
+Read request. An explicit RefOf preserves the field's identity for Return
+and ObjectType. ObjectType reports FieldUnit (5) without accessing a region.
+A caller that adds one to the returned field requests the value there.
+The public method runner reports UnsupportedValue when asked to export the
+descriptor itself.
+
+When both the Field and its OperationRegion were declared in a method that
+has returned, a subsequent numeric use fails. Cathedral reports
+Uninitialized and emits no register request. ACPICA reported
+AE_AML_OPERAND_TYPE for that method. Both implementations also reject a
+String pointing to an absent name.
+[Field reference fixtures](../../../../../../tools/acpi-method-canary/deref_field_values.omg)

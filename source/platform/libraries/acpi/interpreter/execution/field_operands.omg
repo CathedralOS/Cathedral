@@ -36,12 +36,16 @@ machine contribute(
 ) -> |execution|::ExecutionOutcome {
     transition operand {
         |execution|::Operand::Object { object_id } ->
-            match |named_field_store|::is_field(store, object_id) {
+            match identity(store, operand) {
                 true -> {
                     let parent: |execution|::Operation = |operands|::current_operation(frame);
                     transition frame.operation_count == 0 || parent.opcode == 0xa4 || parent.opcode == 0x87 || parent.opcode == 0x8e {
                         true -> |operands|::contribute_operand(frame, operand),
-                        false -> read(input, store, frame, object_id)
+                        false ->
+                            match region_field(store, object_id) {
+                                true -> pending_read(frame, object_id),
+                                false -> read(input, store, frame, object_id)
+                            }
                     }
                 },
                 false -> |operands|::contribute_operand(frame, operand)
@@ -55,9 +59,26 @@ machine identity(
     operand: |execution|::Operand
 ) -> bool {
     match operand {
-        |execution|::Operand::Object { object_id } -> |named_field_store|::is_field(store, object_id),
+        |execution|::Operand::Object { object_id } -> |named_field_store|::is_field(store, object_id) || region_field(store, object_id),
         _ -> false
     }
+}
+
+machine region_field(
+    store: @|model|::ObjectStore,
+    id: u64
+) -> bool {
+    match id < 64 && id < store.space.object_count && store.space.object_count <= 64 {
+        true -> store.space.objects[id].value in |model|::Value::FieldUnit,
+        false -> false
+    }
+}
+machine pending_read(
+    frame: @mutable |execution|::Frame,
+    id: u64
+) -> |execution|::ExecutionOutcome {
+    frame.field_operand = |execution|::FieldOperand::Read { object: id };
+    |execution|::ExecutionOutcome::UnresolvedRegion
 }
 
 machine failure(
