@@ -20,24 +20,27 @@ public data Bus {
     attachments: u64;
     failed: bool;
 }
-const PAIRS: u64 = 10;
+// Pairs 1..9 are level-local Chooser, Colors and Notes. Pairs 10..12
+// are the three presentation-only Background instances.
+const PAIRS: u64 = 13;
+const TASKS: u64 = 26;
 public machine start(b: @mutable Bus) -> bool {
-    mutable endpoints: [|table|::EndpointSpec; 20];
+    mutable endpoints: [|table|::EndpointSpec; 26];
     connect(@mutable endpoints, 0);
     let supervisors: [|composition|::SupervisionSpec; 0] = [];
     let links: [|link|::LinkSpec; 0] = [];
-    mutable grants: [|regions|::MemoryGrant; 20];
+    mutable grants: [|regions|::MemoryGrant; 26];
     budgets(@mutable grants, 0);
     let empty: [u64; 0] = [];
     let prepared: |composition|::PrepareOutcome = |composition|::composition_prepare(
-        @mutable b.kernel, 20, 0, 0, @supervisors[..], @endpoints[..], @links[..],
+        @mutable b.kernel, TASKS, 0, 0, @supervisors[..], @endpoints[..], @links[..],
         @empty[..], @empty[..], @grants[..], @empty[..], 0, false, false);
     b.failed = !(prepared in |composition|::PrepareOutcome::Ok);
     !b.failed
 }
-machine budgets(grants: @mutable [|regions|::MemoryGrant; 20], i: u64)
-terminates by i -> |nat|::Nat::IncreasingTo(20u64) {
-    transition i < 20 {
+machine budgets(grants: @mutable [|regions|::MemoryGrant; 26], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(26u64) {
+    transition i < TASKS {
         true -> {
             grants[i] = |regions|::MemoryGrant { task: i, private_pages: 1, shared_pages: 1 };
             transition { _ -> budgets(grants, i + 1) }
@@ -45,8 +48,8 @@ terminates by i -> |nat|::Nat::IncreasingTo(20u64) {
         false -> {}
     }
 }
-machine connect(endpoints: @mutable [|table|::EndpointSpec; 20], i: u64)
-terminates by i -> |nat|::Nat::IncreasingTo(10u64) {
+machine connect(endpoints: @mutable [|table|::EndpointSpec; 26], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(13u64) {
     transition i < PAIRS {
         true -> {
             let slot: u64 = i * 2;
@@ -75,7 +78,7 @@ public machine leave(b: @mutable Bus) {
 }
 machine activate(b: @mutable Bus, wanted: u64, event: |sch|::Event) -> bool {
     b.tick = b.tick +| 1;
-    transition wanted < 20 {
+    transition wanted < TASKS {
         true -> {
             match b.kernel.scheduler.states[wanted] {
                 |sch|::TaskState::Vacant -> { _ = |sch|::scheduler_admit(@mutable b.kernel.scheduler, wanted); },
@@ -111,7 +114,7 @@ public machine attached(b: @mutable Bus, words: @mutable [u64; 8], data_record: 
     let from: u64 = b.kernel.scheduler.current;
     let direction: u64 = match returning { true -> 1, false -> 0 };
     mutable page: |loan|::Page;
-    let ready: bool = !b.failed && b.kernel.scheduler.has_current && from < 20 && from % 2 == direction
+    let ready: bool = !b.failed && b.kernel.scheduler.has_current && from < TASKS && from % 2 == direction
         && |loan|::prepare(@mutable b.kernel.regions, @mutable page, from, data_record);
     let sent: bool = ready && carry(b, words, data_record, @page, direction);
     let done: bool = ready && |loan|::release(@mutable b.kernel.regions, @page);
@@ -155,7 +158,7 @@ machine transfer(b: @mutable Bus, words: @mutable [u64; 8], from: u64, index: u6
     let peer: u64 = from ^ 1;
     mutable bytes: [u8; 64];
     encode(words, @mutable bytes, 0);
-    transition b.kernel.scheduler.has_current && from < 20 && send(@mutable b.kernel, from, index, @bytes[..], b.tick, 0)
+    transition b.kernel.scheduler.has_current && from < TASKS && send(@mutable b.kernel, from, index, @bytes[..], b.tick, 0)
         && activate(b, peer, |sch|::Event::Block) {
         true -> receive(@mutable b.kernel, peer, index, words, b.tick),
         false -> (false)

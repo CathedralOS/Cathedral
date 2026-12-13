@@ -1,0 +1,71 @@
+// Each linked instance starts with one scheduled broker connection. Send
+// the ordinary ACQUIRE messages. The provider uses the issued mask to
+// select each service part, with no grant inferred from a request name.
+// The linked adapter records selected parts locally. These are not native
+// handles and cannot be used to issue Windows or Cathedral system calls.
+use {protocol}/services.omg;
+use {protocol}/main.omg as protocol;
+use bus.omg;
+
+public data Rights {
+    provider: u64;
+    parts: u64;
+    last_refusal: u64;
+}
+
+public machine interaction(r: @Rights) -> bool { (r.parts & 1) == 1 }
+public machine storage(r: @Rights) -> bool { (r.parts & 6) == 6 }
+
+public machine available(b: @|bus|::Bus, r: @Rights, files: bool) -> bool {
+    b.kernel.scheduler.has_current && r.provider == b.kernel.scheduler.current +| 1
+        && interaction(r) && (!files || storage(r))
+}
+
+public machine acquire(b: @mutable |bus|::Bus, r: @mutable Rights, files: bool,
+    offered: bool, minimum: u64, maximum: u64) -> u64 {
+    let mask: u64 = match offered {
+        true -> |services|::INTERACTION | |services|::STORAGE,
+        false -> |services|::INTERACTION
+    };
+    let contract: u64 = match files { true -> |services|::STORAGE, false -> |services|::INTERACTION };
+    let first: u64 = part(b, r, mask, |services|::request(contract, minimum, maximum, 0));
+    transition first == 0 && files {
+        true -> part(b, r, mask, |services|::request(contract, minimum, maximum, 1)),
+        false -> (first)
+    }
+}
+
+public machine part(b: @mutable |bus|::Bus, r: @mutable Rights, mask: u64, request: [u64; 8]) -> u64 {
+    mutable frame: [u64; 8] = request;
+    transition |bus|::request(b, @mutable frame) {
+        true -> {
+            let provider: u64 = b.kernel.scheduler.current;
+            let status: u64 = select(r, provider, mask, @frame);
+            let version: u64 = match status == 0 { true -> 1, false -> 0 };
+            frame = [status, version, 0, 0, 0, 0, 0, 0];
+            transition |bus|::reply(b, @mutable frame) {
+                true -> {
+                    match frame[0] != 0 { true -> { r.last_refusal = frame[0]; }, false -> {} };
+                    frame[0]
+                },
+                false -> (|protocol|::IO_ERROR)
+            }
+        },
+        false -> (|protocol|::IO_ERROR)
+    }
+}
+
+machine select(r: @mutable Rights, provider: u64, granted: u64, frame: @[u64; 8]) -> u64 {
+    transition |services|::select(granted, frame) {
+        |services|::Selection::Refused { code } -> (code),
+        |services|::Selection::Right { index } -> issue(r, provider, index as - |services|::ServiceRightIndex)
+    }
+    machine issue(r: @mutable Rights, provider: u64, index: u64) -> u64 {
+        let bit: u64 = match index { 0 -> 1, 1 -> 2, 2 -> 4, _ -> 0 };
+        transition {
+            bit == 0 || (r.parts != 0 && r.provider != provider) -> (|services|::INVALID),
+            r.parts & bit != 0 -> (|services|::TAKEN),
+            _ -> { r.provider = provider; r.parts = r.parts | bit; 0 }
+        }
+    }
+}

@@ -40,6 +40,17 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The stock [Background app](tools/native-desktop/backdrop.omg) now runs
+per level. Chooser, Colors, Notes and Background resolve service parts
+using ACQUIRE requests, the stock service selector and scheduled IPC.
+The trusted host keeps the selected parts locally. Background and Notes
+send base paints through the provider. F6 shows startup grants before
+an image is loaded. On Wine, resumed a saved child note, saw storage
+denied only to Background, then started a restricted grandchild. Notes
+and Background showed storage unavailable there, Colors was absent
+and Chooser retained storage. Returned to the saved child and exited
+with X. All 24 native Linux checks, layout and boundary checks passed.
+
 The Windows [viewport](tools/native-desktop/viewport.omg) scales the
 desktop and host strip together, retaining the Matrix's 800 × 600 view.
 On Wine, resized to a narrow window, selected a profile, opened a child
