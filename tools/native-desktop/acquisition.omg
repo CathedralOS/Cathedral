@@ -1,8 +1,8 @@
 // Each linked instance starts with one scheduled broker connection. Send
 // the ordinary ACQUIRE messages. The provider uses the issued mask to
 // select each service part, with no grant inferred from a request name.
-// The linked adapter records selected parts locally. These are not native
-// handles and cannot be used to issue Windows or Cathedral system calls.
+// The selected storage parts arrive as actual kernel endpoints. Interaction
+// still uses the original broker and the linked host supplies wake events.
 use {protocol}/services.omg;
 use {protocol}/main.omg as protocol;
 use bus.omg;
@@ -40,10 +40,16 @@ public machine part(b: @mutable |bus|::Bus, r: @mutable Rights, mask: u64, reque
     transition |bus|::request(b, @mutable frame) {
         true -> {
             let provider: u64 = b.kernel.scheduler.current;
+            let files: bool = frame[2] == |services|::STORAGE;
+            let second: bool = frame[5] == 1;
             let status: u64 = select(r, provider, mask, @frame);
             let version: u64 = match status == 0 { true -> 1, false -> 0 };
             frame = [status, version, 0, 0, 0, 0, 0, 0];
-            transition |bus|::reply(b, @mutable frame) {
+            let received: bool = match files && status == 0 {
+                true -> |bus|::delegate(b, @mutable frame, second),
+                false -> |bus|::reply(b, @mutable frame)
+            };
+            transition received {
                 true -> {
                     match frame[0] != 0 { true -> { r.last_refusal = frame[0]; }, false -> {} };
                     frame[0]

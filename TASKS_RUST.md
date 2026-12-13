@@ -40,6 +40,17 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [linked provider](tools/native-desktop/endpoints.omg) now creates a
+storage request channel and reply channel per client. The kernel moves
+the client endpoints through the broker. Chooser, Colors and Notes use
+the new channels for storage, including memory attachments. F6 shows
+the cumulative transfers. F2 cycles back to the live view after loading
+a program. On Wine, reopening a child and Notes moved six endpoints.
+A restricted child added only two. After restoring storage, saved a
+change, reopened the child and verified the note. Linux checked old
+endpoint refusal after retirement. All 25 native checks, layout and
+boundary checks passed.
+
 The stock [Background app](tools/native-desktop/backdrop.omg) now runs
 per level. Chooser, Colors, Notes and Background resolve service parts
 using ACQUIRE requests, the stock service selector and scheduled IPC.

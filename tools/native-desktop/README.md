@@ -97,13 +97,14 @@ transferred record increases **Objects sent**, even if the provider
 later refuses to store it.
 Press **Escape** or **F6** to return.
 
-Before loading an image, **Current services** shows what each running
-client at the visible level actually acquired. Compare **Chooser** and
-**Background**. Only the launcher gets storage. Open Notes, then compare
-its storage row with a temporary child using the steps below. The live
-rows track startup grants. Turning off writes leaves a read-only grant
-in place. The program inspection pages replace this view after a file
-loads.
+**Current services** shows what the running clients at this level
+actually acquired. Each client with storage receives two endpoints.
+**Endpoints sent** counts all such transfers since startup, including
+those for apps that have since closed. Compare **Chooser** and
+**Background**. Only the launcher of these two gets storage. Open Notes,
+then compare its storage row with a temporary child using the steps below.
+Turning off writes leaves the existing endpoints in place. After loading
+a file, cycle F2 to **Live apps** to see this table again.
 
 ### Try a restricted subtree
 
@@ -165,8 +166,9 @@ in VS Code.
 
 With an image loaded, click **F2 Show Services** or press F2 inside
 the inspector. The first page offers interaction and storage. Press F2
-again to remove storage from this hypothetical offer, and once more
-to return to the region list. This leaves your active Matrix untouched.
+again to remove storage from this hypothetical offer. The next page
+shows the actual linked clients. Press F2 again to return to the region
+list. This leaves your active Matrix untouched.
 The F3 and F4 controls still affect the running linked workspace.
 
 The [scanner](requirements.omg) reads Cathedral service metadata from
@@ -228,10 +230,13 @@ the reply and eventually parks when the application waits for input.
 
 - [Startup](acquisition.omg) sends ACQUIRE frames through each pair.
   The provider uses the [service selector](../../source/platform/contracts/reference/services.omg)
-  to check the version, grant and requested part. The linked client
-  records the service parts locally for the lifetime of that instance.
-  In the guest the provider transfers a notification and storage endpoints.
-  The linked adapters still share their original channel.
+  to check the version, grant and requested part. Interaction uses the
+  original connection. The host supplies wake events.
+- A storage provider [creates two kernel channels](endpoints.omg).
+  It moves one end of each through IPC_SEND_CAP. The client takes
+  the new names with IPC_RECEIVE_CAP and uses them for storage,
+  including transfers carrying frozen memory. App and subtree retirement
+  close both sides. Parking a child keeps its channels alive.
 - [Background](backdrop.omg) probes storage, confirms its refusal and
   paints the workspace whenever it receives a new view. It has no input.
   Background and Notes send base paint frames through the scheduled
