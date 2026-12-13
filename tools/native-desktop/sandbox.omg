@@ -1,5 +1,6 @@
 // Interactive preview of one independent file. This overlay has no workspace
-// session, file handle, storage broker, or callback into a linked app.
+// session, file handle, persistent storage or callback into a linked app.
+use {engine}/volume.omg;
 use {engine}/state.omg as cpu;
 use {engine}/process.omg as runner;
 use {engine}/objects.omg;
@@ -12,21 +13,33 @@ use controls.omg;
 
 public data Preview {
     visible: bool;
+    scratch: bool;
     refused: bool;
     overflow: bool;
     down: bool;
     child: |runner|::Process;
 }
 
-public machine start(p: @mutable Preview, program: @|image|::Program) terminates? {
-    let binding: |types|::Binding = |requirements|::resolve(@program.requirements, false);
+public machine start(p: @mutable Preview, program: @|image|::Program, scratch: bool, restart: bool) terminates? {
+    let binding: |types|::Binding = |requirements|::resolve(@program.requirements, scratch);
+    let enabled: bool = scratch && (binding.mask & |types|::STORAGE) != 0;
+    let empty: |volume|::Volume;
+    let files: |volume|::Volume = match enabled && p.visible && !p.refused && restart && p.scratch {
+        true -> p.child.session.storage.scope.volume,
+        false -> empty
+    };
+    p.scratch = scratch;
     p.visible = true;
-    p.refused = binding.status != 0 || binding.mask != |types|::INTERACTION;
+    p.refused = binding.status != 0 || (binding.mask & |types|::INTERACTION) == 0;
     p.overflow = false;
     p.down = false;
     p.child.state = |runner|::EMPTY;
     transition !p.refused && |cpu|::load_mapped(@mutable p.child.machine_state, @program.geometry, @program.bytes[..]) {
-        true -> |runner|::start(@mutable p.child, 320, 200),
+        true -> {
+            |runner|::start(@mutable p.child, 320, 200);
+            p.child.session.storage.enabled = enabled;
+            p.child.session.storage.scope.volume = files;
+        },
         false -> { p.refused = true; }
     }
 }
@@ -81,14 +94,20 @@ public machine draw(s: @mutable |screen|::Screen, p: @Preview) terminates? {
     |screen|::fill(s, 0, 0, 800, 600, 0x101827);
     |screen|::fill(s, 0, 600, 800, 40, 0x19283c);
     |controls|::text_at(s, 28, 26, "CATHEDRAL  /  X64 PREVIEW", WHITE);
-    |controls|::text_at(s, 514, 26, "TEMPORARY  /  NO DISK", GOLD);
+    match p.scratch && !p.refused && p.child.session.storage.enabled {
+        true -> |controls|::text_at(s, 466, 26, "STORAGE  /  MEMORY ONLY", GOLD),
+        false -> |controls|::text_at(s, 514, 26, "TEMPORARY  /  NO DISK", GOLD)
+    };
     |screen|::fill(s, 78, 92, 644, 404, 0x425876);
     |screen|::fill(s, 80, 94, 640, 400, 0x19283c);
     match {
         p.refused -> {
             |controls|::text_at(s, 112, 251, "PROGRAM NEEDS OTHER SERVICES", GOLD);
-            |controls|::text_at(s, 112, 293, "THIS PREVIEW OFFERS INTERACTION ONLY", WHITE);
-            |controls|::text_at(s, 112, 335, "TRY NOTES OR BACKGROUND", MUTED);
+            match p.scratch {
+                true -> |controls|::text_at(s, 112, 293, "ONLY INTERACTION AND STORAGE AVAILABLE", WHITE),
+                false -> |controls|::text_at(s, 112, 293, "ESC THEN F9 TO OFFER MEMORY STORAGE", WHITE)
+            };
+            |controls|::text_at(s, 112, 335, "ESC THEN F2 TO CHECK SERVICE REQUESTS", MUTED);
         },
         p.child.state == |runner|::EXITED -> {
             |controls|::text_at(s, 296, 255, "PROGRAM CLOSED", WHITE);
@@ -96,6 +115,14 @@ public machine draw(s: @mutable |screen|::Screen, p: @Preview) terminates? {
         },
         p.child.view.painted -> {
             |screen|::fill(s, 80, 94, 640, 400, p.child.view.color);
+            let x: u64 = p.child.view.indicator.x;
+            let y: u64 = p.child.view.indicator.y;
+            let w: u64 = p.child.view.indicator.width;
+            let h: u64 = p.child.view.indicator.height;
+            match x < 320 && y < 200 && w > 0 && w <= 320 -| x && h <= 200 -| y {
+                true -> |screen|::fill(s, 80 +| x *| 2, 94 +| y *| 2, w *| 2, h *| 2, p.child.view.indicator.color),
+                false -> {}
+            };
             layers(s, p, 0);
         },
         _ -> |controls|::text_at(s, 278, 278, "WAITING FOR A FRAME", MUTED)
@@ -109,6 +136,10 @@ public machine draw(s: @mutable |screen|::Screen, p: @Preview) terminates? {
         p.child.state == |runner|::LIMIT -> |controls|::text_at(s, 80, 530, "STOPPED  /  INSTRUCTION LIMIT", GOLD),
         p.child.machine_state.status == |cpu|::TRAP -> |controls|::text_at(s, 80, 530, "STOPPED  /  UNSUPPORTED SERVICE", GOLD),
         _ -> |controls|::text_at(s, 80, 530, "STOPPED  /  INSTRUCTION OR MEMORY FAULT", GOLD)
+    };
+    match p.scratch && p.child.session.storage.enabled && !p.refused {
+        true -> |controls|::text_at(s, 80, 564, "F5 KEEPS SAVES   /   F7 AND ESC CLEAR THEM", MUTED),
+        false -> {}
     };
     |controls|::text_at(s, 28, 614, "F5  RESTART", BLUE);
     |controls|::text_at(s, 236, 614, "F7  RELOAD FILE", BLUE);

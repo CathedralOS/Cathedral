@@ -1,0 +1,28 @@
+// Exercise malformed requests separately from the normal client path.
+use {engine}/volume.omg;
+use {engine}/state.omg as cpu;
+
+public machine verify(m: @mutable |cpu|::Cpu) -> bool {
+    mutable s: |volume|::Scope;
+    let bind: [u64; 8] = [12, 0, 0, 0, 0, 0, 0, 10];
+    let create: [u64; 8] = [0x10103, 0, 0, 1, 6, 0, 0, 10];
+    let wrong: [u64; 8] = [0x20103, 0, 0, 1, 6, 0, 0, 10];
+    let oversized: [u64; 8] = [0x10103, 0, 0, 1, 245, 0, 0, 10];
+    let stale: [u64; 8] = [0x10103, 1, 2, 0, 6, 0, 0, 10];
+    let bulk: [u64; 8] = [0x10107, 1, 1, 0, 6, 0, 0, 10];
+    let unbound: bool = !accepts(m, @mutable s, @create, true, 1);
+    let ok: bool = accepts(m, @mutable s, @bind, false, 1)
+        && !accepts(m, @mutable s, @wrong, true, 1)
+        && !accepts(m, @mutable s, @create, true, 10)
+        && !accepts(m, @mutable s, @create, false, 1)
+        && !accepts(m, @mutable s, @oversized, true, 1);
+    let saved: bool = accepts(m, @mutable s, @create, true, 1)
+        && !accepts(m, @mutable s, @stale, true, 1)
+        && accepts(m, @mutable s, @bulk, false, 1) && !accepts(m, @mutable s, @bulk, false, 1);
+    unbound && ok && saved && s.volume.writes == 1 && s.volume.count == 1 && s.live && s.grant == 2
+        && |cpu|::word(m, 9, 0) >> 48 == 0 && !|cpu|::permits(m, |cpu|::page_address(9), 1, |cpu|::READ)
+}
+machine accepts(m: @mutable |cpu|::Cpu, s: @mutable |volume|::Scope, f: @[u64; 8], attached: bool, tick: u64) -> bool {
+    let reply: [u64; 8] = |volume|::request(m, s, f, 2, 1, attached, tick);
+    reply[0] == 0
+}

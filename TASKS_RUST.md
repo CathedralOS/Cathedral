@@ -40,11 +40,23 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The standalone preview now offers disposable memory storage with
+`--scratch` or inspector F9. F5 reboots the current bytes with just
+the records retained. Reloading, leaving and selecting a different
+image drop them. No preview receives the linked desktop's disk.
+Under Wine the Windows GUI kept saved Notes text and a changed Colors
+palette through F5, cleared both on F7, refused Colors without storage,
+started it again from F9 and exited via title-bar X. Linux and Windows
+CLI checks passed with all three shipped images including identical
+pixels and no extra write on restart. Windows CLI also passed the
+volume rejection checks. Source layout and boundary passed.
+No physical Windows run or audit of untrusted programs here.
+
 The [Windows preview](tools/native-desktop/README.md#run-an-independent-program)
 now runs a separate x86-64 Notes or Background file. Use `--preview` or
 F6, F7, F5. The interpreter supplies the owner exchange, scoped broker,
 Interaction, mapped message pages, frozen image transfers and input
-wakes. The offer excludes storage. The linked workspace and full guest
+wakes. The default offer excludes storage. The linked workspace and full guest
 remain available. Use trusted development files only.
 On Wine the Windows GUI rendered standalone Notes, drained multiline
 input past the original instruction limit, handled Backspace, Cancel

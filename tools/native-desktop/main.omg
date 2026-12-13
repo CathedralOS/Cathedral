@@ -50,8 +50,11 @@ machine entry_start() blocks? terminates? {
                         true -> |resume|::open(@mutable d.session, @mutable d.surface, destination),
                         false -> {}
                     };
-                    match mode in |storage|::Mode::Preview {
-                        true -> blocks? reload(@mutable d),
+                    match mode in |storage|::Mode::Preview || mode in |storage|::Mode::Scratch {
+                        true -> {
+                            d.sample.scratch = mode in |storage|::Mode::Scratch;
+                            blocks? reload(@mutable d);
+                        },
                         false -> {}
                     };
                     blocks? pump(window, @mutable d);
@@ -188,13 +191,14 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
 }
 
 machine reload(d: @mutable Desktop) blocks? terminates? {
+    let scratch: bool = d.sample.scratch;
     d.inspector.visible = true;
     d.sample.visible = false;
     d.inspector.status = blocks? |preview|::reload(@mutable d.inspector.program);
     d.inspector.page = 0;
     d.surface.dirty = true;
     transition d.inspector.status in |image|::Result::Loaded {
-        true -> |sandbox|::start(@mutable d.sample, @d.inspector.program),
+        true -> |sandbox|::start(@mutable d.sample, @d.inspector.program, scratch, false),
         false -> {}
     }
 }
@@ -213,9 +217,11 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
         },
         d.sample.visible && ((press && key == 118) || (strip && x >= 210 && x < 590)) -> blocks? reload(d),
         d.inspector.visible && d.inspector.status in |image|::Result::Loaded &&
-            ((press && key == 116) || (d.sample.visible && strip && x < 210)
-                || (!d.sample.visible && kind == 513 && x >= 410 && y >= 210 && y < 250)) -> {
-            |sandbox|::start(@mutable d.sample, @d.inspector.program);
+            ((press && (key == 116 || (key == 120 && !d.sample.visible))) || (d.sample.visible && strip && x < 210)
+                || (!d.sample.visible && kind == 513 && x >= 260 && y >= 210 && y < 250)) -> {
+            let restart: bool = d.sample.visible;
+            let scratch: bool = match restart { true -> d.sample.scratch, false -> key == 120 || (kind == 513 && x >= 495) };
+            |sandbox|::start(@mutable d.sample, @d.inspector.program, scratch, restart);
             d.surface.dirty = true;
         },
         d.sample.visible -> {
