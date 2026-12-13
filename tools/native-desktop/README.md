@@ -148,11 +148,11 @@ security boundary.
 
 To check a Cathedral x86-64 program, put it at `build/preview.elf` and
 press **F7** in the inspector. Outside the inspector F7 goes to the parent.
-Only the explicit inspector action reads the file.
+Ordinary workspace startup does not read the file.
 You can replace the file and press F7 again without restarting the host.
 The last successful load remains visible if the new file cannot be read
 or fails validation. An existing guest build supplies a sample at
-`build/omega-user/distribution/applications/colors/native/program.elf`.
+`build/omega-user/distribution/applications/notes/native/program.elf`.
 
 The [reader](preview.omg) opens one snapshot read-only, excluding writers.
 The [image loader](image.omg) uses the kernel's
@@ -164,6 +164,33 @@ To run that file with the installed kernel and its isolation, use
 **Desktop · QEMU · Try build/preview.elf · Fresh disk** or the
 [hardware accelerated launch](../boot-harness-rs/README.md#try-an-independently-built-app)
 in VS Code.
+
+### Run an independent program
+
+**F6 → F7 → F5** loads and runs the selected file while the linked
+desktop is paused. Try a known Cathedral Notes build. Type a sentence,
+press Backspace and click the app's close button. The app itself generates
+its text and decorations. **Escape** stops the preview and returns to
+the inspector. **F6** returns to the desktop. In the running preview,
+**F5** starts again from the same snapshot and **F7** reads a replacement
+from disk and starts it. Both discard the temporary session. A failed
+reload goes to the inspector without running the previous image.
+
+To go straight to the file, build the native window once and choose
+**Desktop · Native Windows · Interpret build/preview.elf · Run last build**.
+The equivalent PowerShell command is
+`& .\build\native-desktop\omega-program.exe --preview`.
+
+This runs one standalone x86-64 Cathedral program in the
+[Omega interpreter](../hosted-x64/README.md). It has a 320 × 200 view
+at 2× scale and its own control channel and Interaction connection.
+There is no app storage in this mode, even from a saved desktop.
+Notes reports temporary mode, Background paints one solid color, and
+Colors is refused before startup because it requires storage.
+The linked workspace remains the fast path for everyday editing,
+saved documents and nested Matrices. Interpreted pixel generation is
+slower. Use known development builds. This experimental instruction
+subset and broker have not been audited for untrusted downloads.
 
 ### Check a program's service requirements
 
@@ -180,8 +207,8 @@ the exact file snapshot used by the image loader. The stock Matrix
 checks the declared requirements against these two offers. Colors requires
 both. Notes can run without storage. Tone requests audio playback,
 which neither offer includes. A successful match covers import versions
-only. The host still issues no grants, allocates no launch budget and
-executes no uploaded code. An absent declaration is shown explicitly.
+only. Checking requirements never starts the program. An absent declaration
+is shown explicitly and cannot start in the preview.
 A malformed declaration rejects the replacement.
 
 ## What survives a restart
@@ -272,7 +299,7 @@ the reply and eventually parks when the application waits for input.
 These scheduler slots share one trusted process. The installed Matrix
 process, native trap entry, independent address spaces, hardware drivers,
 background services and cursor policy still require
-the guest. For the full startup path or an independently built Cathedral ELF
+the guest. For the full startup path or an independent app needing storage
 use the [interactive guest](../boot-harness-rs/README.md#try-an-independently-built-app).
 An isolated runtime must enforce the
 [virtual kernel contract](../../wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)

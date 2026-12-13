@@ -133,8 +133,9 @@ refuse a structurally valid executable or an unsatisfied service request.
 This tests an installed app in the full QEMU guest. In the
 [native Windows inspector](../native-desktop/README.md#inspect-a-running-workspace-or-a-local-program)
 F6 then F7 loads the same file as data and reports its memory layout.
-The Windows host never executes the file. Network installation and
-replacing a live application are separate operations.
+F5 in the inspector explicitly starts the [interpreted preview](../native-desktop/README.md#run-an-independent-program).
+It supports Interaction without storage. Use Notes for typing or Background
+for paint. Colors requires storage and can run in the full guest.
 
 ## Choosing a test
 

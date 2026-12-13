@@ -1,0 +1,140 @@
+use objects.omg;
+// A synchronous broker consumes one complete publication at a time.
+// Snapshot the words before processing. Publish the response sequence last.
+use {protocol}/services.omg;
+use {protocol}/main.omg as protocol;
+use {contracts}/user.omg;
+use state.omg as cpu;
+use bridge.omg;
+use execute.omg;
+use owner.omg;
+
+public data Event [copy] {
+    kind: u64;
+    a: u64;
+    b: u64;
+}
+public data View {
+    queue: [Event; 256];
+    head: u64;
+    count: u64;
+    epoch: u64;
+    width: u64;
+    height: u64;
+    surfaces: u64;
+    painted: bool;
+    ticket: u64;
+    frames: u64;
+    images: u64;
+    layers: [|objects|::Layer; 4];
+    color: u64;
+    polls: u64;
+    refused: bool;
+}
+
+public machine dispatch(m: @mutable |cpu|::Cpu, s: @mutable |bridge|::Session, view: @mutable View) -> bool {
+    let sequence: u64 = |cpu|::word(m, 2, 0);
+    let id: u64 = |cpu|::word(m, 2, 3);
+    transition !s.closing && m.status == |cpu|::TRAP && m.regs[0] == |user|::NOTIFY_SIGNAL && m.regs[7] == |bridge|::SIGNAL
+        && m.regs[6] == 0 && m.regs[2] == 0 && s.issued && s.step == |owner|::READY
+        && s.grant == 0 && s.sequence < 0xffffffffffffffff && sequence == s.sequence +| 1
+        && |cpu|::word(m, 2, 1) == s.sequence && |cpu|::word(m, 2, 2) == 80
+        && id != 0 && ((|cpu|::word(m, 2, 4) == 0 && s.object.pending == 0)
+            || (|cpu|::word(m, 2, 4) == 1 && s.object.pending == id)) {
+        true -> {
+            let frame: [u64; 8] = [|cpu|::word(m, 2, 5), |cpu|::word(m, 2, 6), |cpu|::word(m, 2, 7),
+                |cpu|::word(m, 2, 8), |cpu|::word(m, 2, 9), |cpu|::word(m, 2, 10), |cpu|::word(m, 2, 11), |cpu|::word(m, 2, 12)];
+            let response: [u64; 8] = serve(m, s, view, @frame, id);
+            s.object.pending = 0;
+            s.sequence = sequence;
+            s.bell = true;
+            |cpu|::publish(m, 3, 1, sequence);
+            |cpu|::publish(m, 3, 2, 80);
+            |cpu|::publish(m, 3, 3, id);
+            |cpu|::publish(m, 3, 4, match s.grant == 0 { true -> 0, false -> 3 });
+            |cpu|::publish(m, 3, 5, response[0]);
+            |cpu|::publish(m, 3, 6, response[1]);
+            |cpu|::publish(m, 3, 7, response[2]);
+            |cpu|::publish(m, 3, 8, response[3]);
+            |cpu|::publish(m, 3, 9, response[4]);
+            |cpu|::publish(m, 3, 10, response[5]);
+            |cpu|::publish(m, 3, 11, response[6]);
+            |cpu|::publish(m, 3, 12, response[7]);
+            |cpu|::publish(m, 3, 0, sequence);
+            transition { _ -> |execute|::reply(m, 0) }
+        },
+        false -> (false)
+    }
+}
+
+machine serve(m: @|cpu|::Cpu, s: @mutable |bridge|::Session, view: @mutable View, frame: @[u64; 8], id: u64) -> [u64; 8] {
+    transition {
+        s.object.pending != 0 && frame[0] != |protocol|::SURFACE_IMAGE -> denied(),
+        frame[0] == |services|::ACQUIRE -> acquire(s, view, frame, id),
+        !s.acquired || s.grant != 0 || view.epoch == 0 -> denied(),
+        frame[0] == |protocol|::MATRIX_VIEW || frame[0] == |protocol|::MATRIX_POLL -> {
+            view.polls = view.polls +| 1;
+            let poll: bool = frame[0] == |protocol|::MATRIX_POLL;
+            let flags: u64 = |protocol|::FRAME_REQUESTED;
+            transition poll && view.count != 0 {
+                true -> {
+                    let event: Event = view.queue[view.head & 255];
+                    view.head = (view.head +| 1) & 255;
+                    view.count = view.count -| 1;
+                    let more: u64 = match view.count != 0 { true -> |protocol|::MORE, false -> 0 };
+                    [0, view.epoch, view.width, view.height, flags, event.kind | more, event.a, event.b]
+                },
+                false -> ([0, view.epoch, view.width, view.height, flags, 0, 0, 0])
+            }
+        },
+        frame[1] != view.epoch -> denied(),
+        frame[0] == |protocol|::FRAME_DEMAND -> {
+            view.ticket = id;
+            [0, view.epoch, id, 0, 0, 0, 0, 0]
+        },
+        frame[0] == |protocol|::FRAME_READY && view.ticket != 0 && frame[2] == view.ticket -> {
+            view.frames = view.frames +| 1;
+            view.ticket = 0;
+            [0, 0, 0, 0, 0, 0, 0, 0]
+        },
+        frame[0] == |protocol|::SURFACE_IMAGE && frame[2] > 0 && frame[2] <= 4 && frame[2] <= view.surfaces
+            && frame[3] < view.width && frame[4] < view.height
+            && |objects|::retain(@mutable view.layers[frame[2] - 1], m, @s.object, frame) -> {
+            view.images = view.images +| 1;
+            [0, 0, 0, 0, 0, 0, 0, 0]
+        },
+        frame[0] == |protocol|::SURFACE_CREATE && frame[2] == view.surfaces && view.surfaces < 8 -> {
+            view.surfaces = view.surfaces +| 1;
+            [0, view.surfaces, 0, 0, 0, 0, 0, 0]
+        },
+        frame[0] == |protocol|::MATRIX_PAINT && frame[2] == 1 && view.surfaces != 0
+            && frame[3] == 0 && frame[4] == 0 && frame[5] == view.width && frame[6] == view.height
+            && frame[7] <= 0xffffff -> {
+            view.painted = true;
+            view.color = frame[7];
+            [0, 0, 0, 0, 0, 0, 0, 0]
+        },
+        _ -> denied()
+    }
+}
+machine acquire(s: @mutable |bridge|::Session, view: @mutable View, frame: @[u64; 8], id: u64) -> [u64; 8] {
+    transition |services|::select(|services|::INTERACTION, frame) {
+        |services|::Selection::Right { index } -> match s.acquired {
+            true -> [|services|::TAKEN, 0, 0, 0, 0, 0, 0, 0],
+            false -> {
+                s.acquired = true;
+                s.grant = id;
+                [0, 1, 0, 0, 0, 0, 0, 0]
+            }
+        },
+        |services|::Selection::Refused { code } -> {
+            match frame[2] == |services|::STORAGE && code == |services|::UNAVAILABLE {
+                true -> { view.refused = true; }, false -> {}
+            };
+            [code, 0, 0, 0, 0, 0, 0, 0]
+        }
+    }
+}
+machine denied() -> [u64; 8] {
+    [|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0]
+}

@@ -1,0 +1,79 @@
+// Wide integer forms used by the x86-64 backend for checked arithmetic.
+use state.omg as cpu;
+use operands.omg as op;
+use {omega}/language/core/math/nat.omg;
+
+machine high(a: u64, b: u64) -> u64 {
+    let lo: u64 = a & 0xffffffff;
+    let hi: u64 = a >> 32;
+    let x: u64 = b & 0xffffffff;
+    let y: u64 = b >> 32;
+    let first: u64 = (hi *% x) +% ((lo *% x) >> 32);
+    let second: u64 = (lo *% y) +% (first & 0xffffffff);
+    (hi *% y) +% (first >> 32) +% (second >> 32)
+}
+public machine multiply(m: @mutable |cpu|::Cpu, p: |op|::Pair, signed: bool) {
+    let dst: |op|::Operand = match signed { true -> p.reg, false -> |op|::reg(0, false, 0) };
+    let a: u64 = |op|::get(m, dst, 8);
+    let b: u64 = |op|::get(m, p.rm, 8);
+    let bottom: u64 = a *% b;
+    let top: u64 = high(a, b);
+    let sa: u64 = match (a >> 63) != 0 { true -> b, false -> 0 };
+    let sb: u64 = match (b >> 63) != 0 { true -> a, false -> 0 };
+    let sign: u64 = 0u64 -% (bottom >> 63);
+    let overflow: bool = match signed { true -> (top -% sa -% sb) != sign, false -> top != 0 };
+    match m.status == |cpu|::RUN {
+        true -> {
+            m.flags.carry = overflow;
+            m.flags.overflow = overflow;
+            match !signed { true -> { m.regs[2] = top; }, false -> {} };
+            |op|::put(m, dst, 8, bottom);
+        },
+        false -> {}
+    }
+}
+
+public machine divide(m: @mutable |cpu|::Cpu, p: |op|::Pair) {
+    let divisor: u64 = |op|::get(m, p.rm, 8);
+    let lo: u64 = m.regs[0];
+    let hi: u64 = m.regs[2];
+    let pc: u64 = m.pc;
+    transition {
+        m.status != |cpu|::RUN -> {},
+        hi >= divisor -> |cpu|::stop(m, |cpu|::DIVIDE, pc),
+        hi == 0 && divisor > 0 -> { m.regs[0] = lo / divisor; m.regs[2] = lo % divisor; },
+        _ -> bit(m, divisor, hi, lo, 0)
+    }
+    machine bit(m: @mutable |cpu|::Cpu, divisor: u64, hi: u64, lo: u64, i: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+        transition i < 64 {
+            true -> {
+                let next: u64 = (hi <<% 1) | (lo >> 63);
+                let subtract: bool = (hi >> 63) != 0 || next >= divisor;
+                let rem: u64 = match subtract { true -> next -% divisor, false -> next };
+                let q: u64 = (lo <<% 1) | (subtract as u64);
+                transition { _ -> bit(m, divisor, rem, q, i + 1) }
+            },
+            false -> { m.regs[0] = lo; m.regs[2] = hi; }
+        }
+    }
+}
+
+// BMI2 SHLX and SHRX use an inverted VEX register field and preserve flags.
+public machine shift(m: @mutable |cpu|::Cpu) {
+    let a: u64 = |cpu|::take(m, 1);
+    let b: u64 = |cpu|::take(m, 1);
+    let code: u64 = |cpu|::take(m, 1);
+    let kind: u64 = b & 3;
+    transition (a & 31) == 2 && (b & 0x84) == 0x80 && code == 0xf7 && (kind == 1 || kind == 3) {
+        true -> {
+            let rex: u64 = 0x48 | (((a >> 5) ^ 7) & 7);
+            let p: |op|::Pair = |op|::decode(m, rex, 8, 8);
+            let count: u64 = m.regs[((b >> 3) ^ 15) & 15] & 63;
+            let x: u64 = |op|::get(m, p.rm, 8);
+            let v: u64 = match kind == 1 { true -> x <<% (count & 63), false -> x >> (count & 63) };
+            |op|::put(m, p.reg, 8, v);
+        },
+        false -> |cpu|::unsupported(m)
+    }
+}

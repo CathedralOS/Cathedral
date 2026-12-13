@@ -1,12 +1,12 @@
 # Interpreted Cathedral programs
 
 This is a bounded, pure Omega userspace interpreter for the experimental
-Cathedral x86-64 process ABI. The first integration check runs the actual
-independently built Colors or Notes file through startup and refused owner
-access. It never enters the supplied bytes as native code. The native
-desktop still uses its linked applications.
+Cathedral x86-64 process ABI. The [Windows window](../native-desktop/README.md#run-an-independent-program)
+can now run an independently built Notes or Background with `--preview`.
+Use F6, F7 and F5 from the linked workspace. The Windows host never
+enters supplied bytes as native code.
 
-Run from the Cathedral root, with a built x86-64 Colors or Notes
+Run from the Cathedral root, with a built x86-64 Colors, Background or Notes
 `program.elf` at `build/preview.elf`.
 
 ```
@@ -28,12 +28,31 @@ legitimately have a different startup sequence.
   emitted for these programs. Each instruction or REP element consumes one
   step. A slice can yield with RUN, stop at INT 80 with TRAP, or fault.
   Only an explicit reply resumes a trap. Discard the machine on fault.
-* [Supervisor](core/gate.omg) handles an empty endpoint environment and
-  virtual clock. There is no host syscall passthrough, native gate
-  replacement, JIT or mapping of executable host memory.
+* [Process](core/process.omg) budgets instructions and traps, parks at
+  the real wait request and resumes on queued input. The desktop advances
+  one slice between message checks. Idle programs consume no guest turns.
+* The [virtual syscall handler](core/bridge.omg) supplies an empty
+  startup endpoint set, virtual ticks, the [owner handshake](core/owner.omg)
+  and an installed Matrix connector. This is a small in-memory provider
+  for one process. Its handle numbers are local to that process. The
+  diagnostic write service discards bytes. There is no forwarding to
+  the host kernel, substitute native gate, JIT or executable host mapping.
+* Each shared page has a separate address in the kernel mapping geometry.
+  Replies are guest read-only. The [mailbox](core/mail.omg) checks sequence,
+  acknowledgement and attachment correlation. Service selection uses the
+  platform contract with only Interaction offered. The view accepts a
+  background color and four retained image layers. [Staging](core/objects.omg)
+  permits one allocation of up to 16 pages. Freezing it removes guest
+  access before its pixels can be transferred to the host-owned layers.
 * [Checks](checks.omg) withhold the owner, observe the actual program
   clean up and exit with DENIED, then exercise rejected writes, fetch
   protection, a partial-copy attempt, instruction limits and arithmetic.
+  [Mapping tests](limits.omg) cover guard pages, out-of-order publication,
+  freeze, stale handles and zeroing on reuse. Each sample starts again
+  under the virtual supervisor. Background must paint and sleep, Notes
+  must generate a new text raster after a key event, and Colors must
+  clean up when required storage is refused. Only this test forces the
+  latter scenario. The GUI checks declared dependencies before execution.
 
 This is a development tool for known Cathedral builds. It implements
 neither a complete processor nor a reviewed security boundary. It does

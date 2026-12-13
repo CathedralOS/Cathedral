@@ -1,6 +1,7 @@
 // Only Cathedral addresses enter these routines. Backing is private data.
 // There are no native pointers, system bindings or host calls in this package.
 use {tasks}/elf.omg;
+use {contracts}/memory.omg;
 use {omega}/language/core/math/nat.omg;
 
 public const RUN: u64 = 0;
@@ -32,7 +33,10 @@ public data Cpu {
     mxcsr: u64;
     image: |elf|::ElfImage;
     low: u64;
-    ram: [u8; 3178496];
+    // Four private backing pages: owner writer/reader, broker writer/reader.
+    active: u64;
+    block: u64;
+    ram: [u8; 3260416];
 }
 
 public machine load(m: @mutable Cpu, file: @[u8]) -> bool terminates? {
@@ -42,9 +46,20 @@ public machine load(m: @mutable Cpu, file: @[u8]) -> bool terminates? {
         _ -> (false)
     }
 }
+// The desktop has already parsed and materialized these segments, replacing
+// file offsets with offsets into an immutable snapshot of the loadable bytes.
+public machine load_mapped(m: @mutable Cpu, image: @|elf|::ElfImage, bytes: @[u8]) -> bool terminates? {
+    m.status = INVALID;
+    transition bytes.length == 2097152 {
+        true -> initialize(m, image, bytes),
+        false -> (false)
+    }
+}
 machine initialize(m: @mutable Cpu, image: @|elf|::ElfImage, file: @[u8]) -> bool terminates? {
     transition image.stack_pages > 0 && image.stack_pages <= 256 && image.count > 0 && image.count <= 8 {
         true -> {
+            m.block = 0;
+            m.active = 0;
             m.image = $image;
             m.low = TOP -| (image.stack_pages *| 4096);
             m.pc = image.entry;
@@ -67,7 +82,7 @@ machine initialize(m: @mutable Cpu, image: @|elf|::ElfImage, file: @[u8]) -> boo
     }
 }
 machine clear(m: @mutable Cpu, i: u64) terminates? {
-    transition i < 3178496 {
+    transition i < 3260416 {
         true -> { m.ram[i] = 0; transition { _ -> clear(m, i + 1) } },
         false -> {}
     }
@@ -108,8 +123,32 @@ public machine unsupported(m: @mutable Cpu) {
     stop(m, UNSUPPORTED, fault)
 }
 
+const SHARED: u64 = 3178496;
+public machine page_address(slot: u64) -> u64 {
+    |memory|::USER_BASE +| (slot *| |memory|::SLOT_STRIDE)
+}
+machine index_of(a: u64) -> u64 {
+    let offset: u64 = a -| |memory|::USER_BASE;
+    transition a >= |memory|::USER_BASE {
+        true -> (SHARED +| ((offset / |memory|::SLOT_STRIDE) *| 4096) +| (offset % |memory|::SLOT_STRIDE)),
+        false -> (a -| BASE)
+    }
+}
+machine page_access(m: @Cpu, a: u64, n: u64, access: u64) -> bool {
+    let offset: u64 = a -| |memory|::USER_BASE;
+    let slot: u64 = offset / |memory|::SLOT_STRIDE;
+    let off: u64 = offset % |memory|::SLOT_STRIDE;
+    transition slot == 4 {
+        true -> (n > 0 && n <= m.block -| off && (access == READ || access == WRITE)),
+        false -> (n > 0 && slot < 4 && (m.active & (1u64 << (slot & 3))) != 0
+        && n <= 4096 -| off
+        && (access == READ || (access == WRITE && (slot & 1) == 0)))
+    }
+}
+
 public machine permits(m: @Cpu, a: u64, n: u64, access: u64) -> bool {
     transition {
+        a >= |memory|::USER_BASE -> page_access(m, a, n, access),
         n == 0 || a < BASE || a >= TOP || n > TOP -| a -> (false),
         a >= m.low -> (access == READ || access == WRITE),
         _ -> mapped(m, a, n, access, 0)
@@ -145,33 +184,70 @@ public machine take(m: @mutable Cpu, n: u64) -> u64 {
 }
 machine get(m: @mutable Cpu, a: u64, n: u64, access: u64) -> u64 {
     transition m.status == RUN && n <= 8 && permits(m, a, n, access) {
-        true -> gather(m, a -| BASE, n, 0, 0),
+        true -> gather(m, index_of(a), n, 0, 0),
         false -> { stop(m, access, a); 0 }
     }
-    machine gather(m: @Cpu, base: u64, n: u64, i: u64, value: u64) -> u64
+}
+machine gather(m: @Cpu, base: u64, n: u64, i: u64, value: u64) -> u64
     terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
         let index: u64 = base +| i;
-        transition i < n && i < 8 && index < 3178496 {
+        transition i < n && i < 8 && index < 3260416 {
             true -> gather(m, base, n, i + 1, value | ((m.ram[index] as u64) << (i * 8))),
             false -> (value)
         }
     }
-}
 
 public machine write(m: @mutable Cpu, a: u64, n: u64, value: u64) {
     transition m.status == RUN && n <= 8 && permits(m, a, n, WRITE) {
-        true -> scatter(m, a -| BASE, n, 0, value),
+        true -> scatter(m, index_of(a), n, 0, value),
         false -> stop(m, WRITE, a)
     }
-    machine scatter(m: @mutable Cpu, base: u64, n: u64, i: u64, value: u64)
+}
+machine scatter(m: @mutable Cpu, base: u64, n: u64, i: u64, value: u64)
     terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
         let index: u64 = base +| i;
-        transition i < n && i < 8 && index < 3178496 {
+        transition i < n && i < 8 && index < 3260416 {
             true -> {
                 m.ram[index] = (value & 255) as u8;
                 transition { _ -> scatter(m, base, n, i + 1, value >> 8) }
             },
             false -> {}
         }
+    }
+
+public machine word(m: @Cpu, slot: u64, i: u64) -> u64 {
+    transition slot < 4 && i < 512 {
+        true -> gather(m, SHARED +| (slot * 4096) +| (i * 8), 8, 0, 0),
+        false -> (0)
+    }
+}
+public machine publish(m: @mutable Cpu, slot: u64, i: u64, v: u64) {
+    transition slot < 4 && i < 512 && (slot & 1) == 1 {
+        true -> scatter(m, SHARED +| (slot * 4096) +| (i * 8), 8, 0, v),
+        false -> {}
+    }
+}
+
+public machine input(m: @Cpu, a: u64, n: u64) -> u64 {
+    transition n <= 8 && permits(m, a, n, READ) {
+        true -> gather(m, index_of(a), n, 0, 0),
+        false -> (0xffffffffffffffff)
+    }
+}
+
+public machine reset_buffer(m: @mutable Cpu) {
+    transition { _ -> zero(m, 3194880) }
+    machine zero(m: @mutable Cpu, i: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(3260416u64) {
+        transition i < 3260416 {
+            true -> { m.ram[i] = 0; transition { _ -> zero(m, i + 1) } },
+            false -> {}
+        }
+    }
+}
+public machine pixel(m: @Cpu, i: u64) -> u32 {
+    transition i < 11520 {
+        true -> ((gather(m, 3194880 +| (i * 4), 4, 0, 0) & 0xffffff) as u32),
+        false -> (0u32)
     }
 }

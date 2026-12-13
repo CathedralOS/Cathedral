@@ -9,6 +9,8 @@ use controls.omg;
 use storage.omg;
 use preview.omg;
 use inspector.omg;
+use sandbox.omg;
+use image.omg;
 
 public boundary trait Clock {
     machine sleep(milliseconds: u32) reaches |time|::ClockObservation + |time|::ExecutionDelay;
@@ -22,6 +24,7 @@ data Desktop {
     session: |workspace|::Session;
     store: |storage|::Store;
     inspector: |inspector|::Inspector;
+    sample: |sandbox|::Preview;
     down: bool;
     capture_depth: u64;
 }
@@ -31,7 +34,7 @@ machine entry_start() blocks? terminates? {
     // Windows supplies the dialog class and the resize/maximize controls.
     let class_name: [u8; 7] = [35,51,50,55,55,48,0];
     let mode: |storage|::Mode = |storage|::requested();
-    let saved: bool = !(mode in |storage|::Mode::Temporary);
+    let saved: bool = mode in |storage|::Mode::Saved || mode in |storage|::Mode::Resume;
     let temporary: [u8; 41] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,116,101,109,112,111,114,97,114,121,41,0];
     let persistent: [u8; 37] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,115,97,118,101,100,41,0];
     let title: @[u8] = match saved { true -> @persistent[..], false -> @temporary[..] };
@@ -45,6 +48,10 @@ machine entry_start() blocks? terminates? {
                     let destination: u64 = d.session.destination;
                     match mode in |storage|::Mode::Resume && !d.store.recovered {
                         true -> |resume|::open(@mutable d.session, @mutable d.surface, destination),
+                        false -> {}
+                    };
+                    match mode in |storage|::Mode::Preview {
+                        true -> blocks? reload(@mutable d),
                         false -> {}
                     };
                     blocks? pump(window, @mutable d);
@@ -115,6 +122,13 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
         },
         _ -> {
             measure(window, d);
+            match |sandbox|::active(@d.sample) {
+                true -> {
+                    let changed: bool = |sandbox|::step(@mutable d.sample);
+                    d.surface.dirty = d.surface.dirty || changed;
+                },
+                false -> {}
+            };
             match d.surface.dirty {
                 true -> {
                     |controls|::draw(@mutable d.surface, d.session.user, d.session.depth, d.session.refused,
@@ -128,7 +142,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                 false -> {}
             };
             d.surface.dirty = false;
-            Clock::sleep(8);
+            match !|sandbox|::active(@d.sample) { true -> Clock::sleep(8), false -> {} };
             transition { _ -> blocks? pump(window, d) }
         }
     }
@@ -136,7 +150,10 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
 
 machine inspect(window: u64, d: @Desktop) terminates? {
     mutable overlay: |screen|::Screen;
-    |inspector|::draw(@mutable overlay, @d.inspector, @d.session);
+    match d.sample.visible {
+        true -> |sandbox|::draw(@mutable overlay, @d.sample),
+        false -> |inspector|::draw(@mutable overlay, @d.inspector, @d.session)
+    };
     present(window, @overlay, d.frame, d.width, d.height)
 }
 
@@ -170,6 +187,17 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
     }
 }
 
+machine reload(d: @mutable Desktop) blocks? terminates? {
+    d.inspector.visible = true;
+    d.sample.visible = false;
+    d.inspector.status = blocks? |preview|::reload(@mutable d.inspector.program);
+    d.inspector.page = 0;
+    d.surface.dirty = true;
+    transition d.inspector.status in |image|::Result::Loaded {
+        true -> |sandbox|::start(@mutable d.sample, @d.inspector.program),
+        false -> {}
+    }
+}
 machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u64) blocks? terminates? {
     let press: bool = kind == 256 && arg & 0x40000000 == 0;
     let x: u64 = arg & 0xffff;
@@ -178,6 +206,22 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
     let info: bool = !d.inspector.visible && strip && x >= 240 && x < 352;
     let back: bool = d.inspector.visible && ((press && key == 27) || (strip && x >= 590));
     transition {
+        d.sample.visible && (back || (press && key == 117)) -> {
+            d.sample.visible = false;
+            d.inspector.visible = key != 117;
+            d.surface.dirty = true;
+        },
+        d.sample.visible && ((press && key == 118) || (strip && x >= 210 && x < 590)) -> blocks? reload(d),
+        d.inspector.visible && d.inspector.status in |image|::Result::Loaded &&
+            ((press && key == 116) || (d.sample.visible && strip && x < 210)
+                || (!d.sample.visible && kind == 513 && x >= 410 && y >= 210 && y < 250)) -> {
+            |sandbox|::start(@mutable d.sample, @d.inspector.program);
+            d.surface.dirty = true;
+        },
+        d.sample.visible -> {
+            let changed: bool = |sandbox|::deliver(@mutable d.sample, kind, translate(key), arg);
+            d.surface.dirty = d.surface.dirty || changed;
+        },
         !d.down && ((press && key == 117) || info || back) -> {
             d.inspector.visible = !d.inspector.visible;
             d.surface.dirty = true;
