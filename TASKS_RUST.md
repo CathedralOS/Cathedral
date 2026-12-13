@@ -40,6 +40,16 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [Settings panel](tools/native-desktop/README.md#adjust-a-workspace)
+now saves per-profile and per-level layout changes. Stock placement drives
+both drawing and input. The panel displays status clear of Cancel. Wine
+restored a previous workspace, retained 96/24 after restart, applied a
+112-pixel bar, accepted the next Cancel click and opened Notes at both
+the updated and child defaults. Linux checked draft protection, geometry
+and checkpoint round trips. Chooser passed in Psi and native mode.
+Format, source layout and boundary checks passed. Guest rendering of
+the shared Chooser change has not been exercised in QEMU.
+
 The linked window now routes a single seat through the picker and each
 level's Cathedral World. The Linux regression covers local coordinates,
 pointer capture, excluded host controls and a withheld keyboard grant.

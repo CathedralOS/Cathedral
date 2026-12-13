@@ -28,13 +28,27 @@ No QEMU, firmware or guest disk is involved.
    and Notes. Save a different note here. Nest again to reach level three.
 4. F8 closes the current level and restores its parent. Reopen the same
    child to check that its saved note survived. F12 returns to the user
-   picker. Both actions check for unsaved Notes in every affected level.
-   Save or discard through the editor before retrying.
+   picker. Both actions check for unsaved Notes and Settings in every
+   affected level. Save or discard through the editor before retrying.
 5. The X inside an app closes just that app. The title-bar X closes the
    Windows workspace and asks before discarding an unsaved draft.
 6. Restart the saved workspace. Select the same user, open Nested and press
    F10. The saved child note is available again. A temporary launch starts
    with an empty picker and leaves the saved file alone.
+
+## Adjust a workspace
+
+Click **Settings** in the launcher. Change **Bar height** and **Spacing**
+with the minus and plus buttons, or use the arrow keys and Enter.
+**Save** applies the change immediately. **Cancel** returns to the
+launcher and discards any changes since the last save. App shortcuts
+are paused while the launcher is editing. Each profile and nested
+level has its own layout.
+
+The [settings adapter](settings.omg) serves the Chooser's revisioned
+Matrix configuration and checks the live request with the stock
+[layout policy](../../source/distribution/matrix/service/children/configuration/main.omg).
+The same placement controls the app's view, clipped drawing and input.
 
 ## What survives a restart
 
@@ -42,7 +56,7 @@ The [Windows storage adapter](storage.omg) exclusively opens
 `build/native-workspace.bin` relative to the working directory. Start
 from the repository root after building. Close an existing saved window
 before opening another. The [checkpoint](snapshot.omg) contains profiles,
-Colors records and saved Notes for each user and level. Drafts, active tasks
+Colors records, saved layouts and Notes for each user and level. Drafts, active tasks
 and window state stay in memory. The file contains plaintext developer data.
 It is independent of the QEMU disk. Keep a copy outside `build/` before
 cleaning build products if you want to keep the data.
@@ -75,7 +89,7 @@ templates. [Note objects](documents.omg) have local IDs and revisions.
 
 This trusted host completes app requests synchronously. The installed Matrix
 process, native syscall path, independent address spaces, hardware drivers,
-background services, cursor policy and settings persistence still require
+background services and cursor policy still require
 the guest. For the full startup path or an independently built Cathedral ELF
 use the [interactive guest](../boot-harness-rs/README.md#try-an-independently-built-app).
 An isolated runtime must enforce the

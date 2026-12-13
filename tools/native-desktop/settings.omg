@@ -1,0 +1,117 @@
+// The linked launcher receives a revisioned Matrix configuration object.
+// Only the two fields edited by Chooser can be published. At application
+// time the owner checks its epoch and the stock Matrix request and layout.
+use {matrix}/children/configuration/encoding.omg;
+use {matrix}/children/configuration/main.omg as config;
+use {matrix}/children/configuration/placement.omg;
+use {matrix}/children/configuration/wire.omg;
+use {protocol}/main.omg as protocol;
+use {protocol}/storage/operations.omg as storage;
+use {chooser}/operations.omg as op;
+use {omega}/language/core/math/nat.omg;
+
+public data Record [copy] {
+    revision: u64;
+    margin: u64;
+    height: u64;
+}
+public data Layout [copy] {
+    bar: |placement|::Rectangle;
+    app: |placement|::Rectangle;
+}
+
+public machine initial() -> Record {
+    Record { revision: 1, margin: 8, height: 80 }
+}
+public machine valid(r: Record) -> bool {
+    r.revision != 0 && r.margin >= 8 && r.margin <= 40 && r.height >= 80 && r.height <= 128
+        && r.margin % 16 == 8 && r.height % 16 == 0
+}
+public machine full() -> |placement|::Rectangle {
+    |placement|::Rectangle { x: 0, y: 0, width: 800, height: 600 }
+}
+
+public machine apply(view: @mutable Layout, r: Record, epoch: u64, f: @[u64; 8]) -> bool {
+    let authorized: bool = valid(r) && epoch == f[1] && f[2] == r.margin && f[3] == r.height && f[4] == 8;
+    let facts: |config|::Facts = |config|::Facts { authorized: authorized, busy: false,
+        extent: |placement|::Extent { width: 800, height: 600 }, standing: 14 };
+    transition |config|::prepare(@facts, |wire|::decode(f)) {
+        |config|::Decision::Ready { plan } -> {
+            view.app = plan.apps[0];
+            view.bar = plan.chrome;
+            true
+        },
+        _ -> (false)
+    }
+}
+public machine open(r: Record) -> Layout {
+    let f: [u64; 8] = [16, 1, r.margin, r.height, 8, 0, 0, 0];
+    mutable view: Layout;
+    _ = apply(@mutable view, r, 1, @f);
+    view
+}
+
+const OBJECT: u64 = 5;
+public machine serve(r: @mutable Record, p: @mutable |op|::Exchange) {
+    let f: [u64; 8] = p.frame;
+    let revision: u64 = r.revision;
+    transition {
+        f[0] == |storage|::LOOKUP && f[1] == 1 && f[4] == 6 && p.payload_bytes == 6
+            && (p.payload[0] & 0xffffffffffff) == 132394287128909 ->
+            |op|::message(p, 0, OBJECT, revision, 104, 0, 0, 0, 0),
+        f[1] != OBJECT -> deny(p),
+        f[0] == |storage|::HEAD -> |op|::message(p, 0, OBJECT, revision, 104, 0, 0, 0, 0),
+        f[2] != revision -> deny(p),
+        f[0] == |storage|::READ && ((f[3] <= 64 && f[3] % 32 == 0 && f[4] == 32)
+            || (f[3] == 96 && f[4] == 8)) -> read(r, p, f[3]),
+        f[0] == |storage|::PUBLISH && f[3] == 0 && f[4] == 104 && p.payload_bytes == 104 ->
+            publish(r, p),
+        _ -> deny(p)
+    }
+}
+
+machine deny(p: @mutable |op|::Exchange) {
+    |op|::message(p, |protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0)
+}
+
+// CTHMAT02, Chooser. Match the distribution's stock startup fields.
+machine record(r: Record) -> [u8; 104] {
+    mutable bytes: [u8; 104];
+    |encoding|::set_word(@mutable bytes, 0, 0x323054414d485443);
+    |encoding|::set_word(@mutable bytes, 8, 0x7265736f6f6843);
+    |encoding|::set_word(@mutable bytes, 40, 96);
+    |encoding|::set_word(@mutable bytes, 48, 384);
+    |encoding|::set_word(@mutable bytes, 56, 768);
+    |encoding|::set_word(@mutable bytes, 64, r.margin);
+    |encoding|::set_word(@mutable bytes, 72, r.height);
+    |encoding|::set_word(@mutable bytes, 80, 8);
+    |encoding|::set_word(@mutable bytes, 88, 64);
+    |encoding|::set_word(@mutable bytes, 96, |protocol|::VALID_KEY_MASK);
+    bytes
+}
+machine read(r: @Record, p: @mutable |op|::Exchange, at: u64) {
+    let bytes: [u8; 104] = record(Record { revision: r.revision, margin: r.margin, height: r.height });
+    |op|::message(p, 0, OBJECT, r.revision, 104, |encoding|::word(@bytes, at),
+        |encoding|::word(@bytes, at +| 8), |encoding|::word(@bytes, at +| 16), |encoding|::word(@bytes, at +| 24))
+}
+machine publish(r: @mutable Record, p: @mutable |op|::Exchange) {
+    let desired: Record = Record { revision: r.revision +| 1, margin: p.payload[8], height: p.payload[9] };
+    let bytes: [u8; 104] = record(desired);
+    transition valid(desired) && desired.revision > r.revision && matches(p, @bytes, 0) {
+        true -> {
+            r.revision = desired.revision;
+            r.margin = desired.margin;
+            r.height = desired.height;
+            |op|::message(p, 0, OBJECT, desired.revision, 104, 0, 0, 0, 0)
+        },
+        false -> deny(p)
+    }
+}
+machine matches(p: @|op|::Exchange, bytes: @[u8; 104], i: u64) -> bool
+terminates by i -> |nat|::Nat::IncreasingTo(13u64) {
+    transition {
+        i >= 13 -> (true),
+        p.payload[i] != |encoding|::word(bytes, i * 8) -> (false),
+        _ -> matches(p, bytes, i + 1)
+    }
+}

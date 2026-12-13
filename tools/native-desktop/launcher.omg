@@ -7,6 +7,8 @@ use {protocol}/main.omg as protocol;
 use {protocol}/matrix.omg;
 use directory.omg;
 use tasks.omg;
+use settings.omg;
+use {chooser}/settings/settings.omg as edits;
 use screen.omg;
 
 public data Launcher {
@@ -14,11 +16,19 @@ public data Launcher {
     p: |op|::Exchange;
     owner: |tasks|::Owner;
     directory: |directory|::Directory;
+    view: |settings|::Layout;
+    resized: bool;
     epoch: u64;
     tick: u64;
 }
 
+public machine pending(l: @Launcher) -> bool {
+    l.app.editing && |edits|::settings_dirty(@l.app)
+}
+
 public machine run(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
+    l.resized = false;
+    s.area = match l.directory.picker { true -> |settings|::full(), false -> l.view.bar };
     l.owner.changed = false;
     l.owner.closed = 0;
     s.staged = 0;
@@ -65,19 +75,19 @@ machine drive(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::E
 machine interaction(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
     let f: [u64; 8] = l.p.frame;
     |op|::message(@mutable l.p, 0, 0, 0, 0, 0, 0, 0, 0);
-    let top: u64 = match l.directory.picker { true -> 0, false -> |screen|::HEIGHT };
-    let height: u64 = 600 -| top;
+    let height: u64 = s.area.height;
+    let width: u64 = s.area.width;
     transition f[0] {
-        |protocol|::MATRIX_POLL -> |op|::message(@mutable l.p, 0, l.epoch, |screen|::WIDTH, height, 0, e.kind, e.a, e.b),
-        |protocol|::MATRIX_VIEW -> |op|::message(@mutable l.p, 0, l.epoch, |screen|::WIDTH, height, 0, 0, 0, 0),
+        |protocol|::MATRIX_POLL -> |op|::message(@mutable l.p, 0, l.epoch, width, height, 0, e.kind, e.a, e.b),
+        |protocol|::MATRIX_VIEW -> |op|::message(@mutable l.p, 0, l.epoch, width, height, 0, 0, 0, 0),
         |protocol|::SURFACE_CREATE -> { l.p.frame[1] = f[2] +| 1; },
-        |protocol|::MATRIX_PAINT -> |screen|::fill(s, f[3], top +| f[4], f[5], f[6], f[7]),
+        |protocol|::MATRIX_PAINT -> |screen|::fill(s, f[3], f[4], f[5], f[6], f[7]),
         |protocol|::SURFACE_IMAGE -> {
-            let valid: bool = f[5] *| f[6] <= s.staged *| 2 && f[3] +| f[5] <= 800
+            let valid: bool = f[5] *| f[6] <= s.staged *| 2 && f[3] +| f[5] <= width
                 && f[4] +| f[6] <= height && f[1] == l.epoch;
             s.staged = 0;
             transition valid {
-                true -> image_at(s, f[3], top +| f[4], f[5], f[6], 0),
+                true -> image_at(s, f[3], f[4], f[5], f[6], 0),
                 false -> { l.p.frame[0] = |protocol|::DENIED; }
             }
         },
@@ -91,6 +101,13 @@ machine interaction(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |scre
         15 -> {
             let closed: bool = |tasks|::close(@mutable l.owner);
             match closed { true -> {}, false -> { l.p.frame[0] = |protocol|::BUSY; } };
+        },
+        16 -> {
+            let ok: bool = !l.directory.picker && |settings|::apply(@mutable l.view, l.directory.config, l.epoch, @f);
+            match ok {
+                true -> { l.resized = true; },
+                false -> { l.p.frame[0] = |protocol|::DENIED; }
+            };
         },
         |matrix|::LAUNCH_STATUS -> { l.p.frame[1] = |tasks|::status(@l.owner, f[1]); },
         |matrix|::MANAGED_TASK -> {},
