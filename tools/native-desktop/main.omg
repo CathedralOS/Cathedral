@@ -3,6 +3,7 @@ use {system}/families/windows/gui_host.omg as gui;
 use window.omg as win;
 use screen.omg;
 use workspace.omg;
+use resume.omg;
 use controls.omg;
 use storage.omg;
 use preview.omg;
@@ -25,7 +26,8 @@ machine entry_start() blocks? terminates? {
     mutable d: Desktop;
     // Windows supplies the dialog class. The client area has a fixed size.
     let class_name: [u8; 7] = [35,51,50,55,55,48,0];
-    let saved: bool = |storage|::requested();
+    let mode: |storage|::Mode = |storage|::requested();
+    let saved: bool = !(mode in |storage|::Mode::Temporary);
     let temporary: [u8; 41] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,116,101,109,112,111,114,97,114,121,41,0];
     let persistent: [u8; 37] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,115,97,118,101,100,41,0];
     let title: @[u8] = match saved { true -> @persistent[..], false -> @temporary[..] };
@@ -36,6 +38,11 @@ machine entry_start() blocks? terminates? {
             match ready {
                 true -> {
                     |workspace|::start(@mutable d.session, @mutable d.surface);
+                    let destination: u64 = d.session.destination;
+                    match mode in |storage|::Mode::Resume && !d.store.recovered {
+                        true -> |resume|::open(@mutable d.session, @mutable d.surface, destination),
+                        false -> {}
+                    };
                     blocks? pump(window, @mutable d);
                 },
                 false -> {
@@ -69,6 +76,11 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
             transition {
                 cancelled || kind == 16 || kind == 18 || (kind == 274 && key & 0xfff0 == 0xf060)
                     || (kind == 260 && key == 115) -> {
+                    // Record navigation on exit, without flushing the disk for every switch.
+                    match d.store.saved && !d.session.io.failed && !d.store.recovered {
+                        true -> { d.session.changed = d.session.changed || d.session.destination != |resume|::position(@d.session); },
+                        false -> {}
+                    };
                     let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
                     let clean: bool = saved && |workspace|::can_leave(@d.session, 0);
                     transition clean || (blocks? |win|::discard(window)) {

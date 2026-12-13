@@ -4,6 +4,7 @@ use {omega}/language/core/authority/filesystem_authority.omg as fs;
 use {system}/arguments.omg as args;
 use workspace.omg;
 use snapshot.omg;
+use resume.omg;
 
 public data Store {
     file: i64;
@@ -30,12 +31,18 @@ public boundary trait Disk {
     machine close(file: i64) -> i32 reaches none blocks?;
 }
 
-public machine requested() -> bool {
+public data Mode [copy] { case Temporary; case Saved; case Resume; }
+public machine requested() -> Mode {
     mutable flag: [u8; 16];
     transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
-        |args|::ArgumentRead::Ok { length } -> (length == 7 && flag[0] == 45 && flag[1] == 45
-            && flag[2] == 115 && flag[3] == 97 && flag[4] == 118 && flag[5] == 101 && flag[6] == 100),
-        _ -> (false)
+        |args|::ArgumentRead::Ok { length } -> match {
+            length == 7 && flag[0] == 45 && flag[1] == 45 && flag[2] == 115 && flag[3] == 97
+                && flag[4] == 118 && flag[5] == 101 && flag[6] == 100 -> Mode::Saved,
+            length == 8 && flag[0] == 45 && flag[1] == 45 && flag[2] == 114 && flag[3] == 101
+                && flag[4] == 115 && flag[5] == 117 && flag[6] == 109 && flag[7] == 101 -> Mode::Resume,
+            _ -> Mode::Temporary
+        },
+        _ -> (Mode::Temporary)
     }
 }
 
@@ -119,6 +126,7 @@ machine update(store: @mutable Store, w: @mutable |workspace|::Session) -> bool 
             store.serial = next;
             store.recovered = false;
             w.changed = false;
+            w.destination = |resume|::position(w);
             true
         },
         false -> (false)
