@@ -13,12 +13,17 @@ Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host t
 
 ### VS Code launch choices
 
-[Run and Debug](.vscode/launch.json) lists a fresh QEMU desktop first. Its
-`interactive-fresh` and `interactive-fresh-stage` modes replace only their
-own `guest.raw`. The saved desktop retains `interactive` and
-`interactive-stage` and updates `cathedral-storage.raw` in place. See the
-[launch guide](tools/boot-harness-rs/README.md#vs-code-launches) for tool
-discovery, the hosted picker and the isolated guest checks.
+[Run and Debug](.vscode/launch.json) offers QEMU and Windows. F5 prompts
+for Fresh install (default) or Saved install. QEMU uses a disposable
+`guest.raw` or the persistent `cathedral-storage.raw`. Windows uses a
+temporary workspace or `native-workspace.bin`. See the
+[launch guide](tools/boot-harness-rs/README.md#vs-code-launches) for
+command-line previews, accelerator options and tests.
+
+Both choices matched the previous launch commands on all supported hosts.
+The harness self-test and F5 guest memory check passed. Bash, Zsh and
+Dash parsed both staged launch branches. The VS Code UI, PowerShell and
+full boots were not exercised for this configuration change.
 
 Windows x86-64 passed the harness self-test, all five hosted suites natively
 and through both cold and warm `cached` runs, the boundary check and the QEMU
@@ -372,7 +377,7 @@ pointer capture, excluded host controls and a withheld keyboard grant.
 On Wine, mouse launches and F10 opened separate parent and child Notes,
 F1 saved at level three and the host close control restored level two.
 
-**Saved workspace** and **Saved workspace · Run last build** use
+**Windows** with **Saved install** uses
 [`build/native-workspace.bin`](tools/native-desktop/README.md#what-survives-a-restart).
 On Wine the Windows executable restored a user, a Colors choice and
 different root and nested Notes after a process restart. A second writer
@@ -393,7 +398,7 @@ programs and hardware isolation remain separate work.
 
 [The native window](tools/native-desktop/README.md) runs the linked Chooser,
 Colors and Notes application packages with local services. F5 builds them.
-**Run last build** launches the existing executable without a source check.
+Running the executable directly skips the build.
 Temporary sessions live in memory. The Windows x86-64 build with Omega
 `a2c7dfc721a` ran under Wine on a private X display. Verified a Colors
 toggle, launcher clicks, Notes input, save, reload, copy, tab switching,

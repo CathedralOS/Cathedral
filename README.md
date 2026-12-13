@@ -82,12 +82,16 @@ One technique here shares ground with [Theseus](https://www.theseus-os.com/): a 
 
 ### Run Cathedral
 
-Choose a configuration in **Run and Debug**, then press **F5**. VS Code
-remembers your last choice. Only **Keep changes on saved disk** opens
-`build/boot-harness-rs/cathedral-storage.raw`.
+Choose **QEMU** or **Windows** in **Run and Debug** and press **F5**.
+VS Code asks which install to use on each run. **Fresh install** is the
+default and leaves your saved data alone.
 
-For quick app and UX changes on Windows, start with **Users and nested
-Matrices**. Click **New User**, then **User 1**. The desktop starts idle.
+| Target | Fresh install | Saved install |
+| --- | --- | --- |
+| QEMU | Boot the full OS on a disposable guest disk. | Keep guest changes in `build/boot-harness-rs/cathedral-storage.raw`. |
+| [Windows](tools/native-desktop/README.md) | Open a temporary native workspace. | Keep users, apps and files in `build/native-workspace.bin`. |
+
+For quick app and UX changes, choose **Windows**. Click **New User**, then **User 1**. The desktop starts idle.
 Choose an icon on the centered island, or click **Apps** to refresh the
 local catalogue and see full labels. F10 opens Notes and F1 saves.
 Click **Nested** to open another desktop above the
@@ -109,27 +113,7 @@ file or reads `build/preview.elf` if you haven't chosen one. F5 starts an
 [interpreted preview](tools/native-desktop/README.md#run-an-independent-program)
 with Interaction and no storage. F9 adds private storage in memory.
 Try a standalone x86-64 Notes or Colors build.
-Use **Try build/preview.elf** for execution under the actual kernel.
-
-| Launch | What happens |
-| --- | --- |
-| Desktop · QEMU · Fresh disk every run | Opens the desktop with a new test disk. The next fresh launch replaces that test disk. |
-| Desktop · Native Windows · Users and nested Matrices · Saved workspace | [Open the native desktop](tools/native-desktop/README.md) and retain profiles, Colors and saved Notes in `build/native-workspace.bin`. No guest image required. |
-| Desktop · Native Windows · Saved workspace · Run last build | Open the same saved workspace immediately with the last Windows build. |
-| Desktop · Native Windows · Resume last app and Matrix · Run last build | Reopen the saved user, nested level and active app. Drafts stay in the previous session. |
-| Desktop · Native Windows · Interpret build/preview.elf · Run last build | Runs one known Cathedral x86-64 file with temporary memory. F7 reloads the file. |
-| Desktop · Native Windows · Interpret build/preview.elf with memory storage · Run last build | Offers a private store. F5 restarts with saved records, F7 clears them and loads a replacement. |
-| Desktop · Native Windows · Chooser, Colors and Notes · Temporary workspace | [Create users and nested workspaces](tools/native-desktop/README.md) with the linked apps. Session data expires when you close the window. Only Omega is required. |
-| Desktop · Native Windows · Run last build | Starts the previous Windows executable immediately. Use the preceding choice to include source changes. |
-| Desktop · QEMU hardware acceleration · Windows WHPX or Linux KVM · Fresh disk | Runs the interactive desktop using hardware virtualization. Requires an x86-64 host and the selected accelerator. |
-| Desktop · QEMU · Try build/preview.elf · Fresh disk | Adds your prebuilt Cathedral app to the launcher on a disposable disk. [Try an ELF](tools/boot-harness-rs/README.md#try-an-independently-built-app). |
-| Desktop · QEMU hardware acceleration · Try build/preview.elf · Fresh disk | Launches the same preview using WHPX or KVM. |
-| Replace Preview · Run last build | [Swap an app](tools/boot-harness-rs/README.md#replace-just-the-app) without recompiling the guest. Use the same accelerator as the full preview build. Each run starts clean. |
-| Desktop · QEMU · Keep changes on saved disk | Creates the saved disk if missing, updates installed programs and keeps users and changes across boots. |
-| Hosted tests · Terminal only · No guest disk | Runs Colors, Notes, Chooser, policy, session or all five with controlled inputs. No GUI opens. |
-| QEMU · Kernel smoke test · No data disk | Boots the kernel, checks entry into userspace and exits. |
-| QEMU · Choose a test · Saved disk untouched | Automates a guest scenario. Tests that need storage recreate their own disk and can reuse it across reboots within the run. |
-| Tools · Run self-tests · No VM | Checks the host tools. |
+For a full kernel run, [try the app in QEMU](tools/boot-harness-rs/README.md#try-an-independently-built-app).
 
 Use a current Omega compiler and matching library. On Windows the launch
 terminal looks in `build/omega-compiler/release` before PATH and also looks

@@ -1,18 +1,20 @@
 # Interactive Windows workspace
 
-Select **Desktop · Native Windows · Users and nested Matrices · Saved workspace**
-in VS Code and press F5. On Windows x86-64 with Omega on PATH you can
-also run these commands from the Cathedral root.
+Select **Windows** in VS Code's **Run and Debug** menu and press **F5**.
+Choose **Fresh install** for a temporary session or **Saved install** to
+keep users, apps and files between runs. Both choices build the native
+desktop and open the user picker.
+
+On Windows x86-64 with Omega on PATH you can also run these commands
+from the Cathedral root.
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/native-desktop tools/native-desktop/build.omg
 .\build\native-desktop\omega-program.exe --saved
 ```
 
-For a fast restart select **Desktop · Native Windows · Saved workspace · Run last build**
-or run the second command. Rebuild after editing sources. For disposable
-data choose **Temporary workspace** or omit `--saved`. The original
-**Desktop · Native Windows · Run last build** also starts a temporary window.
+For a fast restart, repeat the second command. Omit `--saved` for
+a temporary session. Rebuild after editing sources.
 No QEMU, firmware or guest disk is involved.
 
 ### Resize the desktop
@@ -51,9 +53,8 @@ Windows handles display scaling. Apps keep their own icon and font sizes.
 
 ### Return directly to an app
 
-After a saved run, choose **Desktop · Native Windows · Resume last app
-and Matrix · Run last build**. It uses the last executable, so rebuild
-after code changes. From the Cathedral root the same command is
+After a saved run, you can reopen the last user and Matrix from the
+Cathedral root using the existing executable.
 
 ```powershell
 .\build\native-desktop\omega-program.exe --resume
@@ -69,7 +70,7 @@ This shortcut is for local developer profiles without authentication.
 
 The [destination](resume.omg) updates with each checkpoint and on normal
 exit. F12 clears it. A missing destination, an unavailable profile or a
-recovered checkpoint opens the picker. Use **Saved workspace** to start
+recovered checkpoint opens the picker. Use **Saved install** in VS Code to start
 at the picker regardless of the last destination.
 
 ## Try a nested desktop
@@ -263,10 +264,8 @@ The [image loader](image.omg) uses the kernel's
 initialized bytes, zero-fills the remaining memory and reports the entry,
 stack size and access rights. The loaded image is data in the host. It is
 never entered, granted a service, persisted or installed by this action.
-To run that file with the installed kernel and its isolation, use
-**Desktop · QEMU · Try build/preview.elf · Fresh disk** or the
-[hardware accelerated launch](../boot-harness-rs/README.md#try-an-independently-built-app)
-in VS Code.
+To run that file with the installed kernel and its isolation, use the
+[QEMU preview commands](../boot-harness-rs/README.md#try-an-independently-built-app).
 
 ### Run an independent program
 
@@ -279,9 +278,7 @@ the inspector. **F6** returns to the desktop. In the running preview,
 from disk and starts it. Both discard the temporary session. A failed
 reload goes to the inspector without running the previous image.
 
-To go straight to the file, build the native window once and choose
-**Desktop · Native Windows · Interpret build/preview.elf · Run last build**.
-The equivalent PowerShell command is
+To go straight to the file, build the native window once and run
 `& .\build\native-desktop\omega-program.exe --preview`.
 
 Both `--preview` and `--scratch` accept a path after the switch, including
@@ -308,8 +305,7 @@ subset and broker have not been audited for untrusted downloads.
 
 ### Run with private storage in memory
 
-Choose **Interpret build/preview.elf with memory storage · Run last build**
-or pass `--scratch` to the same executable. From the linked workspace use
+Pass `--scratch` to the same executable. From the linked workspace use
 **F6 → F7 → F9**. F9 in the inspector offers Storage alongside Interaction.
 The same stock import selection limits the offer to the program's
 declaration. Background still receives only Interaction.
