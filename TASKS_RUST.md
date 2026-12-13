@@ -40,6 +40,16 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+Use the [F6 controls](tools/native-desktop/README.md#try-a-restricted-subtree)
+to withhold keyboard input or refuse storage mutations in a live subtree.
+Wine verified that a grandchild could neither regain keys nor enable
+writes, the parent retained its draft after a refused save, and two F1
+presses after restoring access reconciled and saved the draft. The
+title-bar X exited. Linux verified inherited grants, refusal without
+changing the Colors revision, the Notes retry, and the parent controls
+after closing the subtree. Layout and boundary checks passed. These switches
+control linked providers inside the trusted host process.
+
 The [F6 inspector](tools/native-desktop/README.md#inspect-a-running-workspace-or-a-local-program)
 shows kernel counters and loads `build/preview.elf` as data on F7. In
 Wine the same session handled a missing file, loaded the installed Colors
@@ -75,8 +85,11 @@ the updated and child defaults. Linux checked draft protection, geometry
 and checkpoint round trips. Chooser passed in Psi and native mode.
 Format, source layout and boundary checks passed. Below 880 pixels the
 status stays in the Save panel. Wider launchers keep their usual footer.
-The pinned compiler refused an MSR read during the UEFI build, before
-the QEMU Settings test ran. Rechecking with a newer compiler.
+The pinned compiler refused an MSR read during the UEFI build. Running
+the current distribution on the earlier kernel below under QEMU TCG,
+one login timed out under load. A retry reached the dirty note resize
+step before the guest reported loss of the root Matrix and displayed
+the restart screen. Rechecking with a newer compiler.
 
 The linked window now routes a single seat through the picker and each
 level's Cathedral World. The Linux regression covers local coordinates,

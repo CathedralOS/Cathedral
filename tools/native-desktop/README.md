@@ -57,6 +57,29 @@ and drafts while you inspect the user, nesting depth, IPC replies and
 kernel turns. These counters cover all linked roles since window startup.
 Press **Escape** or **F6** to return.
 
+### Try a restricted subtree
+
+Open a user or nested Matrix, then open **F6 Info**. The two switches
+apply immediately to this level and any children you open below it.
+The host keeps its own shortcuts and controls so you can always return.
+
+* **F3 Writes** toggles write access for Notes, Colors and the Settings
+  object. Try saving an edited note under the restriction. The service
+  refuses publication and the draft stays open. Restore access in the
+  inspector. In Notes press F1 once to check the last saved revision
+  and again to publish the still-pending draft.
+* **F4 Keys** toggles the keyboard grant from the parent. Mouse input
+  still works. Open a nested Matrix, choose Notes and try typing.
+  A child cannot widen the grant. Its inspector shows **Denied by parent**.
+
+Close the restricted level to retire its switches or toggle them back
+at the level that set them. The switches are temporary, including in
+a saved workspace. These tests exercise Cathedral's local input grants
+and service replies in a trusted process. They provide no Windows
+security boundary.
+
+### Check a program
+
 To check a Cathedral x86-64 program, put it at `build/preview.elf` and
 press **F7** in the inspector. Only this explicit action reads the file.
 You can replace the file and press F7 again without restarting the host.

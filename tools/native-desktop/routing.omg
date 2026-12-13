@@ -16,6 +16,7 @@ use {omega}/language/core/math/nat.omg;
 public data Seat {
     layout: |settings|::Layout;
     editing: bool;
+    withheld_at: u64;
     path: [|level|::World; 4];
     depth: u64;
     epoch: u64;
@@ -58,7 +59,10 @@ requires i <= 3 terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
     let app: u64 = match nested { true -> seat.epoch, false -> ticket };
     let current: |settings|::Layout = seat.layout;
     let editing: bool = seat.editing && !nested;
-    let reply: Delivery = deliver(@mutable seat.path[i], view, nested, picker, app, current, editing, event);
+    // Change only the grant crossing this parent-child edge. Further
+    // descendants can delegate at most the keyboard mask they inherited.
+    let keys: u64 = match nested && seat.withheld_at == i + 1 { true -> 0, false -> view.keys };
+    let reply: Delivery = deliver(@mutable seat.path[i], view, nested, picker, app, current, editing, keys, event);
     let child: |geometry|::Grant = seat.path[i].children[0].grant;
     transition {
         reply.event.kind == 0 || !nested -> (reply),
@@ -68,10 +72,10 @@ requires i <= 3 terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
 }
 
 machine deliver(world: @mutable |level|::World, view: |geometry|::Grant, nested: bool, picker: bool,
-    app: u64, current: |settings|::Layout, editing: bool, event: |screen|::Event) -> Delivery {
+    app: u64, current: |settings|::Layout, editing: bool, keys: u64, event: |screen|::Event) -> Delivery {
     world.slots = 2;
     |level|::inherit(world, view);
-    let placed: bool = arrange(world, view, nested, picker, app, current);
+    let placed: bool = arrange(world, view, nested, picker, app, current, keys);
     let channel: |names|::Name = |names|::upstream(event.kind >> 32);
     let group: |names|::Name = |names|::upstream((event.kind >> 17) & 0x7fff);
     let stream: |streams|::Admitted = |streams|::bind(@mutable world.input, channel, group);
@@ -81,7 +85,7 @@ machine deliver(world: @mutable |level|::World, view: |geometry|::Grant, nested:
     }
 }
 machine arrange(world: @mutable |level|::World, view: |geometry|::Grant,
-    nested: bool, picker: bool, app: u64, current: |settings|::Layout) -> bool {
+    nested: bool, picker: bool, app: u64, current: |settings|::Layout, keys: u64) -> bool {
     let pane: |geometry|::Rect = match nested {
         true -> |geometry|::Rect { x: 0, y: 0, width: view.width, height: view.height },
         false -> |geometry|::Rect { x: current.app.x, y: current.app.y, width: current.app.width, height: current.app.height }
@@ -91,7 +95,7 @@ machine arrange(world: @mutable |level|::World, view: |geometry|::Grant,
         false -> |geometry|::Rect { x: current.bar.x, y: current.bar.y, width: current.bar.width, height: current.bar.height }
     };
     let foreground: bool = match app != 0 {
-        true -> |level|::identify(world, 0, app) && |level|::place(world, 0, pane, view.keys) == 0,
+        true -> |level|::identify(world, 0, app) && |level|::place(world, 0, pane, keys) == 0,
         false -> |level|::revoke(world, 0) == 0
     };
     let bar: bool = match nested {

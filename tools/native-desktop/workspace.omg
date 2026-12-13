@@ -30,10 +30,28 @@ public data Session {
     picker: |launcher|::Launcher;
     user: u64;
     depth: u64;
+    read_only_at: u64;
     levels: [Level; 3];
     realms: [Realm; 9];
     changed: bool;
     refused: bool;
+}
+
+// The host can narrow a live subtree at its root. A descendant cannot
+// remove an ancestor's restriction. Zero denotes an unrestricted path.
+public machine toggle(w: @mutable Session, keyboard: bool) {
+    let i: u64 = w.depth -| 1;
+    transition {
+        w.depth == 0 || i >= 3 -> {},
+        keyboard -> { w.seat.withheld_at = switch_at(w.depth, w.seat.withheld_at); },
+        _ -> {
+            w.read_only_at = switch_at(w.depth, w.read_only_at);
+            w.levels[i].bar.directory.read_only = w.read_only_at != 0;
+        }
+    }
+    machine switch_at(depth: u64, blocked: u64) -> u64 {
+        match { blocked == depth -> 0, blocked == 0 -> depth, _ -> blocked }
+    }
 }
 
 public machine idle() -> |screen|::Event {
@@ -141,6 +159,7 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
             w.depth = i + 1;
             let backing: Realm = w.realms[realm];
             w.levels[i].bar.pair = 1 + i * 3;
+            w.levels[i].bar.directory.read_only = w.read_only_at != 0;
             transition { _ -> boot(@mutable w.io, @mutable w.levels[i], s, backing, i < 2) }
         },
         false -> {}
@@ -212,6 +231,8 @@ machine step(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Sc
 machine resume(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) terminates? {
     let id: u64 = |tasks|::active(@l.bar.owner);
     s.area = l.bar.view.app;
+    l.colors.read_only = l.bar.directory.read_only;
+    l.notes.read_only = l.bar.directory.read_only;
     let client: bool = id == |tasks|::COLORS || id == |tasks|::NOTES;
     let pair: u64 = l.bar.pair +| (id -| 1);
     let live: bool = match client && |bus|::enter(b, pair) {
@@ -254,6 +275,8 @@ public machine leave(w: @mutable Session, s: @mutable |screen|::Screen, all: boo
         _ -> {
             w.refused = false;
             retire(w, first);
+            match w.seat.withheld_at > w.depth { true -> { w.seat.withheld_at = 0; }, false -> {} };
+            match w.read_only_at > w.depth { true -> { w.read_only_at = 0; }, false -> {} };
             let parent: u64 = w.depth -| 1;
             transition {
                 w.depth == 0 -> logout(w, s),
