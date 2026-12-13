@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Resume only a named value operand whose decoder retained its next byte.
+// A NameString advances past its operand. A retired DerefOf or method call
+// has already advanced and needs only the value for its parent.
 // Field targets, package initialization and Store have different continuations.
 use {aml}/model.omg;
 use {aml}/table_locations.omg;
@@ -30,8 +31,16 @@ machine frame(
     snapshot: @[u8],
     range: |table_locations|::MemoryRange
 ) -> |exec|::ExecutionOutcome {
-    let next: u64 = current.field_value_next;
-    transition next > current.pc && next <= current.end && current.end <= current.source_length && current.source_length <= 1024 && current.field_operand in |exec|::FieldOperand::Read {
+    let resume_at: u64 = match current.field_value_resume {
+        |exec|::FieldValueResume::Named { next } -> next,
+        _ -> current.pc
+    };
+    let accepts_value: bool = match current.field_value_resume {
+        |exec|::FieldValueResume::Named { next } -> next > current.pc,
+        |exec|::FieldValueResume::Contribute -> true,
+        _ -> false
+    };
+    transition accepts_value && resume_at <= current.end && current.end <= current.source_length && current.source_length <= 1024 && current.field_operand in |exec|::FieldOperand::Read {
         false -> |exec|::ExecutionOutcome::UnresolvedRegion,
         true -> {
             let request: |field_request|::Request = |field_request|::snapshot(@store.space, current.field_operand);
@@ -56,9 +65,9 @@ machine frame(
             };
             match outcome == |exec|::ExecutionOutcome::Success {
                 true -> {
-                    current.pc = next;
+                    current.pc = resume_at;
                     current.field_operand = |exec|::FieldOperand::None;
-                    current.field_value_next = 0;
+                    current.field_value_resume = |exec|::FieldValueResume::None;
                 },
                 false -> {
                 }

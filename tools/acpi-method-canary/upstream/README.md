@@ -637,3 +637,10 @@ read. A descriptor returned directly to the command line reports
 UnsupportedValue. The pinned de_ref_of reference and String-path fixtures
 also check that changes to the original byte or named integer reach the
 method result at both AML widths.
+
+With `--evaluate-table-fields`, a method can read a field in the supplied
+table through a String path, a named Package element, or an explicit RefOf
+consumed by arithmetic. A field descriptor can pass through a method return
+before its caller needs the value. The read resumes after the completed
+expression. Any side effects in that method run once. Wide fields yield
+Buffers, including when a later Index selects an individual byte.
