@@ -175,3 +175,84 @@ machine string_end(
         _ -> string_end(input, end, at + 1)
     }
 }
+
+public machine buffer(
+    input: @[u8],
+    end: u64,
+    at: u64,
+    unit: u64
+) -> |model|::ValueRead {
+    let package: |model|::Envelope = |bytes|::envelope_slice(input, end, at);
+    transition package.outcome == |model|::Outcome::Success {
+        true -> buffer_size(input, package, unit),
+        _ -> (|model|::ValueRead { outcome: package.outcome, value: |model|::Value::Uninitialized, next: 0, offset: package.offset })
+    }
+}
+machine buffer_size(
+    input: @[u8],
+    package: |model|::Envelope,
+    unit: u64
+) -> |model|::ValueRead {
+    let size: |model|::Read = integer(input, package.end, package.body);
+    transition size.outcome == |model|::Outcome::Success {
+        true ->
+            (|model|::ValueRead {
+                outcome: |model|::Outcome::Success,
+                value: |model|::Value::Buffer {
+                    buffer_storage: |model|::BufferStorage::Source {
+                        declared_size: size.value,
+                        buffer_initializer: |model|::Span { unit: unit, start: size.next, end: package.end }
+                    }
+                },
+                next: package.end,
+                offset: 0
+            }),
+        _ -> (|model|::ValueRead { outcome: size.outcome, value: |model|::Value::Uninitialized, next: 0, offset: size.offset })
+    }
+}
+// A Create*Field source may be a scoped name or a bounded Buffer literal.
+public machine field_source(
+    input: @[u8],
+    end: u64,
+    at: u64,
+    unit: u64,
+    scope: |model|::Path
+) -> |model|::ValueRead {
+    let tag: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
+    transition {
+        tag.outcome != |model|::Outcome::Success ->
+            |model|::ValueRead {
+                outcome: tag.outcome,
+                value: |model|::Value::Uninitialized,
+                next: 0,
+                offset: tag.offset
+            },
+        tag.value == 0x11 -> buffer(input, end, tag.next, unit),
+        _ -> {
+            let name: |model|::PathResult = |names|::namestring_slice(input, end, at);
+            transition {
+                name.outcome != |model|::Outcome::Success ->
+                    |model|::ValueRead {
+                        outcome: name.outcome,
+                        value: |model|::Value::Uninitialized,
+                        next: 0,
+                        offset: name.offset
+                    },
+                name.value.count == 0 ->
+                    |model|::ValueRead {
+                        outcome: |model|::Outcome::InvalidName,
+                        value: |model|::Value::Uninitialized,
+                        next: 0,
+                        offset: at
+                    },
+                _ ->
+                    |model|::ValueRead {
+                        outcome: name.outcome,
+                        value: |model|::Value::NameReference { name: name.value, scope: scope },
+                        next: name.next,
+                        offset: 0
+                    }
+            }
+        }
+    }
+}

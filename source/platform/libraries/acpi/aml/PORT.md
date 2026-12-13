@@ -361,6 +361,14 @@ preserved GSI 21 for device 1 and GSI 16 for device 25. The bounded loader
 rejects zero-length and out-of-range fields before publishing their names.
 [Variable field methods](../../../../../tools/acpi-method-canary/README.md#variable-width-buffer-fields)
 
+All six forms can also take an inline Buffer with a literal size. The static
+scanner inspects the size inside PkgLength and skips the initializer bytes
+before parsing the index and destination. A Name encoding in those bytes
+cannot introduce a binding. The bounded loader allocates a backing Buffer
+and binds only the field. If the field is out of range, the namespace is full,
+or the destination's parent is missing, the declaration releases its temporary
+backing object. [Loader cases](../../../../../tools/acpi-loader-canary/inline_buffer_fields.omg)
+
 ### Alias source lookup
 
 The loader searches from the declaring scope for a bare source NameSeg. An
