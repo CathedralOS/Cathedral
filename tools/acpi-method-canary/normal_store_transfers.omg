@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// First Store of the three upstream normal_fields.rs methods. Complete only
+// requests for which this fixture supplies an explicit matching response.
+use {pipeline}/normal_store_pass.omg as store_pass;
+use {execution}/field_request.omg;
+use {integers}/integers.omg;
+use {field_writes}/transfer.omg;
+use {field_writes}/transfer_model.omg as tx;
+
+public machine original(request: @|field_request|::Request, size: |integers|::IntegerSize, start: u64, width: u64, partial: bool) -> bool {
+    let result: |store_pass|::Pass = |store_pass|::begin(request, size, 0, 41);
+    match result {
+        |store_pass|::Pass::Ready {base, total, transfer as initial} -> {
+            mutable pass: |tx|::WriteTransfer = initial;
+            let first: |tx|::Request = pass.request;
+            let ok: bool = match {
+                partial -> preserve(@mutable pass, first),
+                width == 2 -> write(@mutable pass, 0, 0xa5a5),
+                _ -> write(@mutable pass, 0, 0x5a) && write(@mutable pass, 1, 0xa5)
+            };
+            base == start && total == 1 && first.correlation == 41 && first.serial == 0 && first.width == width && ok
+                && pass.state == |tx|::TransferState::Finished && |store_pass|::begin(request, size, 1, 42) in |store_pass|::Pass::End
+        },
+        _ -> false
+    }
+}
+machine preserve(pass: @mutable |tx|::WriteTransfer, first: |tx|::Request) -> bool {
+    first.kind == |tx|::RequestKind::Read && first.offset == 0
+        && |transfer|::complete(pass, |tx|::Completion::Written {request: first}) == |tx|::Acceptance::Rejected
+        && |transfer|::complete(pass, |tx|::Completion::Word {request: first, value: 0xabff}) == |tx|::Acceptance::Accepted
+        && write(pass, 0, 0xab84)
+}
+machine write(pass: @mutable |tx|::WriteTransfer, offset: u64, value: u64) -> bool {
+    let op: |tx|::Request = pass.request;
+    op.kind == |tx|::RequestKind::Write && op.offset == offset && op.value == value
+        && |transfer|::complete(pass, |tx|::Completion::Written {request: op}) == |tx|::Acceptance::Accepted
+        && |transfer|::complete(pass, |tx|::Completion::Written {request: op}) == |tx|::Acceptance::Rejected
+}
+public machine byte_pass(request: @|field_request|::Request, size: |integers|::IntegerSize, ordinal: u64, count: u64, value: u64) -> bool {
+    match |store_pass|::begin(request, size, ordinal, 42) {
+        |store_pass|::Pass::Ready {base, total, transfer as pass} -> total == count && pass.request.offset == 2 && base == 0x40000
+            && pass.request.kind == |tx|::RequestKind::Write && pass.request.width == 1 && pass.request.value == value,
+        _ -> false
+    }
+}

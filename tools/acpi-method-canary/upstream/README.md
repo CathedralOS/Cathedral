@@ -587,3 +587,12 @@ snapshot Integer, Buffer or reason the read could not be satisfied. A read
 of the OEM1 signature prints `Snapshot Integer 0x00000000314d454f`. The
 exit status remains 4 for a stopped method and 3 for a stopped initializer.
 [Read scope and width handling](../../../source/platform/libraries/acpi/aml/operation-regions.PORT.md#reading-a-field-from-a-copied-table)
+
+For an ordinary SystemMemory, SystemIO or EmbeddedControl field Store,
+`--field-request` also prints the source pass count and the first native
+operation. The original narrow SystemIO example reports a byte write of
+0x5a at port 0x40. A partial Preserve field reports a read of the previous
+word. The diagnostic stops there until a caller supplies the corresponding
+completion. An empty String has zero passes. A Global Lock request or an
+invalid address produces no native operation.
+[Normal field transfer](../../../source/platform/libraries/acpi/pipeline/normal_store_pass.omg)
