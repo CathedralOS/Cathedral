@@ -1,5 +1,9 @@
 # Kernel Core User-Task Policy (`cathedral_core_user_tasks`)
 
+[ELF preflight](elf.omg) validates today's transitional program encoding.
+The [native executable contract](../../../../wiki/spec/execution/executables.md)
+defines the image requirements shared by future decoders.
+
 Allocation-free Omega ports of Cathedral's hardware-neutral kernel user-task policy modules from `source-rs/kernel/core/user_tasks/`:
 
 - `elf.omg`: ELF64 `ET_EXEC` validator (`valid_segments`, `elf_parse`, `elf_parse_with`, W^X and disjoint segments, non-executable `PT_GNU_STACK` sizing, file-backed entry check), matching `admission/elf/elf.rs` and `address_space/image.rs`.

@@ -1,5 +1,13 @@
 # Building an Omega process
 
+The standalone output targets the Cathedral ABI. Today the
+[kernel loader](../../source/kernel/core/user_tasks/elf.omg) accepts a
+restricted ELF64 `ET_EXEC` image. ELF is transitional under the
+[native executable contract](../../wiki/spec/execution/executables.md).
+Keep the program's launch requirements independent of the linker layout.
+For example, [Colors](../../source/distribution/applications/colors/native/process.json)
+declares two required imports, three channels and no descendants.
+
 [builder](builder/build.omg) builds a compiled Omega `runtime::entry::Program`, encodes `process.json` via [manifest](manifest/build.omg), assembles the platform's native entry and syscall wrappers, and links an ELF for the reference kernel via [linker](linker/build.omg). It does not translate Omega, generate app code, link Rust, or import a Linux runtime. Use a qualified `omega` compiler with LLVM `clang` and `ld.lld` on PATH.
 
 ```sh

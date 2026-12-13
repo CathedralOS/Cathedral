@@ -57,7 +57,7 @@ permits a contained virtual kernel. The installed implementation supports
 composing a monotonic offset and redirecting writes to an IPC sender.
 The [upstream Matrix profile](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
 tests grant reuse across launches. General syscall delegation and an
-isolated foreign ELF runtime remain open.
+isolated foreign host for independently built programs remain open.
 
 Omega `a2c7dfc721a` passed the hosted session checks in Psi and native
 Linux x86-64 and as a Windows x86-64 executable under Wine. Both host
@@ -78,6 +78,37 @@ opening Preview twice on the second page succeeded. Clicking the app
 and pressing Enter changed blue to amber. Linux hardware staging used
 `-cpu host -accel kvm` and omitted Preview (1,163 records). WHPX selection
 has self-test coverage only. Neither accelerator is available on this builder.
+
+### Cathedral native executable design
+
+The [execution contract](wiki/spec/execution/executables.md) fixes the
+compatibility boundary. Keep the existing ELF producer and loader working
+while developing the Cathedral representation. Hosted work can start with
+ELF today.
+
+1. Separate [ELF decoding](source/kernel/core/user_tasks/elf.omg) from the
+   validated image consumed by startup. Preserve the existing entry, region,
+   permission and stack checks. Exercise invalid ranges, non-executable
+   entries and unsupported targets before running any application code.
+2. Use [Colors](wiki/design/part_8_developer/02_testing_and_simulation.md#loading-an-independently-built-program)
+   as the first shared artifact for the installed kernel and an isolated
+   foreign host. Compare startup, service acquisition, save and reopen.
+   Repeat under a narrower grant and check that no authority carries over.
+3. Specify the Cathedral encoding and prototype a packager alongside the
+   [Omega builder](tools/omega-user/README.md). Compare both encodings of
+   the same program against the same image and launch tests. Plan direct
+   Omega output once the representation stabilizes.
+4. Exercise migration before retiring ELF support. Install a re-encoded
+   candidate alongside a running ELF instance, fail publication, then
+   retry successfully. Verify the previous selection survives failure,
+   new launches use the published candidate and old backing stays pinned
+   through the last use. Document how to handle installed ELF versions
+   and rollback before removing the decoder.
+
+The format design still needs to settle a single file versus an object
+graph, byte layout and versioning, relocations and mapping, signature and
+provenance coverage, and selection among architecture variants. Treat any
+metadata for live migration as a separate activation design.
 
 ### Hosted session replay
 

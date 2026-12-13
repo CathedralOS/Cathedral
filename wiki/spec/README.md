@@ -24,6 +24,7 @@ states. Implementation details live beside the code.
 | Explicit revision prerequisites and atomic multi-object mutations | [Atomic storage batches](storage/atomic_batches.md) |
 | Reference deletion, retention policy, and scoped cryptographic erasure | [Deletion and erasure](storage/deletion_and_erasure.md) |
 | Components and matrices: policy ownership and granted authority | [Components and matrices](execution/components_and_matrices.md) |
+| Native program images, execution ABI and ELF compatibility | [Native Cathedral executables](execution/executables.md) |
 | Independent installation, notification, and component-owned activation | [Installation and activation](execution/updates.md) |
 | Hardware program isolation | [Program isolation](execution/isolation.md) |
 | Scoped coordination and checked shared-memory IPC | [Coordination and IPC](communication/ipc.md) |
