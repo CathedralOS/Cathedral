@@ -1,24 +1,66 @@
 # Building an Omega process
 
-The standalone output targets the Cathedral ABI. The
-[kernel loader](../../source/kernel/core/user_tasks/program.omg) accepts
-[CTHIMG01](../../wiki/spec/execution/executables.md#experimental-x86-64-encoding)
-and restricted ELF64 `ET_EXEC`. For an x86-64 app, [package the linked
-output](../elf-trim/README.md#build-a-cathedral-image) as a `.cth` for
-Windows or QEMU. The linker still produces the intermediate ELF and
-its receipt. Keep that receipt with the build inputs. A new file has
-a different digest and must pass its own admission.
-Keep the program's launch requirements independent of the linker layout.
-For example, [Colors](../../source/distribution/applications/colors/native/process.json)
-declares two required imports, three channels and no descendants.
+## Build a Cathedral executable
 
-[builder](builder/build.omg) builds a compiled Omega `runtime::entry::Program`, encodes `process.json` via [manifest](manifest/build.omg), assembles the platform's native entry and syscall wrappers, and links an ELF for the reference kernel via [linker](linker/build.omg). It does not translate Omega, generate app code, link Rust, or import a Linux runtime. Use a qualified `omega` compiler with LLVM `clang` and `ld.lld` on PATH.
+Use the Omega harness to build one x86-64 application. This works
+independently of the firmware, guest disk and desktop build. From the
+Cathedral root on Windows with Omega and LLVM installed, run
+
+```powershell
+omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+.\build\tools\harness\omega-program.exe --build-cxe "$PWD" (Get-Command omega.exe).Source windows_x86_64 distribution/applications/notes/native
+```
+
+On Linux x86-64 use
 
 ```sh
-omega --target linux_x86_64 tools/omega-user/builder/build.omg
+omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/notes/native
+```
+
+The last required argument is a directory under `source/`, with forward
+slashes. For nonstandard tool locations append the Omega library root
+(default `../Omega/source/library`, use `-` to keep it) and the LLVM
+directory containing Clang and LLD. The host target selects the tools.
+Both commands produce the same Cathedral process ABI.
+
+Choose `build/omega-cxe/distribution/applications/notes/native/program.cxe`
+with **Insert** in a [Windows Matrix](../native-desktop/README.md#install-a-cathedral-app).
+The direct link leaves the two artwork slots empty. To give the app a
+title and icon or prepare `build/preview.cxe` for F7 and
+[QEMU](../boot-harness-rs/README.md#try-an-independently-built-app),
+[decorate a copy](../elf-trim/README.md#build-a-cathedral-image).
+
+### What gets linked
+
+The [builder](builder/build.omg) compiles the Omega component.
+The [linker](linker/main.omg) assembles the platform entry, component
+and [manifest](manifest/build.omg) from `process.json`. LLD uses
+[the CXE layout](../../source/platform/libraries/user-runtime/arch/x86_64/cxe.ld)
+to write [CTHIMG01](../../wiki/spec/execution/executables.md#experimental-x86-64-encoding)
+directly. Compiler objects can still be ELF internally. There is no
+intermediate `program.elf` in this path. An optional `link.json` sets
+`stack_pages` from 1 to 256. The default is eight.
+
+Before publication the [verifier](linker/cxe.omg) applies the kernel
+decoder, checks the stack and compares the decoded service declaration
+with the manifest bytes. The linker rechecks its inputs and records
+`cxe_sha256` in `receipt.cxe.json`. Keep the receipt with the original
+artifact. Adding a title changes the digest. Each file goes through
+admission independently. The service declaration alone grants no access.
+For example, [Colors](../../source/distribution/applications/colors/native/process.json)
+requests two imports, three channels and no descendants.
+
+### Lower-level commands
+
+The existing `build-user` route still produces restricted ELF64
+`ET_EXEC` for the distribution and other targets. It uses a separate
+output directory and receipt. Neither route links a Linux runtime.
+
+```text
 omega-user-builder --self-test
-omega-user-builder build-user <repo-root> <project-dir> <compiler> <packager> <elf> <manifest> <linker> <clang> <lld> [stack-pages]
-omega run --psi-work-budget 100000000 --run-directories-readonly .::/repo tools/omega-user/check-boundary/build.omg -- --root /repo
+omega-user-builder build-cxe <repo> <compiler> linux_x86_64 <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
+omega-user-builder build-user <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
 ```
 
 The four stock apps also have hosted tests at `source/distribution/applications/{background,chooser,colors,notes}/bridge/test` that call the shipped adapter with a host packet and verify state size, alignment, and protocol version. On Linux x86-64, set `OMEGA_BIN` and run from the Cathedral root:

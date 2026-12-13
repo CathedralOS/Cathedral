@@ -33,7 +33,58 @@ public machine reply(m: @mutable |cpu|::Cpu, value: u64) -> bool {
     }
 }
 
+// The hot path reads an optional REX, opcode and register selector
+// under one RX check. Never speculate across the end of the mapping.
+// Special prefixes, short tails and secondary RX ranges use take().
 machine decode(m: @mutable |cpu|::Cpu) {
+    let offset: u64 = m.pc -% |cpu|::BASE;
+    transition offset <= 2097149 && 3 <= m.text_end -| m.pc {
+        true -> window(m, offset),
+        false -> prefixes(m)
+    }
+}
+
+machine window(m: @mutable |cpu|::Cpu, offset: u64) requires offset <= 2097149 {
+    let first: u64 = m.ram[offset] as u64;
+    transition first == 0xf3 || first == 0x66 {
+        true -> prefixes(m),
+        false -> {
+            let rex: u64 = match first >= 0x40 && first <= 0x4f { true -> first, false -> 0 };
+            let second: u64 = m.ram[offset + 1] as u64;
+            let code: u64 = match rex != 0 { true -> second, false -> first };
+            let selector: u64 = match rex != 0 { true -> m.ram[offset + 2] as u64, false -> second };
+            let n: u64 = match (rex & 8) != 0 { true -> 8, false -> 4 };
+            m.next = match rex != 0 { true -> m.pc +% 2, false -> m.pc +% 1 };
+            transition selector >= 0xc0 && (code == 0x89 || code == 0x8b || code == 0x85
+                || (code < 0x40 && (code & 5) == 1)) {
+                true -> registers(m, rex, code, selector, n),
+                false -> dispatch(m, false, false, rex, code, n)
+            }
+        }
+    }
+}
+
+// Full-width register operands need no memory addressing or partial
+// writes. A 32-bit destination always clears the upper half.
+machine registers(m: @mutable |cpu|::Cpu, rex: u64, code: u64, selector: u64, n: u64) {
+    let r: u64 = ((selector >> 3) & 7) | ((rex & 4) << 1);
+    let rm: u64 = (selector & 7) | ((rex & 1) << 3);
+    let src: u64 = match (code & 2) == 0 { true -> r, false -> rm };
+    let dst: u64 = match (code & 2) == 0 { true -> rm, false -> r };
+    let right: u64 = m.regs[src & 15];
+    m.next = m.next +% 1;
+    transition {
+        code == 0x89 || code == 0x8b -> { m.regs[dst & 15] = right & |op|::mask(n); },
+        _ -> {
+            let left: u64 = m.regs[dst & 15];
+            let action: u64 = match code == 0x85 { true -> 4, false -> (code >> 3) & 7 };
+            let value: u64 = |alu|::calculate(@mutable m.flags, action, left, right, n);
+            match code != 0x85 && action != 7 { true -> { m.regs[dst & 15] = value; }, false -> {} };
+        }
+    }
+}
+
+machine prefixes(m: @mutable |cpu|::Cpu) {
     let first: u64 = |cpu|::take(m, 1);
     let repeated: bool = first == 0xf3;
     let half: bool = first == 0x66;
@@ -41,6 +92,10 @@ machine decode(m: @mutable |cpu|::Cpu) {
     let rex: u64 = match lead >= 0x40 && lead <= 0x4f { true -> lead, false -> 0 };
     let code: u64 = match rex != 0 { true -> |cpu|::take(m, 1), false -> lead };
     let n: u64 = match { (rex & 8) != 0 -> 8, half -> 2, _ -> 4 };
+    dispatch(m, repeated, half, rex, code, n)
+}
+
+machine dispatch(m: @mutable |cpu|::Cpu, repeated: bool, half: bool, rex: u64, code: u64, n: u64) {
     let narrow: u64 = match (code & 1) == 0 { true -> 1, false -> n };
     let idx: u64 = (code & 7) | ((rex & 1) << 3);
     transition {

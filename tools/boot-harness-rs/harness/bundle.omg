@@ -522,23 +522,68 @@ blocks? terminates?
 reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
       + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    (blocks? ensure_user_tools(repo, compiler, target, lib_root, llvm_dir, tp))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 2, @mutable tp.bundle_v2))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 12, @mutable tp.qemu_runner))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 13, @mutable tp.res_budgets))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 16, @mutable tp.elf_trim))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable tp.volume_cli))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 27, @mutable tp.storage_lab))
+}
+
+machine ensure_user_tools(
+    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8], llvm_dir: @[u8], tp: @mutable ToolPaths
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
     tp.reuse = false;
     let ok_lib: bool = match lib_root.length > 0 && !|u|::bytes_eq(lib_root, "-") {
         true -> |u|::p_set(@mutable tp.lib_dir, lib_root),
         false -> |u|::p_join(repo, "../Omega/source/library", @mutable tp.lib_dir)
     };
     ok_lib && (blocks? resolve_llvm(target, llvm_dir, tp))
-        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 2, @mutable tp.bundle_v2))
-        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 12, @mutable tp.qemu_runner))
-        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 13, @mutable tp.res_budgets))
-        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 16, @mutable tp.elf_trim))
         && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 17, @mutable tp.comp_elf))
         && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 18, @mutable tp.comp_pkg))
         && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 21, @mutable tp.user_builder))
         && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 23, @mutable tp.user_linker))
         && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 24, @mutable tp.user_manifest))
-        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable tp.volume_cli))
-        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 27, @mutable tp.storage_lab))
+}
+
+// Building one independent application requires no firmware or guest disk.
+public machine build_cxe(
+    repo: @[u8], compiler: @[u8], target: @[u8], rel: @[u8], lib_root: @[u8], llvm_dir: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable tp: ToolPaths;
+    transition {
+        !component_path(rel, 0, 0) -> |u|::fail("Supply a path relative to source/ with forward slashes"),
+        !(blocks? ensure_user_tools(repo, compiler, target, lib_root, llvm_dir, @mutable tp))
+            -> |u|::fail("Cannot prepare Omega and LLVM tools for the app"),
+        blocks? build_one_user(repo, compiler, rel, @tp, true) -> 0,
+        _ -> |u|::fail("Cathedral app build failed")
+    }
+}
+
+machine component_path(path: @[u8], i: u64, part: u64) -> bool
+reaches none
+requires i <= path.length
+terminates by path.length - i {
+    transition i < path.length {
+        true -> {
+            transition {
+                path[i] == 47 && part == 0 -> false,
+                path[i] == 47 -> component_path(path, i + 1, 0),
+                path[i] == 92 || path[i] == 58 || (path[i] == 46 && part == 0) -> false,
+                _ -> component_path(path, i + 1, part +| 1)
+            }
+        },
+        false -> (part > 0)
+    }
 }
 
 machine user_elf_path(repo: @[u8], rel: @[u8], out: @mutable |u|::PathBuf) -> bool
@@ -547,26 +592,29 @@ reaches none {
 }
 
 machine build_one_user<'a>(
-    repo: @'a [u8], compiler: @'a [u8], rel: @[u8], tp: @'a ToolPaths
+    repo: @'a [u8], compiler: @'a [u8], rel: @[u8], tp: @'a ToolPaths, cxe: bool
 ) -> bool
 blocks? terminates?
 reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
     mutable src_dir: |u|::PathBuf;
-    mutable elf_p: |u|::PathBuf;
+    mutable output: |u|::PathBuf;
     let ok_p: bool = |u|::p_join3(repo, "source", rel, @mutable src_dir)
-        && user_elf_path(repo, rel, @mutable elf_p);
+        && match cxe {
+            true -> |u|::p_join4(repo, "build/omega-cxe", rel, "program.cxe", @mutable output),
+            false -> user_elf_path(repo, rel, @mutable output)
+        };
     transition ok_p {
-        true -> blocks? run_b(repo, compiler, |u|::pslice(@src_dir), |u|::pslice(@elf_p), tp),
+        true -> blocks? run_b(repo, compiler, |u|::pslice(@src_dir), |u|::pslice(@output), tp, cxe),
         false -> false
     }
     machine run_b<'b>(
-        repo: @'b [u8], compiler: @'b [u8], src_dir: @'b [u8], elf_p: @[u8], tp: @'b ToolPaths
+        repo: @'b [u8], compiler: @'b [u8], src_dir: @'b [u8], output: @[u8], tp: @'b ToolPaths, cxe: bool
     ) -> bool
     blocks? terminates?
     reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
         let env: [@'b [u8]; 0] = [];
         let av: [@'b [u8]; 12] = [
-            "build-user",
+            match cxe { true -> "build-cxe", false -> "build-user" },
             repo,
             compiler,
             "linux_x86_64",
@@ -579,11 +627,14 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::F
             |u|::pslice(@tp.user_linker),
             |u|::pslice(@tp.lib_dir)
         ];
-        let rc: i32 = blocks? |u|::spawn_inherit_stderr(|u|::pslice(@tp.user_builder), @av[..], repo, @env[..]);
+        let rc: i32 = match cxe {
+            true -> blocks? |u|::spawn_inherit(|u|::pslice(@tp.user_builder), @av[..], repo, @env[..]),
+            false -> blocks? |u|::spawn_inherit_stderr(|u|::pslice(@tp.user_builder), @av[..], repo, @env[..])
+        };
         transition {
             rc != 0 -> { |stderr|::ErrorConsole::write("bundle: user build failed for "); |stderr|::ErrorConsole::write_line(src_dir); false },
-            blocks? |u|::is_regular_file(elf_p) -> true,
-            _ -> { |stderr|::ErrorConsole::write("bundle: builder did not produce "); |stderr|::ErrorConsole::write_line(elf_p); false }
+            blocks? |u|::is_regular_file(output) -> true,
+            _ -> { |stderr|::ErrorConsole::write("bundle: builder did not produce "); |stderr|::ErrorConsole::write_line(output); false }
         }
     }
 }
@@ -606,7 +657,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 let dir: @[u8] = dslice(@plan.unique_dirs[i]);
                 |console|::Console::write("Preparing guest program: ");
                 |console|::Console::write_line(dir);
-                match blocks? build_one_user(repo, compiler, dir, tp) {
+                match blocks? build_one_user(repo, compiler, dir, tp, false) {
                     true -> blocks? walk(repo, compiler, plan, tp, i + 1, n),
                     false -> false
                 }
@@ -711,7 +762,7 @@ reaches none {
         && |u|::p_append(dst, ".elf")
 }
 
-// Only the explicit preview launch may consume a locally supplied ELF.
+// Only the explicit preview launch may consume a locally supplied app.
 // Install through the normal realm path so the stock Matrix discovers
 // and admits the new program without an application-specific host adapter.
 public machine preview_mode(mode: @[u8]) -> bool reaches none {
@@ -727,13 +778,14 @@ machine stage_preview(repo: @[u8], out_dir: @[u8], tp: @ToolPaths, dest: @mutabl
 blocks? terminates?
 reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardError {
     mutable src: |u|::PathBuf;
-    let native: bool = |u|::p_join(repo, "build/preview.cth", @mutable src)
-        && (blocks? |u|::is_regular_file(|u|::pslice(@src)));
-    // Do not fall back to a stale ELF if an explicit Cathedral image fails.
-    let ready: bool = match native {
-        true -> |u|::p_join(out_dir, match tp.reuse { true -> "programs/preview-refresh.cth", false -> "programs/preview.cth" }, dest)
+    let primary: bool = |u|::p_join(repo, "build/preview.cxe", @mutable src);
+    let older: bool = primary && (blocks? |u|::missing_file(|u|::pslice(@src)));
+    let selected: bool = primary && (!older || |u|::p_join(repo, "build/preview.cth", @mutable src));
+    let ready: bool = match selected && (!older || !(blocks? |u|::missing_file(|u|::pslice(@src)))) {
+        true -> (blocks? |u|::is_regular_file(|u|::pslice(@src)))
+            && |u|::p_join(out_dir, match tp.reuse { true -> "programs/preview-refresh.cxe", false -> "programs/preview.cxe" }, dest)
             && (blocks? stage_native(repo, |u|::pslice(@src), |u|::pslice(dest), tp)),
-        false -> |u|::p_join(repo, "build/preview.elf", @mutable src)
+        false -> selected && |u|::p_join(repo, "build/preview.elf", @mutable src)
             && (blocks? |u|::is_regular_file(|u|::pslice(@src)))
             && |u|::p_join(out_dir, match tp.reuse { true -> "programs/preview-refresh.elf", false -> "programs/preview.elf" }, dest)
             && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(dest), "PREVIEW", tp))
@@ -741,7 +793,7 @@ reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |pro
     transition ready {
         true -> true,
         false -> {
-            |stderr|::ErrorConsole::write_line("Preview needs a valid build/preview.cth or, if absent, build/preview.elf");
+            |stderr|::ErrorConsole::write_line("Preview needs a valid build/preview.cxe (older .cth and .elf files also supported)");
             false
         }
     }
@@ -1311,7 +1363,7 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
     mutable tp: ToolPaths;
     mutable raw_elf: |u|::PathBuf;
     let ok: bool = (blocks? ensure_staging_tools(repo, compiler, target, lib_root, llvm_dir, @mutable tp))
-        && (blocks? build_one_user(repo, compiler, rel, @tp))
+        && (blocks? build_one_user(repo, compiler, rel, @tp, false))
         && user_elf_path(repo, rel, @mutable raw_elf);
     transition ok {
         true -> blocks? trim_and_check(repo, |u|::pslice(@raw_elf), dst_elf, "-", @tp),
@@ -1457,7 +1509,7 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
           + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         match rel.length == 0 || |u|::bytes_eq(rel, "-") {
             true -> |u|::p_set(dst, "-"),
-            false -> (blocks? build_one_user(repo, compiler, rel, tp)) && user_elf_path(repo, rel, dst)
+            false -> (blocks? build_one_user(repo, compiler, rel, tp, false)) && user_elf_path(repo, rel, dst)
         }
     }
 
@@ -1474,7 +1526,9 @@ public machine self_test() -> bool
 reaches none {
     mutable plan: EntryPlan;
     let sample: @[u8] = "init\tdistribution/desktop/lab/desktop/native-desktop\nlaunch\t0\tplatform/services/display/native\nlaunch\t1\tplatform/services/storage/native\nexec\t0\tdistribution/matrix/native\nprog\t0\t0\t1\t-\t-\nprog\t1\t1\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tApps\tdir\t@folder\t-\nrealm\t1\tApps/Notes\tpkg\tdistribution/applications/notes/native\tNOTES\nmeta\tdistribution/migrations/readable-labels.txt\t1\t1\n";
-    let ok1: bool = parse_entries_tsv(sample, 1, @mutable plan)
+    let ok1: bool = component_path("distribution/applications/colors/native", 0, 0)
+        && !component_path("a/../b", 0, 0) && !component_path("/root", 0, 0) && !component_path("a//b", 0, 0)
+        && parse_entries_tsv(sample, 1, @mutable plan)
         && plan.has_init
         && |u|::bytes_eq(dslice(@plan.init_dir), "distribution/desktop/lab/desktop/native-desktop-probes")
         && plan.launch_count == 2

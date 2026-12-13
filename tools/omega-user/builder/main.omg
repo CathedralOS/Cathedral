@@ -5,7 +5,7 @@
 // Usage:
 //   omega-user-builder --self-test
 //   omega-user-builder build-component <repo> <compiler> <target> <source-dir> <packager> <elf> [omega-lib-root]
-//   omega-user-builder build-user <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
+//   omega-user-builder build-user|build-cxe <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
 
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -651,7 +651,7 @@ reaches |proc_auth|::StandardError
 // --- Core user-ELF builder ---
 
 machine do_build_user(
-    repo: @[u8], compiler: @[u8], target: @[u8], src_dir: @[u8],
+    cxe: bool, repo: @[u8], compiler: @[u8], target: @[u8], src_dir: @[u8],
     clang: @[u8], ld_lld: @[u8], packager: @[u8], elf_tool: @[u8],
     manifest_tool: @[u8], linker_tool: @[u8], lib_root: @[u8]
 ) -> i32
@@ -676,38 +676,38 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
             mutable base_u: PathBuf;
             mutable t_u: PathBuf;
             mutable out_dir: PathBuf;
-            mutable elf_out: PathBuf;
+            mutable output: PathBuf;
             let ok_p: bool = rel_under_source(repo, src_dir, @mutable rel)
                 && p_join(repo, abi_rel, @mutable abi_dir)
-                && p_join(repo, "build/omega-user", @mutable base_u)
+                && p_join(repo, match cxe { true -> "build/omega-cxe", false -> "build/omega-user" }, @mutable base_u)
                 && match is_x64 {
                     true -> p_join(pslice(@base_u), pslice(@rel), @mutable out_dir),
                     false -> p_join(pslice(@base_u), target, @mutable t_u)
                         && p_join(pslice(@t_u), pslice(@rel), @mutable out_dir)
                 }
-                && p_join(pslice(@out_dir), "program.elf", @mutable elf_out);
+                && p_join(pslice(@out_dir), match cxe { true -> "program.cxe", false -> "program.elf" }, @mutable output);
             transition ok_p && blocks? ensure_dir(pslice(@out_dir)) {
                 false -> fail("omega-user-builder: failed to prepare user output directory"),
                 true -> match blocks? call_linker(
-                    repo, target, pslice(@abi_dir), pslice(@comp_dir), src_dir,
+                    cxe, repo, target, pslice(@abi_dir), pslice(@comp_dir), src_dir,
                     pslice(@out_dir), clang, ld_lld, manifest_tool, elf_tool, linker_tool
                 ) {
-                    true -> { |console|::Console::write_line(pslice(@elf_out)); 0 },
-                    false -> fail("omega-user-builder: user ELF link failed")
+                    true -> { |console|::Console::write_line(pslice(@output)); 0 },
+                    false -> fail("omega-user-builder: user link failed")
                 }
             }
         }
     }
 
     machine call_linker<'a>(
-        repo: @[u8], target: @'a [u8], abi_dir: @'a [u8], comp_dir: @'a [u8], src_dir: @'a [u8],
+        cxe: bool, repo: @[u8], target: @'a [u8], abi_dir: @'a [u8], comp_dir: @'a [u8], src_dir: @'a [u8],
         out_dir: @'a [u8], clang: @'a [u8], ld_lld: @'a [u8], manifest_tool: @'a [u8],
         elf_tool: @'a [u8], linker_tool: @[u8]
     ) -> bool
     blocks? terminates?
     reaches |launch_auth|::ProgramLaunch {
         let empty_env: [@'a [u8]; 1] = [""];
-        let l_args: [@'a [u8]; 10] = ["link", target, abi_dir, comp_dir, src_dir, out_dir, clang, ld_lld, manifest_tool, elf_tool];
+        let l_args: [@'a [u8]; 10] = [match cxe { true -> "link-cxe", false -> "link" }, target, abi_dir, comp_dir, src_dir, out_dir, clang, ld_lld, manifest_tool, elf_tool];
         blocks? spawn_inherit(linker_tool, @l_args[..], repo, @empty_env[0..0]) == 0
     }
 }
@@ -757,7 +757,7 @@ reaches |proc_auth|::ProcessArguments
     |proc_exit|::ProcessExit::exit_process(code);
 
     machine usage() -> i32 reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: omega-user-builder --self-test | build-component <repo> <compiler> <target> <src> <packager> <elf> [lib-root] | build-user <repo> <compiler> <target> <src> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [lib-root]");
+        |stderr|::ErrorConsole::write_line("usage: omega-user-builder --self-test | build-component <repo> <compiler> <target> <src> <packager> <elf> [lib-root] | build-user|build-cxe <repo> <compiler> <target> <src> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [lib-root]");
         2
     }
 
@@ -778,8 +778,8 @@ reaches |proc_auth|::ProcessArguments
                 },
                 false -> match bytes_eq(pslice(@a1), "build-component") {
                     true -> blocks? dispatch_comp(),
-                    false -> match bytes_eq(pslice(@a1), "build-user") {
-                        true -> blocks? dispatch_user(),
+                    false -> match bytes_eq(pslice(@a1), "build-user") || bytes_eq(pslice(@a1), "build-cxe") {
+                        true -> blocks? dispatch_user(bytes_eq(pslice(@a1), "build-cxe")),
                         false -> usage()
                     }
                 }
@@ -818,7 +818,7 @@ reaches |proc_auth|::ProcessArguments
         }
     }
 
-    machine dispatch_user() -> i32
+    machine dispatch_user(cxe: bool) -> i32
     blocks? terminates?
     reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError
           + |fs_auth|::DirectoryEnumeration
@@ -835,11 +835,14 @@ reaches |proc_auth|::ProcessArguments
             && read_arg(10, @mutable a10) == 1 && read_arg(11, @mutable a11) == 1;
         let st12: u8 = read_arg(12, @mutable a12);
         let st13: u8 = read_arg(13, @mutable a13);
-        transition ok && (st12 == 0 || (st12 == 1 && st13 == 0)) {
-            false -> usage(),
-            true -> match st12 == 1 {
-                true -> blocks? do_build_user(pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5), pslice(@a6), pslice(@a7), pslice(@a8), pslice(@a9), pslice(@a10), pslice(@a11), pslice(@a12)),
-                false -> blocks? do_build_user(pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5), pslice(@a6), pslice(@a7), pslice(@a8), pslice(@a9), pslice(@a10), pslice(@a11), "-")
+        transition {
+            cxe && !bytes_eq(pslice(@a4), "linux_x86_64") -> fail("build-cxe requires linux_x86_64"),
+            _ -> match ok && (st12 == 0 || (st12 == 1 && st13 == 0)) {
+                false -> usage(),
+                true -> match st12 == 1 {
+                    true -> blocks? do_build_user(cxe, pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5), pslice(@a6), pslice(@a7), pslice(@a8), pslice(@a9), pslice(@a10), pslice(@a11), pslice(@a12)),
+                    false -> blocks? do_build_user(cxe, pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5), pslice(@a6), pslice(@a7), pslice(@a8), pslice(@a9), pslice(@a10), pslice(@a11), "-")
+                }
             }
         }
     }

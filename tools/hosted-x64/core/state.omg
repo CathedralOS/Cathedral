@@ -193,11 +193,12 @@ public machine take(m: @mutable Cpu, n: u64) -> u64 {
     let a: u64 = m.next;
     transition n <= 15 -| (a -| m.pc) {
         true -> {
-            // Prefix, opcode, ModR/M and SIB each fetch one byte. The
-            // installed code range is immutable for the life of the process.
+            // The complete immediate or displacement must fit in RX.
+            // A partial match goes through the ordinary fault path.
             let offset: u64 = a -% BASE;
-            let v: u64 = match n == 1 && m.status == RUN && a < m.text_end && offset < 2097152 {
-                true -> m.ram[offset] as u64,
+            let v: u64 = match m.status == RUN && n > 0 && n <= 8
+                && offset < 2097152 && n <= m.text_end -| a {
+                true -> scalar(m, offset, n),
                 false -> get(m, a, n, FETCH)
             };
             m.next = a +% n;
@@ -237,9 +238,23 @@ machine gather(m: @Cpu, base: u64, n: u64, i: u64, value: u64) -> u64
 
 public machine write(m: @mutable Cpu, a: u64, n: u64, value: u64) {
     transition m.status == RUN && n <= 8 && permits(m, a, n, WRITE) {
-        true -> scatter(m, index_of(a), n, 0, value),
+        true -> {
+            let base: u64 = index_of(a);
+            transition {
+                n == 1 && base < 3276800 -> { m.ram[base] = (value & 255) as u8; },
+                n == 4 && base <= 3276796 -> store32(m, base, value),
+                n == 8 && base <= 3276792 -> { store32(m, base, value); store32(m, base + 4, value >> 32); },
+                _ -> scatter(m, base, n, 0, value)
+            }
+        },
         false -> stop(m, WRITE, a)
     }
+}
+machine store32(m: @mutable Cpu, at: u64, value: u64) requires at <= 3276796 {
+    m.ram[at] = (value & 255) as u8;
+    m.ram[at + 1] = ((value >> 8) & 255) as u8;
+    m.ram[at + 2] = ((value >> 16) & 255) as u8;
+    m.ram[at + 3] = ((value >> 24) & 255) as u8;
 }
 machine scatter(m: @mutable Cpu, base: u64, n: u64, i: u64, value: u64)
     terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
