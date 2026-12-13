@@ -923,3 +923,10 @@ Slot 19.0, slot 18.0 and function 18.1 passed. With pending IRQ bits 0x21
 the kernel reported liveness unavailable and preserved both reasons. With an
 occupied redirection entry it skipped the register check.
 [Register access](../../source/kernel/boot/uefi/lab/memory/mapping/edu_liveness.omg)
+
+The same stock shared IPC bundle intermittently timed out after its phase 3
+marker on the controller-only kernel and on the liveness kernel. Both also
+completed all five IPC phases with the EDU at 19.0 and 18.1. A duplicate-device
+boot timed out while skipping EDU qualification, then completed on a rerun
+with the identical firmware and bundle. A diagnostic bundle reached phase 4
+peer introduction before one timeout. The cause of the IPC stall is open.
