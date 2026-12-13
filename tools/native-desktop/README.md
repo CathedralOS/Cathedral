@@ -15,6 +15,12 @@ data choose **Temporary workspace** or omit `--saved`. The original
 **Desktop · Native Windows · Run last build** also starts a temporary window.
 No QEMU, firmware or guest disk is involved.
 
+Drag an edge or maximize the window to enlarge the desktop. The
+[viewport](viewport.omg) fits the 800 × 640 frame to the window,
+including the host strip. The guest still sees an 800 × 600 workspace.
+Clicks in black margins have no effect. A button released over a margin
+or outside the window still reaches the app that captured the press.
+
 ### Return directly to an app
 
 After a saved run, choose **Desktop · Native Windows · Resume last app

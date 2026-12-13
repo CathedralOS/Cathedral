@@ -40,6 +40,14 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The Windows [viewport](tools/native-desktop/viewport.omg) scales the
+desktop and host strip together, retaining the Matrix's 800 × 600 view.
+On Wine, resized to a narrow window, selected a profile, opened a child
+and Notes with the mouse, released a captured press outside, switched
+back, maximized, restored and exited with X. Verified inspector clicks
+and margins while maximized. All 22 Linux native checks, source layout
+and boundary checks passed. Physical Windows still needs qualification.
+
 F6 then F1 changes app storage for the next child. Existing instances
 keep their grants. On Wine a child without storage opened temporary
 Notes, refused Colors and propagated the restriction to its child.
