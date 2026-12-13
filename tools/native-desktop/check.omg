@@ -5,8 +5,10 @@ use workspace.omg;
 use screen.omg;
 use tasks.omg;
 use snapshot.omg;
+use routing.omg;
 
 machine entry() crashes? Trap terminates? {
+    routed();
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
     |workspace|::start(@mutable w, @mutable s);
@@ -45,6 +47,25 @@ machine entry() crashes? Trap terminates? {
     |console|::Console::write_line("PASS: user selection, nested Notes, protected close, ticket retirement and profile separation");
 }
 
+machine routed() crashes? Trap {
+    mutable seat: |routing|::Seat;
+    let press: |screen|::Event = |screen|::Event { kind: 0x100000101, a: 34, b: 546 };
+    let first: |routing|::Delivery = |routing|::route(@mutable seat, 3, 1, press);
+    check(first.bar && first.event.a == 34 && first.event.b == 34);
+    let release: |screen|::Event = |screen|::Event { kind: 0x100000001, a: 35, b: 212 };
+    let captured: |routing|::Delivery = |routing|::route(@mutable seat, 3, 1, release);
+    check(captured.bar && captured.event.b == 0);
+    let outside: |routing|::Delivery = |routing|::route(@mutable seat, 3, 1,
+        |screen|::Event { kind: 0x100000101, a: 34, b: 608 });
+    check(outside.event.kind == 0);
+    let letter: |screen|::Event = |screen|::Event { kind: 2, a: 15, b: 1 };
+    let denied: |routing|::Delivery = |routing|::forward(@mutable seat, 3, 1, letter, 0);
+    check(denied.event.kind == 0);
+    let allowed: |routing|::Delivery = |routing|::route(@mutable seat, 2, 1, letter);
+    check(!allowed.bar && allowed.event.kind & 255 == 2 && allowed.event.a == 15);
+    |console|::Console::write_line("PASS: delegated view, pointer capture, host bounds and key grants");
+}
+
 machine persisted(w: @|workspace|::Session) crashes? Trap terminates? {
     mutable image: |snapshot|::Image;
     mutable restarted: |workspace|::Session;
@@ -59,11 +80,12 @@ machine persisted(w: @|workspace|::Session) crashes? Trap terminates? {
 }
 
 machine click(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, x: u64, y: u64) terminates? {
-    |workspace|::input(w, s, false, |screen|::Event { kind: 0x100000101, a: x, b: y });
-    transition { _ -> |workspace|::input(w, s, false, |screen|::Event { kind: 0x100000001, a: x, b: y }) }
+    |workspace|::input(w, s, |screen|::Event { kind: 0x100000101, a: x, b: y });
+    transition { _ -> |workspace|::input(w, s, |screen|::Event { kind: 0x100000001, a: x, b: y }) }
 }
 machine key(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, code: u64) terminates? {
-    |workspace|::input(w, s, false, |screen|::Event { kind: 2, a: code, b: 1 })
+    |workspace|::input(w, s, |screen|::Event { kind: 2, a: code, b: 1 });
+    transition { _ -> |workspace|::input(w, s, |screen|::Event { kind: 2, a: code, b: 0 }) }
 }
 machine check(value: bool) crashes? Trap {
     transition value { true -> {}, false -> { crash Trap; } }

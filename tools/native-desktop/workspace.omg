@@ -4,6 +4,7 @@
 use screen.omg;
 use launcher.omg;
 use tasks.omg;
+use routing.omg;
 use editor.omg;
 use swatches.omg;
 use documents.omg;
@@ -20,6 +21,7 @@ public data Level {
     notes: |editor|::Task;
 }
 public data Session {
+    seat: |routing|::Seat;
     picker: |launcher|::Launcher;
     user: u64;
     depth: u64;
@@ -40,7 +42,26 @@ public machine start(w: @mutable Session, s: @mutable |screen|::Screen) terminat
     transition { _ -> |launcher|::run(@mutable w.picker, s, idle()) }
 }
 
-public machine input(w: @mutable Session, s: @mutable |screen|::Screen, bar: bool, e: |screen|::Event) terminates? {
+machine ticket(w: @Session) -> u64 {
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 3 {
+        true -> {
+            let active: u64 = |tasks|::active(@w.levels[i].bar.owner);
+            let row: [u64; 8] = |tasks|::row(@w.levels[i].bar.owner, active -| 2);
+            transition active > 0 { true -> (row[1]), false -> (0) }
+        },
+        false -> (0)
+    }
+}
+public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|::Event) terminates? {
+    let selected: u64 = ticket(w);
+    let routed: |routing|::Delivery = |routing|::route(@mutable w.seat, w.depth, selected, raw);
+    transition routed.event.kind != 0 {
+        true -> dispatch(w, s, routed.bar, routed.event),
+        false -> {}
+    }
+}
+machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, bar: bool, e: |screen|::Event) terminates? {
     w.refused = false;
     let i: u64 = w.depth -| 1;
     transition {
@@ -80,9 +101,9 @@ public machine shortcut(w: @mutable Session, s: @mutable |screen|::Screen, index
     let before: u64 = w.depth;
     transition before != 0 && (index < 2 || before < 3) {
         true -> {
-            input(w, s, true, |screen|::Event { kind: 0x100000101, a: x, b: 44 });
+            input(w, s, |screen|::Event { kind: 0x100000101, a: x, b: 556 });
             transition w.depth == before {
-                true -> input(w, s, true, |screen|::Event { kind: 0x100000001, a: x, b: 44 }),
+                true -> input(w, s, |screen|::Event { kind: 0x100000001, a: x, b: 556 }),
                 false -> {}
             }
         },

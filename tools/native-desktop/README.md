@@ -62,7 +62,12 @@ the distribution's [Chooser](../../source/distribution/applications/chooser/app/
 [Notes](../../source/distribution/applications/notes/app/main.omg) packages.
 [Workspace](workspace.omg) runs a separate instance of the launcher for
 each level, routes input to the foreground and retains the parent's app
-state. The bottom strip belongs to the host. [Task management](tasks.omg)
+state. [Input routing](routing.omg) delegates the view and keyboard grant
+through the picker and each visible level using Cathedral's
+[World library](../../source/platform/libraries/matrix/world/level.omg).
+World assigns local group and channel names and captures a press for the
+original child. Windows capture keeps releases outside the window visible.
+The bottom strip belongs to the host. [Task management](tasks.omg)
 uses the stock Matrix [instance catalogue](../../source/distribution/matrix/service/children/workspace/catalogue.omg)
 and [close decisions](../../source/distribution/matrix/service/children/control/main.omg).
 [Directory replies](directory.omg) supply the linked entries and user
