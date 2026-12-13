@@ -93,7 +93,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                         true -> { _ = |win|::Messages::capture(window); },
                         false -> {}
                     };
-                    blocks? host_input(d, kind, key, message.words[3]);
+                    blocks? host_input(window, d, kind, key, message.words[3]);
                     d.surface.dirty = d.surface.dirty || d.session.io.failed;
                     match kind == 514 && |win|::Messages::captured() == window {
                         true -> { _ = |win|::Messages::release(); },
@@ -136,7 +136,7 @@ machine inspect(window: u64, d: @Desktop) terminates? {
     present(window, @overlay)
 }
 
-machine host_input(d: @mutable Desktop, kind: u64, key: u64, arg: u64) blocks? terminates? {
+machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u64) blocks? terminates? {
     let press: bool = kind == 256 && arg & 0x40000000 == 0;
     let x: u64 = arg & 0xffff;
     let y: u64 = (arg >> 16) & 0xffff;
@@ -146,6 +146,10 @@ machine host_input(d: @mutable Desktop, kind: u64, key: u64, arg: u64) blocks? t
     transition {
         !d.down && ((press && key == 117) || info || back) -> {
             d.inspector.visible = !d.inspector.visible;
+            d.surface.dirty = true;
+        },
+        d.inspector.visible && ((press && key == 112) || (kind == 513 && y >= 575 && y < 600)) -> {
+            |workspace|::child_storage(@mutable d.session);
             d.surface.dirty = true;
         },
         d.inspector.visible && ((press && key == 113) || (kind == 513 && y >= 168 && y < 216 && x >= 520)) -> {
@@ -162,6 +166,15 @@ machine host_input(d: @mutable Desktop, kind: u64, key: u64, arg: u64) blocks? t
             d.surface.dirty = true;
         },
         d.inspector.visible && kind != 15 && kind != 257 -> {},
+        d.session.refused && d.session.depth > 0 && !d.down &&
+            ((press && key == 119) || (strip && x >= 508 && x < 640 && y >= 606 && y < 635))
+            && !|workspace|::can_leave(@d.session, d.session.depth -| 1) -> {
+            match blocks? |win|::discard_subtree(window) {
+                true -> |workspace|::discard_subtree(@mutable d.session, @mutable d.surface),
+                false -> { d.session.refused = false; }
+            };
+            d.surface.dirty = true;
+        },
         !d.down && !d.inspector.visible && d.session.depth > 1 &&
             ((press && key == 118) || (strip && x >= 160 && x < 229 && !d.session.refused && !(d.store.saved && d.session.changed))) -> {
             |workspace|::up(@mutable d.session, @mutable d.surface);
