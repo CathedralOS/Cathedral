@@ -40,6 +40,18 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [Chooser catalogue](tools/native-desktop/catalogue.omg) now uses
+the installed storage binding and request scope. New profile names,
+configuration lookups, writes and directory rows travel through the
+kernel's memory IPC. The receiver checks byte limits, metadata, ordering
+and the last cursor. Chooser image staging remains in the linked host.
+All 27 Linux groups passed, including a bad cursor sequence, short receive
+limit, zeroed tail and grant cleanup. On Wine, created two profiles,
+applied 96/24 layout settings, saved WIN 2 and WIN 3 in separate levels,
+exited with X and resumed directly into the third level. F8 returned to
+the other saved note and then the resized root. Reopening both levels
+and logging out retained both profiles. Layout and boundary passed.
+
 The [notification bridge](tools/native-desktop/bells.omg) gives each
 linked Interaction client a kernel wait right through its acquisition
 reply. Providers signal before the client consumes its wake. The host

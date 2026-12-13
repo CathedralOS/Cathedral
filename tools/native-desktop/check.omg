@@ -14,6 +14,10 @@ use bus.omg;
 use acquisition.omg;
 use endpoints.omg;
 use bells.omg;
+use catalogue.omg;
+use directory.omg;
+use {chooser}/operations.omg as selection;
+use {protocol}/storage/operations.omg as code;
 use {ipc}/budget.omg;
 use {protocol}/services.omg as service;
 use documents.omg;
@@ -45,6 +49,8 @@ machine entry() crashes? Trap terminates? {
     check(|acquisition|::storage(@w.picker.rights) && w.picker.rights.provider == 1);
     check(w.io.delegated == 2 && |endpoints|::ready(@w.io.stores[0]));
     check(w.io.bells[0].wait != 0 && w.io.bells[0].control != 0);
+    check(w.picker.scope.binding == 1 && w.picker.scope.realm == 1 && w.io.attachments == 1);
+    catalogues(@mutable w);
     lookup(@mutable w.io);
     click(@mutable w, @mutable s, 400, 300);
     key(@mutable w, @mutable s, 5);
@@ -154,6 +160,32 @@ machine lookup(b: @mutable |bus|::Bus) crashes? Trap {
     |console|::Console::write_line("PASS: broker acquisition, incompatible version, missing service, repeated part and wrong provider");
 }
 
+machine catalogues(w: @mutable |workspace|::Session) crashes? Trap {
+    mutable p: |selection|::Exchange;
+    mutable d: |directory|::Directory;
+    d.allow_nested = true;
+    let before: u64 = w.io.attachments;
+    check(|bus|::enter(@mutable w.io, 0));
+    |selection|::message(@mutable p, |code|::ENTRIES, 1, 0, 0, 0, 0, 0, 0);
+    p.receive_limit = 4080;
+    p.payload[509] = 99;
+    |catalogue|::exchange(@mutable w.io, @w.picker.scope, @mutable d, @mutable p);
+    check(p.transport_status == 0 && p.frame[0] == 0 && p.frame[1] == 4 && p.payload_bytes == 320);
+    check(p.payload[30] == 4 && p.payload[509] == 0 && w.io.attachments == before +| 1);
+    check(!|catalogue|::valid(@p, 319, 0) && !|catalogue|::valid(@p, 320, 1));
+    p.payload[30] = 3;
+    check(!|catalogue|::valid(@p, 4080, 0));
+    |selection|::message(@mutable p, |code|::ENTRIES, 1, 0, 0, 0, 0, 0, 0);
+    p.receive_limit = 319;
+    |catalogue|::exchange(@mutable w.io, @w.picker.scope, @mutable d, @mutable p);
+    check(p.transport_status == |protocol|::IO_ERROR && p.payload_bytes == 0);
+    let owner: |regions|::LimitsPair = |regions|::regions_charged(@w.io.kernel.regions, 1);
+    let reader: |regions|::LimitsPair = |regions|::regions_charged(@w.io.kernel.regions, 0);
+    check(owner.private_pages == 0 && reader.shared_pages == 0 && !w.io.failed);
+    |bus|::leave(@mutable w.io);
+    |console|::Console::write_line("PASS: scoped Chooser catalogue, bounded rows, zero tail and released grants");
+}
+
 machine scale() crashes? Trap {
     let normal: |viewport|::Frame = |viewport|::fit(800, 640);
     check(|viewport|::map(normal, 799 | (639u64 << 16)) == (799 | (639u64 << 16)));
@@ -176,7 +208,6 @@ machine scale() crashes? Trap {
 machine optional_storage(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
 crashes? Trap terminates? {
     |workspace|::child_storage(w);
-    let before: u64 = w.io.attachments;
     |workspace|::shortcut(w, s, 2);
     check(w.depth == 2 && w.levels[1].notes.app.temporary);
     check(w.levels[1].notes.rights.parts == 1 && w.levels[1].notes.rights.last_refusal == |service|::UNAVAILABLE);
@@ -187,6 +218,7 @@ crashes? Trap terminates? {
     |workspace|::child_storage(w);
     |workspace|::shortcut(w, s, 2);
     check(w.depth == 3 && w.levels[2].notes.app.temporary);
+    let before: u64 = w.io.attachments;
     key(w, s, 19);
     key(w, s, 6);
     check(w.io.attachments == before && !w.io.failed);

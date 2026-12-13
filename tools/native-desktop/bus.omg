@@ -142,13 +142,22 @@ public machine reply(b: @mutable Bus, words: @mutable [u64; 8]) -> bool {
 }
 // A publish travels to a provider. A bulk read returns to a client.
 public machine attached(b: @mutable Bus, words: @mutable [u64; 8], data_record: @mutable |loan|::Record, returning: bool) -> bool {
+    let n: u64 = data_record.length;
+    data_record.length = 0;
+    let ok: bool = body(b, words, @mutable data_record.bytes[..], n, returning);
+    match ok { true -> { data_record.length = n; }, false -> {} };
+    ok
+}
+// The caller supplies the capacity. Only the declared prefix is published.
+// The kernel-owned read handle must restore the body after the send.
+public machine body(b: @mutable Bus, words: @mutable [u64; 8], payload: @mutable [u8], n: u64, returning: bool) -> bool {
     let from: u64 = b.kernel.scheduler.current;
     b.storing = true;
     let direction: u64 = match returning { true -> 1, false -> 0 };
     mutable page: |loan|::Page;
     let ready: bool = !b.failed && b.kernel.scheduler.has_current && from < TASKS && from % 2 == direction
-        && |loan|::prepare(@mutable b.kernel.regions, @mutable page, from, data_record);
-    let sent: bool = ready && carry(b, words, data_record, @page, direction);
+        && |loan|::prepare(@mutable b.kernel.regions, @mutable page, from, payload, n);
+    let sent: bool = ready && carry(b, words, payload, @page, direction);
     let done: bool = ready && |loan|::release(@mutable b.kernel.regions, @page);
     b.failed = !sent || !done;
     match !b.failed {
@@ -160,7 +169,7 @@ public machine attached(b: @mutable Bus, words: @mutable [u64; 8], data_record: 
     };
     !b.failed
 }
-machine carry(b: @mutable Bus, words: @mutable [u64; 8], data_record: @mutable |loan|::Record, page: @|loan|::Page, direction: u64) -> bool {
+machine carry(b: @mutable Bus, words: @mutable [u64; 8], payload: @mutable [u8], page: @|loan|::Page, direction: u64) -> bool {
     let receiver: u64 = page.owner ^ 1;
     mutable bytes: [u8; 64];
     encode(words, @mutable bytes, 0);
@@ -175,7 +184,7 @@ machine carry(b: @mutable Bus, words: @mutable [u64; 8], data_record: @mutable |
                         true -> {
                             decode(words, @out.copyout, 16, 0);
                             let name: u64 = |channel|::word(@out.copyout, 8);
-                            transition { _ -> |loan|::consume(@mutable b.kernel.regions, page, receiver, name, data_record) }
+                            transition { _ -> |loan|::consume(@mutable b.kernel.regions, page, receiver, name, payload) }
                         },
                         false -> (false)
                     }
