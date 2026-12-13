@@ -106,6 +106,24 @@ never entered, granted a service, persisted or installed by this action.
 To run that file with the installed kernel and its isolation, use
 **Desktop · QEMU · Try build/preview.elf · Fresh disk** in VS Code.
 
+### Check a program's service requirements
+
+With an image loaded, click **F2 Show Services** or press F2 inside
+the inspector. The first page offers interaction and storage. Press F2
+again to remove storage from this hypothetical offer, and once more
+to return to the region list. This leaves your active Matrix untouched.
+The F3 and F4 controls still affect the running linked workspace.
+
+The [scanner](requirements.omg) reads Cathedral service metadata from
+the exact file snapshot used by the image loader. The stock Matrix
+[selection policy](../../source/distribution/matrix/service/children/launch/imports.omg)
+checks the declared requirements against these two offers. Colors requires
+both. Notes can run without storage. Tone requests audio playback,
+which neither offer includes. A successful match covers import versions
+only. The host still issues no grants, allocates no launch budget and
+executes no uploaded code. An absent declaration is shown explicitly.
+A malformed declaration rejects the replacement.
+
 ## What survives a restart
 
 The [Windows storage adapter](storage.omg) exclusively opens

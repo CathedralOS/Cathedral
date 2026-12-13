@@ -40,6 +40,16 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The inspector's [F2 service view](tools/native-desktop/README.md#check-a-programs-service-requirements)
+scans the validated file snapshot and uses stock Matrix import selection
+with two hypothetical offers. On Wine, Colors matched with storage and
+flagged its absence, Tone flagged missing audio, and Notes listed optional
+storage. Corrupting the version tag in a copy of Tone refused the new file
+and retained the previous declaration. Changed the offer label to use
+words after seeing the font lacked a plus glyph. Linux native tests covered
+missing, required, optional, duplicate and truncated declarations. Source
+layout and boundary passed. This check does not issue grants or run code.
+
 **F7 Up** switches to the parent without closing its child. **F11 Back**
 resumes the same instance. F8 still retires the foreground subtree and
 F12 still returns to the picker. The close survey covers parked drafts.
@@ -85,7 +95,7 @@ restored the active child draft. Linux checked the decoder, permissions,
 zero fill and replacement, and status positioning at narrow and wide
 launcher widths. Format, layout and boundary checks passed.
 Independent execution still requires an isolated backend. The inspector
-does not verify service availability, call an entry point or grant access.
+does not discover live service availability, call an entry point or grant access.
 
 The [linked transport](tools/native-desktop/bus.omg) uses the Cathedral
 kernel session, scheduler and IPC syscall handlers. Chooser exchanges its
@@ -119,8 +129,10 @@ step before the guest reported loss of the root Matrix and displayed
 the restart screen. Omega `f9b268069666c` built the current UEFI kernel
 (SHA-256 prefix `72caf0ccb1edc1d5`). With the temporary harness and
 pinned-compiler userspace this passed the resize and second boot, then
-timed out loading the third launcher under compiler load. Rechecking
-with the compilers idle.
+timed out loading the third launcher under compiler load. With the
+compilers idle, all three `desktop-settings` QEMU 8.2 TCG boots and
+disk guards passed. This includes resizing dirty Notes, cancelling
+close, saving, relaunching and checking user-specific layout persistence.
 
 The linked window now routes a single seat through the picker and each
 level's Cathedral World. The Linux regression covers local coordinates,
@@ -178,7 +190,7 @@ to `5dda579f` built a UEFI image (SHA-256 prefix `60dda59dc9871ae4`).
 A temporary harness supplied that image at the kernel build step. Under
 QEMU 8.2 TCG the four installed upstream Matrix scenarios passed, including
 the shifted clock, IPC write, stalled subtree cancellation and restoration.
-Recheck the complete firmware build on current Omega.
+The current firmware build and Settings run are recorded above.
 
 The [preview launch](tools/boot-harness-rs/README.md#try-an-independently-built-app)
 installed a separate Colors ELF on a fresh disk (1,171 verified records).

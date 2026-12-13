@@ -1,12 +1,15 @@
 // A host overlay, outside every Matrix and independent of the saved file.
 // The desktop remains intact while the owner inspects a candidate program.
 use image.omg;
+use requirements.omg;
+use {services}/types.omg;
 use screen.omg;
 use controls.omg;
 use workspace.omg;
 use {matrix}/children/configuration/placement.omg;
 
 public data Inspector {
+    page: u64;
     visible: bool;
     status: |image|::Result;
     program: |image|::Program;
@@ -37,9 +40,13 @@ public machine draw(s: @mutable |screen|::Screen, state: @Inspector, w: @|worksp
     number(s, 600, 114, w.io.tick, 10);
     |controls|::text_at(s, 28, 184, "PROGRAM IMAGE  /  BUILD/PREVIEW.ELF", BLUE);
     status(s, state.status);
-    match state.program.count != 0 {
-        true -> details(s, @state.program),
-        false -> {
+    match {
+        state.program.count != 0 && state.page == 0 -> {
+            |controls|::text_at(s, 564, 184, "F2 SHOW SERVICES", BLUE);
+            details(s, @state.program);
+        },
+        state.program.count != 0 -> services(s, @state.program.requirements, state.page == 1),
+        _ -> {
             |controls|::text_at(s, 28, 287, "F7 READS A LOCAL CATHEDRAL X86-64 PROGRAM", WHITE);
             |controls|::text_at(s, 28, 321, "THE IMAGE IS LOADED AS DATA ONLY", MUTED);
         }
@@ -74,7 +81,8 @@ machine status(s: @mutable |screen|::Screen, result: |image|::Result) terminates
         |image|::Result::BadHeader -> |controls|::text_at(s, 28, 220, "BAD HEADER OR WRONG TARGET", GOLD),
         |image|::Result::Unsupported -> |controls|::text_at(s, 28, 220, "UNSUPPORTED ELF FEATURES", GOLD),
         |image|::Result::InvalidRegion -> |controls|::text_at(s, 28, 220, "INVALID PROGRAM REGION", GOLD),
-        |image|::Result::InvalidEntry -> |controls|::text_at(s, 28, 220, "INVALID ENTRY ADDRESS", GOLD)
+        |image|::Result::InvalidEntry -> |controls|::text_at(s, 28, 220, "INVALID ENTRY ADDRESS", GOLD),
+        |image|::Result::InvalidDeclaration -> |controls|::text_at(s, 28, 220, "INVALID SERVICE DECLARATION", GOLD)
     }
 }
 machine details(s: @mutable |screen|::Screen, p: @|image|::Program) terminates? {
@@ -122,5 +130,60 @@ requires (base == 10 || base == 16) && i < 20 terminates by i {
     transition value >= base && i > 0 {
         true -> digits(buffer, value / base, base, i - 1),
         false -> (i)
+    }
+}
+
+// Show the last accepted program even when a replacement was rejected.
+machine services(s: @mutable |screen|::Screen, r: @|requirements|::Requirements, storage: bool) terminates? {
+    match storage {
+        true -> |controls|::text_at(s, 564, 184, "F2 NO STORAGE", BLUE),
+        false -> |controls|::text_at(s, 564, 184, "F2 SHOW REGIONS", BLUE)
+    };
+    transition r.declared {
+        false -> |controls|::text_at(s, 28, 287, "NO SERVICE DECLARATION IN LAST IMAGE", MUTED),
+        true -> {
+            let result: |types|::Binding = |requirements|::resolve(r, storage);
+            match storage {
+                true -> |controls|::text_at(s, 28, 260, "OFFER  INTERACTION AND STORAGE", BLUE),
+                false -> |controls|::text_at(s, 28, 260, "OFFER  INTERACTION ONLY", BLUE)
+            };
+            match result.status {
+                0 -> |controls|::text_at(s, 502, 260, "IMPORTS MATCH", GREEN),
+                |types|::MISSING -> |controls|::text_at(s, 502, 260, "MISSING SERVICE", GOLD),
+                |types|::VERSION -> |controls|::text_at(s, 502, 260, "VERSION MISMATCH", GOLD),
+                _ -> |controls|::text_at(s, 502, 260, "UNSUPPORTED", GOLD)
+            };
+            |controls|::text_at(s, 28, 300, "DECLARED SERVICE", MUTED);
+            |controls|::text_at(s, 254, 300, "MIN VERSION", MUTED);
+            |controls|::text_at(s, 522, 300, "MAX VERSION", MUTED);
+            entry_at(s, @r.declaration, result, 0);
+            |controls|::text_at(s, 28, 510, "PREVIEW ONLY  /  NO GRANTS ISSUED", MUTED);
+        }
+    }
+}
+machine entry_at(s: @mutable |screen|::Screen, d: @|types|::Declaration, result: |types|::Binding, i: u64) terminates? {
+    transition i < 4 && i < d.count {
+        true -> {
+            let row: |types|::Import = d.entries[i];
+            let y: u64 = 330 + i * 44;
+            let color: u64 = match row.contract == result.contract && result.status != 0 { true -> GOLD, false -> WHITE };
+            match row.contract {
+                |types|::INTERACTION -> |controls|::text_at(s, 28, y, "INTERACTION", color),
+                |types|::STORAGE -> |controls|::text_at(s, 28, y, "STORAGE", color),
+                |types|::INPUT_PRODUCER -> |controls|::text_at(s, 28, y, "INPUT PRODUCER", color),
+                |types|::AUDIO_PLAYBACK -> |controls|::text_at(s, 28, y, "AUDIO PLAYBACK", color),
+                |types|::CAPTURE -> |controls|::text_at(s, 28, y, "CAPTURE", color),
+                |types|::CONSOLE_STREAMS -> |controls|::text_at(s, 28, y, "CONSOLE STREAMS", color),
+                _ -> |controls|::text_at(s, 28, y, "UNKNOWN", color)
+            };
+            match row.required {
+                true -> |controls|::text_at(s, 28, y + 18, "REQUIRED", MUTED),
+                false -> |controls|::text_at(s, 28, y + 18, "OPTIONAL", MUTED)
+            };
+            number(s, 254, y, row.minimum, 10);
+            number(s, 522, y, row.maximum, 10);
+            transition { _ -> entry_at(s, d, result, i + 1) }
+        },
+        false -> {}
     }
 }
