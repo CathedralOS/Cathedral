@@ -15,6 +15,29 @@ data choose **Temporary workspace** or omit `--saved`. The original
 **Desktop · Native Windows · Run last build** also starts a temporary window.
 No QEMU, firmware or guest disk is involved.
 
+### Return directly to an app
+
+After a saved run, choose **Desktop · Native Windows · Resume last app
+and Matrix · Run last build**. It uses the last executable, so rebuild
+after code changes. From the Cathedral root the same command is
+
+```powershell
+.\build\native-desktop\omega-program.exe --resume
+```
+
+For example, launch Notes two levels down, save with F1, then close the
+window with X. Resume selects that profile and takes the same route
+through Chooser and the Nested tiles. F7 returns to the app you had open
+in the parent. Each launch starts fresh instances of the selected apps.
+Notes opens its usual saved document. Drafts, parked children, open
+Settings panels and temporary access restrictions stay out of the file.
+This shortcut is for local developer profiles without authentication.
+
+The [destination](resume.omg) updates with each checkpoint and on normal
+exit. F12 clears it. A missing destination, an unavailable profile or a
+recovered checkpoint opens the picker. Use **Saved workspace** to start
+at the picker regardless of the last destination.
+
 ## Try a nested desktop
 
 1. Click **New User** in Chooser, then select **User 1**. Create up to

@@ -40,6 +40,16 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+[Resume last app and Matrix](tools/native-desktop/README.md#return-directly-to-an-app)
+uses `--resume` with the last Windows build. The existing saved command
+retains the picker. One reserved checkpoint word records the profile,
+visible depth and per-level Notes selections. Chooser launches fresh
+instances through the normal tiles. On Wine an older file opened at
+the picker. Closing in third-level Notes and restarting with `--resume`
+restored it. F7 twice showed the correct parent notes, and F12 cleared
+the destination. Linux checked missing and invalid destinations, a saved
+child and an excluded parent draft. Layout and boundary checks passed.
+
 The inspector's [F2 service view](tools/native-desktop/README.md#check-a-programs-service-requirements)
 scans the validated file snapshot and uses stock Matrix import selection
 with two hypothetical offers. On Wine, Colors matched with storage and
