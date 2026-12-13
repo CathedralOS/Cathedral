@@ -4,13 +4,9 @@ use {execution}/field_request.omg;
 use {execution}/execution_model.omg;
 use {aml}/operation_regions.omg;
 use {aml}/table_locations.omg;
-use {aml}/field_model.omg;
-use {field_access}/model.omg as fields;
-use {field_values}/read.omg;
-use {field_values}/model.omg as values;
+use normal_field_read.omg as transfer;
 use {integer_helpers}/integers.omg;
 use {omega}/language/core/collections/byte_observation.omg;
-use linear_field_location.omg as linear;
 use located_tables.omg;
 
 public data Result [copy] {
@@ -32,7 +28,7 @@ public machine decode(
     transition request {
         |field_request|::Request::Normal { region, field, access } ->
             match access in |field_request|::Access::Read && region.space in |operation_regions|::Space::SystemMemory {
-                true -> normal(region, @field, size, table, base, range),
+                true -> normal(request, size, table, base, range),
                 false -> Result::NotReadable
             },
         _ -> Result::NotReadable
@@ -40,73 +36,70 @@ public machine decode(
 }
 
 machine normal(
-    region: |operation_regions|::Descriptor,
-    field: @|field_model|::Field,
+    request: @|field_request|::Request,
     size: |integers|::IntegerSize,
     table: @[u8],
     base: u64,
     range: |table_locations|::MemoryRange
 ) -> Result {
     let admitted: |execution_model|::ExecutionOutcome = |located_tables|::validate(table, base, range);
-    transition {
-        admitted != |execution_model|::ExecutionOutcome::Success -> Result::InvalidTable,
-        _ ->
-            match |linear|::describe(region, |field_model|::DeclarationKind::Field, field, size) {
-                |linear|::Location::Located { first, last, geometry,.. } ->
-                    match {
-                        first < base || last < first || first - base >= table.length || last - base >= table.length -> Result::OutsideTable,
-                        geometry.lock == |fields|::LockRequirement::UnmetGlobalLock -> Result::RequiresGlobalLock,
-                        _ -> {
-                            mutable words: [u64; 257];
-                            match sample(@table[first - base..table.length], @geometry, @mutable words, 0) {
-                                true ->
-                                    match |read|::assemble(|field_model|::DeclarationKind::Field, field, region.length, size, @words, geometry.count) {
-                                        |values|::ReadResult::Integer { value,.. } -> Result::Integer { value: value },
-                                        |values|::ReadResult::Buffer { length, bytes,.. } -> Result::Buffer { length: length, bytes: bytes },
-                                        _ -> Result::NotReadable
-                                    },
-                                false -> Result::OutsideTable
-                            }
-                        }
+    transition admitted == |execution_model|::ExecutionOutcome::Success {
+        false -> Result::InvalidTable,
+        true ->
+            match |transfer|::begin(request, size, 0) {
+                |transfer|::Admission::Ready { first, last, transfer as initial } ->
+                    match contains (base, table.length, first, last) {
+                        true -> {
+                            mutable reader: |transfer|::Transfer = initial;
+                            sample(table, base, @mutable reader, 257)
+                        },
+                        false -> Result::OutsideTable
+                    },
+                |transfer|::Admission::RequiresGlobalLock { first, last } ->
+                    match contains (base, table.length, first, last) {
+                        true -> Result::RequiresGlobalLock,
+                        false -> Result::OutsideTable
                     },
                 _ -> Result::NotReadable
             }
     }
 }
+machine contains(
+    base: u64,
+    length: u64,
+    first: u64,
+    last: u64
+) -> bool {
+    first >= base && last >= first && first - base < length && last - base < length
+}
 machine sample(
     table: @[u8],
-    plan: @|fields|::Plan,
-    words: @mutable [u64; 257],
-    index: u64
-) -> bool
-    requires index <= 257
-    terminates by 257 - index
+    base: u64,
+    reader: @mutable |transfer|::Transfer,
+    remaining: u64
+) -> Result
+    terminates by remaining
 {
-    transition {
-        index == plan.count -> true,
-        index >= 257 -> false,
-        _ -> {
-            let chunk: |fields|::Chunk = plan.chunks[index];
-            match chunk.offset >= plan.start {
-                false -> false,
+    transition |transfer|::step(reader) {
+        |transfer|::Step::Pending { request } ->
+            match remaining > 0 && request.address >= base && request.address - base <= table.length {
+                false -> Result::OutsideTable,
                 true -> {
-                    let at: u64 = chunk.offset - plan.start;
-                    match at <= table.length {
-                        false -> false,
-                        true -> {
-                            let remaining: @[u8] = @table[at..table.length];
-                            match chunk.width > 0 && chunk.width <= 8 && chunk.width <= remaining.length {
-                                false -> false,
-                                true -> {
-                                    words[index] = word(@remaining[0..chunk.width]);
-                                    sample(table, plan, words, index + 1)
-                                }
+                    let tail: @[u8] = @table[request.address - base..table.length];
+                    let width: u64 = request.width;
+                    match width > 0 && width <= 8 && width <= tail.length {
+                        false -> Result::OutsideTable,
+                        true ->
+                            match |transfer|::accept(reader, request, word(@tail[0..width])) {
+                                true -> sample(table, base, reader, remaining - 1),
+                                false -> Result::NotReadable
                             }
-                        }
                     }
                 }
-            }
-        }
+            },
+        |transfer|::Step::Integer { value } -> Result::Integer { value: value },
+        |transfer|::Step::Buffer { length, bytes } -> Result::Buffer { length: length, bytes: bytes },
+        _ -> Result::NotReadable
     }
 }
 machine word(
