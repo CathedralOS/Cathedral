@@ -16,6 +16,7 @@ states. Implementation details live beside the code.
 | --- | --- |
 | UEFI physical entry and Cathedral semantic handoff | [UEFI physical entry and Cathedral semantic handoff](boot/uefi_entry_handoff.md) |
 | UEFI boot-services ownership transition | [UEFI boot-services ownership transition](boot/uefi_boot_services.md) |
+| Hardware qualification and ACPI identity | [Firmware compatibility](boot/firmware_compatibility.md) |
 | Initial root extent | [Initial root extent](resources/root_extent.md) |
 | Execution budgets and service work | [Execution budgets](resources/execution_budgets.md) |
 | Backing allocation, hierarchical budgets, and allocator delegation | [Memory budgets](resources/memory_budgets.md) |

@@ -25,7 +25,8 @@ With Secure Boot, firmware checks the kernel image's cryptographic signature bef
 
 ## External and Cathedral-authored firmware
 
-Cathedral must boot on existing UEFI implementations. That path relies on explicit trust assumptions: checked boot code can reject malformed tables, but it cannot prove that external firmware really owns the RAM it reports or honors its lifetime promises.
+Cathedral must boot on existing UEFI implementations that meet a supported
+[platform profile](../spec/boot/firmware_compatibility.md). That path relies on explicit trust assumptions. Checked boot code can reject malformed tables, but it cannot prove that external firmware really owns the RAM it reports or honors its lifetime promises.
 
 Cathedral also plans an Omega-authored UEFI implementation for a chosen virtual or documented board. Its goal is to prove Omega can write the whole pre-OS stack and turn the handoff into a checked ownership transfer rather than an opaque trust assumption. It does not replace external UEFI in deployment or make undocumented commodity board init portable.
 

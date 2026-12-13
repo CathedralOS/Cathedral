@@ -510,7 +510,11 @@ The four upstream namespace-path tests and two name-search DSDTs have source-lev
 Raw AML name formatting now preserves the original components, including interior
 prefixes. [Source and bounded cases](source/platform/libraries/acpi/aml/name-text.PORT.md#ordered-component-text)
 
-Name and entry construction now shares the same segment and alias representation in the loader and field parser. [Source coverage and remaining host policy](source/platform/libraries/acpi/aml/PORT.md#constructing-namespace-names-and-entries)
+Name and entry construction now shares the same segment and alias representation in the loader and field parser. [Source coverage](source/platform/libraries/acpi/aml/PORT.md#constructing-namespace-names-and-entries)
+
+The [native ACPI identity policy](wiki/spec/boot/firmware_compatibility.md) is settled.
+Installing the host objects and testing firmware branches remain
+[adapter work](source/platform/libraries/acpi/ADAPTER.md#firmware-identity).
 
 A supplied OEM catalog is visible during DSDT initialization. Module-level LoadTable misses return Zero. A matching catalog block or a checked Load Buffer can initialize further tables within the shared source and work limits. [Catalog fixtures](tools/acpi-method-canary/catalog_loads.omg)
 

@@ -120,7 +120,7 @@ proofs that a function is pure or safe.
 | `platform/mod.rs` | Topology plus platform control | Split pure descriptions from event initialization, ACPI mode transition and AP wakeup mailbox writes |
 | `aml/mod.rs` cursor/opcode/package/name parsing | AML syntax | ACPI-004 bounded deterministic input and namespace construction |
 | `aml/mod.rs` interpreter/method operations | AML execution | ACPI-005 arithmetic/conversions/control flow/packages/fields; ACPI-006 work/recursion/output limits |
-| `aml/namespace.rs` | Namespace plus compatibility policy | Separate lookup/normalization from `_OS`/`_OSI` claims; upstream OS impersonation is not a Cathedral default |
+| `aml/namespace.rs` | Namespace plus compatibility policy | [Platform adapter](ADAPTER.md#firmware-identity) supplies native identity and verified interface claims |
 | `aml/object.rs` | Value algorithms plus shared mutable object ownership | Preserve semantics through explicit bounded storage/ownership; no unchecked translation of `Arc<UnsafeCell>` or the global `ObjectToken` convention |
 | `aml/resource.rs`, `aml/pci_routing.rs` | Resource decoding and routing results | Syntax/byte facts separate from `_PRT` evaluation and later authority grants |
 | `aml/op_region.rs`, `Handler` | Handler callbacks | ACPI-007 named physical/MMIO/port/PCI/time/wait/mutex/debug/fatal boundaries; none installed by parsing |
@@ -148,10 +148,10 @@ require separate budgets, now supplied by the bounded Program profile
 external tests that can hang; they must become timeout/exhaustion scenarios,
 not be silently deleted or counted as passing.
 
-Compatibility policy is separately inventoried: `_OS` identifies Windows NT,
-`_OSI` answers a hardcoded capability/OS list, and `AcpiQuirks::ignore_xsdt`
-changes table selection. Those decisions must remain visible to later Cathedral
-adapter review rather than entering generic parsing as hidden defaults.
+Upstream `_OS` identifies Windows NT and `_OSI` uses a hardcoded list. Cathedral
+instead follows [native ACPI identity](../../../../wiki/spec/boot/firmware_compatibility.md#native-acpi-identity).
+The separate upstream `AcpiQuirks::ignore_xsdt` table selection choice remains
+subject to adapter review.
 
 ## Test partitions and evidence limits
 

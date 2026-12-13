@@ -10,6 +10,21 @@ The [current root adapter](../../../kernel/core/memory/extent.omg) satisfies `Ex
 
 The confined parser lives in `libraries/acpi` and takes initialized bytes. Future public broker interfaces belong in `contracts`, privileged issuance/mapping/IRQ lifecycle code in `core`, and device placement and protocols in `drivers`. This spec adds no dependency from libraries or drivers into `core` internals.
 
+## Firmware identity
+
+Apply the [firmware compatibility contract](../../../../wiki/spec/boot/firmware_compatibility.md)
+when installing the host objects for an AML namespace. The selected platform
+profile supplies the name and verified interface groups before the first
+initialization method runs. Individual device drivers cannot change these
+answers. Keep the pinned interpreter's Windows responses out of generic
+namespace construction.
+
+Check native `_OS`, an unknown query, bare OS names and an unapproved
+Windows version query. For each supported group, test both the affirmative
+answer and the resulting device behavior. Include a fixture that hides a
+required device unless the OS claims a foreign identity. Native qualification
+must report that device as unsupported without changing identity.
+
 ## Inputs that must remain separate
 
 | Input | Establishes | Does not establish |

@@ -62,7 +62,7 @@ The initial profile is **1024 initialized input bytes, 16 path segments or paren
 
 All records are ordinary initialized data, not validated authority types. Namespace inputs should come from `empty`, explicit seeding, or previous successful namespace operations. The public indexed `entry_at`/`object_at` kernels use physical-capacity guards and return defaults outside those capacities; consumers must use checked lookup and require an object ID below `object_count` before interpreting a slot. They are not namespace-validation certificates. `Span { unit, start, end }` retains byte offsets, never an address or live borrow. The caller must retain the matching immutable input and assign distinct unit IDs when combining definition blocks. A span, region space code or namespace ID grants no right to access hardware or invoke a handler. No layout policy or native ABI claim applies to these semantic cases.
 
-`namespace::empty` creates only root. `predefined_scopes` also creates `_GPE`, `_SB_`, `_SI_`, `_PR_`, `_TZ_`. `firmware_namespace` additionally installs the predefined Integer `_REV` with value 2 and the predefined Mutex `_GL`. Global Lock ownership requires a synchronization provider, and `_OS` and `_OSI` require the host identity policy.
+`namespace::empty` creates only root. `predefined_scopes` also creates `_GPE`, `_SB_`, `_SI_`, `_PR_`, `_TZ_`. `firmware_namespace` additionally installs the predefined Integer `_REV` with value 2 and the predefined Mutex `_GL`. Global Lock ownership requires a synchronization provider. Installing `_OS` and `_OSI` remains [platform adapter work](../ADAPTER.md#firmware-identity).
 
 ## Interpreter handoff
 
@@ -86,7 +86,7 @@ The grammar review uses the [primary ACPI 6.5 Errata A AML grammar](https://uefi
 | Missing root object | `get_level_for_path` asserts that path is not root | Recoverable missing object |
 | Strings / Mutex / External metadata | Pin strings use UTF-8 conversion; sync byte and External fields are permissive | ASCII strings, reserved mutex sync bits and External type/argument metadata checked before installation |
 | Lazy reference limits | Pin `MAX_NAME_PATH_INDIRECTIONS` is 8 and exhaustion yields NameResolutionLoop | Caller-selected budget through 64; repeated IDs produce ReferenceCycle, budget exhaustion WorkLimit |
-| Full namespace constructor | Pin installs host mutex and Windows identity behavior | Only explicit pure scope seeding; host decisions pending |
+| Full namespace constructor | Pin installs host mutex and Windows identity behavior | Scopes, `_REV` and `_GL` supplied. Host synchronization and native identity integration pending |
 
 ## Verification and update audit
 
