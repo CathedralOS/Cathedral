@@ -71,8 +71,8 @@ to test actual pixels, cold persistence, and isolation.
 
 ### Loading an independently built program
 
-[Build one Cathedral x86-64 image](../../../tools/elf-trim/README.md#build-a-cathedral-image)
-and use it in two environments. The Windows workspace links the built-in
+[Build one Cathedral x86-64 executable](../../../tools/omega-user/README.md#build-a-cathedral-executable)
+and use the same `.cxe` in two environments. The Windows workspace links the built-in
 apps directly for fast iteration. Its [installer](../../../tools/native-desktop/README.md#install-a-cathedral-app)
 can also load a separate app without rebuilding the desktop. The inspector
 reads its regions and service requirements before execution. A separate

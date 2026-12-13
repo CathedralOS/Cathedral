@@ -11,8 +11,9 @@ workspace use F6, F7 and then F5 or F9 respectively. The Windows host never
 enters supplied bytes as native code.
 
 Run from the Cathedral root, with a built x86-64 Colors, Background or Notes
-[packaged as `build/preview.cth`](../elf-trim/README.md#build-a-cathedral-image).
-If the file is absent the test reads `build/preview.elf`.
+[packaged as `build/preview.cxe`](../elf-trim/README.md#build-a-cathedral-image).
+A missing file falls back to `build/preview.cth` and then `build/preview.elf`.
+Invalid or inaccessible files stop the test.
 
 ```
 omega build --target linux_x86_64 --build-dir build/hosted-x64 tools/hosted-x64/build.omg
@@ -28,13 +29,16 @@ legitimately have a different startup sequence.
 * [Loader and memory](core/state.omg) use the kernel [program decoder](../../source/kernel/core/user_tasks/program.omg) and
   per-image stack geometry. Reset clears the whole backing. Every memory
   operation checks its full extent and permission, including instruction
-  fetch. For one-byte instruction reads the loader records the end of
-  the immutable executable segment starting at the code base. That
-  bound is reset on every load. Other fetches go through the segment
-  walk. Scalar reads assemble exactly the requested little-endian bytes.
+  fetch. The loader records the end of the immutable executable segment
+  starting at the code base. That bound is reset on every load. A complete
+  prefix, opcode and operand selector can share one range check. Immediate
+  reads must fit in full. Other fetches go through the segment walk.
+  Scalar loads and stores touch exactly the requested bytes.
   The cache in the last 2 KiB is established by the guest startup.
 * [Execution](core/execute.omg) decodes a subset of the instructions
-  emitted for these programs. Each instruction or REP element consumes one
+  emitted for these programs. The checker compares 32- and 64-bit register
+  operations against the general decoder with the fast path disabled.
+  Each instruction or REP element consumes one
   step. A slice can yield with RUN, stop at INT 80 with TRAP, or fault.
   Only an explicit reply resumes a trap. Discard the machine on fault.
 * [Process](core/process.omg) budgets instructions and traps, parks at

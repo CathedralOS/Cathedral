@@ -370,7 +370,7 @@ after closing the subtree. Layout and boundary checks passed. These switches
 control linked providers inside the trusted host process.
 
 The [F6 inspector](tools/native-desktop/README.md#inspect-a-running-workspace-or-a-local-program)
-shows kernel counters and loads `build/preview.elf` as data on F7. In
+shows kernel counters and loads `build/preview.cxe` as data on F7. In
 Wine the same session handled a missing file, loaded the installed Colors
 program, kept it across a rejected replacement and reloaded Notes. Escape
 restored the active child draft. Linux checked the decoder, permissions,
@@ -537,14 +537,46 @@ has self-test coverage only. Neither accelerator is available on this builder.
 
 The [CTHIMG01 profile](wiki/spec/execution/executables.md#experimental-x86-64-encoding)
 covers two immutable regions, the existing x86-64 gate ABI, a mandatory
-service declaration and fixed passive icon and title slots. The
-[packager](tools/elf-trim/README.md#build-a-cathedral-image) consumes the
-Omega linker's ELF internally. The [decoder](source/kernel/core/user_tasks/program.omg)
+service declaration and fixed passive icon and title slots. Use
+[--build-cxe](tools/omega-user/README.md#build-a-cathedral-executable)
+for a single app. The Omega user linker writes `program.cxe` directly
+from the three objects via LLD. Omega can still use ELF internally.
+The [packager](tools/elf-trim/README.md#build-a-cathedral-image) can add
+artwork to a CXE or convert a transitional ELF. The [decoder](source/kernel/core/user_tasks/program.omg)
 and [image checks](source/kernel/core/user_tasks/geometry.omg) are shared
 by CINE and kernel startup. The [declaration reader](source/platform/contracts/imports/image.omg)
 uses the same header contract for bounded reads. Keep ELF support during
-the migration. Direct compiler emission can follow qualification of the
-layout and target requirements.
+the migration. The existing distribution build still uses `build-user`.
+
+The harness built Colors from the single-app command on Linux x86-64
+with Omega `a2c7dfc721a` and LLVM 19. Direct images matched the converted
+ELF from the same component for Colors, Notes, Background and Chooser.
+A 17-page stack matched too. Corrupting the output forced a rebuild.
+A 257-page stack, mismatched linked stack and missing declaration each
+failed without replacing the prior image or receipt. The harness, builder,
+linker and packager self-tests passed, as did source layout (855 edges)
+and the ABI boundary check.
+
+CINE checks compared 38 register forms against the general decoder and
+tested a fetch across the executable extent. On this Linux host five
+interleaved runs per build of the Notes test on one CPU had median wall
+times of 3.527 s before and 2.677 s after, with identical output including
+guest instruction counts. This measures the interpreter workload only.
+Colors, Background and Notes each matched across `.cxe`, `.cth` and ELF.
+Missing previews selected the next path in that order. Truncated files
+failed without running an older copy. All 37 Linux desktop checks passed.
+
+The Windows x86-64 harness, builder, linker and packager passed their
+self-tests under Wine. The end-to-end source build ran on Linux.
+In the Windows desktop F7 selected all three formats as files were removed.
+Field Notes installed from the inspector, saved typed text and restored
+it on reopening. The Windows and Linux packagers produced identical Sky
+images from the direct CXE. A preview refresh with the existing guest
+firmware below verified 1,179 records and reproduced the installed disk
+byte for byte. QEMU TCG launched Sky from the new disk and restored amber
+on reopen. A truncated CXE and a directory at that path both stopped
+refresh without replacing the last good disk. Legacy CTH and ELF refresh
+passed. Native Windows and a cold build of the latest OS remain open.
 
 On Linux x86-64, 37 desktop checks passed, including the same install,
 launch, persistence, nested grants and removal scenarios in both encodings.

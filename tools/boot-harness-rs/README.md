@@ -71,12 +71,14 @@ Acceleration requires Windows Hypervisor Platform on x86-64 Windows
 
 ## Try an independently built app
 
-[Package a trusted Cathedral x86-64 app](../elf-trim/README.md#build-a-cathedral-image)
-at `build/preview.cth`. The harness checks the app and stages the complete
+[Build one app with `--build-cxe`](../omega-user/README.md#build-a-cathedral-executable)
+and [add a title and optional artwork](../elf-trim/README.md#build-a-cathedral-image)
+at `build/preview.cxe`. The harness checks the app and stages the complete
 file with its original title and icon. Use a fresh full build the first
 time so the kernel and Matrix both understand the new format.
 
-If `build/preview.cth` is absent the harness reads `build/preview.elf`.
+Only if the file is missing does the harness try `build/preview.cth`
+and then `build/preview.elf`. A malformed preferred file stops staging.
 For a local example use the `program.elf` produced by the
 [Colors native package](../../source/distribution/applications/colors/native/build.omg)
 under `build/omega-user/distribution/applications/colors/native/` after a
@@ -97,7 +99,7 @@ Replace the file between runs to try a different program.
 
 ### Replace just the app
 
-After a full preview run, close QEMU. Replace `build/preview.cth` or the fallback `build/preview.elf`
+After a full preview run, close QEMU. Replace `build/preview.cxe`
 and run the same mode with `reuse-preview` in the compiler position as
 shown below. This skips Omega and LLVM. For example, try
 `build/omega-user/distribution/applications/notes/native/program.elf`
@@ -107,8 +109,8 @@ and reopen it. The note lasts until the end of that guest session.
 Each full preview build records its installation plan in
 `build/boot-harness-rs/<mode>/preview-plan.tsv` after building the disk.
 The replacement launch reuses that plan, EFI image, bundle, numbered
-programs, migration labels and host tools. It trims and size checks the
-app on every run. The first replacement installs a fresh guarded volume.
+programs, migration labels and host tools. It validates the app on every
+run and trims legacy ELF files. The first replacement installs a fresh guarded volume.
 The [disk check](harness/preview_disk.omg) records BLAKE3 digests of
 the installation inputs and the finished disk. A later launch checks
 the plan, trimmed app, numbered programs, labels and whole disk before
@@ -132,9 +134,10 @@ build/tools/harness/omega-program.exe --boot "$PWD" reuse-preview windows_x86_64
 
 ### Guest admission
 
-Only the preview modes of the boot harness read that file. The installer trims a copy, assigns a
-display title and installs it under `Preview` in the user template. The
-guest's ordinary Matrix and ELF admission paths handle the executable
+Only the preview modes of the boot harness read that file. The installer
+preserves a CXE byte for byte and assigns a display title to a trimmed ELF.
+It installs the app under `Preview` in the user template. The
+guest's ordinary Matrix and kernel admission paths handle the executable
 and its declared imports. An app must support the services of the stock
 desktop. A missing or untrimmable file stops staging. A guest can still
 refuse a structurally valid executable or an unsatisfied service request.

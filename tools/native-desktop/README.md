@@ -124,8 +124,8 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
 ## Install a Cathedral app
 
 1. Download or build a **trusted Cathedral x86-64 executable**. For a local
-   example, [package Notes](../elf-trim/README.md#build-a-cathedral-image)
-   as `build/preview.cth`. The transitional `program.elf` also works.
+   example, [build Notes](../omega-user/README.md#build-a-cathedral-executable)
+   and choose `program.cxe`. Older `.cth` and Cathedral ELF files also work.
    Windows executables and ordinary Linux programs use
    different ABIs. This development interpreter implements a subset of the
    Cathedral ABI and has no security audit for untrusted binaries.
@@ -252,8 +252,8 @@ selection intact. Use Escape to stop a preview before opening another
 file. F8 on the desktop still closes the current subtree.
 
 **F7** in the inspector reads the selected file again. With no selection
-it opens `build/preview.cth`, falling back to `build/preview.elf` only
-if the Cathedral file is missing. Outside the inspector and preview F7 goes
+it tries `build/preview.cxe`, then `build/preview.cth`, then
+`build/preview.elf`. Only a missing file advances to the next path. Outside the inspector and preview F7 goes
 to the parent. Ordinary workspace startup does not read the file.
 You can rebuild in place and press F7 again without restarting the host.
 The last successful load remains visible if the new file cannot be read

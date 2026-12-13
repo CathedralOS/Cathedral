@@ -1,0 +1,72 @@
+// Verify the flat linker output with Cathedral's own admission rules
+// before publishing. The generated service record must survive verbatim.
+use {format}/executable.omg;
+use {tasks}/program.omg;
+use {tasks}/geometry.omg;
+use {services}/main.omg as imports;
+use {services}/types.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/math/nat.omg;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use parse.omg as p;
+
+public machine stack(pages: u64) -> u64 reaches none {
+    match pages == 0 { true -> |geometry|::DEFAULT_STACK_PAGES, false -> pages }
+}
+
+public machine verify(path: @[u8], pages: u64, expected: @|p|::TextBuf) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(path) {
+        true -> blocks? check_file(path, pages, expected),
+        false -> false
+    }
+    machine check_file(path: @[u8], pages: u64, expected: @|p|::TextBuf) -> bool
+    requires |bytes|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable file: [u8; 2097152];
+        transition blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable file[..], 2097152) {
+            |fs|::IoResult::Ok { count } -> match count < 2097152 {
+                true -> validate(@file[0..count], pages, expected),
+                false -> false
+            },
+            _ -> false
+        }
+    }
+}
+
+machine validate(file: @[u8], pages: u64, expected: @|p|::TextBuf) -> bool terminates? {
+    transition |executable|::recognizes(file) {
+        true -> match |program|::parse(file, false) {
+            |geometry|::ImageOutcome::Ok { image } -> image.stack_pages == stack(pages)
+                && declaration(file, image.segments[1].file_offset, image.segments[1].file_size, expected),
+            _ -> false
+        },
+        false -> false
+    }
+}
+
+machine declaration(file: @[u8], start: u64, size: u64, expected: @|p|::TextBuf) -> bool {
+    mutable record: [u8; 168];
+    mutable decl: |types|::Declaration;
+    expected.len <= size && expected.len <= 168
+        && compare(file, start, expected, @mutable record, 0)
+        && |imports|::decode(@record, expected.len, @mutable decl)
+    machine compare(file: @[u8], start: u64, expected: @|p|::TextBuf, record: @mutable [u8; 168], i: u64) -> bool
+    terminates by i -> |nat|::Nat::IncreasingTo(168u64) {
+        let at: u64 = start +| i;
+        transition {
+            i == expected.len -> true,
+            i < 168 && at < file.length && file[at] == expected.bytes[i] -> {
+                record[i] = file[at];
+                transition { _ -> compare(file, start, expected, record, i + 1) }
+            },
+            _ -> false
+        }
+    }
+}

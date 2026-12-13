@@ -7,16 +7,18 @@ title footer appended. A 32-byte icon can precede the title.
 
 ## Build a Cathedral image
 
-For a trusted Omega app built with the x86-64 Cathedral user runtime,
-package the linker's output directly. Run from the repository root.
+Start with a [direct Omega build](../omega-user/README.md#build-a-cathedral-executable)
+of a trusted x86-64 application. From the repository root run
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/tools/elf-trim tools/elf-trim/build.omg
-.\build\tools\elf-trim\omega-program.exe --cathedral --title NOTES build/omega-user/distribution/applications/notes/native/program.elf build/preview.cth
+.\build\tools\elf-trim\omega-program.exe --cathedral --title NOTES build/omega-cxe/distribution/applications/notes/native/program.cxe build/preview.cxe
 ```
 
 On Linux use `--target linux_x86_64` and `build/tools/elf-trim/omega-program`.
-Use uppercase stock titles to select built-in artwork. For custom artwork
+The same command accepts a linked or trimmed Cathedral ELF as input.
+For an existing CXE the tool validates the file and changes only the
+resource slots. Use uppercase stock titles to select built-in artwork. For custom artwork
 put `--icon-hex <48 digits>` immediately after the title, as below. Omit
 both options to preserve valid trailing display records from a trimmed
 input. Without records the slots stay empty.
@@ -33,7 +35,7 @@ support. Rebuild older templates before refreshing.
 stack and a complete service declaration. It rejects unrepresentable
 images before opening the destination. Use a fresh output path. Publication
 and version selection are separate steps. The harness uses
-`--stage-cathedral <input.cth> <output.cth>` to validate and copy an
+`--stage-cathedral <input.cxe> <output.cxe>` to validate and copy an
 existing file byte for byte, including its original title and icon.
 
 ## Build and run

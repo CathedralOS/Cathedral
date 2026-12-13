@@ -59,7 +59,9 @@ selection usable. Existing instances retain their original backing under
 
 [CTHIMG01](../../../source/kernel/contracts/executable.omg) is the first
 single-file implementation of this contract. The conventional suffix is
-`.cth`. The loader dispatches by magic. This version covers the fixed-address
+`.cxe` (Cathedral executable). Earlier `.cth` files use the same bytes.
+The loader dispatches by magic. A rename changes neither admission nor
+service authority. This version covers the fixed-address
 Omega x86-64 app profile. Toolchains can still use ELF internally. Other
 ISAs, writable initial regions, dynamic linking and relocations require
 a different profile or encoding.
@@ -102,6 +104,8 @@ and can be ignored. A file must end there. A kernel code object can
 also have exactly the final page's allocation padding. The decoder
 uses the logical file length in either case.
 
+The [Omega user linker](../../../tools/omega-user/README.md#build-a-cathedral-executable)
+can produce this layout directly from the entry, component and imports.
 The [packager](../../../tools/elf-trim/README.md#build-a-cathedral-image)
 checks that both initialized regions retain their original addresses and
 contents. It generates no executable instructions. A successful conversion
