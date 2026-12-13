@@ -146,10 +146,17 @@ security boundary.
 
 ### Check a program
 
-To check a Cathedral x86-64 program, put it at `build/preview.elf` and
-press **F7** in the inspector. Outside the inspector F7 goes to the parent.
-Ordinary workspace startup does not read the file.
-You can replace the file and press F7 again without restarting the host.
+Open the inspector with **F6**, then press **F8** or click **F8 Open**.
+Choose a local Cathedral x86-64 file in the Windows dialog. This loads
+the image for inspection. Check the status and press F2 to see the
+requested services before choosing F5 or F9. Cancel leaves the previous
+selection intact. Use Escape to stop a preview before opening another
+file. F8 on the desktop still closes the current subtree.
+
+**F7** in the inspector reads the selected file again. With no selection
+it opens `build/preview.elf`. Outside the inspector and preview F7 goes
+to the parent. Ordinary workspace startup does not read the file.
+You can rebuild in place and press F7 again without restarting the host.
 The last successful load remains visible if the new file cannot be read
 or fails validation. An existing guest build supplies a sample at
 `build/omega-user/distribution/applications/notes/native/program.elf`.
@@ -180,6 +187,17 @@ To go straight to the file, build the native window once and choose
 **Desktop · Native Windows · Interpret build/preview.elf · Run last build**.
 The equivalent PowerShell command is
 `& .\build\native-desktop\omega-program.exe --preview`.
+
+Both `--preview` and `--scratch` accept a path after the switch, including
+a quoted Windows path with spaces. For example, from the Cathedral root
+
+```powershell
+.\build\native-desktop\omega-program.exe --scratch .\build\omega-user\distribution\applications\colors\native\program.elf
+```
+
+F7 follows that path until you select another file. A missing or
+unreadable selection leaves the preview stopped. It never falls back
+to a different file. Paths stay in the host and are forgotten on exit.
 
 This runs one standalone x86-64 Cathedral program in the
 [Omega interpreter](../hosted-x64/README.md). It has a 320 × 200 view

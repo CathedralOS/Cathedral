@@ -90,7 +90,8 @@ For quick app and UX changes on Windows, start with **Users and nested
 Matrices**. Click **New User**, then **User 1**. F10 opens Notes, F1 saves,
 F11 enters a child, F7 returns to the parent and F8 closes the current
 subtree. The title-bar X exits the Windows session. F6 opens the inspector.
-In the inspector F7 loads `build/preview.elf`. F5 starts an
+In the inspector F8 opens a Windows file picker. F7 reloads the selected
+file or reads `build/preview.elf` if you haven't chosen one. F5 starts an
 [interpreted preview](tools/native-desktop/README.md#run-an-independent-program)
 with Interaction and no storage. F9 adds private storage in memory.
 Try a standalone x86-64 Notes or Colors build.

@@ -8,6 +8,7 @@ use resume.omg;
 use controls.omg;
 use storage.omg;
 use preview.omg;
+use selection.omg;
 use inspector.omg;
 use sandbox.omg;
 use image.omg;
@@ -25,6 +26,7 @@ data Desktop {
     store: |storage|::Store;
     inspector: |inspector|::Inspector;
     sample: |sandbox|::Preview;
+    foreground: bool;
     down: bool;
     capture_depth: u64;
 }
@@ -50,7 +52,9 @@ machine entry_start() blocks? terminates? {
                         true -> |resume|::open(@mutable d.session, @mutable d.surface, destination),
                         false -> {}
                     };
-                    match mode in |storage|::Mode::Preview || mode in |storage|::Mode::Scratch {
+                    let direct: bool = mode in |storage|::Mode::Preview || mode in |storage|::Mode::Scratch;
+                    |selection|::choose(@mutable d.inspector.path, direct);
+                    match direct {
                         true -> {
                             d.sample.scratch = mode in |storage|::Mode::Scratch;
                             blocks? reload(@mutable d);
@@ -125,6 +129,11 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
         },
         _ -> {
             measure(window, d);
+            // The dialog may repaint exposed areas synchronously without
+            // posting WM_PAINT when focus returns from another window.
+            let foreground: bool = |gui|::WindowsGuiHost::foreground_window() == window;
+            d.surface.dirty = d.surface.dirty || (foreground && !d.foreground);
+            d.foreground = foreground;
             match |sandbox|::active(@d.sample) {
                 true -> {
                     let changed: bool = |sandbox|::step(@mutable d.sample);
@@ -190,13 +199,17 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
     }
 }
 
+machine select_image(d: @mutable Desktop) blocks? terminates? {
+    d.inspector.dialog_error = false;
+    d.inspector.status = blocks? |preview|::reload(@d.inspector.path, @mutable d.inspector.program);
+    d.inspector.page = 0;
+    d.surface.dirty = true;
+}
 machine reload(d: @mutable Desktop) blocks? terminates? {
     let scratch: bool = d.sample.scratch;
     d.inspector.visible = true;
     d.sample.visible = false;
-    d.inspector.status = blocks? |preview|::reload(@mutable d.inspector.program);
-    d.inspector.page = 0;
-    d.surface.dirty = true;
+    blocks? select_image(d);
     transition d.inspector.status in |image|::Result::Loaded {
         true -> |sandbox|::start(@mutable d.sample, @d.inspector.program, scratch, false),
         false -> {}
@@ -216,7 +229,7 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
             d.surface.dirty = true;
         },
         d.sample.visible && ((press && key == 118) || (strip && x >= 210 && x < 590)) -> blocks? reload(d),
-        d.inspector.visible && d.inspector.status in |image|::Result::Loaded &&
+        d.inspector.visible && !d.inspector.dialog_error && d.inspector.status in |image|::Result::Loaded &&
             ((press && (key == 116 || (key == 120 && !d.sample.visible))) || (d.sample.visible && strip && x < 210)
                 || (!d.sample.visible && kind == 513 && x >= 260 && y >= 210 && y < 250)) -> {
             let restart: bool = d.sample.visible;
@@ -243,10 +256,16 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
             };
             d.surface.dirty = true;
         },
-        d.inspector.visible && ((press && key == 118) || (strip && x < 215)) -> {
-            d.inspector.status = blocks? |preview|::reload(@mutable d.inspector.program);
-            d.inspector.page = 0;
+        d.inspector.visible && ((press && key == 119) || (kind == 513 && y >= 168 && y < 210 && x < 520)) -> {
             d.surface.dirty = true;
+            transition blocks? |selection|::browse(window, @mutable d.inspector.path) {
+                |selection|::Outcome::Selected -> blocks? select_image(d),
+                |selection|::Outcome::Cancel -> {},
+                |selection|::Outcome::Failed -> { d.inspector.dialog_error = true; }
+            }
+        },
+        d.inspector.visible && ((press && key == 118) || (strip && x < 215)) -> {
+            blocks? select_image(d);
         },
         d.inspector.visible && d.session.depth > 0 && ((press && (key == 114 || key == 115))
             || (strip && x >= 215 && x < 590)) -> {
