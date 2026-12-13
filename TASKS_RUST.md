@@ -59,7 +59,19 @@ retirement. Under Wine the Windows build opened Apps and Notes, switched
 to Colors and back, nested twice by pointer and refused parent close with
 a dirty descendant. Native policy and elf-trim tests passed. A bad custom
 icon was refused before modifying the output. Source layout and executable
-boundary checks passed. Guest boot and updated QMP checks remain pending.
+boundary checks passed.
+
+On a separate guarded disk, installed the newly linked Chooser and
+repackaged icons with the existing desktop kernel and services. The first
+TCG attempt under compile load returned 1 between the ready message and
+the picker. With `-icount shift=2,sleep=off`, QEMU drew the picker, created
+a user, read the five first-page icons, launched Notes, accepted a draft
+and started a second blank Notes via Apps. Selecting the first pin
+restored the original dirty document. This run also exposed a guest-only
+management grant widening the bar on every launch. The follow-up keeps
+ordinary Settings visible and puts End App in Apps and on warnings.
+The native policy test now covers the granted, expanded and revoked cases.
+The full QMP workload matrix and a clean normal-clock run remain open.
 
 ### Interactive Windows workspace
 

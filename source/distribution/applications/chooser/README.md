@@ -21,6 +21,11 @@ instance is already running. Click Apps again to leave that view. The
 owner decides admission. [Presentation metadata](RESOURCES.md) has no role
 in service selection, executable identity, task control or grants.
 
+When the owner offers task management, open **Apps** to see **End App**
+or press F3 with Chooser focused. The same action can appear beside an
+actual warning. The confirmation starts on Cancel and is bound to the
+observed ticket. Ordinary launches leave Settings in place.
+
 Each page holds up to five apps. When more apps are installed,
 click the arrow at the right edge of the final tile or press Right with that tile
 selected. Left from the first tile selects the final app on the preceding page.
