@@ -31,7 +31,16 @@ self-tests, source format check, staged source layout (854 package edges),
 boundary checks and the five QEMU desktop-live-recovery boots passed. The
 latter covers input/display recovery with saved drafts after cold boot, plus
 the session warning, re-entry, clean Notes and the second-failure screen.
-Kernel smoke passed during bring-up. The wider desktop variants are pending.
+Kernel smoke passed during bring-up. The ordinary desktop and desktop-lock
+workloads passed on fresh and cold boots, including three Notes instances,
+protected close, persisted Notes and Colors, and both running and suspended
+lock modes. The other desktop variants have not been swept.
+
+The Boot Matrix [supervision turn](source/distribution/matrix/boot/process/session.omg)
+checks display, physical input, storage readiness, sign-in and provider health
+in order. Each step returns control to the same loop. The
+[lifetime record](source/distribution/matrix/boot/process/lifetime.omg)
+clears user and lock state on replacement without replenishing service budgets.
 
 ### VS Code launch choices
 

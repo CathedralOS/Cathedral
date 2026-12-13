@@ -21,7 +21,9 @@ At boot, the startup grants determine which programs have exclusive access to
 hardware. A parent may run the same programs as a nested matrix wherever it
 can supply their required interfaces and grants. Only the grants for that
 launch apply. A program that needs direct device access still requires the
-corresponding grant even if it normally runs at boot.
+corresponding grant even if it normally runs at boot. The shipped
+[Boot Matrix and session policy](../human_surface/compositor_and_seat.md#boot-matrix-and-session-failure)
+places supervision in the initial program and sign-in in a separate session.
 
 The [program isolation contract](isolation.md) requires hardware address-space
 separation for independently isolated programs; neither platform providers nor

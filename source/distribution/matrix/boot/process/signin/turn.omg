@@ -1,0 +1,399 @@
+// Observe user selection before polling the picker or the active lock screen.
+use signin/picker.omg;
+use signin/handoff.omg;
+use signin/realm.omg;
+use signin/lock.omg;
+use {runtime}/kernel.omg;
+use diagnostic.omg;
+use storage/persistence.omg;
+use lifetime.omg;
+
+public machine advance(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let observed: |realm|::RealmResult = blocks? |realm|::realm_of(gate, @mutable session.admitted.session_peer, clock, session.user);
+    transition observed {
+        |realm|::RealmResult::Ok { realm } -> blocks? apply_realm(gate, clock, session, realm),
+        |realm|::RealmResult::Fatal { code } -> (false)
+    }
+}
+
+machine apply_realm(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session,
+    realm: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition realm != session.user {
+        true -> blocks? realm_changed(gate, clock, session, realm),
+        _ -> blocks? poll_login(gate, clock, session)
+    }
+}
+
+machine realm_changed(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session,
+    realm: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    session.user = realm;
+    transition realm != 0u64 {
+        true -> blocks? enter_chosen_user(gate, clock, session),
+        _ -> blocks? user_closed(gate, clock, session)
+    }
+}
+
+machine enter_chosen_user(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    session.login.mode = |picker|::LOGIN_STOPPED;
+    session.locked = false;
+    session.lock_suspended = false;
+    let status: u64 = blocks? |handoff|::enter_user(gate, @mutable session.admitted.session_peer, clock);
+    transition status == 0u64 {
+        true -> blocks? user_furnished(gate, clock, session),
+        _ -> blocks? user_refused(gate, clock, session, status)
+    }
+}
+
+machine user_furnished(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let msg: [u8; 41] = "Cathedral desktop: user matrix furnished\n";
+    |diagnostic|::write_line(gate, @msg[..]);
+    blocks? poll_login(gate, clock, session)
+}
+
+machine user_refused(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session,
+    code: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let label: [u8; 18] = "user-start-refused";
+    |diagnostic|::sample_1(gate, @label[..], code);
+    let stopped: u64 = blocks? |picker|::stop_slot(gate, @mutable session.admitted.session_peer, clock, 1u64);
+    transition stopped == 0u64 {
+        true -> blocks? restart_picker_after_refusal(gate, clock, session),
+        _ -> (false)
+    }
+}
+
+machine restart_picker_after_refusal(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    session.user = 0u64;
+    session.locked = false;
+    session.lock_suspended = false;
+    let s: u64 = blocks? |picker|::login_start(
+        gate,
+        @mutable session.admitted.session_peer,
+        clock,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height,
+        true,
+        @session.probe,
+        @mutable session.probe_state
+    );
+    s == 0u64
+}
+
+machine user_closed(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    session.locked = false;
+    session.lock_suspended = false;
+    let s: u64 = blocks? |picker|::login_start(
+        gate,
+        @mutable session.admitted.session_peer,
+        clock,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height,
+        false,
+        @session.probe,
+        @mutable session.probe_state
+    );
+    transition s == 0u64 {
+        true -> blocks? announce_user_closed(gate, clock, session),
+        _ -> (false)
+    }
+}
+
+machine announce_user_closed(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let msg: [u8; 38] = "Cathedral desktop: user matrix closed\n";
+    |diagnostic|::write_line(gate, @msg[..]);
+    blocks? poll_login(gate, clock, session)
+}
+
+machine poll_login(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition session.user == 0u64 {
+        true -> blocks? do_login_poll(gate, clock, session),
+        _ -> blocks? poll_session_lock(gate, clock, session)
+    }
+}
+
+machine poll_session_lock(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition session.locked {
+        true -> blocks? poll_unlock(gate, clock, session),
+        false -> blocks? poll_lock_request(gate, clock, session)
+    }
+}
+
+machine poll_lock_request(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let mode: u64 = blocks? |lock|::lock_request_poll(gate, @mutable session.admitted.session_peer, clock);
+    transition mode == 1u64 || mode == 2u64 {
+        true -> blocks? enter_lock(gate, clock, session, mode == 2u64),
+        false -> (true)
+    }
+}
+
+machine enter_lock(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session,
+    suspend_subtree: bool
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let s: u64 = blocks? |lock|::lock_session(
+        gate,
+        @mutable session.admitted.session_peer,
+        clock,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height,
+        suspend_subtree
+    );
+    transition s == 0u64 {
+        true -> {
+            session.locked = true;
+            session.lock_suspended = suspend_subtree;
+            (true)
+        },
+        _ -> (false)
+    }
+}
+
+machine poll_unlock(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let polled: |lock|::LockPollResult = blocks? |lock|::lock_screen_poll(gate, @mutable session.admitted.session_peer, clock);
+    transition polled {
+        |lock|::LockPollResult::Idle -> (true),
+        |lock|::LockPollResult::Unlock { keys } -> blocks? leave_lock(gate, clock, session, keys),
+        |lock|::LockPollResult::Closed -> blocks? recover_lock_screen(gate, clock, session),
+        |lock|::LockPollResult::Fatal { code } -> (false)
+    }
+}
+
+machine leave_lock(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session,
+    keys_seen: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let suspended: bool = session.lock_suspended;
+    let s: u64 = blocks? |lock|::unlock_session(gate, @mutable session.admitted.session_peer, clock, @mutable session.login, suspended, keys_seen);
+    transition s == 0u64 {
+        true -> {
+            session.locked = false;
+            session.lock_suspended = false;
+            (true)
+        },
+        _ -> (false)
+    }
+}
+
+machine recover_lock_screen(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let s: u64 = blocks? |lock|::show_lock_screen(
+        gate,
+        @mutable session.admitted.session_peer,
+        clock,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height
+    );
+    s == 0u64
+}
+
+machine do_login_poll(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let polled: |picker|::PollResult = blocks? |picker|::login_poll(
+        gate,
+        @mutable session.admitted.session_peer,
+        clock,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height
+    );
+    transition polled {
+        |picker|::PollResult::Retry -> blocks? handle_retry(gate, clock, session),
+        |picker|::PollResult::Idle -> (true),
+        |picker|::PollResult::Fatal { code } -> (false)
+    }
+}
+
+machine handle_retry(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition !session.storage.active {
+        true -> blocks? retry_storage(gate, clock, session),
+        _ -> blocks? retry_picker(gate, clock, session)
+    }
+}
+
+machine retry_storage(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let s: u64 = blocks? |persistence|::startup_begin(
+        gate,
+        clock,
+        @mutable session.admitted.session_peer,
+        @mutable session.storage,
+        @mutable session.watch,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height,
+        @session.probe,
+        @mutable session.probe_state
+    );
+    s == 0u64
+}
+
+machine retry_picker(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let s: u64 = blocks? |picker|::login_start(
+        gate,
+        @mutable session.admitted.session_peer,
+        clock,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height,
+        false,
+        @session.probe,
+        @mutable session.probe_state
+    );
+    s == 0u64
+}

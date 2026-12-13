@@ -1,0 +1,93 @@
+// Check readiness before sign-in and provider health after any user change.
+use signin/picker.omg;
+use {runtime}/kernel.omg;
+use storage/persistence.omg;
+use lifetime.omg;
+
+public machine readiness(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let s1: u64 = blocks? |persistence|::startup_progress(
+        gate,
+        clock,
+        @mutable session.admitted.session_peer,
+        @mutable session.storage,
+        @mutable session.watch,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height,
+        @session.probe,
+        @mutable session.probe_state
+    );
+    s1 == 0u64
+}
+
+public machine health(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let s: u64 = blocks? |persistence|::supervise(
+        gate,
+        clock,
+        @mutable session.admitted.session_peer,
+        @mutable session.storage,
+        @mutable session.watch,
+        session.user,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height,
+        @session.probe,
+        @mutable session.probe_state
+    );
+    transition s == 0u64 {
+        true -> blocks? check_offline_picker(gate, clock, session),
+        _ -> (false)
+    }
+}
+
+machine check_offline_picker(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition session.user == 0u64 && session.watch.offline && session.login.mode == |picker|::LOGIN_PICKER {
+        true -> blocks? recover_offline_picker(gate, clock, session),
+        _ -> (true)
+    }
+}
+
+machine recover_offline_picker(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let s: u64 = blocks? |picker|::login_recover(
+        gate,
+        @mutable session.admitted.session_peer,
+        clock,
+        @mutable session.login,
+        session.admitted.width,
+        session.admitted.height,
+        |kernel|::PEER_CLOSED
+    );
+    s == 0u64
+}
