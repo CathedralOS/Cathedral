@@ -40,6 +40,16 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+Select a local Cathedral program with F6 then **F8 Open**, or
+supply a quoted path after `--scratch` or `--preview`. F7 follows
+the selected file. The Windows x64 GUI under Wine opened Colors
+using a path with spaces, accented and Greek characters. Cancel kept
+the selected image. Opening Notes with the mouse, F9, removing the
+file, refusing F5 and F9, restoring it, F7 then F5 and title-bar close
+passed. Reacquiring focus after overlap also repainted the full view.
+Linux passed all 27 desktop groups at the previous checkpoint. Layout
+and boundary passed here. Native Windows is still unverified.
+
 The standalone preview now offers disposable memory storage with
 `--scratch` or inspector F9. F5 reboots the current bytes with just
 the records retained. Reloading, leaving and selecting a different

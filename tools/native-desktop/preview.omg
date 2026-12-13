@@ -2,11 +2,12 @@
 // Read one complete snapshot from a single handle with concurrent writers
 // excluded. The decoder and image builder consume that same byte slice.
 use storage.omg;
+use selection.omg;
 use image.omg;
 use {omega}/language/core/authority/filesystem_authority.omg as fs;
 
 public boundary trait File {
-    machine open(path: @[u8; 18], access: u32, sharing: u32, security: u64,
+    machine open(path: @[u16; 32768], access: u32, sharing: u32, security: u64,
         disposition: u32, flags: u32, template: u64) -> i64
         requires access == 0x80000000 && security == 0 && template == 0 && sharing == 1 && disposition == 3
         reaches |fs|::FilesystemContentRead blocks?;
@@ -14,9 +15,14 @@ public boundary trait File {
         requires count <= 4194304 && async_ptr == 0 reaches |fs|::FilesystemContentRead blocks?;
 }
 
-public machine reload(program: @mutable |image|::Program) -> |image|::Result blocks? terminates? {
-    let path: [u8; 18] = [98,117,105,108,100,92,112,114,101,118,105,101,119,46,101,108,102,0];
-    let file: i64 = blocks? File::open(@path, 0x80000000, 1, 0, 3, 0x00200080, 0);
+public machine reload(path: @|selection|::Path, program: @mutable |image|::Program) -> |image|::Result blocks? terminates? {
+    transition path.valid {
+        true -> blocks? open(@path.wide, program),
+        false -> (|image|::Result::Unavailable)
+    }
+}
+machine open(path: @[u16; 32768], program: @mutable |image|::Program) -> |image|::Result blocks? terminates? {
+    let file: i64 = blocks? File::open(path, 0x80000000, 1, 0, 3, 0x00200080, 0);
     transition file != -1 {
         true -> {
             let status: |image|::Result = blocks? snapshot(file, program);
