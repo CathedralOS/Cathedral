@@ -603,3 +603,11 @@ selector can require a Preserve read. An oversized bank value or a Global
 Lock requirement prevents the first native request. A caller using the
 pipeline can supply the selector response and inspect the payload operation.
 [BankField Store completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#bankfield-store-completions)
+
+For an admitted IndexField read, `--field-request` prints the first native
+index-register request, including its address, width and value for a write.
+The checked reader advances through the data register only after the selector
+has completed. The raw and table-catalog queries cover the five original
+index-field layouts, with read-only methods added to observe their first
+selection independently of earlier Stores.
+[IndexField read completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#indexfield-read-completions)
