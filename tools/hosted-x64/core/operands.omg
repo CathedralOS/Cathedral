@@ -1,0 +1,98 @@
+// Integer operands in long mode. RIP-relative operands are resolved only
+// after fetching any following immediate, using the complete instruction.
+use state.omg as cpu;
+
+public data Operand [copy] {
+    memory: bool;
+    relative: bool;
+    high: bool;
+    value: u64;
+}
+public data Pair [copy] {
+    extension: u64;
+    reg: Operand;
+    rm: Operand;
+}
+
+public machine mask(n: u64) -> u64 {
+    match n { 1 -> 255, 2 -> 65535, 4 -> 0xffffffff, _ -> 0xffffffffffffffff }
+}
+public machine sign(n: u64) -> u64 {
+    match n { 1 -> 128, 2 -> 32768, 4 -> 0x80000000, _ -> 0x8000000000000000 }
+}
+public machine extend(v: u64, n: u64) -> u64 {
+    let bit: u64 = sign(n);
+    ((v & mask(n)) ^ bit) -% bit
+}
+public machine immediate(m: @mutable |cpu|::Cpu, n: u64) -> u64 {
+    transition n == 8 { true -> extend(|cpu|::take(m, 4), 4), false -> |cpu|::take(m, n) }
+}
+
+public machine reg(index: u64, byte: bool, rex: u64) -> Operand {
+    let high: bool = byte && rex == 0 && index >= 4 && index <= 7;
+    Operand { memory: false, relative: false, high: high, value: match high { true -> index & 3, false -> index & 15 } }
+}
+public machine decode(m: @mutable |cpu|::Cpu, rex: u64, rn: u64, mn: u64) -> Pair {
+    let b: u64 = |cpu|::take(m, 1);
+    let mode: u64 = b >> 6;
+    let extension: u64 = (b >> 3) & 7;
+    let r: u64 = extension | ((rex & 4) << 1);
+    let low: u64 = b & 7;
+    let index: u64 = low | ((rex & 1) << 3);
+    let other: Operand = match mode == 3 {
+        true -> reg(index, mn == 1, rex),
+        false -> address(m, mode, low, index, rex)
+    };
+    Pair { extension: extension, reg: reg(r, rn == 1, rex), rm: other }
+}
+machine address(m: @mutable |cpu|::Cpu, mode: u64, low: u64, index: u64, rex: u64) -> Operand {
+    let sib: bool = low == 4;
+    let extra: u64 = match sib { true -> |cpu|::take(m, 1), false -> 0 };
+    let base: u64 = match sib { true -> (extra & 7) | ((rex & 1) << 3), false -> index };
+    let omit: bool = mode == 0 && (base & 7) == 5;
+    let scale: u64 = (extra >> 6) & 3;
+    let part: u64 = ((extra >> 3) & 7) | ((rex & 2) << 2);
+    let offset: u64 = match {
+        mode == 1 -> extend(|cpu|::take(m, 1), 1),
+        mode == 2 || omit -> extend(|cpu|::take(m, 4), 4),
+        _ -> 0
+    };
+    let first: u64 = match omit { true -> 0, false -> m.regs[base & 15] };
+    let second: u64 = match sib && part != 4 { true -> m.regs[part & 15] <<% (scale & 3), false -> 0 };
+    Operand { memory: true, relative: omit && !sib, high: false, value: first +% second +% offset }
+}
+public machine location(m: @|cpu|::Cpu, op: Operand) -> u64 {
+    match op.relative { true -> op.value +% m.next, false -> op.value }
+}
+public machine get(m: @mutable |cpu|::Cpu, op: Operand, n: u64) -> u64 {
+    let addr: u64 = location(m, op);
+    transition {
+        op.memory -> |cpu|::read(m, addr, n),
+        op.high -> ((m.regs[op.value & 15] >> 8) & 255),
+        _ -> (m.regs[op.value & 15] & mask(n))
+    }
+}
+public machine put(m: @mutable |cpu|::Cpu, op: Operand, n: u64, value: u64) {
+    let addr: u64 = location(m, op);
+    let i: u64 = op.value & 15;
+    let v: u64 = value & mask(n);
+    transition {
+        m.status != |cpu|::RUN -> {},
+        op.memory -> |cpu|::write(m, addr, n, v),
+        op.high -> { m.regs[i] = (m.regs[i] & 0xffffffffffff00ff) | ((v & 255) << 8); },
+        n < 4 -> { m.regs[i] = (m.regs[i] & (0xffffffffffffffff ^ mask(n))) | v; },
+        _ -> { m.regs[i] = v; }
+    }
+}
+
+public machine push(m: @mutable |cpu|::Cpu, v: u64) {
+    let a: u64 = m.regs[4] -% 8;
+    |cpu|::write(m, a, 8, v);
+    match m.status == |cpu|::RUN { true -> { m.regs[4] = a; }, false -> {} }
+}
+public machine pop(m: @mutable |cpu|::Cpu) -> u64 {
+    let a: u64 = m.regs[4];
+    let v: u64 = |cpu|::read(m, a, 8);
+    match m.status == |cpu|::RUN { true -> { m.regs[4] = a +% 8; }, false -> {} };
+    v
+}

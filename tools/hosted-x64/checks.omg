@@ -1,0 +1,89 @@
+use {contracts}/user.omg;
+// Only the test driver replaces bytes in its own fixture.
+use {engine}/state.omg as cpu;
+use {engine}/execute.omg;
+use {engine}/gate.omg;
+use {engine}/arithmetic.omg as alu;
+
+public machine verify(m: @mutable |cpu|::Cpu) -> bool terminates? {
+    let top: u64 = |cpu|::TOP;
+    let last: u64 = top -| 8;
+    let entry: u64 = |cpu|::BASE;
+    let word: u64 = m.ram[0] as u64;
+    let ready: bool = |execute|::reply(m, 0) && !|execute|::reply(m, 0);
+    |cpu|::write(m, entry, 1, 255);
+    let code: bool = m.status == |cpu|::WRITE && m.ram[0] as u64 == word;
+    m.status = |cpu|::RUN;
+    |cpu|::write(m, last, 8, 0xffffffffffffffff);
+    |cpu|::write(m, top -| 4, 8, 1);
+    let refused: bool = m.status == |cpu|::WRITE;
+    m.status = |cpu|::TRAP;
+    let pair: [u64; 2] = [0, 1];
+    let replied: bool = |gate|::output(m, last, @pair[..], 16, 0);
+    let whole: bool = m.regs[0] == |user|::BAD_ADDRESS && |cpu|::read(m, last, 8) == 0xffffffffffffffff;
+    m.pc = last;
+    |execute|::run(m, 10);
+    let stack: bool = m.status == |cpu|::FETCH && m.address == last;
+    m.status = |cpu|::RUN;
+    _ = |cpu|::read(m, 0xffffffffffffffff, 8);
+    let bounds: bool = m.status == |cpu|::READ;
+    m.status = |cpu|::RUN;
+    m.pc = entry;
+    m.steps = 0;
+    m.ram[0] = 0xeb;
+    m.ram[1] = 0xfe;
+    |execute|::run(m, 23);
+    let looping: bool = m.steps == 23 && m.pc == entry && m.status == |cpu|::RUN;
+    m.ram[0] = 0xf3;
+    m.ram[1] = 0xaa;
+    m.regs[1] = 0xffffffffffffffff;
+    m.regs[7] = last;
+    |execute|::run(m, 3);
+    let limited: bool = m.steps == 26 && m.pc == entry && m.regs[7] == top -| 5 && m.regs[1] == 0xfffffffffffffffc;
+    m.ram[0] = 0x0f;
+    m.ram[1] = 0x0b;
+    |execute|::run(m, 10);
+    ready && code && refused && replied && whole && stack && bounds && looping && limited
+        && m.status == |cpu|::UNSUPPORTED && m.steps == 27 && arithmetic()
+}
+machine arithmetic() -> bool {
+    mutable f: |cpu|::Flags;
+    |alu|::calculate(@mutable f, 0, 0x7f, 1, 1) == 0x80 && f.sign && f.overflow && !f.carry
+        && |alu|::calculate(@mutable f, 0, 0xffff, 1, 2) == 0 && f.carry && f.zero && f.parity
+        && |alu|::calculate(@mutable f, 2, 0, 0xffffffffffffffff, 8) == 0 && f.carry
+        && |alu|::calculate(@mutable f, 3, 0, 0, 4) == 0xffffffff && f.carry && f.sign
+}
+
+// Run a real app through its failure path with the owner withheld.
+public machine denied(m: @mutable |cpu|::Cpu) -> bool terminates? {
+    transition request(m, |user|::CLOCK_HANDLE) && |gate|::startup(m, 1)
+        && request(m, |user|::TASK_ENVIRONMENT) && |gate|::startup(m, 1)
+        && clock_request(m) && |gate|::startup(m, 1)
+        && request(m, |user|::IPC_HANDLE) && m.regs[7] == 0
+        && |execute|::reply(m, |user|::DENIED) && cleanup(m)
+        && m.regs[7] == 0 && |execute|::reply(m, |user|::BAD_HANDLE) && request(m, |user|::EXIT) {
+        true -> (m.regs[7] == |user|::DENIED),
+        false -> (false)
+    }
+}
+machine cleanup(m: @mutable |cpu|::Cpu) -> bool terminates? {
+    |execute|::run(m, 100000);
+    transition m.status == |cpu|::TRAP && m.regs[0] == |user|::MEMORY_RELEASE {
+        true -> (m.regs[7] == 0 && |execute|::reply(m, |user|::BAD_HANDLE) && request(m, |user|::NOTIFY_DROP)),
+        false -> (m.status == |cpu|::TRAP && m.regs[0] == |user|::NOTIFY_DROP)
+    }
+}
+machine clock_request(m: @mutable |cpu|::Cpu) -> bool terminates? {
+    |execute|::run(m, 100000);
+    transition m.status == |cpu|::TRAP && m.regs[0] == |user|::TASK_MATRIX_CONNECTOR {
+        true -> (|execute|::reply(m, |user|::DENIED) && request(m, |user|::CLOCK_READ)),
+        false -> (m.status == |cpu|::TRAP && m.regs[0] == |user|::CLOCK_READ)
+    }
+}
+machine request(m: @mutable |cpu|::Cpu, number: u64) -> bool terminates? {
+    |execute|::run(m, 100000);
+    let pc: u64 = m.pc;
+    let steps: u64 = m.steps;
+    |execute|::run(m, 10);
+    m.status == |cpu|::TRAP && m.pc == pc && m.steps == steps && m.regs[0] == number
+}

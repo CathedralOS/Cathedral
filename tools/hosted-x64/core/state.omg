@@ -1,0 +1,177 @@
+// Only Cathedral addresses enter these routines. Backing is private data.
+// There are no native pointers, system bindings or host calls in this package.
+use {tasks}/elf.omg;
+use {omega}/language/core/math/nat.omg;
+
+public const RUN: u64 = 0;
+public const TRAP: u64 = 1;
+public const FETCH: u64 = 2;
+public const READ: u64 = 3;
+public const WRITE: u64 = 4;
+public const UNSUPPORTED: u64 = 5;
+public const DIVIDE: u64 = 6;
+public const INVALID: u64 = 7;
+public const BASE: u64 = |elf|::USER_CODE;
+public const TOP: u64 = |elf|::USER_STACK_TOP;
+
+public data Flags [copy] {
+    carry: bool;
+    zero: bool;
+    sign: bool;
+    overflow: bool;
+    parity: bool;
+}
+public data Cpu {
+    regs: [u64; 16];
+    flags: Flags;
+    pc: u64;
+    next: u64;
+    steps: u64;
+    status: u64;
+    address: u64;
+    mxcsr: u64;
+    image: |elf|::ElfImage;
+    low: u64;
+    ram: [u8; 3178496];
+}
+
+public machine load(m: @mutable Cpu, file: @[u8]) -> bool terminates? {
+    m.status = INVALID;
+    transition |elf|::elf_parse(file, |elf|::ELF_MACHINE_X86_64) {
+        |elf|::ElfOutcome::Ok { image } -> initialize(m, @image, file),
+        _ -> (false)
+    }
+}
+machine initialize(m: @mutable Cpu, image: @|elf|::ElfImage, file: @[u8]) -> bool terminates? {
+    transition image.stack_pages > 0 && image.stack_pages <= 256 && image.count > 0 && image.count <= 8 {
+        true -> {
+            m.image = $image;
+            m.low = TOP -| (image.stack_pages *| 4096);
+            m.pc = image.entry;
+            m.next = m.pc;
+            m.steps = 0;
+            m.address = 0;
+            m.mxcsr = 0x1f80;
+            mutable fresh: [u64; 16];
+            mutable flags: Flags;
+            m.flags = flags;
+            m.regs = fresh;
+            m.regs[4] = TOP -| 8;
+            // The stack, segment tails and gaps must never inherit bytes.
+            clear(m, 0);
+            let ok: bool = install(m, file, 0);
+            m.status = match ok { true -> RUN, false -> INVALID };
+            ok
+        },
+        false -> (false)
+    }
+}
+machine clear(m: @mutable Cpu, i: u64) terminates? {
+    transition i < 3178496 {
+        true -> { m.ram[i] = 0; transition { _ -> clear(m, i + 1) } },
+        false -> {}
+    }
+}
+machine install(m: @mutable Cpu, file: @[u8], i: u64) -> bool terminates? {
+    transition i < m.image.count && i < 8 {
+        true -> {
+            let seg: |elf|::UserSegment = m.image.segments[i];
+            let offset: u64 = seg.address -| BASE;
+            transition seg.address >= BASE && seg.memory_size <= 2097152 -| offset
+                && seg.file_size <= seg.memory_size && !(seg.writable && seg.executable)
+                && copy(m, file, seg.file_offset, offset, seg.file_size) {
+                true -> install(m, file, i + 1),
+                false -> (false)
+            }
+        },
+        false -> (i == m.image.count)
+    }
+}
+machine copy(m: @mutable Cpu, file: @[u8], src: u64, dst: u64, n: u64) -> bool terminates? {
+    transition n > 0 && src < file.length && dst < 2097152 {
+        true -> {
+            m.ram[dst] = file[src];
+            transition { _ -> copy(m, file, src + 1, dst + 1, n - 1) }
+        },
+        false -> (n == 0)
+    }
+}
+
+public machine stop(m: @mutable Cpu, reason: u64, address: u64) {
+    match m.status == RUN {
+        true -> { m.status = reason; m.address = address; },
+        false -> {}
+    }
+}
+public machine unsupported(m: @mutable Cpu) {
+    let fault: u64 = m.pc;
+    stop(m, UNSUPPORTED, fault)
+}
+
+public machine permits(m: @Cpu, a: u64, n: u64, access: u64) -> bool {
+    transition {
+        n == 0 || a < BASE || a >= TOP || n > TOP -| a -> (false),
+        a >= m.low -> (access == READ || access == WRITE),
+        _ -> mapped(m, a, n, access, 0)
+    }
+    machine mapped(m: @Cpu, a: u64, n: u64, access: u64, i: u64) -> bool
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+        transition i < m.image.count && i < 8 {
+            true -> {
+                let r: |elf|::UserSegment = m.image.segments[i];
+                transition a >= r.address && n <= r.memory_size -| (a -| r.address) {
+                    true -> (access == READ || (access == FETCH && r.executable) || (access == WRITE && r.writable)),
+                    false -> mapped(m, a, n, access, i + 1)
+                }
+            },
+            false -> (false)
+        }
+    }
+}
+
+public machine read(m: @mutable Cpu, a: u64, n: u64) -> u64 {
+    get(m, a, n, READ)
+}
+public machine take(m: @mutable Cpu, n: u64) -> u64 {
+    let a: u64 = m.next;
+    transition n <= 15 -| (a -| m.pc) {
+        true -> {
+            let v: u64 = get(m, a, n, FETCH);
+            m.next = a +% n;
+            v
+        },
+        false -> { unsupported(m); 0 }
+    }
+}
+machine get(m: @mutable Cpu, a: u64, n: u64, access: u64) -> u64 {
+    transition m.status == RUN && n <= 8 && permits(m, a, n, access) {
+        true -> gather(m, a -| BASE, n, 0, 0),
+        false -> { stop(m, access, a); 0 }
+    }
+    machine gather(m: @Cpu, base: u64, n: u64, i: u64, value: u64) -> u64
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+        let index: u64 = base +| i;
+        transition i < n && i < 8 && index < 3178496 {
+            true -> gather(m, base, n, i + 1, value | ((m.ram[index] as u64) << (i * 8))),
+            false -> (value)
+        }
+    }
+}
+
+public machine write(m: @mutable Cpu, a: u64, n: u64, value: u64) {
+    transition m.status == RUN && n <= 8 && permits(m, a, n, WRITE) {
+        true -> scatter(m, a -| BASE, n, 0, value),
+        false -> stop(m, WRITE, a)
+    }
+    machine scatter(m: @mutable Cpu, base: u64, n: u64, i: u64, value: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+        let index: u64 = base +| i;
+        transition i < n && i < 8 && index < 3178496 {
+            true -> {
+                m.ram[index] = (value & 255) as u8;
+                transition { _ -> scatter(m, base, n, i + 1, value >> 8) }
+            },
+            false -> {}
+        }
+    }
+}

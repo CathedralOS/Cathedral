@@ -40,6 +40,15 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [hosted interpreter](tools/hosted-x64/README.md) runs the shipped
+x86-64 process entry inside private byte storage. The CLI supplies an
+empty environment and clock, refuses the owner and checks the actual
+program returns DENIED. Colors, Notes and Background passed on Linux
+and on the Windows x64 build under Wine, including bounded execution,
+copyout, stack fetch and code-write checks. Layout and boundary passed.
+This is a limited instruction subset for known builds. No success-path
+broker, GUI integration or independent isolation certification yet.
+
 The [Chooser catalogue](tools/native-desktop/catalogue.omg) now uses
 the installed storage binding and request scope. New profile names,
 configuration lookups, writes and directory rows travel through the

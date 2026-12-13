@@ -1,0 +1,55 @@
+use {engine}/state.omg as cpu;
+use checks.omg;
+use {system}/console.omg;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {omega}/language/core/process/process_exit.omg as process;
+
+machine entry_start() blocks? terminates? {
+    mutable m: |cpu|::Cpu;
+    let ok: bool = blocks? open(@mutable m) && |checks|::denied(@mutable m) && |checks|::verify(@mutable m);
+    match ok {
+        true -> |console|::Console::write_line("PASS: interpreted startup, denied owner, exit, memory limits and preemption"),
+        false -> { |console|::Console::write_line("FAIL: expected a Cathedral Colors or Notes build/preview.elf"); report(@m); }
+    };
+    |process|::ProcessExit::exit_process(match ok { true -> 0, false -> 1 });
+}
+
+machine open(m: @mutable |cpu|::Cpu) -> bool blocks? terminates? {
+    mutable file: [u8; 2097152];
+    let path: @[u8] = "build/preview.elf";
+    transition blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable file[..], 2097152) {
+        |fs|::IoResult::Ok { count } -> match count > 0 && count < 2097152 {
+            true -> |cpu|::load(m, @file[0..count]),
+            false -> false
+        },
+        _ -> (false)
+    }
+}
+
+machine report(m: @|cpu|::Cpu) terminates? {
+    field("status ", m.status);
+    field("  pc ", m.pc);
+    field("  address ", m.address);
+    field("  steps ", m.steps);
+    field("  rax ", m.regs[0]);
+    field("  rdi ", m.regs[7]);
+    field("  rsi ", m.regs[6]);
+    field("  rdx ", m.regs[2]);
+    |console|::Console::write_line("");
+}
+machine field(label: @[u8], value: u64) terminates? {
+    |console|::Console::write(label);
+    mutable buf: [u8; 16];
+    hex(@mutable buf, value, 16)
+    machine hex(buf: @mutable [u8; 16], value: u64, n: u64) terminates? {
+        transition n > 0 && n <= 16 {
+            true -> {
+                let digit: u64 = value & 15;
+                buf[n - 1] = match digit < 10 { true -> (48 + digit) as u8, false -> (87 +| digit) as u8 };
+                transition { _ -> hex(buf, value >> 4, n - 1) }
+            },
+            false -> |console|::Console::write(@buf[..])
+        }
+    }
+}
