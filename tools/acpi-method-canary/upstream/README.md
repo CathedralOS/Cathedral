@@ -106,7 +106,10 @@ The 195-byte forward-reference fixture from `package_name_references.rs`
 declares its package before the target Device. From a different scope, both
 engines returned 6 (Device) for TYP0. Both rejected SizeOf on that Device.
 GET0 returns the Device object in Cathedral and the pinned Rust interpreter.
-ACPIExec’s debugger reported AE_TYPE for that return. [Per-fixture results](../../../source/platform/libraries/acpi/test-scenarios.json)
+ACPIExec’s debugger reported AE_TYPE for that return. The native suite checks
+the raw relative NamePath and its declaration scope, the returned Device's
+exact namespace identity, TYP0 and SIZ0 at both widths.
+[Original forward-reference regression](../pinned_package_reference.omg) [Per-fixture results](../../../source/platform/libraries/acpi/test-scenarios.json)
 
 ### Root MAIN methods
 

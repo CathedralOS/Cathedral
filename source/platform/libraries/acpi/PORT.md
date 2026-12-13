@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 680
-translated, 21 omitted and 880 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 684
+translated, 21 omitted and 876 pending source anchors. The fixture inventory
 records a native translation for 36 of 66 Rust tests and compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
