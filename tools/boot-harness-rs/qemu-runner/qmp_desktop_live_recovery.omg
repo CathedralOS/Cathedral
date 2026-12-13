@@ -10,6 +10,7 @@
 // - session-live: lose the session, verify fresh sign-in and clean Notes,
 //   then exhaust the single replacement and verify protected fallback.
 use qmp.omg as qmp;
+use qmp_desktop_audio.omg as audio;
 use qmp_suites.omg as qs;
 use qmp_omega_desktop.omg as desktop;
 use qmp_pointer_session.omg as input;
@@ -51,7 +52,7 @@ reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead
                             false -> match |qmp|::bytes_eq(phase, "display-cold") {
                                 true -> blocks? cold_check(flow, qb, serial, ppm, font, sbuf, "note:18,28,1,disp ok", "display-cold"),
                                 false -> match |qmp|::bytes_eq(phase, "session-live") {
-                                    true -> blocks? session_live(flow, qb, serial, ppm, font, sbuf),
+                                    true -> blocks? session_live(flow, qb, serial, dir, ppm, font, sbuf),
                                     false -> {
                                         |stderr|::ErrorConsole::write_line("desktop-live-recovery: unknown phase");
                                         false
@@ -195,6 +196,7 @@ machine session_live(
     flow: @|net|::ConnectedFlow,
     qb: @mutable |qs|::QmpConnBuf,
     serial: @[u8],
+    dir: @[u8],
     ppm: @[u8],
     font: @[u8],
     sbuf: @mutable |qmp|::SerialBuf
@@ -203,15 +205,24 @@ blocks? terminates?
 reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
     + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
     let ok: bool = blocks? |desktop|::phase_picker_and_launcher(flow, qb, serial, ppm, font, sbuf)
-        && blocks? |desktop|::qmp_abs_click(flow, qb, 368, 720)
+        && blocks? play_tone(flow, qb, serial, dir, ppm, font, "session-before.wav")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 531, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:400,700,88ccff", "", "Notes on first page with Tone still running")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 400, 720)
         && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "", "Notes open clean before session loss")
         && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
         && blocks? |input|::tap_key(flow, qb, "r", 80)
         && blocks? |desktop|::wait_marker_checked(serial, "Cathedral boot: session replaced; sign in again", 30000, sbuf)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral display: reconnected", 30000, sbuf)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral input: reconnected", 30000, sbuf)
+        && blocks? |audio|::capture(flow, qb, dir, "session-disconnected.wav", false)
         && blocks? check2(flow, qb, serial, ppm, font, "text:400,412,ffffff,USER 1", "text:422,472,ffffff,UNSAVED WORK", "Fresh sign-in with the existing account and draft warning")
         && blocks? |desktop|::qmp_abs_click(flow, qb, 436, 384)
         && blocks? check2(flow, qb, serial, ppm, font, "px:368,700,88ccff", "px:4,4,101827", "Signed back in")
-        && blocks? |desktop|::qmp_abs_click(flow, qb, 368, 720)
+        && blocks? play_tone(flow, qb, serial, dir, ppm, font, "session-after.wav")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 531, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:400,700,88ccff", "", "Notes available in new session")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 400, 720)
         && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "", "Notes reopened without the lost draft")
         && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
         && blocks? |input|::tap_key(flow, qb, "r", 80)
@@ -223,7 +234,23 @@ reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead
             "Repeated session loss shows static SESSION ENDED / PLEASE RESTART screen"
         );
     match ok {
-        true -> { |console|::Console::write_line("PASS: desktop-live-recovery session (fresh sign-in, clean reopen, bounded retry)"); true },
+        true -> { |console|::Console::write_line("PASS: desktop-live-recovery session (display/input reconnected, AC97, clean reopen, bounded retry)"); true },
         false -> false
     }
+}
+
+
+machine play_tone(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8], dir: @[u8], ppm: @[u8], font: @[u8], name: @[u8]
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    blocks? |desktop|::qmp_abs_click(flow, qb, 667, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:497,705,ffbb88", "", "Tone on second chooser page")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 497, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:500,330,faf2e0", "", "Tone window opened")
+        && blocks? |audio|::capture(flow, qb, dir, name, true)
 }

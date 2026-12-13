@@ -4,7 +4,7 @@
 use {omega}/language/core/math/nat.omg;
 use {runtime}/ipc/main.omg as ipc;
 use {runtime}/kernel.omg;
-use {runtime}/time.omg;
+use {runtime}/ipc/handoff.omg;
 use {shared}/state.omg as shared_state;
 
 public machine open(
@@ -92,69 +92,10 @@ machine opened(
             channel.sender
         }
     };
-    let status: u64 = blocks? give(gate, context.clock, setup, remote, index);
+    let status: u64 = blocks? |handoff|::give(gate, context.clock, setup, remote, index);
     transition status == 0u64 {
         true -> blocks? next(gate, context, setup, index + 1u64),
         _ -> (status)
-    }
-}
-machine give(
-    gate: @|kernel|::Gate,
-    clock: u64,
-    setup: u64,
-    port: u64,
-    index: u64
-) -> u64
-    reaches none
-    blocks?
-{
-    let grant: [u64; 10] = [8u64, port, index, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    let status: u64 = blocks? attempt(gate, clock, setup, @grant, 0u64);
-    transition status == 0u64 {
-        true -> (0u64),
-        _ -> {
-            _ = |kernel|::Kernel::close(gate, port);
-            status
-        }
-    }
-}
-machine attempt(
-    gate: @|kernel|::Gate,
-    clock: u64,
-    setup: u64,
-    grant: @[u64; 10],
-    attempts: u64
-) -> u64
-    requires attempts <= 300u64
-    reaches none
-    blocks?
-    terminates by attempts -> |nat|::Nat::IncreasingTo(300u64)
-{
-    let sent: u64 = |kernel|::Kernel::endpoint_send(gate, setup, grant);
-    transition {
-        sent == 8u64 -> (0u64),
-        sent == |kernel|::WOULD_BLOCK && attempts < 300u64 -> blocks? wait_for_space(gate, clock, setup, grant, attempts),
-        _ -> (sent)
-    }
-}
-machine wait_for_space(
-    gate: @|kernel|::Gate,
-    clock: u64,
-    setup: u64,
-    grant: @[u64; 10],
-    attempts: u64
-) -> u64
-    requires attempts < 300u64
-    reaches none
-    blocks?
-    terminates by attempts -> |nat|::Nat::IncreasingTo(300u64)
-{
-    transition |time|::read(gate, clock) {
-        |time|::Tick::Read { value } -> {
-            _ = blocks? |time|::park_until(gate, |time|::after(value, 1u64));
-            blocks? attempt(gate, clock, setup, grant, attempts + 1u64)
-        },
-        |time|::Tick::Failed { code } -> (code)
     }
 }
 machine failed(

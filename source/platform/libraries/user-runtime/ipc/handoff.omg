@@ -1,0 +1,143 @@
+// A private sender retained by the owner can replace a service's client.
+// Each grant moves one endpoint. The index fixes its role within the set.
+use {omega}/language/core/math/nat.omg;
+use ipc/main.omg as ipc;
+use kernel.omg;
+use time.omg;
+
+public machine open(
+    gate: @|kernel|::Gate,
+    sender: @mutable u64
+) -> u64
+    reaches none
+{
+    close(gate, sender);
+    transition |ipc|::open(gate) {
+        |ipc|::Opened::Ready { channel } -> {
+            $sender = channel.sender;
+            channel.receiver
+        },
+        _ -> (0u64)
+    }
+}
+
+public machine close(
+    gate: @|kernel|::Gate,
+    sender: @mutable u64
+)
+    reaches none
+{
+    match $sender != 0u64 {
+        true -> {
+            _ = |kernel|::Kernel::close(gate, $sender);
+            $sender = 0u64;
+        },
+        _ -> {
+        }
+    }
+}
+
+public machine give(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    setup: u64,
+    port: u64,
+    index: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    let grant: [u64; 10] = [8u64, port, index, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let status: u64 = blocks? attempt(gate, clock, setup, @grant, 0u64);
+    transition status == 0u64 {
+        true -> (0u64),
+        _ -> {
+            _ = |kernel|::Kernel::close(gate, port);
+            status
+        }
+    }
+}
+machine attempt(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    setup: u64,
+    grant: @[u64; 10],
+    attempts: u64
+) -> u64
+    requires attempts <= 300u64
+    reaches none
+    blocks?
+    terminates by attempts -> |nat|::Nat::IncreasingTo(300u64)
+{
+    let sent: u64 = |kernel|::Kernel::endpoint_send(gate, setup, grant);
+    transition {
+        sent == 8u64 -> (0u64),
+        sent == |kernel|::WOULD_BLOCK && attempts < 300u64 -> blocks? wait_for_space(gate, clock, setup, grant, attempts),
+        _ -> (sent)
+    }
+}
+machine wait_for_space(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    setup: u64,
+    grant: @[u64; 10],
+    attempts: u64
+) -> u64
+    requires attempts < 300u64
+    reaches none
+    blocks?
+    terminates by attempts -> |nat|::Nat::IncreasingTo(300u64)
+{
+    transition |time|::read(gate, clock) {
+        |time|::Tick::Read { value } -> {
+            _ = blocks? |time|::park_until(gate, |time|::after(value, 1u64));
+            blocks? attempt(gate, clock, setup, grant, attempts + 1u64)
+        },
+        |time|::Tick::Failed { code } -> (code)
+    }
+}
+
+public machine take(
+    gate: @|kernel|::Gate,
+    route: u64,
+    index: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable packet: [u64; 10];
+    let length: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, route, @mutable packet);
+    validate(gate, length, @packet, index)
+}
+
+public machine poll(
+    gate: @|kernel|::Gate,
+    route: u64
+) -> u64
+    reaches none
+{
+    mutable packet: [u64; 10];
+    let length: u64 = |kernel|::Kernel::endpoint_try_receive(gate, route, @mutable packet);
+    transition length == |kernel|::WOULD_BLOCK {
+        true -> (length),
+        _ -> validate(gate, length, @packet, 0u64)
+    }
+}
+
+machine validate(
+    gate: @|kernel|::Gate,
+    length: u64,
+    packet: @[u64; 10],
+    index: u64
+) -> u64
+    reaches none
+{
+    transition {
+        length >= |kernel|::ERROR_BASE -> (0u64),
+        length == 8u64 && packet[0] == 8u64 && packet[2] == index -> (packet[1]),
+        _ -> {
+            _ = |kernel|::Kernel::close(gate, packet[1]);
+            0u64
+        }
+    }
+}

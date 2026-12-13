@@ -2,6 +2,7 @@
 use {input}/input.omg as inp;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/ipc/main.omg as ipc;
+use {runtime}/ipc/handoff.omg;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use {runtime}/time.omg;
@@ -78,7 +79,8 @@ public machine input_start(
         blocks?
         terminates?
     {
-        let moved: [u64; 5] = [admitted.source_send, admitted.source_recv, 0u64, 0u64, 0u64];
+        let route: u64 = |handoff|::open(gate, @mutable admitted.input_route);
+        let moved: [u64; 5] = [admitted.source_send, admitted.source_recv, route, 0u64, 0u64];
         let empty_loans: [u64; 14] = [
             0u64,
             0u64,
@@ -95,10 +97,14 @@ public machine input_start(
             0u64,
             0u64
         ];
-        let child: u64 = blocks? |task|::spawn(gate, launch1, arg, @moved, 2u64, @empty_loans, 0u64);
+        let child: u64 = blocks? |task|::spawn(gate, launch1, arg, @moved, 3u64, @empty_loans, 0u64);
         transition child < |kernel|::ERROR_BASE {
             true -> blocks? connect_input(gate, clock, admitted, launch1, child, deadline),
-            _ -> (child)
+            _ -> {
+                _ = |kernel|::Kernel::close(gate, route);
+                |handoff|::close(gate, @mutable admitted.input_route);
+                child
+            }
         }
     }
 

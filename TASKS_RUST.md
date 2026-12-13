@@ -19,19 +19,42 @@ is a separate child using the Matrix event loop with a fixed two-slot policy.
 The selected user's installed Matrix still owns desktop layout. See the
 [decision](wiki/spec/human_surface/compositor_and_seat.md#boot-matrix-and-session-failure).
 
-A session crash tears down its subtree. Boot Matrix keeps storage, rebuilds
-display/input/audio connections and starts a fresh session at sign-in once.
-The picker warns about possible draft loss. A second crash shows the protected
-restart screen. The current one-use endpoints require readmitting the attached
-services. Independent reconnection and initial-program failure remain separate
-work. The test account picker provides no credential authentication.
+A session crash tears down its subtree. [Reconnection](source/distribution/matrix/boot/process/admission/reconnect.omg)
+gives the still-running compositor, physical input source and optional mixer
+fresh session endpoints over private owner channels. Storage keeps its own
+lifetime. The driver and mixer keep their output ring. The picker warns about
+draft loss. A second loss or failed replacement ends the interactive session
+and admits display alone for a protected restart screen. Initial-program
+failure remains separate. The test account picker has no credential authentication.
 
-Verified on Windows x86-64 with the local Omega compiler. All 27 host tool
+Keep the original session frame allowance during replacement. A reader held by
+a surviving service can make a temporary reduction to zero return BUSY. Return
+the task slots, retry collection while the providers release old references
+(up to 300 one-tick waits), then apply the original admission checks. Boot's
+channel allowance is 15 (previously 11), within the existing kernel limits.
+No kernel ABI changes.
+
+Reconnection verification on Windows x86-64 with the local Omega compiler
+passed the 27 host self-tests, source format, staged layout (854 edges) and
+boundary checks. The focused QEMU session case passed with Tone playing before
+failure, silence at the picker and Tone playing again after re-entry. The
+five-boot suite is being rerun after a display-recovery QMP screenshot failure.
+
+Prior Boot Matrix baseline before independent service reconnection. All 27 host tool
 self-tests, source format check, staged source layout (854 package edges),
 boundary checks and the five QEMU desktop-live-recovery boots passed. The
 latter covers input/display recovery with saved drafts after cold boot, plus
 the session warning, re-entry, clean Notes and the second-failure screen.
-Kernel smoke passed during bring-up. The wider desktop variants are pending.
+Kernel smoke passed during bring-up. The ordinary desktop and desktop-lock
+workloads passed on fresh and cold boots, including three Notes instances,
+protected close, persisted Notes and Colors, and both running and suspended
+lock modes. The other desktop variants have not been swept.
+
+The Boot Matrix [supervision turn](source/distribution/matrix/boot/process/session.omg)
+checks display, physical input, storage readiness, sign-in and provider health
+in order. Each step returns control to the same loop. The
+[lifetime record](source/distribution/matrix/boot/process/lifetime.omg)
+clears user and lock state on replacement without replenishing service budgets.
 
 ### VS Code launch choices
 

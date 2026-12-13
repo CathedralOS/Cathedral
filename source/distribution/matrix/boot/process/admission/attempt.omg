@@ -1,6 +1,7 @@
 // Track temporary handles and task tickets until admission commits or unwinds.
 use {omega}/language/core/math/nat.omg;
 use {runtime}/connection/main.omg as conn;
+use {runtime}/ipc/handoff.omg;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use diagnostic.omg;
@@ -13,6 +14,8 @@ public data Admitted {
     audio_setup: u64;
     source_send: u64;
     source_recv: u64;
+    display_route: u64;
+    input_route: u64;
     display_task: u64;
     session_task: u64;
     input_task: u64;
@@ -20,6 +23,7 @@ public data Admitted {
 
 public data Attempt {
     tasks: [u64; 3];
+    display_route: u64;
     display_control: |conn|::Peer;
     has_display_control: bool;
     audio_setup: u64;
@@ -34,12 +38,33 @@ public machine stop_admitted(
     blocks?
     terminates?
 {
-    blocks? maybe_retire(gate, admitted.input_task);
-    blocks? maybe_retire(gate, admitted.session_task);
-    blocks? maybe_retire(gate, admitted.display_task);
+    blocks? stop_session(gate, admitted);
+    |handoff|::close(gate, @mutable admitted.input_route);
+    |handoff|::close(gate, @mutable admitted.display_route);
+    match admitted.input_task != 0u64 {
+        true -> blocks? retire_task(gate, admitted.input_task),
+        _ -> {
+        }
+    };
+    match admitted.display_task != 0u64 {
+        true -> blocks? retire_task(gate, admitted.display_task),
+        _ -> {
+        }
+    };
     admitted.input_task = 0u64;
-    admitted.session_task = 0u64;
     admitted.display_task = 0u64;
+}
+
+public machine stop_session(
+    gate: @|kernel|::Gate,
+    admitted: @mutable Admitted
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? maybe_retire(gate, admitted.session_task);
+    admitted.session_task = 0u64;
     close_if_set(gate, admitted.audio_setup);
     admitted.audio_setup = 0u64;
     close_if_set(gate, admitted.source_send);
@@ -47,7 +72,7 @@ public machine stop_admitted(
     admitted.source_send = 0u64;
     admitted.source_recv = 0u64;
     let ignored: u64 = blocks? |conn|::close(gate, @mutable admitted.session_peer);
-    release_dynamic_launches(gate, 0u64, 0u64);
+    reclaim(gate);
 
     machine maybe_retire(
         gate: @|kernel|::Gate,
@@ -82,6 +107,19 @@ public machine stop_admitted(
     {
         let ignored: u64 = |kernel|::Kernel::close(gate, handle);
     }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine reclaim(
+    gate: @|kernel|::Gate
+)
+    reaches none
+{
+    release_dynamic_launches(gate, 0u64, 0u64);
 
     machine release_dynamic_launches(
         gate: @|kernel|::Gate,

@@ -50,7 +50,8 @@ reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead
 }
 
 // QMP accepts an HMP command even when HMP reports an error as return text.
-// Both wavcapture and stopcapture return an empty string on success.
+// New QEMU builds return a deprecation warning even on success. Match
+// only that warning, then require the actual recording to pass verification.
 machine hmp(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, line: @[u8]) -> bool
 blocks? terminates?
 reaches |na|::NetworkSend + |na|::NetworkReceive + |pa|::StandardError {
@@ -63,13 +64,15 @@ reaches |na|::NetworkSend + |na|::NetworkReceive + |pa|::StandardError {
         false -> |qs|::QmpExchangeStatus::Disconnected
     };
     let text: @[u8] = @reply.bytes[0..|qmp|::clamp_u64(reply.len, 8192)];
-    transition exchange in |qs|::QmpExchangeStatus::Ok && (|qmp|::contains(text, "\"return\": \"\"") || |qmp|::contains(text, "\"return\":\"\"")) {
+    let warned: bool = |qmp|::contains(text, "is deprecated since v10.2, to be removed\\r\\n\"}")
+        && (|qmp|::contains(text, "warning: 'wavcapture'") || |qmp|::contains(text, "warning: 'stopcapture'"));
+    transition exchange in |qs|::QmpExchangeStatus::Ok && (warned || |qmp|::contains(text, "\"return\": \"\"") || |qmp|::contains(text, "\"return\":\"\"")) {
         true -> true,
         false -> { |stderr|::ErrorConsole::write_line(text); false }
     }
 }
 
-machine capture(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, dir: @[u8], name: @[u8], audible: bool) -> bool
+public machine capture(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, dir: @[u8], name: @[u8], audible: bool) -> bool
 blocks? terminates?
 reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
     + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {

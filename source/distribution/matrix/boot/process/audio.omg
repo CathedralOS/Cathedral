@@ -1,13 +1,15 @@
 // The desktop owner holds the two launch grants. Only the driver receives a
 // device lease; the mixer receives the complementary halves of two private
-// channels and the private setup receiver paired with the root Matrix.
+// channels and the private setup receiver paired with the user session.
 use {runtime}/ipc/main.omg as ipc;
+use {runtime}/ipc/handoff.omg;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use protocol.omg;
 use {runtime}/time.omg;
 
 public data Children {
+    route: u64;
     driver: u64;
     mixer: u64;
     next_check: u64;
@@ -124,8 +126,9 @@ machine start_mixer(
     reaches none
     blocks?
 {
-    let ports: [u64; 5] = [sender, receiver, setup, 0u64, 0u64];
-    let ticket: u64 = blocks? |task|::spawn(gate, mixer, 0u64, @ports, 3u64, loans, 0u64);
+    let route: u64 = |handoff|::open(gate, @mutable children.route);
+    let ports: [u64; 5] = [sender, receiver, setup, route, 0u64];
+    let ticket: u64 = blocks? |task|::spawn(gate, mixer, 0u64, @ports, 4u64, loans, 0u64);
     transition ticket < |kernel|::ERROR_BASE {
         true -> {
             children.driver = driver_ticket;
@@ -135,6 +138,8 @@ machine start_mixer(
         _ -> {
             _ = |kernel|::Kernel::close(gate, sender);
             _ = |kernel|::Kernel::close(gate, receiver);
+            _ = |kernel|::Kernel::close(gate, route);
+            |handoff|::close(gate, @mutable children.route);
             blocks? retire(gate, driver_ticket);
             false
         }
@@ -159,6 +164,7 @@ public machine stop(
     reaches none
     blocks?
 {
+    |handoff|::close(gate, @mutable children.route);
     match children.mixer != 0u64 {
         true -> {
             blocks? retire(gate, children.mixer);

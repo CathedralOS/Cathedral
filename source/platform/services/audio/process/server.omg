@@ -16,6 +16,7 @@ use {audio_service}/mixer.omg as amix;
 use {kernel_contracts}/user.omg as uabi;
 use {omega}/language/core/math/nat.omg;
 use {runtime}/entry.omg;
+use {runtime}/ipc/handoff.omg;
 use {runtime}/kernel.omg;
 use {runtime}/main.omg as rtm;
 use {runtime}/memory/main.omg as rmem;
@@ -51,6 +52,8 @@ data Routes [copy] {
     rings: PeerPorts;
     system_ring_rx: u64;
     desktop: bool;
+    route: u64;
+    setup: u64;
 }
 
 // Sleep until the first playback client appears. Once the root starts
@@ -1670,20 +1673,14 @@ public machine run_service(
     {
         mutable routes: Routes;
         transition {
-            env.count == 3u64 -> {
-                mutable handles: [u64; 6];
-                let ok: bool = blocks? receive_routes(gate, clk, env.endpoints[2], @mutable handles);
-                _ = |kernel|::Kernel::close(gate, env.endpoints[2]);
+            env.count == 3u64 || env.count == 4u64 -> {
                 routes.desktop = true;
-                routes.commands = PeerPorts { receive: handles[0], reply: handles[1] };
-                routes.rings = PeerPorts { receive: handles[2], reply: handles[3] };
-                routes.policy = PeerPorts { receive: handles[4], reply: handles[5] };
-                let result: u64 = match ok {
-                    true -> blocks? allocate_ring(gate, clk, env.endpoints[0], env.endpoints[1], @routes, dev_denied_ok),
-                    false -> (|uabi|::IO_ERROR)
+                routes.route = match env.count == 4u64 {
+                    true -> (env.endpoints[3]),
+                    false -> (0u64)
                 };
-                close_routes(gate, @handles, 0u64);
-                result
+                routes.setup = env.endpoints[2];
+                blocks? allocate_ring(gate, clk, env.endpoints[0], env.endpoints[1], @routes, dev_denied_ok)
             },
             env.count == 5u64 -> blocks? connect_lab(gate, clk, env, @mutable routes, dev_denied_ok),
             _ -> (|uabi|::BAD_HANDLE)
@@ -1776,10 +1773,53 @@ public machine run_service(
                 rt.clock_h = clk;
                 rt.next_mix_tick = read_tick(gate, clk) +% MIX_PERIOD_TICKS;
                 rt.dev_denied_ok = dev_denied_ok;
-                blocks? event_loop(gate, @mutable rt);
+                match rt.routes.desktop {
+                    true -> blocks? serve_clients(gate, @mutable rt),
+                    false -> blocks? event_loop(gate, @mutable rt)
+                };
                 blocks? shutdown_all(gate, @mutable rt);
                 0u64
             }
+        }
+    }
+
+    // The output ring belongs to the driver connection. Only the six
+    // session ports, streams and mixer policy are per client.
+    machine serve_clients(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable handles: [u64; 6];
+        let ok: bool = blocks? receive_routes(gate, rt.clock_h, rt.routes.setup, @mutable handles);
+        _ = |kernel|::Kernel::close(gate, rt.routes.setup);
+        match ok {
+            true -> {
+                rt.routes.commands = PeerPorts { receive: handles[0], reply: handles[1] };
+                rt.routes.rings = PeerPorts { receive: handles[2], reply: handles[3] };
+                rt.routes.policy = PeerPorts { receive: handles[4], reply: handles[5] };
+                rt.next_mix_tick = read_tick(gate, rt.clock_h) +% MIX_PERIOD_TICKS;
+                blocks? event_loop(gate, rt);
+                blocks? drop_all_streams(gate, rt, 0u64);
+                |amix|::mixer_init(@mutable rt.mixer);
+            },
+            _ -> {
+            }
+        };
+        close_routes(gate, @handles, 0u64);
+        let setup: u64 = match rt.routes.route != 0u64 {
+            true -> blocks? |handoff|::take(gate, rt.routes.route, 0u64),
+            _ -> (0u64)
+        };
+        transition setup != 0u64 {
+            true -> {
+                rt.routes.setup = setup;
+                blocks? serve_clients(gate, rt)
+            },
+            false -> done_ev()
         }
     }
 

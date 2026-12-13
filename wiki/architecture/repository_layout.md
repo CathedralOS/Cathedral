@@ -62,6 +62,18 @@ handles common transport. The [display service](../../source/platform/services/d
 composes authorized content. It has no concept of the chooser, a taskbar,
 or the rule for replacing a failed session.
 
+Reusable [World](../../source/platform/libraries/matrix/world/README.md)
+and [process runtime](../../source/platform/libraries/user-runtime/README.md)
+code support independent owners. The [independent Matrix lab](../../source/distribution/lab/matrix-composition/README.md)
+exercises those libraries with its own peers. It does not need the installed
+Matrix's [launch and recovery policies](../../source/distribution/matrix/README.md).
+The runtime handles endpoints, pending replies and parking. Each owner
+chooses budgets, placement and service offers within its grants.
+
+Bundled apps own their storage schemas and rendering. The distribution
+ships [Omega UI](../../source/distribution/libraries/omega-ui/) in this tree.
+Font, capture and UI development tools live in [tools/omega-ui](../../tools/omega-ui/).
+
 Capture pickers, settings screens, and desktop controls call platform contracts.
 Trusted platform owners still enforce authority, protected surfaces, visibility,
 and the operator's recovery and revoke path. Styling a prompt never bypasses
@@ -131,9 +143,8 @@ in `distribution/`. Marking a package as a contract names a boundary; it does
 not freeze an experimental ABI.
 
 Internal data structures stay with their implementation. The firmware
-declarations under `source/contracts/uefi`
-remain for port history. Avoid
-collecting new kernel or platform protocols in one root. Private protocols,
+declarations under `source/contracts/uefi` remain for port history.
+Avoid collecting new kernel or platform protocols in one root. Private protocols,
 manifests, proofs, migrations, and tests stay with their owners. Entry files follow
 [discoverability architecture](discoverability.md): show real sequencing at
 one level, with clear paths into the next owners.
