@@ -12,6 +12,7 @@ use routing.omg;
 use settings.omg;
 use bus.omg;
 use acquisition.omg;
+use endpoints.omg;
 use {protocol}/services.omg as service;
 use documents.omg;
 use {user_tasks}/regions.omg;
@@ -40,6 +41,7 @@ machine entry() crashes? Trap terminates? {
     check(w.io.kernel.tasks[0].report.ipc_sent == w.io.exchanges);
     check(w.io.kernel.tasks[1].report.ipc_received == w.io.exchanges);
     check(|acquisition|::storage(@w.picker.rights) && w.picker.rights.provider == 1);
+    check(w.io.delegated == 2 && |endpoints|::ready(@w.io.stores[0]));
     lookup(@mutable w.io);
     click(@mutable w, @mutable s, 400, 300);
     key(@mutable w, @mutable s, 5);
@@ -128,6 +130,12 @@ machine lookup(b: @mutable |bus|::Bus) crashes? Trap {
     check(|acquisition|::acquire(b, @mutable r, true, true, 1, 1) == |service|::INVALID);
     |bus|::leave(b);
     check(!b.failed && r.provider == 7);
+    check(|endpoints|::ready(@b.stores[3]));
+    let old: u64 = b.stores[3].request_send;
+    |bus|::retire(b, 3);
+    check(!b.failed && !|endpoints|::ready(@b.stores[3]));
+    check(!|channel|::send(@mutable b.kernel, 6, old, b.tick).ok);
+    |console|::Console::write_line("PASS: delegated storage channels retired and the old endpoint is unusable");
     |console|::Console::write_line("PASS: broker acquisition, incompatible version, missing service, repeated part and wrong provider");
 }
 
@@ -157,6 +165,7 @@ crashes? Trap terminates? {
     |workspace|::shortcut(w, s, 2);
     check(w.depth == 2 && w.levels[1].notes.app.temporary);
     check(w.levels[1].notes.rights.parts == 1 && w.levels[1].notes.rights.last_refusal == |service|::UNAVAILABLE);
+    check(!|endpoints|::ready(@w.io.stores[6]) && |endpoints|::ready(@w.io.stores[4]));
     check(w.levels[1].notes.app.length == 0 && w.realms[4].notes.count == 1);
     |workspace|::shortcut(w, s, 0);
     check(|tasks|::active(@w.levels[1].bar.owner) == |tasks|::NOTES);
@@ -225,6 +234,11 @@ crashes? Trap terminates? {
 }
 
 machine storage_frames(b: @mutable |bus|::Bus) crashes? Trap {
+    mutable other: |acquisition|::Rights;
+    check(|bus|::enter(b, 6));
+    check(|acquisition|::acquire(b, @mutable other, false, true, 1, 1) == 0);
+    check(|acquisition|::acquire(b, @mutable other, true, true, 1, 1) == 0);
+    |bus|::leave(b);
     let count: u64 = b.exchanges;
     let objects: u64 = b.attachments;
     mutable scope: |storage|::Scope;
@@ -259,6 +273,7 @@ machine storage_frames(b: @mutable |bus|::Bus) crashes? Trap {
     check(b.attachments == objects +| 4);
     check(clear(b, 6) && clear(b, 7) && clear(b, 12) && clear(b, 13));
     |bus|::leave(b);
+    |bus|::retire(b, 6);
     |console|::Console::write_line("PASS: scoped storage IPC, wrong provider, copy policy, revision and extent checks");
     machine clear(b: @|bus|::Bus, slot: u64) -> bool {
         let charges: |regions|::LimitsPair = |regions|::regions_charged(@b.kernel.regions, slot);

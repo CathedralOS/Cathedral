@@ -1,0 +1,66 @@
+// The broker creates two one-way channels for storage. Each ACQUIRE
+// response moves one end to the scheduled client. The other stays with
+// the provider. All four names are private to their owning kernel slot.
+use {contracts}/user.omg;
+use {hosted}/channel.omg;
+use {session}/session.omg;
+
+public data Connection {
+    request_send: u64;
+    request_receive: u64;
+    reply_send: u64;
+    reply_receive: u64;
+}
+
+public machine ready(c: @Connection) -> bool {
+    c.request_send != 0 && c.request_receive != 0 && c.reply_send != 0 && c.reply_receive != 0
+}
+
+public machine offer(k: @mutable |session|::Session, c: @mutable Connection, provider: u64,
+    second: bool, bytes: @[u8], tick: u64) -> bool {
+    let reply: |session|::SyscallOutcome = |channel|::simple(k, provider, |user|::IPC_HANDLE, 1, 0, tick);
+    let fresh: bool = match second {
+        true -> c.request_send != 0 && c.reply_send == 0 && c.reply_receive == 0,
+        false -> c.request_send == 0 && c.request_receive == 0
+    };
+    transition reply.ok && fresh {
+        true -> {
+            let pair: |session|::SyscallOutcome = |channel|::simple(k, provider, |user|::IPC_CREATE, 0, 0, tick);
+            transition pair.ok && pair.copyout_len == 16 {
+                true -> {
+                    let tx: u64 = |channel|::word(@pair.copyout, 0);
+                    let rx: u64 = |channel|::word(@pair.copyout, 8);
+                    let right: u64 = match second { true -> rx, false -> tx };
+                    let out: |session|::SyscallOutcome = |channel|::invoke(k, provider, |user|::IPC_SEND_CAP,
+                        reply.value, 0, bytes, right, tick);
+                    match second { true -> { c.reply_send = tx; }, false -> { c.request_receive = rx; } };
+                    out.ok && out.value == bytes.length
+                },
+                false -> (false)
+            }
+        },
+        false -> (false)
+    }
+}
+
+public machine retire(k: @mutable |session|::Session, c: @mutable Connection, client: u64, tick: u64) -> bool {
+    let provider: u64 = client +| 1;
+    let a: bool = close(k, client, c.request_send, tick);
+    let b: bool = close(k, client, c.reply_receive, tick);
+    let d: bool = close(k, provider, c.reply_send, tick);
+    let e: bool = close(k, provider, c.request_receive, tick);
+    c.request_send = 0;
+    c.request_receive = 0;
+    c.reply_send = 0;
+    c.reply_receive = 0;
+    a && b && d && e
+    machine close(k: @mutable |session|::Session, slot: u64, name: u64, tick: u64) -> bool {
+        transition name == 0 {
+            true -> (true),
+            false -> {
+                let out: |session|::SyscallOutcome = |channel|::simple(k, slot, |user|::IPC_CLOSE, name, 0, tick);
+                out.ok
+            }
+        }
+    }
+}
