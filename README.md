@@ -89,6 +89,8 @@ remembers your last choice. Only **Keep changes on saved disk** opens
 | Launch | What happens |
 | --- | --- |
 | Desktop · QEMU · Fresh disk every run | Opens the desktop with a new test disk. The next fresh launch replaces that test disk. |
+| Desktop · Native Windows · Users and nested Matrices · Saved workspace | [Open the native desktop](tools/native-desktop/README.md) and retain profiles, Colors and saved Notes in `build/native-workspace.bin`. No guest image required. |
+| Desktop · Native Windows · Saved workspace · Run last build | Open the same saved workspace immediately with the last Windows build. |
 | Desktop · Native Windows · Chooser, Colors and Notes · Temporary workspace | [Create users and nested workspaces](tools/native-desktop/README.md) with the linked apps. Session data expires when you close the window. Only Omega is required. |
 | Desktop · Native Windows · Run last build | Starts the previous Windows executable immediately. Use the preceding choice to include source changes. |
 | Desktop · QEMU hardware acceleration · Windows WHPX or Linux KVM · Fresh disk | Runs the interactive desktop using hardware virtualization. Requires an x86-64 host and the selected accelerator. |

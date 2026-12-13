@@ -1,0 +1,131 @@
+// One exclusive, synchronous file per saved desktop. No app controls the
+// path or receives the Windows handle. A temporary session never opens it.
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {system}/arguments.omg as args;
+use workspace.omg;
+use snapshot.omg;
+
+public data Store {
+    file: i64;
+    serial: u64;
+    saved: bool;
+    recovered: bool;
+}
+
+public boundary trait Disk {
+    machine open(path: @[u8; 27], access: u32, sharing: u32, security: u64,
+        disposition: u32, flags: u32, template: u64) -> i64
+        requires security == 0 && template == 0 && sharing == 0
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite +
+            |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation blocks?;
+    machine length(file: i64, size: @mutable i64) -> i32 reaches |fs|::FilesystemMetadataQuery blocks?;
+    machine seek(file: i64, distance: i64, at: @mutable i64, origin: u32) -> i32
+        requires origin == 0 && (distance == 0 || distance == 20480)
+        reaches |fs|::FilesystemMetadataQuery blocks?;
+    machine read(file: i64, bytes: @mutable [u8; 20480], count: u32, done: @mutable u32, async_ptr: u64) -> i32
+        requires count == 20480 && async_ptr == 0 reaches |fs|::FilesystemContentRead blocks?;
+    machine write(file: i64, bytes: @[u8; 20480], count: u32, done: @mutable u32, async_ptr: u64) -> i32
+        requires count == 20480 && async_ptr == 0 reaches |fs|::FilesystemContentWrite blocks?;
+    machine flush(file: i64) -> i32 reaches |fs|::FilesystemContentWrite blocks?;
+    machine close(file: i64) -> i32 reaches none blocks?;
+}
+
+public machine requested() -> bool {
+    mutable flag: [u8; 16];
+    transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+        |args|::ArgumentRead::Ok { length } -> (length == 7 && flag[0] == 45 && flag[1] == 45
+            && flag[2] == 115 && flag[3] == 97 && flag[4] == 118 && flag[5] == 101 && flag[6] == 100),
+        _ -> (false)
+    }
+}
+
+public machine mount(store: @mutable Store, w: @mutable |workspace|::Session) -> bool blocks? terminates? {
+    // build\native-workspace.bin. OPEN_ALWAYS with no sharing prevents two
+    // editors from publishing independent histories to the same file.
+    let path: [u8; 27] = [98,117,105,108,100,92,110,97,116,105,118,101,45,119,111,114,107,115,112,97,99,101,46,98,105,110,0];
+    let file: i64 = blocks? Disk::open(@path, 0xc0000000, 0, 0, 4, 0x00200080, 0);
+    transition file != -1 {
+        true -> {
+            store.file = file;
+            store.saved = true;
+            transition { _ -> blocks? load(store, w) }
+        },
+        false -> (false)
+    }
+}
+public machine unmount(store: @mutable Store) blocks? {
+    transition store.saved {
+        true -> {
+            _ = blocks? Disk::close(store.file);
+            store.saved = false;
+        },
+        false -> {}
+    }
+}
+
+machine load(store: @mutable Store, w: @mutable |workspace|::Session) -> bool blocks? terminates? {
+    mutable n: i64;
+    let ok: i32 = blocks? Disk::length(store.file, @mutable n);
+    transition {
+        ok == 0 || n < 0 || n > 40960 -> (false),
+        n == 0 -> (true),
+        n < 20480 -> (false),
+        _ -> blocks? choose(store, w, n)
+    }
+}
+machine choose(store: @mutable Store, w: @mutable |workspace|::Session, n: i64) -> bool blocks? terminates? {
+    mutable first: |snapshot|::Image;
+    mutable second: |snapshot|::Image;
+    let a: u64 = blocks? slot(store.file, @mutable first);
+    let b: u64 = match n == 40960 { true -> blocks? slot(store.file, @mutable second), false -> 0 };
+    store.recovered = n > 20480 && (a == 0 || b == 0);
+    transition {
+        b > a && b % 2 == 0 -> {
+            store.serial = b;
+            transition { _ -> |snapshot|::restore(w, @second) }
+        },
+        a > b && a % 2 == 1 -> {
+            store.serial = a;
+            transition { _ -> |snapshot|::restore(w, @first) }
+        },
+        _ -> (false)
+    }
+}
+machine slot(file: i64, out: @mutable |snapshot|::Image) -> u64 blocks? terminates? {
+    mutable bytes: u32;
+    let ok: i32 = blocks? Disk::read(file, @mutable out.bytes, 20480, @mutable bytes, 0);
+    transition ok != 0 && bytes == 20480 {
+        true -> |snapshot|::sequence(out),
+        false -> (0)
+    }
+}
+
+public machine commit(store: @mutable Store, w: @mutable |workspace|::Session) -> bool blocks? terminates? {
+    transition {
+        !store.saved || !w.changed -> (true),
+        store.serial == 0xffffffffffffffff -> (false),
+        _ -> blocks? update(store, w)
+    }
+}
+machine update(store: @mutable Store, w: @mutable |workspace|::Session) -> bool blocks? terminates? {
+    mutable image: |snapshot|::Image;
+    let next: u64 = store.serial +| 1;
+    |snapshot|::encode(w, @mutable image, next);
+    let offset: i64 = match next % 2 == 1 { true -> 0, false -> 20480 };
+    mutable at: i64;
+    let moved: i32 = blocks? Disk::seek(store.file, offset, @mutable at, 0);
+    transition moved != 0 && at == offset && (blocks? write_slot(store.file, @image)) {
+        true -> {
+            store.serial = next;
+            store.recovered = false;
+            w.changed = false;
+            true
+        },
+        false -> (false)
+    }
+}
+machine write_slot(file: i64, image: @|snapshot|::Image) -> bool blocks? {
+    mutable bytes: u32;
+    let written: i32 = blocks? Disk::write(file, @image.bytes, 20480, @mutable bytes, 0);
+    written != 0 && bytes == 20480 && (blocks? Disk::flush(file)) != 0
+}

@@ -4,6 +4,7 @@ use window.omg as win;
 use screen.omg;
 use workspace.omg;
 use controls.omg;
+use storage.omg;
 
 public boundary trait Clock {
     machine sleep(milliseconds: u32) reaches |time|::ClockObservation + |time|::ExecutionDelay;
@@ -13,6 +14,7 @@ data Desktop {
     surface: |screen|::Screen;
     session: |workspace|::Session;
     bar_pressed: bool;
+    store: |storage|::Store;
     down: bool;
     capture_depth: u64;
 }
@@ -21,12 +23,25 @@ machine entry_start() blocks? terminates? {
     mutable d: Desktop;
     // Windows supplies the dialog class. The client area has a fixed size.
     let class_name: [u8; 7] = [35,51,50,55,55,48,0];
-    let title: [u8; 41] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,116,101,109,112,111,114,97,114,121,41,0];
-    let window: u64 = |gui|::WindowsGuiHost::window_create_client(@class_name[..], @title[..], 0x10ca0000, 80, 60, 800, 640);
+    let saved: bool = |storage|::requested();
+    let temporary: [u8; 41] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,116,101,109,112,111,114,97,114,121,41,0];
+    let persistent: [u8; 37] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,115,97,118,101,100,41,0];
+    let title: @[u8] = match saved { true -> @persistent[..], false -> @temporary[..] };
+    let window: u64 = |gui|::WindowsGuiHost::window_create_client(@class_name[..], title, 0x10ca0000, 80, 60, 800, 640);
     transition window != 0 {
         true -> {
-            |workspace|::start(@mutable d.session, @mutable d.surface);
-            transition { _ -> blocks? pump(window, @mutable d) }
+            let ready: bool = !saved || (blocks? |storage|::mount(@mutable d.store, @mutable d.session));
+            match ready {
+                true -> {
+                    |workspace|::start(@mutable d.session, @mutable d.surface);
+                    blocks? pump(window, @mutable d);
+                },
+                false -> {
+                    blocks? |win|::unavailable(window);
+                    _ = |gui|::WindowsGuiHost::window_destroy(window);
+                }
+            };
+            transition { _ -> blocks? |storage|::unmount(@mutable d.store) }
         },
         false -> {}
     }
@@ -47,7 +62,8 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
             transition {
                 cancelled || kind == 16 || kind == 18 || (kind == 274 && key & 0xfff0 == 0xf060)
                     || (kind == 260 && key == 115) -> {
-                    let clean: bool = |workspace|::can_leave(@d.session, 0);
+                    let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
+                    let clean: bool = saved && |workspace|::can_leave(@d.session, 0);
                     transition clean || (blocks? |win|::discard(window)) {
                         true -> { _ = |gui|::WindowsGuiHost::window_destroy(window); },
                         false -> { d.surface.dirty = true; transition { _ -> blocks? pump(window, d) } }
@@ -55,6 +71,13 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                 },
                 _ -> {
                     dispatch(d, kind, key, message.words[3]);
+                    match kind == 256 || kind == 260 || kind == 513 || kind == 514 {
+                        true -> {
+                            let ok: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
+                            match ok { true -> {}, false -> { d.surface.dirty = true; } };
+                        },
+                        false -> {}
+                    };
                     transition { _ -> blocks? pump(window, d) }
                 }
             }
@@ -62,7 +85,8 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
         _ -> {
             match d.surface.dirty {
                 true -> {
-                    |controls|::draw(@mutable d.surface, d.session.user, d.session.depth, d.session.refused);
+                    |controls|::draw(@mutable d.surface, d.session.user, d.session.depth, d.session.refused,
+                        d.store.saved && d.session.changed, d.store.recovered);
                     present(window, @d.surface);
                 },
                 false -> {}
