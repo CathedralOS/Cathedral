@@ -10,96 +10,285 @@ use {integers}/integers.omg;
 use {integers}/conversions.omg;
 use {integers}/buffer_fields.omg;
 use model.omg as model_file;
-data Bytes [copy] {bytes:[u8;256];}
 
 // Inline executor Integers need no temporary namespace object or backing slot.
 // Width admission precedes ordinal selection, just as in the object entry.
-public machine integer_payload_at(number:u64,size:|integers|::IntegerSize,field_bits:u64,ordinal:u64)->|model_file|::PayloadResult {
- transition {field_bits==0 -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::Bounds}),
-  field_bits>2048 -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::Capacity}),
-  _ -> integer(number,size,field_bits,ordinal)}
- machine integer(number:u64,size:|integers|::IntegerSize,field_bits:u64,ordinal:u64)->|model_file|::PayloadResult {
-  let result:|model_file|::PayloadResult=integer_payload(number,size,field_bits,ordinal);result
- }
+public machine integer_payload_at(
+    number: u64,
+    size: |integers|::IntegerSize,
+    field_bits: u64,
+    ordinal: u64
+) -> |model_file|::PayloadResult {
+    transition {
+        field_bits == 0 -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Bounds }),
+        field_bits > 2048 -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity }),
+        _ -> integer(number, size, field_bits, ordinal)
+    }
+    machine integer(
+        number: u64,
+        size: |integers|::IntegerSize,
+        field_bits: u64,
+        ordinal: u64
+    ) -> |model_file|::PayloadResult {
+        let result: |model_file|::PayloadResult = integer_payload(number, size, field_bits, ordinal);
+        result
+    }
 }
 
-public machine payload_at(input:@[u8;1024],input_length:u64,unit:u64,store:@|model|::ObjectStore,source:u64,size:|integers|::IntegerSize,field_bits:u64,ordinal:u64)->|model_file|::PayloadResult {
- transition {field_bits==0 -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::Bounds}),
-  field_bits>2048 -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::Capacity}),
-  _ -> identity(input,input_length,unit,store,source,size,field_bits,ordinal)}
- machine identity(input:@[u8;1024],input_length:u64,unit:u64,store:@|model|::ObjectStore,source:u64,size:|integers|::IntegerSize,field_bits:u64,ordinal:u64)->|model_file|::PayloadResult {
-  let count:u64=store.space.object_count;
-  transition count<=64 && source<count && source<64 {true -> value(input,input_length,unit,store,source,size,field_bits,ordinal), _ -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})}
- }
- machine value(input:@[u8;1024],input_length:u64,unit:u64,store:@|model|::ObjectStore,source:u64,size:|integers|::IntegerSize,field_bits:u64,ordinal:u64)->|model_file|::PayloadResult {
-  transition store.space.objects[source].value {
-   |model|::Value::Integer {number} -> integer(number,size,field_bits,ordinal),
-   |model|::Value::Buffer {buffer_storage} -> bytes(input,input_length,unit,store,source,field_bits,ordinal),
-   |model|::Value::String {string_storage} -> bytes(input,input_length,unit,store,source,field_bits,ordinal),
-   _ -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::UnsupportedValue})
-  }
- }
- machine integer(number:u64,size:|integers|::IntegerSize,field_bits:u64,ordinal:u64)->|model_file|::PayloadResult {
-  let result:|model_file|::PayloadResult=integer_payload(number,size,field_bits,ordinal);result
- }
- machine bytes(input:@[u8;1024],input_length:u64,unit:u64,store:@|model|::ObjectStore,source:u64,field_bits:u64,ordinal:u64)->|model_file|::PayloadResult {
-  let read:|byte_storage|::ByteRead=|byte_storage|::read_bytes(input,input_length,unit,store,source);
-  transition read.outcome==|byte_storage|::ByteOutcome::Success {true -> validated(read,field_bits,ordinal), _ -> failed(read.outcome)}
- }
- machine failed(error:|byte_storage|::ByteOutcome)->|model_file|::PayloadResult {let reason:|object_conversions|::ConversionFailure=storage_failure(error);|model_file|::PayloadResult::Failure {reason:reason}}
- machine validated(read:|byte_storage|::ByteRead,field_bits:u64,ordinal:u64)->|model_file|::PayloadResult {
-  let length:u64=read.length;
-  transition length<=256 {true -> kind(read,field_bits,ordinal,length), _ -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::Capacity})}
- }
- machine kind(read:|byte_storage|::ByteRead,field_bits:u64,ordinal:u64,length:u64)->|model_file|::PayloadResult {
-  transition read.kind {|byte_storage|::ByteKind::String -> string(read,field_bits,ordinal,length), |byte_storage|::ByteKind::Buffer -> buffer(read,field_bits,ordinal,length)}
- }
- machine string(read:|byte_storage|::ByteRead,field_bits:u64,ordinal:u64,length:u64)->|model_file|::PayloadResult {
-  transition ordinal<length && ordinal<256 {true -> character(read,field_bits,ordinal,length), _ -> (|model_file|::PayloadResult::End {total:length})}
- }
- machine character(read:|byte_storage|::ByteRead,field_bits:u64,ordinal:u64,length:u64)->|model_file|::PayloadResult {
-  mutable character:Bytes=Bytes { bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };character.bytes[0]=read.bytes[ordinal];
-  let result:|model_file|::PayloadResult=copy_payload(@character.bytes,1,0,field_bits,length,ordinal);result
- }
- machine buffer(read:|byte_storage|::ByteRead,field_bits:u64,ordinal:u64,length:u64)->|model_file|::PayloadResult {
-  transition field_bits>0 && field_bits<=2048 && length<=256 {true -> rounds(read,field_bits,ordinal,length*8), _ -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::Bounds})}
- }
- machine rounds(read:|byte_storage|::ByteRead,field_bits:u64,ordinal:u64,bits:u64)->|model_file|::PayloadResult {
-  let total:u64=buffer_rounds(bits,field_bits);
-  transition ordinal<total {true -> start(read,field_bits,ordinal,total), _ -> (|model_file|::PayloadResult::End {total:total})}
- }
- machine start(read:|byte_storage|::ByteRead,field_bits:u64,ordinal:u64,total:u64)->|model_file|::PayloadResult {
-  // Establish bounded scalar arithmetic before multiplication, including MAX ordinal.
-  transition ordinal<2048 && field_bits<=2048 {true -> part(read,field_bits,ordinal,total,ordinal*field_bits), _ -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::Bounds})}
- }
- machine part(read:|byte_storage|::ByteRead,field_bits:u64,ordinal:u64,total:u64,start:u64)->|model_file|::PayloadResult {
-  let result:|model_file|::PayloadResult=copy_payload(@read.bytes,read.length,start,field_bits,total,ordinal);result
- }
+public machine payload_at(
+    input: @[u8; 1024],
+    input_length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    source: u64,
+    size: |integers|::IntegerSize,
+    field_bits: u64,
+    ordinal: u64
+) -> |model_file|::PayloadResult {
+    transition {
+        field_bits == 0 -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Bounds }),
+        field_bits > 2048 -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity }),
+        _ -> identity(input, input_length, unit, store, source, size, field_bits, ordinal)
+    }
+    machine identity(
+        input: @[u8; 1024],
+        input_length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        source: u64,
+        size: |integers|::IntegerSize,
+        field_bits: u64,
+        ordinal: u64
+    ) -> |model_file|::PayloadResult {
+        let count: u64 = store.space.object_count;
+        transition count <= 64 && source < count && source < 64 {
+            true -> value(input, input_length, unit, store, source, size, field_bits, ordinal),
+            _ -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        }
+    }
+    machine value(
+        input: @[u8; 1024],
+        input_length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        source: u64,
+        size: |integers|::IntegerSize,
+        field_bits: u64,
+        ordinal: u64
+    ) -> |model_file|::PayloadResult {
+        transition store.space.objects[source].value {
+            |model|::Value::Integer { number } -> integer(number, size, field_bits, ordinal),
+            |model|::Value::Buffer { buffer_storage } -> bytes(input, input_length, unit, store, source, field_bits, ordinal),
+            |model|::Value::String { string_storage } -> bytes(input, input_length, unit, store, source, field_bits, ordinal),
+            _ -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::UnsupportedValue })
+        }
+    }
+    machine integer(
+        number: u64,
+        size: |integers|::IntegerSize,
+        field_bits: u64,
+        ordinal: u64
+    ) -> |model_file|::PayloadResult {
+        let result: |model_file|::PayloadResult = integer_payload(number, size, field_bits, ordinal);
+        result
+    }
+    machine bytes(
+        input: @[u8; 1024],
+        input_length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        source: u64,
+        field_bits: u64,
+        ordinal: u64
+    ) -> |model_file|::PayloadResult {
+        let read: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, input_length, unit, store, source);
+        let result: |model_file|::PayloadResult = byte_payload_at(read, field_bits, ordinal);
+        result
+    }
 }
-machine integer_payload(number:u64,size:|integers|::IntegerSize,field_bits:u64,ordinal:u64)->|model_file|::PayloadResult {
- let normalized:u64=|integers|::normalize(size,number);
- transition ordinal==0 {true -> encode(normalized,size,field_bits), _ -> (|model_file|::PayloadResult::End {total:1})}
- machine encode(number:u64,size:|integers|::IntegerSize,field_bits:u64)->|model_file|::PayloadResult {
-  mutable payload:Bytes=Bytes { bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };let encoded:|integers|::IntegerResult=|conversions|::integer_to_buffer(size,number,@mutable payload.bytes);
-  let result:|model_file|::PayloadResult=copy_payload(@payload.bytes,encoded.value,0,field_bits,1,0);result
- }
+// Sequence an evaluated source after its declaring method has retired.
+public machine byte_payload_at(
+    read: |byte_storage|::ByteRead,
+    field_bits: u64,
+    ordinal: u64
+) -> |model_file|::PayloadResult {
+    transition {
+        field_bits == 0 -> |model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Bounds },
+        field_bits > 2048 -> |model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity },
+        read.outcome != |byte_storage|::ByteOutcome::Success -> |model_file|::PayloadResult::Failure { reason: storage_failure(read.outcome) },
+        _ -> validated(read, field_bits, ordinal)
+    }
+    machine validated(
+        read: |byte_storage|::ByteRead,
+        field_bits: u64,
+        ordinal: u64
+    ) -> |model_file|::PayloadResult {
+        let length: u64 = read.length;
+        transition length <= 256 {
+            true -> kind(read, field_bits, ordinal, length),
+            _ -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity })
+        }
+    }
+    machine kind(
+        read: |byte_storage|::ByteRead,
+        field_bits: u64,
+        ordinal: u64,
+        length: u64
+    ) -> |model_file|::PayloadResult {
+        transition read.kind {
+            |byte_storage|::ByteKind::String -> string(read, field_bits, ordinal, length),
+            |byte_storage|::ByteKind::Buffer -> buffer(read, field_bits, ordinal, length)
+        }
+    }
+    machine string(
+        read: |byte_storage|::ByteRead,
+        field_bits: u64,
+        ordinal: u64,
+        length: u64
+    ) -> |model_file|::PayloadResult {
+        transition ordinal < length && ordinal < 256 {
+            true -> character(read, field_bits, ordinal, length),
+            _ -> (|model_file|::PayloadResult::End { total: length })
+        }
+    }
+    machine character(
+        read: |byte_storage|::ByteRead,
+        field_bits: u64,
+        ordinal: u64,
+        length: u64
+    ) -> |model_file|::PayloadResult
+        requires ordinal < 256
+    {
+        mutable character: [u8; 256];
+        character[0] = read.bytes[ordinal];
+        let result: |model_file|::PayloadResult = copy_payload(@character, 1, 0, field_bits, length, ordinal);
+        result
+    }
+    machine buffer(
+        read: |byte_storage|::ByteRead,
+        field_bits: u64,
+        ordinal: u64,
+        length: u64
+    ) -> |model_file|::PayloadResult {
+        transition field_bits > 0 && field_bits <= 2048 && length <= 256 {
+            true -> rounds(read, field_bits, ordinal, length * 8),
+            _ -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Bounds })
+        }
+    }
+    machine rounds(
+        read: |byte_storage|::ByteRead,
+        field_bits: u64,
+        ordinal: u64,
+        bits: u64
+    ) -> |model_file|::PayloadResult {
+        let total: u64 = buffer_rounds(bits, field_bits);
+        transition ordinal < total {
+            true -> start(read, field_bits, ordinal, total),
+            _ -> (|model_file|::PayloadResult::End { total: total })
+        }
+    }
+    machine start(
+        read: |byte_storage|::ByteRead,
+        field_bits: u64,
+        ordinal: u64,
+        total: u64
+    ) -> |model_file|::PayloadResult {
+        // Establish bounded scalar arithmetic before multiplication, including MAX ordinal.
+        transition ordinal < 2048 && field_bits <= 2048 {
+            true -> part(read, field_bits, ordinal, total, ordinal * field_bits),
+            _ -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Bounds })
+        }
+    }
+    machine part(
+        read: |byte_storage|::ByteRead,
+        field_bits: u64,
+        ordinal: u64,
+        total: u64,
+        start: u64
+    ) -> |model_file|::PayloadResult {
+        let result: |model_file|::PayloadResult = copy_payload(@read.bytes, read.length, start, field_bits, total, ordinal);
+        result
+    }
 }
-machine buffer_rounds(bits:u64,width:u64)->u64 {
- transition bits==0 {true -> (1), _ -> nonzero(bits,width)}
- machine nonzero(bits:u64,width:u64)->u64 {
-  transition width>0 && width<=2048 && bits<=2048 {true -> ((bits-1)/width+1), _ -> (0)}
- }
+machine integer_payload(
+    number: u64,
+    size: |integers|::IntegerSize,
+    field_bits: u64,
+    ordinal: u64
+) -> |model_file|::PayloadResult {
+    let normalized: u64 = |integers|::normalize(size, number);
+    transition ordinal == 0 {
+        true -> encode(normalized, size, field_bits),
+        _ -> (|model_file|::PayloadResult::End { total: 1 })
+    }
+    machine encode(
+        number: u64,
+        size: |integers|::IntegerSize,
+        field_bits: u64
+    ) -> |model_file|::PayloadResult {
+        mutable payload: [u8; 256];
+        let encoded: |integers|::IntegerResult = |conversions|::integer_to_buffer(size, number, @mutable payload);
+        let result: |model_file|::PayloadResult = copy_payload(@payload, encoded.value, 0, field_bits, 1, 0);
+        result
+    }
 }
-machine copy_payload(source:@[u8;256],source_length:u64,start:u64,field_bits:u64,total:u64,ordinal:u64)->|model_file|::PayloadResult {
- transition field_bits>0 && field_bits<=2048 {true -> copy(source,source_length,start,field_bits,total,ordinal,(field_bits+7)/8), _ -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::Bounds})}
- machine copy(source:@[u8;256],source_length:u64,start:u64,field_bits:u64,total:u64,ordinal:u64,length:u64)->|model_file|::PayloadResult {
-  mutable result:Bytes=Bytes { bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };let error:u8=|buffer_fields|::copy_bits(source,source_length,start,@mutable result.bytes,length,0,field_bits);
-  transition error==0 {true -> (|model_file|::PayloadResult::Payload {total:total,ordinal:ordinal,length:length,bytes:result.bytes}), _ -> (|model_file|::PayloadResult::Failure {reason:|object_conversions|::ConversionFailure::Bounds})}
- }
+machine buffer_rounds(
+    bits: u64,
+    width: u64
+) -> u64 {
+    transition bits == 0 {
+        true -> (1),
+        _ -> nonzero(bits, width)
+    }
+    machine nonzero(
+        bits: u64,
+        width: u64
+    ) -> u64 {
+        transition width > 0 && width <= 2048 && bits > 0 && bits <= 2048 {
+            true -> (1 + (bits - 1) / width),
+            _ -> (0)
+        }
+    }
 }
-machine storage_failure(error:|byte_storage|::ByteOutcome)->|object_conversions|::ConversionFailure {
- transition error {|byte_storage|::ByteOutcome::Capacity -> (|object_conversions|::ConversionFailure::Capacity), |byte_storage|::ByteOutcome::Bounds -> (|object_conversions|::ConversionFailure::Bounds),
- |byte_storage|::ByteOutcome::Encoding -> (|object_conversions|::ConversionFailure::Encoding), |byte_storage|::ByteOutcome::UnsupportedValue -> (|object_conversions|::ConversionFailure::UnsupportedValue),
- |byte_storage|::ByteOutcome::ReferenceCycle -> (|object_conversions|::ConversionFailure::ReferenceCycle), |byte_storage|::ByteOutcome::WorkLimit -> (|object_conversions|::ConversionFailure::WorkLimit),
- _ -> (|object_conversions|::ConversionFailure::InvalidState)}
+machine copy_payload(
+    source: @[u8; 256],
+    source_length: u64,
+    start: u64,
+    field_bits: u64,
+    total: u64,
+    ordinal: u64
+) -> |model_file|::PayloadResult {
+    transition field_bits > 0 && field_bits <= 2048 {
+        true -> copy(source, source_length, start, field_bits, total, ordinal, (field_bits + 7) / 8),
+        _ -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Bounds })
+    }
+    machine copy(
+        source: @[u8; 256],
+        source_length: u64,
+        start: u64,
+        field_bits: u64,
+        total: u64,
+        ordinal: u64,
+        length: u64
+    ) -> |model_file|::PayloadResult {
+        mutable result: [u8; 256];
+        let error: u8 = |buffer_fields|::copy_bits(source, source_length, start, @mutable result, length, 0, field_bits);
+        transition error == 0 {
+            true -> (|model_file|::PayloadResult::Payload { total: total, ordinal: ordinal, length: length, bytes: result }),
+            _ -> (|model_file|::PayloadResult::Failure { reason: |object_conversions|::ConversionFailure::Bounds })
+        }
+    }
+}
+machine storage_failure(
+    error: |byte_storage|::ByteOutcome
+) -> |object_conversions|::ConversionFailure {
+    transition error {
+        |byte_storage|::ByteOutcome::Capacity -> (|object_conversions|::ConversionFailure::Capacity),
+        |byte_storage|::ByteOutcome::Bounds -> (|object_conversions|::ConversionFailure::Bounds),
+        |byte_storage|::ByteOutcome::Encoding -> (|object_conversions|::ConversionFailure::Encoding),
+        |byte_storage|::ByteOutcome::UnsupportedValue -> (|object_conversions|::ConversionFailure::UnsupportedValue),
+        |byte_storage|::ByteOutcome::ReferenceCycle -> (|object_conversions|::ConversionFailure::ReferenceCycle),
+        |byte_storage|::ByteOutcome::WorkLimit -> (|object_conversions|::ConversionFailure::WorkLimit),
+        _ -> (|object_conversions|::ConversionFailure::InvalidState)
+    }
 }

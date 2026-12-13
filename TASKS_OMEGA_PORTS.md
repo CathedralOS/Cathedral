@@ -1302,6 +1302,11 @@ A method can now load an explicitly supplied OEM definition block by signature, 
 
 DataTableRegion binds checked SDT identities to their supplied physical ranges during module and method execution. [Memory-map requirements and reference comparisons](source/platform/libraries/acpi/aml/operation-regions.PORT.md#supplying-an-sdt-location)
 
+For normal SystemMemory, SystemIO and EmbeddedControl Stores, the caller can
+now plan each source pass and complete its native requests against explicit
+responses. A partial Preserve write requests the previous word first.
+[Normal Field write verification](source/platform/libraries/acpi/field_writes/PORT.md#beginning-a-store-from-an-evaluated-field)
+
 A caller can decode a pending normal Field read from the supplied, checksummed
 SDT even when the OperationRegion begins before the table. Aligned, partial
 and multiword reads matched ACPICA at both Integer widths. Every aligned

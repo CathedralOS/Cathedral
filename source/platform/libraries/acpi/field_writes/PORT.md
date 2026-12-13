@@ -124,3 +124,21 @@ execution or whole Field write integration is claimed.
 Maximum checked fuel was 788,068 per body. The 454 scenarios comprise 381
 successful write recipes, 33 geometry errors, 19 count errors, 18 payload-length
 errors, two early/late missing-Previous errors, and one default-failure check.
+
+## Beginning a Store from an evaluated Field
+
+The pipeline accepts a suspended normal Field Store in SystemMemory, SystemIO
+or EmbeddedControl. It checks the entire address range, alignment, access
+width and Global Lock requirement before planning the requested source pass.
+Callers choose a distinct correlation for each pass and supply responses to
+the resulting region-relative transfer. The checked base translates its
+offsets to addresses. No AML execution resumes when a detached pass finishes.
+
+The original `normal_fields.rs` MAIN methods supply the Integer operands.
+The first Store plans a word write of 0xa5a5 at 0x40000, two byte writes of
+0x5a and 0xa5 at ports 0x40 and 0x41, or a Preserve read at port 0x40.
+The last case merges 4 into the low seven bits of the supplied word. The
+same entry accepts the String and Buffer captured from a method before it
+returns. ACPICA independently executed all three original methods through
+the second Store in its simulated regions.
+[Store planning](../pipeline/normal_store_pass.omg) · [Original transfer checks](../../../../../tools/acpi-method-canary/normal_store_transfers.omg)

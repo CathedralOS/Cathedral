@@ -10,144 +10,331 @@ use model.omg as model_file;
 use write.omg;
 use transfer_model.omg;
 
-machine failed_transfer(reason:|transfer_model|::TransferFailure)->|transfer_model|::WriteTransfer {
- mutable transfer:|transfer_model|::WriteTransfer;
- transfer.state=|transfer_model|::TransferState::Failed;
- transfer.failure=reason;
- transfer
+machine failed_transfer(
+    reason: |transfer_model|::TransferFailure
+) -> |transfer_model|::WriteTransfer {
+    mutable transfer: |transfer_model|::WriteTransfer;
+    transfer.state = |transfer_model|::TransferState::Failed;
+    transfer.failure = reason;
+    transfer
 }
 
 // Check field bounds and payload before issuing any I/O request.
 // Transfers that require a lock are rejected until a lock adapter exists.
-public machine begin(kind:|field_model|::DeclarationKind,field:@|field_model|::Field,region_bytes:u64,size:|integers|::IntegerSize,payload:@[u8;256],length:u64,correlation:u64)->|transfer_model|::WriteTransfer {
- let planned:|model|::PlanResult=|geometry|::plan(kind,field,region_bytes,size);
- transition planned {
-  |model|::PlanResult::Failure {error} -> (failed_transfer(|transfer_model|::TransferFailure::Admission {error:|model_file|::WriteError::Geometry {cause:error}})),
-  |model|::PlanResult::Ready {plan} -> check_payload(field,region_bytes,size,payload,length,correlation,plan)
- }
- machine check_payload(field:@|field_model|::Field,region_bytes:u64,size:|integers|::IntegerSize,payload:@[u8;256],length:u64,correlation:u64,plan:|model|::Plan)->|transfer_model|::WriteTransfer {
-  let admitted:|model_file|::ChunkWriteResult=|write|::assemble_chunk(|field_model|::DeclarationKind::Field,field,region_bytes,size,payload,length,0,|model|::Previous::Value {word:0});
-  transition admitted {
-   |model_file|::ChunkWriteResult::Failure {error} -> (failed_transfer(|transfer_model|::TransferFailure::Admission {error:error})),
-   |model_file|::ChunkWriteResult::Write {record,lock} -> check_lock(field,region_bytes,size,payload,length,correlation,plan,lock)
-  }
- }
- machine check_lock(field:@|field_model|::Field,region_bytes:u64,size:|integers|::IntegerSize,payload:@[u8;256],length:u64,correlation:u64,plan:|model|::Plan,lock:|model|::LockRequirement)->|transfer_model|::WriteTransfer {
-  transition lock==|model|::LockRequirement::NotRequested {true -> start(field,region_bytes,size,payload,length,correlation,plan), _ -> (failed_transfer(|transfer_model|::TransferFailure::UnmetLock))}
- }
- machine start(field:@|field_model|::Field,region_bytes:u64,size:|integers|::IntegerSize,payload:@[u8;256],length:u64,correlation:u64,plan:|model|::Plan)->|transfer_model|::WriteTransfer {
-  mutable transfer:|transfer_model|::WriteTransfer;
-  transfer.state=|transfer_model|::TransferState::Failed;
-  transfer.failure=|transfer_model|::TransferFailure::InvalidState;
-  transfer.field=field;
-  transfer.region_bytes=region_bytes;
-  transfer.size=size;
-  transfer.payload=payload;
-  transfer.length=length;
-  transfer.plan=plan;
-  transfer.correlation=correlation;
-  prepare(@mutable transfer);transfer
- }
+public machine begin(
+    kind: |field_model|::DeclarationKind,
+    field: @|field_model|::Field,
+    region_bytes: u64,
+    size: |integers|::IntegerSize,
+    payload: @[u8; 256],
+    length: u64,
+    correlation: u64
+) -> |transfer_model|::WriteTransfer {
+    let planned: |model|::PlanResult = |geometry|::plan(kind, field, region_bytes, size);
+    transition planned {
+        |model|::PlanResult::Failure { error } ->
+            (failed_transfer(|transfer_model|::TransferFailure::Admission { error: |model_file|::WriteError::Geometry { cause: error } })),
+        |model|::PlanResult::Ready { plan } -> check_payload(field, region_bytes, size, payload, length, correlation, plan)
+    }
+    machine check_payload(
+        field: @|field_model|::Field,
+        region_bytes: u64,
+        size: |integers|::IntegerSize,
+        payload: @[u8; 256],
+        length: u64,
+        correlation: u64,
+        plan: |model|::Plan
+    ) -> |transfer_model|::WriteTransfer {
+        let admitted: |model_file|::ChunkWriteResult = |write|::assemble_chunk(
+            |field_model|::DeclarationKind::Field,
+            field,
+            region_bytes,
+            size,
+            payload,
+            length,
+            0,
+            |model|::Previous::Value { word: 0 }
+        );
+        transition admitted {
+            |model_file|::ChunkWriteResult::Failure { error } -> (failed_transfer(|transfer_model|::TransferFailure::Admission { error: error })),
+            |model_file|::ChunkWriteResult::Write { record, lock } -> check_lock(field, region_bytes, size, payload, length, correlation, plan, lock)
+        }
+    }
+    machine check_lock(
+        field: @|field_model|::Field,
+        region_bytes: u64,
+        size: |integers|::IntegerSize,
+        payload: @[u8; 256],
+        length: u64,
+        correlation: u64,
+        plan: |model|::Plan,
+        lock: |model|::LockRequirement
+    ) -> |transfer_model|::WriteTransfer {
+        transition lock == |model|::LockRequirement::NotRequested {
+            true -> start(field, region_bytes, size, payload, length, correlation, plan),
+            _ -> (failed_transfer(|transfer_model|::TransferFailure::UnmetLock))
+        }
+    }
+    machine start(
+        field: @|field_model|::Field,
+        region_bytes: u64,
+        size: |integers|::IntegerSize,
+        payload: @[u8; 256],
+        length: u64,
+        correlation: u64,
+        plan: |model|::Plan
+    ) -> |transfer_model|::WriteTransfer {
+        mutable transfer: |transfer_model|::WriteTransfer;
+        transfer.state = |transfer_model|::TransferState::Failed;
+        transfer.failure = |transfer_model|::TransferFailure::InvalidState;
+        transfer.field = field;
+        transfer.region_bytes = region_bytes;
+        transfer.size = size;
+        transfer.payload = payload;
+        transfer.length = length;
+        transfer.plan = plan;
+        transfer.correlation = correlation;
+        prepare(@mutable transfer);
+        transfer
+    }
 }
-public machine progress(transfer:@|transfer_model|::WriteTransfer)->|transfer_model|::TransferProgress {
- transition transfer.state {
-  |transfer_model|::TransferState::Failed -> (|transfer_model|::TransferProgress::Failure {reason:transfer.failure,reads:transfer.reads,writes:transfer.writes}),
-  |transfer_model|::TransferState::Finished -> (|transfer_model|::TransferProgress::Finished {reads:transfer.reads,writes:transfer.writes}),
-  _ -> (|transfer_model|::TransferProgress::Pending {request:transfer.request})
- }
+public machine progress(
+    transfer: @|transfer_model|::WriteTransfer
+) -> |transfer_model|::TransferProgress {
+    transition transfer.state {
+        |transfer_model|::TransferState::Failed ->
+            (|transfer_model|::TransferProgress::Failure { reason: transfer.failure, reads: transfer.reads, writes: transfer.writes }),
+        |transfer_model|::TransferState::Finished -> (|transfer_model|::TransferProgress::Finished { reads: transfer.reads, writes: transfer.writes }),
+        _ -> (|transfer_model|::TransferProgress::Pending { request: transfer.request })
+    }
 }
-public machine same_request(a:|transfer_model|::Request,b:|transfer_model|::Request)->bool {
- a.kind==b.kind && a.correlation==b.correlation && a.serial==b.serial && a.chunk==b.chunk && a.offset==b.offset && a.width==b.width && a.value==b.value
+public machine same_request(
+    a: |transfer_model|::Request,
+    b: |transfer_model|::Request
+) -> bool {
+    a.kind == b.kind && a.correlation == b.correlation && a.serial == b.serial && a.chunk == b.chunk && a.offset == b.offset && a.width == b.width
+        && a.value == b.value
 }
 // Ignore mismatched, duplicate, or closed-transfer replies without mutating
 // state. Matching provider errors terminate the transfer; prior read/write
 // counts stay visible and never imply rollback or no side effects.
-public machine complete(transfer:@mutable |transfer_model|::WriteTransfer,completion:|transfer_model|::Completion)->|transfer_model|::Acceptance {
- transition transfer.state==|transfer_model|::TransferState::Reading || transfer.state==|transfer_model|::TransferState::Writing {
-  true -> active(transfer,completion),
-  _ -> (|transfer_model|::Acceptance::Rejected)
- }
- machine active(transfer:@mutable |transfer_model|::WriteTransfer,completion:|transfer_model|::Completion)->|transfer_model|::Acceptance {
-  transition completion {
-   |transfer_model|::Completion::Failure {request,cause} -> failed(transfer,request,cause),
-   |transfer_model|::Completion::Word {request,value} -> read(transfer,request,value),
-   |transfer_model|::Completion::Written {request} -> written(transfer,request)
-  }
- }
- machine failed(transfer:@mutable |transfer_model|::WriteTransfer,request:|transfer_model|::Request,cause:|transfer_model|::ProviderFailure)->|transfer_model|::Acceptance {
-  let same:bool=same_request(transfer.request,request);
-  transition same {true -> fail(transfer,cause), _ -> (|transfer_model|::Acceptance::Rejected)}
- }
- machine fail(transfer:@mutable |transfer_model|::WriteTransfer,cause:|transfer_model|::ProviderFailure)->|transfer_model|::Acceptance {
-  transfer.state=|transfer_model|::TransferState::Failed;transfer.failure=|transfer_model|::TransferFailure::Provider {cause:cause};|transfer_model|::Acceptance::Accepted
- }
- machine read(transfer:@mutable |transfer_model|::WriteTransfer,request:|transfer_model|::Request,value:u64)->|transfer_model|::Acceptance {
-  let same:bool=same_request(transfer.request,request);
-  transition same && transfer.state==|transfer_model|::TransferState::Reading && transfer.reads<257 {
-   true -> read_word(transfer,value), _ -> (|transfer_model|::Acceptance::Rejected)
-  }
- }
- machine read_word(transfer:@mutable |transfer_model|::WriteTransfer,value:u64)->|transfer_model|::Acceptance {
-  transfer.reads=transfer.reads+1;issue_write(transfer,|model|::Previous::Value {word:value});|transfer_model|::Acceptance::Accepted
- }
- machine written(transfer:@mutable |transfer_model|::WriteTransfer,request:|transfer_model|::Request)->|transfer_model|::Acceptance {
-  let same:bool=same_request(transfer.request,request);
-  transition same && transfer.state==|transfer_model|::TransferState::Writing && transfer.writes<257 {
-   true -> next(transfer), _ -> (|transfer_model|::Acceptance::Rejected)
-  }
- }
- machine next(transfer:@mutable |transfer_model|::WriteTransfer)->|transfer_model|::Acceptance {
-  transfer.writes=transfer.writes+1;prepare(transfer);|transfer_model|::Acceptance::Accepted
- }
+public machine complete(
+    transfer: @mutable |transfer_model|::WriteTransfer,
+    completion: |transfer_model|::Completion
+) -> |transfer_model|::Acceptance {
+    transition transfer.state == |transfer_model|::TransferState::Reading || transfer.state == |transfer_model|::TransferState::Writing {
+        true -> active(transfer, completion),
+        _ -> (|transfer_model|::Acceptance::Rejected)
+    }
+    machine active(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        completion: |transfer_model|::Completion
+    ) -> |transfer_model|::Acceptance {
+        transition completion {
+            |transfer_model|::Completion::Failure { request, cause } -> failed(transfer, request, cause),
+            |transfer_model|::Completion::Word { request, value } -> read(transfer, request, value),
+            |transfer_model|::Completion::Written { request } -> written(transfer, request)
+        }
+    }
+    machine failed(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        request: |transfer_model|::Request,
+        cause: |transfer_model|::ProviderFailure
+    ) -> |transfer_model|::Acceptance {
+        let same: bool = same_request(transfer.request, request);
+        transition same {
+            true -> fail(transfer, cause),
+            _ -> (|transfer_model|::Acceptance::Rejected)
+        }
+    }
+    machine fail(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        cause: |transfer_model|::ProviderFailure
+    ) -> |transfer_model|::Acceptance {
+        transfer.state = |transfer_model|::TransferState::Failed;
+        transfer.failure = |transfer_model|::TransferFailure::Provider { cause: cause };
+        |transfer_model|::Acceptance::Accepted
+    }
+    machine read(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        request: |transfer_model|::Request,
+        value: u64
+    ) -> |transfer_model|::Acceptance {
+        let same: bool = same_request(transfer.request, request);
+        transition same && transfer.state == |transfer_model|::TransferState::Reading && transfer.reads < 257 {
+            true -> {
+                transfer.reads = transfer.reads + 1;
+                issue_write(transfer, |model|::Previous::Value { word: value });
+                |transfer_model|::Acceptance::Accepted
+            },
+            _ -> (|transfer_model|::Acceptance::Rejected)
+        }
+    }
+    machine written(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        request: |transfer_model|::Request
+    ) -> |transfer_model|::Acceptance {
+        let same: bool = same_request(transfer.request, request);
+        transition same && transfer.state == |transfer_model|::TransferState::Writing && transfer.writes < 257 {
+            true -> {
+                transfer.writes = transfer.writes + 1;
+                prepare(transfer);
+                |transfer_model|::Acceptance::Accepted
+            },
+            _ -> (|transfer_model|::Acceptance::Rejected)
+        }
+    }
 }
-machine prepare(transfer:@mutable |transfer_model|::WriteTransfer) {
- let count:u64=transfer.plan.count;let index:u64=transfer.writes;
- transition count>0 && count<=257 && index<=count {
-  true -> selected(transfer,index,count), _ -> invalid(transfer)
- }
- machine selected(transfer:@mutable |transfer_model|::WriteTransfer,index:u64,count:u64) {
-  transition index==count {true -> finished(transfer), _ -> bounded(transfer,index)}
- }
- machine finished(transfer:@mutable |transfer_model|::WriteTransfer) {transfer.state=|transfer_model|::TransferState::Finished;}
- machine bounded(transfer:@mutable |transfer_model|::WriteTransfer,index:u64) {
-  transition index<257 {true -> chunk(transfer,index), _ -> invalid(transfer)}
- }
- machine chunk(transfer:@mutable |transfer_model|::WriteTransfer,index:u64) {
-  transition transfer.plan.update==|field_model|::UpdateRule::Preserve && transfer.plan.chunks[index].partial {
-   true -> read(transfer,index), _ -> write(transfer)
-  }
- }
- machine read(transfer:@mutable |transfer_model|::WriteTransfer,index:u64) {
-  transition index<257 && transfer.issued<514 {true -> issue(transfer,index), _ -> invalid(transfer)}
- }
- machine issue(transfer:@mutable |transfer_model|::WriteTransfer,index:u64) {
-  let serial:u64=transfer.issued;let offset:u64=transfer.plan.chunks[index].offset;let width:u64=transfer.plan.chunks[index].width;
-  transfer.request=|transfer_model|::Request { kind: |transfer_model|::RequestKind::Read, correlation: transfer.correlation, serial: serial, chunk: index, offset: offset, width: width, value: 0 };
-  transfer.issued=serial+1;transfer.state=|transfer_model|::TransferState::Reading;
- }
- machine write(transfer:@mutable |transfer_model|::WriteTransfer) {issue_write(transfer,|model|::Previous::Absent);}
- machine invalid(transfer:@mutable |transfer_model|::WriteTransfer) {transfer.state=|transfer_model|::TransferState::Failed;transfer.failure=|transfer_model|::TransferFailure::InvalidState;}
+machine prepare(
+    transfer: @mutable |transfer_model|::WriteTransfer
+) {
+    let count: u64 = transfer.plan.count;
+    let index: u64 = transfer.writes;
+    transition count > 0 && count <= 257 && index <= count {
+        true -> selected(transfer, index, count),
+        _ -> invalid(transfer)
+    }
+    machine selected(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        index: u64,
+        count: u64
+    ) {
+        transition index == count {
+            true -> finished(transfer),
+            _ -> bounded(transfer, index)
+        }
+    }
+    machine finished(
+        transfer: @mutable |transfer_model|::WriteTransfer
+    ) {
+        transfer.state = |transfer_model|::TransferState::Finished;
+    }
+    machine bounded(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        index: u64
+    ) {
+        transition index < 257 {
+            true -> chunk(transfer, index),
+            _ -> invalid(transfer)
+        }
+    }
+    machine chunk(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        index: u64
+    )
+        requires index < 257
+    {
+        transition transfer.plan.update == |field_model|::UpdateRule::Preserve && transfer.plan.chunks[index].partial {
+            true -> read(transfer, index),
+            _ -> write(transfer)
+        }
+    }
+    machine read(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        index: u64
+    ) {
+        let serial: u64 = transfer.issued;
+        transition index < 257 && serial < 514 {
+            true -> issue(transfer, index, serial),
+            _ -> invalid(transfer)
+        }
+    }
+    machine issue(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        index: u64,
+        serial: u64
+    )
+        requires index < 257 && serial < 514
+    {
+        let offset: u64 = transfer.plan.chunks[index].offset;
+        let width: u64 = transfer.plan.chunks[index].width;
+        transfer.request = |transfer_model|::Request {
+            kind: |transfer_model|::RequestKind::Read,
+            correlation: transfer.correlation,
+            serial: serial,
+            chunk: index,
+            offset: offset,
+            width: width,
+            value: 0
+        };
+        transfer.issued = serial + 1;
+        transfer.state = |transfer_model|::TransferState::Reading;
+    }
+    machine write(
+        transfer: @mutable |transfer_model|::WriteTransfer
+    ) {
+        issue_write(transfer, |model|::Previous::Absent);
+    }
+    machine invalid(
+        transfer: @mutable |transfer_model|::WriteTransfer
+    ) {
+        transfer.state = |transfer_model|::TransferState::Failed;
+        transfer.failure = |transfer_model|::TransferFailure::InvalidState;
+    }
 }
-machine issue_write(transfer:@mutable |transfer_model|::WriteTransfer,previous:|model|::Previous) {
- let index:u64=transfer.writes;let count:u64=transfer.plan.count;
- transition count<=257 && index<count && index<257 && transfer.issued<514 && transfer.plan.lock==|model|::LockRequirement::NotRequested {
-  true -> chunk(transfer,previous,index), _ -> invalid(transfer)
- }
- // begin already validated the plan and payload; reuse chunk_value directly
- // instead of re-planning the field after each reply.
- machine chunk(transfer:@mutable |transfer_model|::WriteTransfer,previous:|model|::Previous,index:u64) {
-  let chunk:|model|::Chunk=transfer.plan.chunks[index];
-  let composed:|model|::WordResult=|write|::chunk_value(chunk,transfer.plan.update,@transfer.payload,transfer.length,previous);
-  transition composed {
-   |model|::WordResult::Failure {error} -> failed(transfer,|model_file|::WriteError::Chunk {index:index,cause:error}),
-   |model|::WordResult::Word {value} -> issue(transfer,chunk.offset,chunk.width,value)
-  }
- }
- machine failed(transfer:@mutable |transfer_model|::WriteTransfer,error:|model_file|::WriteError) {transfer.state=|transfer_model|::TransferState::Failed;transfer.failure=|transfer_model|::TransferFailure::Admission {error:error};}
- machine issue(transfer:@mutable |transfer_model|::WriteTransfer,offset:u64,width:u64,value:u64) {
-  let serial:u64=transfer.issued;
-  transfer.request=|transfer_model|::Request {kind:|transfer_model|::RequestKind::Write,correlation:transfer.correlation,serial:serial,chunk:transfer.writes,offset:offset,width:width,value:value};
-  transfer.issued=serial+1;transfer.state=|transfer_model|::TransferState::Writing;
- }
- machine invalid(transfer:@mutable |transfer_model|::WriteTransfer) {transfer.state=|transfer_model|::TransferState::Failed;transfer.failure=|transfer_model|::TransferFailure::InvalidState;}
+machine issue_write(
+    transfer: @mutable |transfer_model|::WriteTransfer,
+    previous: |model|::Previous
+) {
+    let index: u64 = transfer.writes;
+    let count: u64 = transfer.plan.count;
+    transition count <= 257 && index < count && index < 257 && transfer.issued < 514 && transfer.plan.lock == |model|::LockRequirement::NotRequested {
+        true -> chunk(transfer, previous, index),
+        _ -> invalid(transfer)
+    }
+    // begin already validated the plan and payload; reuse chunk_value directly
+    // instead of re-planning the field after each reply.
+    machine chunk(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        previous: |model|::Previous,
+        index: u64
+    )
+        requires index < 257
+    {
+        let chunk: |model|::Chunk = transfer.plan.chunks[index];
+        let serial: u64 = transfer.issued;
+        let composed: |model|::WordResult = |write|::chunk_value(chunk, transfer.plan.update, @transfer.payload, transfer.length, previous);
+        transition composed {
+            |model|::WordResult::Failure { error } -> failed(transfer, |model_file|::WriteError::Chunk { index: index, cause: error }),
+            |model|::WordResult::Word { value } ->
+                match serial < 514 {
+                    true -> issue(transfer, chunk.offset, chunk.width, value, serial),
+                    false -> invalid(transfer)
+                }
+        }
+    }
+    machine failed(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        error: |model_file|::WriteError
+    ) {
+        transfer.state = |transfer_model|::TransferState::Failed;
+        transfer.failure = |transfer_model|::TransferFailure::Admission { error: error };
+    }
+    machine issue(
+        transfer: @mutable |transfer_model|::WriteTransfer,
+        offset: u64,
+        width: u64,
+        value: u64,
+        serial: u64
+    )
+        requires serial < 514
+    {
+        transfer.request = |transfer_model|::Request {
+            kind: |transfer_model|::RequestKind::Write,
+            correlation: transfer.correlation,
+            serial: serial,
+            chunk: transfer.writes,
+            offset: offset,
+            width: width,
+            value: value
+        };
+        transfer.issued = serial + 1;
+        transfer.state = |transfer_model|::TransferState::Writing;
+    }
+    machine invalid(
+        transfer: @mutable |transfer_model|::WriteTransfer
+    ) {
+        transfer.state = |transfer_model|::TransferState::Failed;
+        transfer.failure = |transfer_model|::TransferFailure::InvalidState;
+    }
 }
