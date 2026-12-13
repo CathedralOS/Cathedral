@@ -1,4 +1,5 @@
 use {boot_storage}/user_pool_storage.omg as upool;
+use lab/memory/mapping/edu_liveness.omg;
 // Verify the translation and effective hardware cache type for a discovered
 // EDU BAR under the active kernel root before a driver may use it. Reading
 // page-table words and MTRR/PAT MSRs grants no BAR access.
@@ -46,7 +47,7 @@ machine qualify(
         true ->
             match |discovery|::root_bus() {
                 |discovery|::Endpoint::Found { device, function, base, pin } -> {
-                    report(root, base, uc_mmio);
+                    let bar_verified: bool = report(root, base, uc_mmio);
                     let current: |pci_interrupt|::Route = match |pci_interrupt_mode|::on_pin(device, function, pin) {
                         true -> |pci_interrupt|::for_endpoint(route, device, function, pin),
                         false -> |pci_interrupt|::Route::Unavailable
@@ -56,7 +57,12 @@ machine qualify(
                             |serial|::serial_slice("EDU firmware interrupt GSI ");
                             |serial|::serial_u64(gsi as u64);
                             |serial|::serial_slice("\r\n");
-                            report_controller(root, uc_mmio, gsi as u32);
+                            let idle: bool = report_controller(root, uc_mmio, gsi as u32);
+                            match idle && bar_verified && device < 32 && function < 8 {
+                                true -> |edu_liveness|::qualify(base, device, function),
+                                false -> {
+                                }
+                            };
                         },
                         _ -> |serial|::serial_slice("EDU firmware interrupt route unavailable\r\n")
                     };
@@ -74,7 +80,7 @@ machine report_controller(
     root: u64,
     uc_mmio: @[u64; 32],
     gsi: u32
-)
+) -> bool
     requires address::Bound == 18446744073709551616
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
     invokes |extent|::ExtentRootProvider
@@ -91,16 +97,25 @@ machine report_controller(
                 LeafCheck::Valid { pat_index } ->
                     match verify_hardware_mtrr_uc(Q35_IO_APIC, pat_index) {
                         true -> inspect_entry(gsi),
-                        false -> |serial|::serial_slice("EDU I/O APIC cache type unavailable\r\n")
+                        false -> {
+                            |serial|::serial_slice("EDU I/O APIC cache type unavailable\r\n");
+                            false
+                        }
                     },
-                _ -> |serial|::serial_slice("EDU I/O APIC translation unavailable\r\n")
+                _ -> {
+                    |serial|::serial_slice("EDU I/O APIC translation unavailable\r\n");
+                    false
+                }
             },
-        false -> |serial|::serial_slice("EDU I/O APIC firmware UC range unavailable\r\n")
+        false -> {
+            |serial|::serial_slice("EDU I/O APIC firmware UC range unavailable\r\n");
+            false
+        }
     }
 }
 machine inspect_entry(
     gsi: u32
-)
+) -> bool
     requires address::Bound == 18446744073709551616
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
@@ -130,8 +145,14 @@ machine inspect_entry(
         _ -> false
     };
     match available {
-        true -> |serial|::serial_slice("EDU I/O APIC entry masked and idle\r\n"),
-        false -> |serial|::serial_slice("EDU I/O APIC entry unavailable\r\n")
+        true -> {
+            |serial|::serial_slice("EDU I/O APIC entry masked and idle\r\n");
+            true
+        },
+        false -> {
+            |serial|::serial_slice("EDU I/O APIC entry unavailable\r\n");
+            false
+        }
     }
 }
 machine requested(
@@ -152,7 +173,7 @@ machine report(
     root: u64,
     base: u32,
     uc_mmio: @[u64; 32]
-)
+) -> bool
     requires address::Bound == 18446744073709551616
     crashes? Trap
     crashes? Abort
@@ -171,14 +192,26 @@ machine report(
                 true -> {
                     |serial|::serial_slice("EDU firmware UC MMIO handoff verified\r\n");
                     transition verify_hardware_mtrr_uc(base as u64, pat_index) {
-                        true -> |serial|::serial_slice("EDU hardware MTRR UC verified\r\n"),
-                        false -> |serial|::serial_slice("EDU hardware MTRR UC unavailable\r\n")
+                        true -> {
+                            |serial|::serial_slice("EDU hardware MTRR UC verified\r\n");
+                            true
+                        },
+                        false -> {
+                            |serial|::serial_slice("EDU hardware MTRR UC unavailable\r\n");
+                            false
+                        }
                     }
                 },
-                false -> |serial|::serial_slice("EDU firmware UC MMIO handoff unavailable\r\n")
+                false -> {
+                    |serial|::serial_slice("EDU firmware UC MMIO handoff unavailable\r\n");
+                    false
+                }
             }
         },
-        LeafCheck::Invalid -> |serial|::serial_slice("EDU supervisor translation unavailable\r\n")
+        LeafCheck::Invalid -> {
+            |serial|::serial_slice("EDU supervisor translation unavailable\r\n");
+            false
+        }
     }
 }
 

@@ -898,3 +898,35 @@ partial acknowledgement and retirement/relaunch through the checked gate.
 [Compiler change](https://github.com/CathedralOS/Omega/pull/14885) ·
 [Exact direct-field candidate](https://github.com/CathedralOS/Cathedral/tree/c6edc84fffcaef54d2a6ff199f8aaddfd04e6cdb) ·
 [Stock kernel control](https://github.com/CathedralOS/Cathedral/commit/2c40896f18e460beb1e632e0f74681d15b77ecea)
+
+### EDU register liveness after ExitBootServices
+
+In the dedicated EDU profile, the kernel checks the active supervisor page
+translation, firmware UC range, hardware MTRRs and PAT, and the selected
+I/O APIC entry before using the first BAR page. It rereads the PCI ID, BAR0,
+command and interrupt status. With a matching identity, bus mastering clear
+and no pending interrupt, it temporarily enables memory decoding and masks
+INTx using the low PCI command word.
+
+The kernel samples identification and interrupt status through four-byte
+read grants. For a recognized, idle EDU it writes the observed liveness value
+back to the same register and checks that the device returns its complement.
+A second write restores the original reading. The kernel reads back both
+liveness and the restored PCI command before reporting
+`EDU register liveness restored`. The operation leaves the device's interrupt
+status and the I/O APIC redirection words intact.
+
+In five q35 boots the stopped-guest observer set a nondefault liveness value
+before the kernel qualified the device, then verified that value, BAR0, the
+command word, IRQ status and both redirection words after eight timer wakes.
+Slot 19.0, slot 18.0 and function 18.1 passed. With pending IRQ bits 0x21
+the kernel reported liveness unavailable and preserved both reasons. With an
+occupied redirection entry it skipped the register check.
+[Register access](../../source/kernel/boot/uefi/lab/memory/mapping/edu_liveness.omg)
+
+The same stock shared IPC bundle intermittently timed out after its phase 3
+marker on the controller-only kernel and on the liveness kernel. Both also
+completed all five IPC phases with the EDU at 19.0 and 18.1. A duplicate-device
+boot timed out while skipping EDU qualification, then completed on a rerun
+with the identical firmware and bundle. A diagnostic bundle reached phase 4
+peer introduction before one timeout. The cause of the IPC stall is open.
