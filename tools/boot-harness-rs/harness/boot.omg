@@ -228,6 +228,10 @@ machine interactive_mode(mode: @[u8]) -> bool reaches none {
     uses_saved_disk(mode) || stage_window(mode) || hardware_window(mode) || |bnd|::preview_mode(mode) || |u|::bytes_eq(mode, "interactive-fresh")
 }
 
+machine can_reuse_preview(mode: @[u8], target: @[u8]) -> bool reaches none {
+    |bnd|::preview_mode(mode) && window_accelerator(mode, target).length > 0 && !uses_saved_disk(mode)
+}
+
 public machine is_valid_boot_mode(mode: @[u8]) -> bool
 reaches none {
     |u|::bytes_eq(mode, "build-only")
@@ -603,9 +607,25 @@ blocks? terminates?
 reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
       + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-    transition is_valid_boot_mode(mode) && window_accelerator(mode, target).length != 0 {
-        true -> blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root, llvm_dir),
-        false -> |u|::fail("boot: unsupported mode or host. Hardware acceleration requires windows_x86_64 or linux_x86_64.")
+    transition {
+        !is_valid_boot_mode(mode) || window_accelerator(mode, target).length == 0 ->
+            |u|::fail("boot: unsupported mode or host. Hardware acceleration requires windows_x86_64 or linux_x86_64."),
+        |u|::bytes_eq(compiler, "reuse-preview") -> {
+            mutable out_dir: |u|::PathBuf;
+            mutable qr_bin: |u|::PathBuf;
+            mutable staged: |bnd|::StageResult;
+            let start: |time|::Instant = |time|::instant_now();
+            let ready: bool = can_reuse_preview(mode, target)
+                && |u|::p_join3(repo, "build/boot-harness-rs", mode, @mutable out_dir)
+                && (blocks? |bnd|::refresh_preview(repo, target, mode, |u|::pslice(@out_dir), @mutable qr_bin, @mutable staged));
+            |timing|::elapsed("boot preview_refresh_ms=", start);
+            match ready {
+                true -> blocks? resolve_and_run(repo, compiler, target, mode, timeout_ms, memory_mib,
+                    qemu_exe, ovmf_path, lib_root, llvm_dir, |u|::pslice(@qr_bin), |u|::pslice(@out_dir), @staged),
+                false -> |u|::fail("boot: cannot refresh Preview. Check build/preview.elf and run the full Try build/preview.elf launch for this mode first.")
+            }
+        },
+        _ -> blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root, llvm_dir)
     }
 
     machine run_boot(
@@ -698,7 +718,14 @@ reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::Stand
         let clear_bundle: @'a [u8] = match is_smoke { true -> "1", false -> "0" };
         let av_st: [@'a [u8]; 4] = ["--stage-esp", out_dir, efi_bin, clear_bundle];
         mutable cap: |u|::OutBuf;
-        let rc_st: i32 = blocks? |u|::spawn_capture(qr_bin, @av_st[..], repo, @env[..], @mutable cap);
+        // Invalidate the previous plan before replacing any part of its EFI tree.
+        mutable marker: |u|::PathBuf;
+        let cleared: bool = !|bnd|::preview_mode(mode) || (|u|::p_join(out_dir, "preview-plan.tsv", @mutable marker)
+            && (blocks? |u|::remove_file_if_exists(|u|::pslice(@marker))));
+        let rc_st: i32 = match cleared {
+            true -> blocks? |u|::spawn_capture(qr_bin, @av_st[..], repo, @env[..], @mutable cap),
+            false -> -1
+        };
         transition rc_st == 0 {
             true -> {
                 |u|::info("EFI image staged");
@@ -3571,6 +3598,15 @@ reaches none {
         && interactive_mode("interactive-fresh-stage") && stage_window("interactive-fresh-stage")
         && interactive_mode("interactive-hardware") && !stage_window("interactive-hardware")
         && interactive_mode("interactive-app") && !stage_window("interactive-app") && !uses_saved_disk("interactive-app")
+        && can_reuse_preview("interactive-app", "windows_x86_64")
+        && can_reuse_preview("interactive-app-stage", "macos_arm64")
+        && can_reuse_preview("interactive-app-hardware", "windows_x86_64")
+        && can_reuse_preview("interactive-app-hardware-stage", "linux_x86_64")
+        && !can_reuse_preview("interactive-app-hardware-stage", "macos_arm64")
+        && !can_reuse_preview("interactive", "windows_x86_64")
+        && !can_reuse_preview("interactive-stage", "linux_x86_64")
+        && !can_reuse_preview("interactive-fresh", "windows_x86_64")
+        && !can_reuse_preview("desktop", "linux_x86_64")
         && interactive_mode("interactive-app-stage") && stage_window("interactive-app-stage") && !uses_saved_disk("interactive-app-stage")
         && interactive_mode("interactive-app-hardware") && !stage_window("interactive-app-hardware")
         && interactive_mode("interactive-app-hardware-stage") && stage_window("interactive-app-hardware-stage")

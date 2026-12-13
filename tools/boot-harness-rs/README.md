@@ -38,6 +38,7 @@ Close the previous window before starting another run.
 | Hardware acceleration | `interactive-hardware` | `interactive-hardware-stage` on Linux x86-64 only | Replaces only `<mode>/guest.raw` on each launch. |
 | Try build/preview.elf | `interactive-app` | `interactive-app-stage` | Adds Preview to a fresh `<mode>/guest.raw`. |
 | Hardware acceleration with build/preview.elf | `interactive-app-hardware` | `interactive-app-hardware-stage` on Linux x86-64 only | Adds Preview to a fresh `<mode>/guest.raw`. |
+| Replace Preview · Run last build | Same preview mode as its full build | Same preview mode as its full build | Recreates only `<mode>/preview-refresh.raw`. |
 | Keep changes on saved disk | `interactive` | `interactive-stage` | Creates or updates `cathedral-storage.raw`. Guest writes persist. |
 
 Hardware acceleration runs the full guest kernel and independently built
@@ -84,6 +85,35 @@ the right edge of the last app tile to page through the catalogue. Open
 the app before pressing Enter to toggle its background. Pressing Enter
 with the launcher focused can open a second instance.
 Replace the file between runs to try a different program.
+
+### Replace just the app
+
+Once **Try build/preview.elf** has succeeded, close QEMU. Put a new app
+in `build/preview.elf` and select **Replace Preview · Run last build** with
+the same acceleration choice. This skips Omega and LLVM. For example, try
+`build/omega-user/distribution/applications/notes/native/program.elf`
+after Colors. Focus Preview, type a note, press F1, close just the app
+and reopen it. The note lasts until the end of that guest session.
+
+Each full preview build records its installation plan in
+`build/boot-harness-rs/<mode>/preview-plan.tsv` after building the disk.
+The replacement launch reuses that plan, EFI image, bundle, numbered
+programs, migration labels and host tools. It trims and size checks the
+new app, installs a fresh guarded volume, and starts the guest again.
+It leaves `guest.raw`, the saved desktop disk and the native workspace
+alone. Run the full launch after changing the OS, profile, labels or
+tooling. Reuse assumes a trusted, complete build directory and skips
+source freshness checks.
+
+From the command line, pass `reuse-preview` in the compiler position of
+`--boot` for one of the four preview modes. For example, on Windows with
+QEMU on PATH and automatic firmware discovery, run
+
+```powershell
+build/tools/harness/omega-program.exe --boot "$PWD" reuse-preview windows_x86_64 interactive-app 120000 256 (Get-Command qemu-system-x86_64.exe).Source -
+```
+
+### Guest admission
 
 Only the preview modes of the boot harness read that file. The installer trims a copy, assigns a
 display title and installs it under `Preview` in the user template. The
