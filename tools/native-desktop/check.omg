@@ -40,6 +40,7 @@ machine entry() crashes? Trap terminates? {
     manifests();
     status_placement();
     routed();
+    visual();
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
     |workspace|::start(@mutable w, @mutable s);
@@ -106,6 +107,58 @@ machine entry() crashes? Trap terminates? {
     optional_storage(@mutable w, @mutable s);
     storage_frames(@mutable w.io);
     disconnected(@mutable w, @mutable s);
+}
+
+machine visual() crashes? Trap terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    |workspace|::start(@mutable w, @mutable s);
+    stacked(@mutable w, @mutable s)
+}
+
+// Use physical click coordinates at the default geometry. The parent
+// and child each retain live Chooser pixels and separate pointer targets.
+machine stacked(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
+crashes? Trap terminates? {
+    click(w, s, 400, 300);
+    click(w, s, 324, 300);
+    check(w.depth == 1);
+    click(w, s, 152, 552);
+    check(w.depth == 2 && w.levels[1].bar.view.bounds.width == 784);
+    check(w.levels[1].bar.view.bounds.height == 496 && w.levels[1].bar.view.bar.y == 408);
+    click(w, s, 160, 456);
+    check(w.depth == 3 && w.levels[2].bar.view.bounds.height == 392);
+    check(w.levels[2].bar.view.bounds.x == 16 && w.levels[2].bar.view.bar.y == 304);
+    // These samples are inside the leftmost icon on each launcher.
+    check(s.pixels[(531 * 800 + 19) * 3] == 0x43 && s.pixels[(435 * 800 + 27) * 3] == 0x43
+        && s.pixels[(339 * 800 + 35) * 3] == 0x43);
+    |console|::Console::write_line("PASS: mouse-launched Matrices keep all three Chooser bars visible");
+    click(w, s, 112, 360);
+    key(w, s, 15);
+    check(w.levels[2].notes.app.length == 1 && !|workspace|::can_leave(w, 1));
+    click(w, s, 612, 552);
+    check(w.depth == 3 && w.live == 3);
+    click(w, s, 96, 552);
+    check(w.depth == 1 && w.live == 3 && |tasks|::active(@w.levels[0].bar.owner) == |tasks|::NOTES);
+    click(w, s, 152, 552);
+    check(w.depth == 3 && w.levels[2].notes.app.draft[0] == 97);
+    key(w, s, 6);
+    click(w, s, 612, 552);
+    check(w.depth == 1 && w.live == 1 && !w.io.failed);
+    |console|::Console::write_line("PASS: parent task switch, protected descendant, restored draft and parent X");
+    |workspace|::leave(w, s, true);
+    let large: |settings|::Record = |settings|::Record { revision: 7, height: 128, margin: 40 };
+    w.realms[0].config = large;
+    w.realms[1].config = large;
+    w.realms[2].config = large;
+    click(w, s, 324, 300);
+    click(w, s, 184, 496);
+    click(w, s, 224, 320);
+    check(w.depth == 3 && w.levels[2].bar.view.app.height == 64);
+    check(w.levels[2].bar.view.bar.height == 80 && w.levels[2].bar.directory.config.height == 128);
+    click(w, s, 176, 200);
+    check(|tasks|::active(@w.levels[2].bar.owner) == |tasks|::NOTES && !w.io.failed);
+    |console|::Console::write_line("PASS: maximum saved spacing still leaves a clickable third bar and editor");
 }
 
 machine paint_checks(b: @mutable |bus|::Bus, s: @mutable |screen|::Screen) crashes? Trap terminates? {
@@ -187,22 +240,25 @@ machine catalogues(w: @mutable |workspace|::Session) crashes? Trap {
 }
 
 machine scale() crashes? Trap {
-    let normal: |viewport|::Frame = |viewport|::fit(800, 640);
+    let desktop: |viewport|::Frame = |viewport|::fit(800, 600, false);
+    check(desktop.width == 800 && desktop.height == 600);
+    check(|viewport|::map(desktop, 799 | (599u64 << 16)) == (799 | (599u64 << 16)));
+    let normal: |viewport|::Frame = |viewport|::fit(800, 640, true);
     check(|viewport|::map(normal, 799 | (639u64 << 16)) == (799 | (639u64 << 16)));
-    let wide: |viewport|::Frame = |viewport|::fit(1921, 1080);
+    let wide: |viewport|::Frame = |viewport|::fit(1921, 1080, true);
     check(wide.left == 285 && wide.top == 0 && wide.width == 1350 && wide.height == 1080);
     check(!|viewport|::inside(wide, 284) && |viewport|::inside(wide, 285));
     check(|viewport|::inside(wide, 1634) && !|viewport|::inside(wide, 1635));
     check(|viewport|::map(wide, 960 | (540u64 << 16)) == (400 | (320u64 << 16)));
     check(|viewport|::map(wide, 0xfffe | (1600u64 << 16)) == (639u64 << 16));
-    let small: |viewport|::Frame = |viewport|::fit(400, 720);
+    let small: |viewport|::Frame = |viewport|::fit(400, 720, true);
     check(small.top == 200 && small.height == 320 && small.left == 0);
     check(!|viewport|::inside(small, 100 | (520u64 << 16)));
     check(|viewport|::map(small, 180 | (500u64 << 16)) == (360 | (600u64 << 16)));
     check(|viewport|::map(small, 480 | (0xffffu64 << 16)) == 799);
-    let minimized: |viewport|::Frame = |viewport|::fit(0, 0);
+    let minimized: |viewport|::Frame = |viewport|::fit(0, 0, true);
     check(!|viewport|::inside(minimized, 0) && |viewport|::map(minimized, 123) == 0);
-    |console|::Console::write_line("PASS: scaled frame, host strip, ignored margins, captured release and minimized window");
+    |console|::Console::write_line("PASS: desktop and inspector scaling, ignored margins, captured release and minimized window");
 }
 
 machine optional_storage(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
@@ -439,10 +495,13 @@ machine configure(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen
 
 machine routed() crashes? Trap {
     mutable seat: |routing|::Seat;
-    seat.layout = |settings|::open(|settings|::initial());
+    seat.layouts[1] = |settings|::open(|settings|::initial());
+    let second: |settings|::Layout = |settings|::within(|settings|::initial(), seat.layouts[1].app);
+    seat.layouts[2] = second;
+    seat.layouts[3] = |settings|::within(|settings|::initial(), |settings|::absolute(second, second.app));
     let press: |screen|::Event = |screen|::Event { kind: 0x100000101, a: 34, b: 546 };
     let first: |routing|::Delivery = |routing|::route(@mutable seat, 3, 1, press);
-    check(first.bar && first.event.a == 26 && first.event.b == 34);
+    check(first.depth == 1 && first.bar && first.event.a == 26 && first.event.b == 34);
     let release: |screen|::Event = |screen|::Event { kind: 0x100000001, a: 35, b: 212 };
     let captured: |routing|::Delivery = |routing|::route(@mutable seat, 3, 1, release);
     check(captured.bar && captured.event.b == 0);

@@ -40,6 +40,24 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+Click **Nested** on a Matrix's Chooser to open a child with its own bar.
+The [linked workspace](tools/native-desktop/workspace.omg) delegates
+only the app rectangle to the next Matrix. Up to three Choosers are
+visible at once. A lower bar can switch to a parent app and restore
+the same branch with Nested. F6 opens the host inspector. The ordinary
+desktop has no host footer.
+
+On Wine, reproduced the old full-screen replacement with mouse clicks.
+The Windows build then showed two and three bars with the same clicks.
+Checked typing in the grandchild, protecting a draft, restoring it after
+switching to the parent's Notes, closing the saved branch from the
+parent, reopening it and repeating switches after changing the root
+layout and maximizing. Resumed an older saved workspace directly into
+the third-level note with all three bars visible. Maximum bar height
+and spacing at every level kept the inner editor accessible. All 30
+Linux desktop groups, source layout and boundary passed. Physical
+Windows remains unverified.
+
 Use the [linked Windows desktop](tools/native-desktop/README.md)
 for the fast app loop. The Windows x64 build under Wine created a
 profile, saved a note at Matrix 3, paused inside that editor to run

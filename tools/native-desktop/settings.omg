@@ -16,6 +16,9 @@ public data Record [copy] {
     height: u64;
 }
 public data Layout [copy] {
+    // Only the outer bound is in screen coordinates. Stock placements
+    // stay local, exactly as they are delegated through each World.
+    bounds: |placement|::Rectangle;
     bar: |placement|::Rectangle;
     app: |placement|::Rectangle;
 }
@@ -34,8 +37,23 @@ public machine full() -> |placement|::Rectangle {
 public machine apply(view: @mutable Layout, r: Record, epoch: u64, f: @[u64; 8]) -> bool {
     let authorized: bool = valid(r) && epoch == f[1] && f[2] == r.margin && f[3] == r.height && f[4] == 8;
     let facts: |config|::Facts = |config|::Facts { authorized: authorized, busy: false,
-        extent: |placement|::Extent { width: 800, height: 600 }, standing: 14 };
-    transition |config|::prepare(@facts, |wire|::decode(f)) {
+        extent: |placement|::Extent { width: view.bounds.width, height: view.bounds.height }, standing: 14 };
+    // Saved preferences predate nested viewports. Two ancestors at
+    // maximum spacing and height can leave only 168 rows. Keep the
+    // preferred record, but use stock compact chrome when an editor
+    // would have fewer than 64 rows. Still reject malformed requests.
+    let request: |config|::Request = match |wire|::decode(f) {
+        |config|::Request::Layout { geometry } -> {
+            let small: bool = view.bounds.height < r.height +| (r.margin *| 2) +| 8 +| 64;
+            let compact: Record = initial();
+            |config|::Request::Layout { geometry: match small {
+                true -> |placement|::Geometry { margin: compact.margin, bar_height: compact.height, gap: 8 },
+                false -> geometry
+            } }
+        },
+        _ -> |config|::Request::Malformed
+    };
+    transition |config|::prepare(@facts, request) {
         |config|::Decision::Ready { plan } -> {
             view.app = plan.apps[0];
             view.bar = plan.chrome;
@@ -44,9 +62,19 @@ public machine apply(view: @mutable Layout, r: Record, epoch: u64, f: @[u64; 8])
         _ -> (false)
     }
 }
+public machine absolute(view: Layout, rect: |placement|::Rectangle) -> |placement|::Rectangle {
+    |placement|::Rectangle { x: view.bounds.x +| rect.x, y: view.bounds.y +| rect.y,
+        width: rect.width, height: rect.height }
+}
+
 public machine open(r: Record) -> Layout {
+    within(r, full())
+}
+
+public machine within(r: Record, bounds: |placement|::Rectangle) -> Layout {
     let f: [u64; 8] = [16, 1, r.margin, r.height, 8, 0, 0, 0];
     mutable view: Layout;
+    view.bounds = bounds;
     _ = apply(@mutable view, r, 1, @f);
     view
 }
