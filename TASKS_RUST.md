@@ -36,16 +36,16 @@ No kernel ABI changes.
 
 Reconnection verification on Windows x86-64 with the local Omega compiler
 passed the 27 host self-tests, source format, staged layout (854 edges) and
-boundary checks. The focused QEMU session case passed with Tone playing before
-failure, silence at the picker and Tone playing again after re-entry. The
-five-boot suite is being rerun after a display-recovery QMP screenshot failure.
+boundary checks. All five desktop-live-recovery boots passed, including
+input/display replacement with draft preservation and cold reopen, plus the
+session warning, re-entry, clean Notes and protected fallback. The session
+case verified AC97 recordings of playback, silence at sign-in and playback
+after re-entry. Desktop-audio also passed all five WAV checks. QEMU 10.2+
+may return a deprecation warning for wavcapture even on success. The harness
+accepts the observed warning and still verifies each WAV. An earlier QMP
+screendump failure after display recovery did not recur on the full rerun.
 
-Prior Boot Matrix baseline before independent service reconnection. All 27 host tool
-self-tests, source format check, staged source layout (854 package edges),
-boundary checks and the five QEMU desktop-live-recovery boots passed. The
-latter covers input/display recovery with saved drafts after cold boot, plus
-the session warning, re-entry, clean Notes and the second-failure screen.
-Kernel smoke passed during bring-up. The ordinary desktop and desktop-lock
+Prior baseline before independent reconnection included kernel smoke. The ordinary desktop and desktop-lock
 workloads passed on fresh and cold boots, including three Notes instances,
 protected close, persisted Notes and Colors, and both running and suspended
 lock modes. The other desktop variants have not been swept.
