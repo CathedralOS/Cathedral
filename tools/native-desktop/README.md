@@ -58,7 +58,9 @@ at the picker regardless of the last destination.
    same child to check that its saved note survived. **F12 Users** returns
    to the user picker. Both check for unsaved Notes and Settings in every
    affected level, including hidden children. Resume the relevant level
-   and save or discard through the editor before retrying.
+   and save through the editor before retrying. To discard all unsaved
+   changes in the current subtree, press **F8** a second time after a
+   refusal. A Windows dialog asks for confirmation and defaults to Cancel.
 6. The X inside an app closes just that app. The title-bar X closes the
    Windows workspace and asks before discarding an unsaved draft.
 7. Restart the saved workspace. Select the same user, open Nested and press
@@ -90,6 +92,20 @@ later refuses to store it.
 Press **Escape** or **F6** to return.
 
 ### Try a restricted subtree
+
+To start a child without app storage, press **F6**, then **F1**. The
+inspector shows **Next child app storage off**. Return with Escape and
+press F11 to create a new child. A running child keeps its original
+offer, so close it with F8 first if you see **F11 Back**.
+
+The linked launch checks the stock Matrix import policy. **Notes** can
+start without storage. It opens in temporary mode and sees no saved
+notes. **Colors** requires storage and cannot launch here. Further
+descendants inherit the omission. Chooser retains its own directory and
+Settings service. Return to the parent, restore the offer and launch a
+fresh child to work with the saved data again.
+
+### Change access while a Matrix runs
 
 Open a user or nested Matrix, then open **F6 Info**. The two switches
 apply immediately to this level and any children you open below it.

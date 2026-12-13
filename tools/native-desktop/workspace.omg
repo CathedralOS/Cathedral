@@ -20,6 +20,7 @@ public data Realm [copy] {
     revision: u64;
 }
 public data Level {
+    omit_child_storage: bool;
     no_keys: bool;
     no_writes: bool;
     bar: |launcher|::Launcher;
@@ -72,6 +73,16 @@ machine grants(w: @mutable Session) {
     };
     machine restricted(depth: u64, first: bool, second: bool, third: bool) -> u64 {
         match { depth >= 1 && first -> 1, depth >= 2 && second -> 2, depth >= 3 && third -> 3, _ -> 0 }
+    }
+}
+
+// Freeze the offer when creating a child. A switch to a parked Matrix
+// preserves the services under which it was launched.
+public machine child_storage(w: @mutable Session) {
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 2 && !w.levels[i].bar.owner.no_app_storage {
+        true -> { w.levels[i].omit_child_storage = !w.levels[i].omit_child_storage; },
+        false -> {}
     }
 }
 
@@ -189,6 +200,11 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
                 false -> {
                     w.live = i + 1;
                     let backing: Realm = w.realms[realm];
+                    let absent: bool = match i > 0 && parent < 3 {
+                        true -> w.levels[parent].bar.owner.no_app_storage || w.levels[parent].omit_child_storage,
+                        false -> false
+                    };
+                    w.levels[i].bar.owner.no_app_storage = absent;
                     w.levels[i].bar.pair = 1 + i * 3;
                     transition { _ -> boot(@mutable w.io, @mutable w.levels[i], s, backing, i < 2) }
                 }
@@ -208,7 +224,8 @@ machine boot(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Sc
     l.colors.bytes = backing.color;
     l.colors.revision = backing.revision;
     l.notes.files = backing.notes;
-    let receipt: u64 = |tasks|::open(@mutable l.bar.owner, |tasks|::COLORS);
+    let initial: u64 = match l.bar.owner.no_app_storage { true -> |tasks|::NOTES, false -> |tasks|::COLORS };
+    let receipt: u64 = |tasks|::open(@mutable l.bar.owner, initial);
     transition { _ -> show(b, l, s) }
 }
 machine show(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen) terminates? {
@@ -265,6 +282,7 @@ machine resume(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::
     s.area = l.bar.view.app;
     l.colors.read_only = l.bar.directory.read_only;
     l.notes.read_only = l.bar.directory.read_only;
+    l.notes.no_storage = l.bar.owner.no_app_storage;
     let client: bool = id == |tasks|::COLORS || id == |tasks|::NOTES;
     let pair: u64 = l.bar.pair +| (id -| 1);
     let live: bool = match client && |bus|::enter(b, pair) {
@@ -316,10 +334,16 @@ public machine can_leave(w: @Session, first: u64) -> bool terminates? {
 }
 
 public machine leave(w: @mutable Session, s: @mutable |screen|::Screen, all: bool) terminates? {
+    close(w, s, all, false)
+}
+public machine discard_subtree(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
+    close(w, s, false, true)
+}
+machine close(w: @mutable Session, s: @mutable |screen|::Screen, all: bool, discard: bool) terminates? {
     let first: u64 = match all { true -> 0, false -> w.depth -| 1 };
     transition {
         w.depth == 0 -> {},
-        !can_leave(w, first) -> { w.refused = true; },
+        !discard && !can_leave(w, first) -> { w.refused = true; },
         _ -> {
             w.refused = false;
             retire(w, first);

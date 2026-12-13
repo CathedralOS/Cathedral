@@ -40,6 +40,15 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+F6 then F1 changes app storage for the next child. Existing instances
+keep their grants. On Wine a child without storage opened temporary
+Notes, refused Colors and propagated the restriction to its child.
+F8 twice asked before discarding the draft. Cancel preserved it, then
+confirming closed that subtree. Restoring storage and creating a child
+revealed the original saved note. Linux native checks also cover both
+launch rules. Linked requirements mirror the installed declarations
+in `requirements.linked`. Layout and boundary checks passed.
+
 [Resume last app and Matrix](tools/native-desktop/README.md#return-directly-to-an-app)
 uses `--resume` with the last Windows build. The existing saved command
 retains the picker. One reserved checkpoint word records the profile,
@@ -179,8 +188,8 @@ app close and reopen. A separate Wine desktop test reproduced the title-bar
 X leaving the process alive. Handling the dialog's queued IDCANCEL fixed it.
 With the same click sequence the inner X retired Colors, then the title-bar
 X exited the workspace. Physical Windows still needs qualification.
-The window does not load external binaries. That requires isolated guest
-execution, syscall mediation and support for the other startup services.
+The window inspects external program images as data. Running them requires
+isolation, syscall mediation and the other startup services.
 
 ### Virtual launches and desktop preview
 
