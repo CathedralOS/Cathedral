@@ -542,9 +542,24 @@ the workspace file alone restored the nested install and the saved text.
 F7 loaded the ELF alone and then preferred a newly added CTH file. Native
 Windows testing remains open.
 
-1. Compare [Colors](wiki/design/part_8_developer/02_testing_and_simulation.md#loading-an-independently-built-program)
-   startup, service acquisition, save and reopen under equivalent and
-   restricted grants in the kernel and the foreign host.
+The [disk installer](tools/storage-lab/host_store.omg) and
+[volume checker](tools/volume-cli/db_ops.omg) now recognize the new
+header using the logical size from the manifest. The volume self-test,
+fresh install and reinstall passed. A truncated app failed installation.
+
+On the Boot Matrix base at `3976ec08`, a fresh UEFI build with Omega
+`f9b26806966` passed the QEMU 8.2 TCG ring-3 syscall and fault smoke
+checks. The pinned host and userspace compiler was `a2c7dfc721a`.
+A temporary harness staged the distribution and verified 1,179 records
+with the preview. The separate boot directory used the new kernel
+(SHA-256 prefix `4f91fecd599cfba9`) and that staged bundle and disk.
+The same Sky file as on Windows (SHA-256 prefix `e859f51d28cf281e`)
+appeared on page two with custom artwork. A click and Enter changed
+blue to amber. Closing and reopening restored amber. The later service
+reconnection changes on main were outside this guest run.
+
+1. Repeat the [shared app test](wiki/design/part_8_developer/02_testing_and_simulation.md#loading-an-independently-built-program)
+   with narrower grants on both hosts and compare the refusals.
 2. Exercise migration before retiring ELF support. Install a re-encoded
    candidate alongside a running ELF instance, fail publication, then
    retry successfully. Verify the previous selection survives failure,

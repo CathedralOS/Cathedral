@@ -1,6 +1,7 @@
 // Host CoW B+tree scan/copy/compare utilities, pure-Omega object store
 // operations (streaming chunked content publication, metadata, path resolution,
 // subtree copy, reachability collection), and Matrix config codec.
+use {kernel}/executable.omg;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -1060,14 +1061,14 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
 }
 
 // Stream a host file (up to MAX_BYTES) into root `root` without allocating a 2 MiB buffer.
-// If `require_elf` is true, refuses files that do not start with `\x7fELF`.
+// Program content requires a recognized executable header.
 // If `dry_run` is true, computes only the manifest digest and length without mutating `eng`.
 public machine store_put_file(
     eng: @mutable |heng|::Engine,
     vol: @mutable |hvol|::HostVolume,
     root: u8,
     path: @[u8],
-    require_elf: bool,
+    require_program: bool,
     dry_run: bool
 ) -> PutContentOutcome
 blocks? terminates?
@@ -1076,7 +1077,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     + |fs_auth|::FilesystemNamespaceMutation {
     let opened: |fs|::OpenResult = blocks? |io|::open_ro(path);
     transition opened {
-        |fs|::OpenResult::Ok { file } -> blocks? with_file(eng, vol, root, file, require_elf, dry_run),
+        |fs|::OpenResult::Ok { file } -> blocks? with_file(eng, vol, root, file, require_program, dry_run),
         _ -> (PutContentOutcome::Err)
     }
     machine with_file(
@@ -1084,13 +1085,13 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         vol: @mutable |hvol|::HostVolume,
         root: u8,
         f: |fs|::File,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool
     ) -> PutContentOutcome
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
         let fl: |io|::FileLenOutcome = blocks? |io|::file_len(f);
-        let res: PutContentOutcome = blocks? match_len(eng, vol, root, f, fl, require_elf, dry_run);
+        let res: PutContentOutcome = blocks? match_len(eng, vol, root, f, fl, require_program, dry_run);
         _ = blocks? |fs|::Filesystem::close(f);
         res
     }
@@ -1100,13 +1101,13 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         root: u8,
         f: |fs|::File,
         fl: |io|::FileLenOutcome,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool
     ) -> PutContentOutcome
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition fl {
-            |io|::FileLenOutcome::Ok { len } -> blocks? check_size(eng, vol, root, f, len, require_elf, dry_run),
+            |io|::FileLenOutcome::Ok { len } -> blocks? check_size(eng, vol, root, f, len, require_program, dry_run),
             _ -> (PutContentOutcome::Err)
         }
     }
@@ -1116,20 +1117,17 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         root: u8,
         f: |fs|::File,
         len: u64,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool
     ) -> PutContentOutcome
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition {
             len > |records|::MAX_BYTES -> (PutContentOutcome::Err),
-            require_elf && len < 4u64 -> (PutContentOutcome::Err),
-            len <= |records|::INLINE_BYTES -> blocks? do_inline(eng, vol, root, f, len, require_elf, dry_run),
-            _ -> blocks? do_chunked(eng, vol, root, f, len, require_elf, dry_run)
+            require_program && len < 4u64 -> (PutContentOutcome::Err),
+            len <= |records|::INLINE_BYTES -> blocks? do_inline(eng, vol, root, f, len, require_program, dry_run),
+            _ -> blocks? do_chunked(eng, vol, root, f, len, require_program, dry_run)
         }
-    }
-    machine is_elf_magic(buf: @[u8]) -> bool reaches none {
-        buf.length >= 4u64 && buf[0] == 127u8 && buf[1] == 69u8 && buf[2] == 76u8 && buf[3] == 70u8
     }
     machine do_inline(
         eng: @mutable |heng|::Engine,
@@ -1137,7 +1135,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         root: u8,
         f: |fs|::File,
         len: u64,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool
     ) -> PutContentOutcome
     requires len <= |records|::INLINE_BYTES
@@ -1145,7 +1143,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         mutable data: [u8; 128];
         let ok: bool = blocks? |io|::read_exact_at(f, @mutable data[0..len], len, 0u64);
-        transition ok && (!require_elf || is_elf_magic(@data[0..len])) {
+        transition ok && (!require_program || program_prefix(@data[0..len], len)) {
             true -> blocks? finish_inline(eng, vol, root, @data[0..len], len, dry_run),
             _ -> (PutContentOutcome::Err)
         }
@@ -1207,7 +1205,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         root: u8,
         f: |fs|::File,
         len: u64,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool
     ) -> PutContentOutcome
     requires len > |records|::INLINE_BYTES && len <= |records|::MAX_BYTES
@@ -1215,7 +1213,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let count: u64 = |layout|::chunk_count(len, 4032u32);
         transition count >= 1u64 && count <= 521u64 {
-            true -> blocks? stream_chunks(eng, vol, root, f, len, count, require_elf, dry_run),
+            true -> blocks? stream_chunks(eng, vol, root, f, len, count, require_program, dry_run),
             _ -> (PutContentOutcome::Err)
         }
     }
@@ -1226,7 +1224,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         f: |fs|::File,
         len: u64,
         count: u64,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool
     ) -> PutContentOutcome
     requires len <= |records|::MAX_BYTES && count >= 1u64 && count <= 521u64
@@ -1244,7 +1242,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         mbuf[15] = ((count >> 16u64) & 0xffu64) as u8;
         mbuf[16] = ((count >> 24u64) & 0xffu64) as u8;
         mutable cbuf: [u8; 4032];
-        blocks? loop_fch(eng, vol, root, f, len, count, 0u64, require_elf, dry_run, @mutable cbuf, @mutable mbuf)
+        blocks? loop_fch(eng, vol, root, f, len, count, 0u64, require_program, dry_run, @mutable cbuf, @mutable mbuf)
     }
     machine loop_fch(
         eng: @mutable |heng|::Engine,
@@ -1254,7 +1252,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         len: u64,
         count: u64,
         idx: u64,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool,
         cbuf: @mutable [u8; 4032],
         mbuf: @mutable [u8; 16689]
@@ -1263,7 +1261,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition idx < count {
-            true -> blocks? step_fch(eng, vol, root, f, len, count, idx, require_elf, dry_run, cbuf, mbuf),
+            true -> blocks? step_fch(eng, vol, root, f, len, count, idx, require_program, dry_run, cbuf, mbuf),
             _ -> blocks? maybe_put_m(eng, vol, root, @mbuf[0..(17u64 + count * 32u64)], len, dry_run)
         }
     }
@@ -1275,7 +1273,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         len: u64,
         count: u64,
         idx: u64,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool,
         cbuf: @mutable [u8; 4032],
         mbuf: @mutable [u8; 16689]
@@ -1285,7 +1283,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let start: u64 = idx * 4032u64;
         transition start < len {
-            true -> blocks? read_fch(eng, vol, root, f, len, count, idx, start, require_elf, dry_run, cbuf, mbuf),
+            true -> blocks? read_fch(eng, vol, root, f, len, count, idx, start, require_program, dry_run, cbuf, mbuf),
             _ -> (PutContentOutcome::Err)
         }
     }
@@ -1298,7 +1296,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         count: u64,
         idx: u64,
         start: u64,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool,
         cbuf: @mutable [u8; 4032],
         mbuf: @mutable [u8; 16689]
@@ -1309,8 +1307,8 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         let rem: u64 = len - start;
         let clen: u64 = min_4032(rem);
         let ok: bool = blocks? |io|::read_exact_at(f, @mutable cbuf[0..clen], clen, start);
-        transition ok && (!require_elf || idx != 0u64 || is_elf_magic(@cbuf[0..clen])) {
-            true -> blocks? store_fch(eng, vol, root, f, len, count, idx, clen, require_elf, dry_run, cbuf, mbuf),
+        transition ok && (!require_program || idx != 0u64 || program_prefix(@cbuf[0..clen], len)) {
+            true -> blocks? store_fch(eng, vol, root, f, len, count, idx, clen, require_program, dry_run, cbuf, mbuf),
             _ -> (PutContentOutcome::Err)
         }
     }
@@ -1323,7 +1321,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         count: u64,
         idx: u64,
         clen: u64,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool,
         cbuf: @mutable [u8; 4032],
         mbuf: @mutable [u8; 16689]
@@ -1334,8 +1332,8 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         let cd: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @cbuf[0..clen]);
         |io|::copy_bytes(@mutable mbuf[..], 17u64 + idx * 32u64, @cd[..], 0u64, 32u64);
         transition dry_run {
-            true -> blocks? loop_fch(eng, vol, root, f, len, count, idx + 1u64, require_elf, dry_run, cbuf, mbuf),
-            _ -> blocks? write_ch(eng, vol, root, f, len, count, idx, clen, require_elf, dry_run, cd, cbuf, mbuf)
+            true -> blocks? loop_fch(eng, vol, root, f, len, count, idx + 1u64, require_program, dry_run, cbuf, mbuf),
+            _ -> blocks? write_ch(eng, vol, root, f, len, count, idx, clen, require_program, dry_run, cd, cbuf, mbuf)
         }
     }
     machine write_ch(
@@ -1347,7 +1345,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         count: u64,
         idx: u64,
         clen: u64,
-        require_elf: bool,
+        require_program: bool,
         dry_run: bool,
         cd: [u8; 32],
         cbuf: @mutable [u8; 4032],
@@ -1364,7 +1362,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         let ok1: bool = match p1 { |heng|::PutOutcome::Err { error } -> false, _ -> true };
         let ok2: bool = match p2 { |heng|::PutOutcome::Err { error } -> false, _ -> true };
         transition ok1 && ok2 {
-            true -> blocks? loop_fch(eng, vol, root, f, len, count, idx + 1u64, require_elf, dry_run, cbuf, mbuf),
+            true -> blocks? loop_fch(eng, vol, root, f, len, count, idx + 1u64, require_program, dry_run, cbuf, mbuf),
             _ -> (PutContentOutcome::Err)
         }
     }
@@ -1587,7 +1585,13 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
     }
 }
 
-// Check if a stored manifest's content begins with `\x7fELF`.
+// Storage only sees the first chunk and the declared file size. Full
+// declaration and mapping checks remain with the launcher and kernel.
+machine program_prefix(bytes: @[u8], length: u64) -> bool reaches none {
+    mutable h: |executable|::Header;
+    let legacy: bool = bytes.length >= 4 && bytes[0] == 127 && bytes[1] == 69 && bytes[2] == 76 && bytes[3] == 70;
+    legacy || |executable|::decode(bytes, length, false, @mutable h)
+}
 public machine store_is_program(
     eng: @|heng|::Engine,
     vol: @mutable |hvol|::HostVolume,
@@ -1613,7 +1617,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition {
-            mlen >= 21u64 && mbuf[0] == 0u8 -> (mbuf[17] == 127u8 && mbuf[18] == 69u8 && mbuf[19] == 76u8 && mbuf[20] == 70u8),
+            mlen >= 21u64 && mlen <= 16689u64 && mbuf[0] == 0u8 -> program_prefix(@mbuf[17..mlen], |io|::get_u64_le(@mbuf[..], 1)),
             mlen >= 49u64 && mbuf[0] == 1u8 -> blocks? check_first_chunk(eng, vol, root, mbuf),
             _ -> (false)
         }
@@ -1632,7 +1636,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         mutable cbuf: [u8; 4032];
         let g: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @ck[..], @mutable cbuf[..]);
         transition g {
-            |heng|::GetOutcome::Found { len } -> (len >= 4u64 && cbuf[0] == 127u8 && cbuf[1] == 69u8 && cbuf[2] == 76u8 && cbuf[3] == 70u8),
+            |heng|::GetOutcome::Found { len } -> (len <= 4032 && program_prefix(@cbuf[0..len], |io|::get_u64_le(@mbuf[..], 1))),
             _ -> (false)
         }
     }
