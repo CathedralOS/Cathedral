@@ -26,6 +26,42 @@ file, writes diagnostics to the console and exits with a failing status on
 load failure, an unexpected trap or a failed check. A different app may
 legitimately have a different startup sequence.
 
+## Chooser provider
+
+Build [Chooser](../../source/distribution/applications/chooser/README.md) as a CXE
+and place it at `build/preview.cxe`. Run the same checker with `--chooser`
+to give it a disposable directory and task list. The [provider checks](provider_checks.omg)
+use the picker to copy a user template, launch the new user, then exercise
+both the ordinary bar and the bar with [dock reports](../../source/distribution/applications/chooser/app/dock_report.omg).
+They check task tickets, resize each viewport and verify that a subsequent
+ordinary start refuses a launch request. These checks never create a host
+user or start a host app.
+
+For the desktop, only the supervisor can select `start_chooser` after it
+admits the stock program. The process gets a second entry argument in RSI
+of 1 for the picker, 256 for the launcher or 260 for a launcher with dock
+reports. No guest argument, service declaration or file name enables the
+provider. Ordinary `start` clears the provider and all pending requests.
+
+The [mailbox](core/mail.omg) checks the publication and any attachment
+before the [provider](core/provider.omg) can hand a request to the owner.
+During `REQUEST` the process remains at its signal trap. The owner reads
+`session.request`, handles the scoped operation and calls `respond` once.
+Storage bodies are bounded to 4080 bytes. An ENTRIES reply must contain
+ordered, valid records. Its read-only page has a zeroed tail and a new
+handle. Paint and image requests name existing surfaces in the current
+epoch. The owner clips to the assigned region and consumes frozen pixels
+before replying. A launcher can use all eight surfaces without retaining
+an image per surface in the interpreter.
+
+Each accepted Chooser event advances the virtual clock by 11 ticks so the
+launcher can refresh task tickets before polling. The launcher starts with
+a limit of 256 million instructions. The limit renews on wake and when the
+guest consumes input. The caller controls instruction slices. Ordinary apps
+keep their limit of 16 million instructions.
+
+## Execution and checks
+
 * [Loader and memory](core/state.omg) use the kernel [program decoder](../../source/kernel/core/user_tasks/program.omg) and
   per-image stack geometry. Reset clears the whole backing. Every memory
   operation checks its full extent and permission, including instruction

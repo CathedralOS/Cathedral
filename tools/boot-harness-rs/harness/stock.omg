@@ -13,16 +13,44 @@ use util.omg as u;
 public machine interactive(mode: @[u8]) -> bool reaches none {
     |u|::bytes_eq(mode, "interactive") || |u|::starts_with(mode, "interactive-")
 }
-public machine source(notes: bool) -> @[u8] reaches none {
-    match notes {
-        true -> "distribution/applications/notes/native",
-        false -> "distribution/applications/colors/native"
+
+// These filenames and titles follow the desktop paths and the guest
+// distribution profile respectively. The chooser is titled LAUNCHER.
+public data App [copy] {
+    case Notes;
+    case Colors;
+    case Background;
+    case Chooser;
+}
+public machine source(app: App) -> @[u8] reaches none {
+    match app {
+        App::Notes -> "distribution/applications/notes/native",
+        App::Colors -> "distribution/applications/colors/native",
+        App::Background -> "distribution/applications/background/native",
+        App::Chooser -> "distribution/applications/chooser/native"
     }
 }
+machine filename(app: App) -> @[u8] reaches none {
+    match app {
+        App::Notes -> "build/apps/Notes.cxe",
+        App::Colors -> "build/apps/Colors.cxe",
+        App::Background -> "build/apps/Background.cxe",
+        App::Chooser -> "build/apps/Chooser.cxe"
+    }
+}
+machine title(app: App) -> @[u8] reaches none {
+    match app {
+        App::Notes -> "NOTES",
+        App::Colors -> "COLORS",
+        App::Background -> "BACKGROUND",
+        App::Chooser -> "LAUNCHER"
+    }
+}
+
 public machine eligible(enabled: bool, dir: @[u8]) -> bool reaches none {
-    enabled && (|u|::bytes_eq(dir, source(true)) || |u|::bytes_eq(dir, source(false))
-        || |u|::bytes_eq(dir, "distribution/applications/chooser/native")
-        || |u|::bytes_eq(dir, "distribution/applications/background/native")
+    enabled && (|u|::bytes_eq(dir, source(App::Notes)) || |u|::bytes_eq(dir, source(App::Colors))
+        || |u|::bytes_eq(dir, source(App::Chooser))
+        || |u|::bytes_eq(dir, source(App::Background))
         || |u|::bytes_eq(dir, "distribution/applications/omega-ui/native")
         || |u|::bytes_eq(dir, "distribution/applications/split/native")
         || |u|::bytes_eq(dir, "distribution/applications/input-demo/native")
@@ -49,20 +77,19 @@ blocks? terminates? reaches |launch_auth|::ProgramLaunch {
 // A Windows launch pins the exact packaged bytes. Hash the staging file
 // before publishing its name. A subsequent replacement cannot change the
 // launch digest. Hashes are not signatures or authority for a new service.
-public machine publish(repo: @[u8], packager: @[u8], notes: bool, option: @mutable |u|::PathBuf) -> bool
+public machine publish(repo: @[u8], packager: @[u8], app: App, option: @mutable |u|::PathBuf) -> bool
 blocks? terminates?
 reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
       + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
     mutable linked: |u|::PathBuf;
     mutable pending: |u|::PathBuf;
     mutable output: |u|::PathBuf;
-    let file: @[u8] = match notes { true -> "build/apps/Notes.cxe", false -> "build/apps/Colors.cxe" };
-    let title: @[u8] = match notes { true -> "NOTES", false -> "COLORS" };
-    let ok: bool = linked_path(repo, source(notes), @mutable linked)
+    let file: @[u8] = filename(app);
+    let ok: bool = linked_path(repo, source(app), @mutable linked)
         && |u|::p_join(repo, file, @mutable output)
         && |u|::p_join(repo, file, @mutable pending)
         && |u|::p_append(@mutable pending, ".pending")
-        && (blocks? package(repo, packager, |u|::pslice(@linked), |u|::pslice(@pending), title));
+        && (blocks? package(repo, packager, |u|::pslice(@linked), |u|::pslice(@pending), title(app)));
     transition ok {
         true -> blocks? measure(|u|::pslice(@pending), |u|::pslice(@output), option),
         false -> false
@@ -124,7 +151,11 @@ public machine self_test() -> bool {
     let digest: [u8; 32] = |blake3|::hash_slice("");
     interactive("interactive") && interactive("interactive-app-stage")
         && !interactive("desktop-service-imports") && !interactive("matrix-desktop-test")
-        && eligible(true, source(true)) && eligible(true, source(false)) && !eligible(false, source(false))
+        && eligible(true, source(App::Notes)) && eligible(true, source(App::Colors)) && !eligible(false, source(App::Colors))
+        && eligible(true, source(App::Background)) && eligible(true, source(App::Chooser))
+        && |u|::bytes_eq(filename(App::Background), "build/apps/Background.cxe")
+        && |u|::bytes_eq(filename(App::Chooser), "build/apps/Chooser.cxe")
+        && |u|::bytes_eq(title(App::Background), "BACKGROUND") && |u|::bytes_eq(title(App::Chooser), "LAUNCHER")
         && !eligible(true, "distribution/matrix/native")
         && !eligible(true, "distribution/applications/omega-ui/native-trace")
         && |u|::p_set(@mutable option, "--stock=") && append_digest(@mutable option, @digest)

@@ -1,0 +1,166 @@
+// Folio boots as its own Cathedral program. The static transport handles
+// owner HEALTH / LOSS while waiting on either granted service.
+use service.omg;
+use disk.omg;
+use view.omg as presentation;
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+use {runtime}/memory/staging.omg;
+use {runtime}/server/main.omg as server;
+use {runtime}/connection/main.omg as connection;
+use {runtime}/services/main.omg as services;
+use {transport}/startup.omg;
+use {folio}/files.omg;
+use {folio}/input.omg;
+use {notes}/operations.omg as op;
+
+public ProgramProvider satisfies |entry|::Program {
+    machine run(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable io: |service|::Link;
+        let status: u64 = blocks? |startup|::open(gate, @mutable io.context);
+        let result: u64 = match status == 0 {
+            true -> blocks? run_app(gate, @mutable io),
+            false -> status
+        };
+        match io.context.text.handle != 0 {
+            true -> {
+                _ = blocks? |staging|::release(gate, @mutable io.context.text);
+            },
+            false -> {
+            }
+        };
+        _ = blocks? |connection|::close(gate, @mutable io.context.storage.peer);
+        blocks? |services|::close(gate, @mutable io.context.services);
+        blocks? |server|::close(gate, @mutable io.context.owner);
+        result
+    }
+}
+
+machine run_app(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable b: |files|::Cabinet;
+    mutable canvas: |presentation|::Canvas;
+    transition blocks? |service|::send(gate, io, @b.editor, |op|::Command::AcquireInteraction) {
+        true -> {
+            blocks? |disk|::start(gate, io, @mutable b);
+            blocks? poll(gate, io, @mutable b, @mutable canvas, 0)
+        },
+        false -> (io.result.event.transport_status)
+    }
+}
+machine poll(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet,
+    canvas: @mutable |presentation|::Canvas,
+    batch: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let ok: bool = blocks? |service|::send(gate, io, @b.editor, |op|::Command::Poll);
+    transition io.result.event.reply {
+        |op|::Reply::View { view } -> {
+            transition {
+                !ok -> (io.result.event.transport_status),
+                view.status != 0 || view.epoch == 0 || view.width == 0 || view.height == 0 -> blocks? wait(gate, io, b, canvas),
+                _ -> blocks? interact(gate, io, b, canvas, view, batch)
+            }
+        },
+        _ -> (|kernel|::IO_ERROR)
+    }
+}
+
+machine interact(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet,
+    canvas: @mutable |presentation|::Canvas,
+    view: |op|::View,
+    batch: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    match b.editor.epoch != view.epoch {
+        true -> {
+            b.editor.scene = false;
+            b.editor.epoch = view.epoch;
+            b.pressed = false;
+        },
+        false -> {
+        }
+    };
+    canvas.fresh = canvas.fresh || !b.editor.scene || b.editor.width != view.width || b.editor.height != view.height;
+    b.editor.dirty = b.editor.dirty || canvas.fresh;
+    b.editor.width = view.width;
+    b.editor.height = view.height;
+    b.editor.frames = view.frames;
+    b.editor.requested = view.requested;
+    b.editor.more = view.more;
+    let request: u64 = |input|::event(b, view.input);
+    match request {
+        |input|::SAVE -> blocks? |disk|::save(gate, io, b),
+        |input|::RELOAD -> blocks? |disk|::reload(gate, io, b),
+        _ -> {
+        }
+    };
+    transition {
+        view.more && batch < 7 -> blocks? poll(gate, io, b, canvas, batch + 1),
+        blocks? |presentation|::frame(gate, io, b, canvas) -> blocks? wait(gate, io, b, canvas),
+        _ -> blocks? recheck(gate, io, b, canvas)
+    }
+}
+
+machine recheck(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet,
+    canvas: @mutable |presentation|::Canvas
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let ok: bool = blocks? |service|::send(gate, io, @b.editor, |op|::Command::View);
+    transition io.result.event.reply {
+        |op|::Reply::View { view } -> {
+            transition ok && (view.epoch != b.editor.epoch || view.status != 0) {
+                true -> blocks? poll(gate, io, b, canvas, 0),
+                false -> (|kernel|::IO_ERROR)
+            }
+        },
+        _ -> (|kernel|::IO_ERROR)
+    }
+}
+machine wait(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet,
+    canvas: @mutable |presentation|::Canvas
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition blocks? |service|::send(gate, io, @b.editor, |op|::Command::Wait) {
+        true -> blocks? poll(gate, io, b, canvas, 0),
+        false -> (io.result.event.transport_status)
+    }
+}

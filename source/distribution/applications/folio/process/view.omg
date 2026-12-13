@@ -1,0 +1,219 @@
+// The interpreter and the installed compositor both accept a 46,080-byte
+// retained image. Split 240 x 144 into three strips. A moving caret normally
+// changes just one strip. Rank zero paints the rest of the granted client.
+use service.omg;
+use {runtime}/kernel.omg;
+use {runtime}/memory/staging.omg;
+use {folio}/page.omg;
+use {folio}/raster.omg;
+use {folio}/files.omg;
+use {folio}/input.omg;
+use {notes}/operations.omg as op;
+use {notes}/state.omg as editor_state;
+
+public data Canvas {
+    previous: |page|::Page;
+    fresh: bool;
+}
+
+public machine frame(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet,
+    canvas: @mutable Canvas
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    b.editor.ticket = 0;
+    match b.editor.requested {
+        true -> {
+            let ok: bool = blocks? |service|::send(gate, io, @b.editor, |op|::Command::FrameDemand { epoch: b.editor.epoch });
+            match io.result.event.reply {
+                |op|::Reply::Demand { status, ticket } -> {
+                    match ok && status == 0 {
+                        true -> {
+                            b.editor.ticket = ticket;
+                        },
+                        false -> {
+                        }
+                    };
+                },
+                _ -> {
+                }
+            };
+        },
+        false -> {
+        }
+    };
+    let ready: bool = !b.editor.frames || !b.editor.dirty || (blocks? draw(gate, io, b, canvas));
+    transition {
+        !ready -> (false),
+        b.editor.ticket != 0 -> blocks? present(gate, io, @b.editor, |op|::Command::FrameReady { epoch: b.editor.epoch, ticket: b.editor.ticket }),
+        _ -> (true)
+    }
+}
+
+machine draw(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet,
+    canvas: @mutable Canvas
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable next: |page|::Page;
+    |page|::compose(@mutable next, b);
+    let created: bool = b.editor.scene || (blocks? create(gate, io, @mutable b.editor, 0));
+    let painted: bool = created && (!canvas.fresh || (blocks? present(
+        gate,
+        io,
+        @b.editor,
+        |op|::Command::Paint {
+            epoch: b.editor.epoch,
+            surface: b.editor.surfaces[0],
+            width: b.editor.width,
+            height: b.editor.height,
+            color: 0x0c1524
+        }
+    )));
+    transition painted && (blocks? strips(gate, io, @b.editor, canvas, @next, 0)) {
+        true -> {
+            canvas.previous = next;
+            canvas.fresh = false;
+            b.editor.dirty = false;
+            true
+        },
+        false -> (false)
+    }
+}
+
+machine create(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    s: @mutable |editor_state|::State,
+    rank: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let ok: bool = blocks? |service|::send(gate, io, s, |op|::Command::CreateSurface { epoch: s.epoch, rank: rank });
+    transition io.result.event.reply {
+        |op|::Reply::Surface { status, handle } -> {
+            transition {
+                !ok || status != 0 || handle == 0 || rank >= 4 -> (false),
+                _ -> {
+                    s.surfaces[rank] = handle;
+                    transition rank == 3 {
+                        true -> {
+                            s.scene = true;
+                            true
+                        },
+                        false -> blocks? create(gate, io, s, rank + 1)
+                    }
+                }
+            }
+        },
+        _ -> (false)
+    }
+}
+
+machine present(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    s: @|editor_state|::State,
+    command: |op|::Command
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let ok: bool = blocks? |service|::send(gate, io, s, command);
+    transition io.result.event.reply {
+        |op|::Reply::Presented { status } -> (ok && status == 0),
+        _ -> (false)
+    }
+}
+
+machine strips(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    s: @|editor_state|::State,
+    canvas: @Canvas,
+    p: @|page|::Page,
+    i: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let y: u64 = |input|::top(s.height) +| i *| 48;
+    transition {
+        i >= 3 || y >= s.height -> (true),
+        !canvas.fresh && |page|::same(@canvas.previous, p, i * 90, 90) -> blocks? strips(gate, io, s, canvas, p, i + 1),
+        _ -> {
+            let image: |op|::Image = |op|::Image {
+                epoch: s.epoch,
+                surface: s.surfaces[i + 1],
+                x: |input|::left(s.width),
+                y: y,
+                width: 240,
+                height: 48
+            };
+            let ok: bool = blocks? stage(gate, io, p, i * 48);
+            transition ok && (blocks? present(gate, io, s, |op|::Command::PublishText { image: image })) {
+                true -> blocks? strips(gate, io, s, canvas, p, i + 1),
+                false -> (false)
+            }
+        }
+    }
+}
+
+machine stage(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    p: @|page|::Page,
+    y: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let allocation: |staging|::Allocation = blocks? |staging|::allocate(gate, 46080);
+    transition allocation {
+        |staging|::Allocation::Ready { buffer } -> {
+            io.context.text = buffer;
+            let complete: bool = blocks? write(gate, @io.context.text, p, y, 0);
+            io.context.text_filled = match complete {
+                true -> 46080,
+                false -> 0
+            };
+            complete
+        },
+        _ -> (false)
+    }
+}
+machine write(
+    gate: @|kernel|::Gate,
+    buffer: @|staging|::Buffer,
+    p: @|page|::Page,
+    y: u64,
+    i: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable words: [u64; 1024];
+    |raster|::chunk(@mutable words, p, y +| i *| 8, 0);
+    let status: u64 = blocks? |staging|::write(gate, buffer, i *| 7680, @words, 7680);
+    transition {
+        status != 0 -> (false),
+        i < 5 -> blocks? write(gate, buffer, p, y, i + 1),
+        _ -> (true)
+    }
+}

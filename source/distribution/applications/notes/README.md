@@ -6,6 +6,12 @@ realm, F1 save/reconcile, F2 reload, F3 duplicate, F4 next, F6 cursor preference
 and an app-owned X with Save/Discard/Cancel. Optional storage can be withheld;
 temporary notes retain drafts and close protection.
 
+Click a line to place the caret. The top row exposes the existing F1 Save,
+F3 Copy and F4 Next commands. Save before copying or switching documents.
+The cyan underline marks the current saved document. If storage was
+withheld, this row explains that the draft is temporary. Save on an
+uncertain write first checks the stored revision and keeps the draft.
+
 Start at [app/main.omg](app/main.omg): advance completed work, retaining storage
 uncertainty and optional service refusal. Then follow:
 
@@ -17,7 +23,7 @@ uncertainty and optional service refusal. Then follow:
   [keys.omg](app/session/keys.omg) dispatches editor commands;
   [cursors.omg](app/session/cursors.omg) scopes preferences to the keyboard group.
 - [document/document.omg](app/document/document.omg): insertion, deletion,
-  caret and draft comparison. Up/Down use the same 15-column wrapping and
+  caret and draft comparison. Up/Down use the same 30-column wrapping and
   line breaks as the renderer. A short row stops the caret at its end, and
   the next vertical move can return to the preferred column.
   [encoding.omg](app/document/encoding.omg) owns
@@ -28,8 +34,10 @@ uncertainty and optional service refusal. Then follow:
   retaining the draft, and another F1 deliberately publishes any difference.
 - [rendering/rendering.omg](app/rendering/rendering.omg): retained surfaces,
   frame demand and publication. [pixels.omg](app/rendering/pixels.omg) draws
-  four rows around the caret, the close dialog and decorations. Text images are
-  staged in two bounded chunks; unchanged decorations remain at the compositor.
+  three rows around the caret using the distribution's
+  [8 × 16 typeface](../../libraries/typography/face.omg). The 240 × 48
+  editor and 180 × 64 close dialog each fit the same text object. Text is
+  staged in two bounded chunks. Unchanged decorations stay at the compositor.
 - [state.omg](app/state.omg): app-owned state and typed continuation points.
   [operations.omg](app/operations.omg) describes requested work, completed replies,
   input, images and document bytes without native packet offsets.

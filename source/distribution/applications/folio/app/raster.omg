@@ -1,0 +1,88 @@
+// One 8-pixel row of a glyph at a time. The palette preblends the two
+// coverage levels for each background. Keep only eight scanlines live.
+use {typeface}/face.omg;
+use page.omg;
+
+public machine chunk(
+    words: @mutable [u64; 1024],
+    p: @|page|::Page,
+    y: u64,
+    i: u64
+)
+    terminates?
+{
+    let row: u64 = y +| i / 30;
+    let cell: u64 = row / 16 *| 30 +| i % 30;
+    transition i < 240 && cell < 270 {
+        true -> {
+            let code: u64 = p.cells[cell];
+            let colors: [u64; 4] = palette(code >> 8);
+            // A newly cleared cell has no character. Avoid the font's
+            // fallback glyph for zero, including cells with a color band.
+            let glyph: @[u8] = match code & 255 {
+                0 -> "",
+                32 -> "",
+                _ -> |face|::glyph(code & 255)
+            };
+            let line: u64 = row % 16;
+            let at: u64 = (line -| 2) *| 8;
+            let base: u64 = i * 4;
+            match line >= 2 && at +| 8 <= glyph.length {
+                true -> {
+                    words[base] = pair(@colors, glyph, at);
+                    words[base + 1] = pair(@colors, glyph, at +| 2);
+                    words[base + 2] = pair(@colors, glyph, at +| 4);
+                    words[base + 3] = pair(@colors, glyph, at +| 6);
+                },
+                false -> {
+                    let bg: u64 = colors[0] | ((colors[0] & 0xffffff) << 32);
+                    words[base] = bg;
+                    words[base + 1] = bg;
+                    words[base + 2] = bg;
+                    words[base + 3] = bg;
+                }
+            };
+            transition {
+                _ -> chunk(words, p, y, i + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}
+machine pair(
+    colors: @[u64; 4],
+    glyph: @[u8],
+    at: u64
+) -> u64 {
+    transition at < glyph.length && at + 1 < glyph.length {
+        true -> (ink(colors, glyph[at]) | ((ink(colors, glyph[at + 1]) & 0xffffff) << 32)),
+        false -> (colors[0] | ((colors[0] & 0xffffff) << 32))
+    }
+}
+machine ink(
+    c: @[u64; 4],
+    ch: u8
+) -> u64 {
+    match ch {
+        35 -> c[3],
+        42 -> c[2],
+        43 -> c[1],
+        _ -> c[0]
+    }
+}
+machine palette(
+    kind: u64
+) -> [u64; 4] {
+    match kind {
+        1 -> [0x233653, 0x657892, 0xa4bad3, 0xe5f0ff],
+        2 -> [0x30557f, 0x758eaa, 0xbacedc, 0xffffff],
+        3 -> [0x1a2941, 0x43536d, 0x677e96, 0x94a9c6],
+        4 -> [0x67e2c2, 0x45aa91, 0x286654, 0x0d302d],
+        5 -> [0x9ccaff, 0x659ece, 0x34618f, 0x12243c],
+        6 -> [0x172438, 0x5f697d, 0xa5acc1, 0xe5f0ff],
+        7 -> [0x123643, 0x306f6e, 0x51aaa0, 0x7aefd0],
+        8 -> [0x203149, 0x475b74, 0x748fae, 0xadccef],
+        _ -> [0x111d2d, 0x5b6676, 0xa4abb5, 0xe6effe]
+    }
+}

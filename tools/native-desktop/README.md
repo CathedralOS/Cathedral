@@ -4,9 +4,9 @@ Select **Windows** in VS Code's **Run and Debug** menu and press **F5**.
 Choose **Fresh install** for a temporary session or **Saved install** to
 keep users, apps and files between runs. Both choices build the native
 desktop and open the user picker. With LLVM available, Windows F5 also
-[stages Notes and Colors](STOCK.md) and verifies their Cathedral executables
-before startup. Without LLVM or with a direct launch as below, the desktop
-uses the linked versions of those two apps. This choice does not change the
+[stages Chooser, Background, Notes and Colors](STOCK.md) and verifies the
+four Cathedral executables before startup. Without LLVM or with the direct
+launch below, the desktop uses linked versions of these apps. This choice does not change the
 interpreter used for independent installs.
 
 On Windows x86-64 with Omega on PATH you can also run these commands
@@ -144,18 +144,18 @@ at the picker regardless of the last destination.
 
 ## Choose a program
 
-Each Chooser receives just its local directory. The linked provider exposes
+Each Chooser receives just its local directory. The directory exposes
 read-only [presentation records](../../source/distribution/applications/chooser/RESOURCES.md)
 for the programs it offers. F9, F10 and F11 hit the same displayed cells as
 the mouse. Starting an idle desktop acquires no Colors or Notes endpoints.
 
 A light line marks a live task. Select its icon to bring it forward or its
 X to request ordinary close. **Apps** refreshes the directory and widens
-the cells. Choosing there asks the owner for a launch. The linked owner
+the cells. Choosing there asks the owner for a launch. The Windows owner
 keeps one instance per program. The installed owner can admit several.
 Click **Apps** again to return to task switching.
 
-The linked presentation adapter samples [Dusk](../../source/distribution/applications/background/app/dusk.omg)
+The Windows presentation adapter samples [Dusk](../../source/distribution/applications/background/app/dusk.omg)
 inside the empty app pane after Background's paint succeeds. The installed
 Background uses its existing solid paint. Both use the distribution's Chooser.
 ## Install a Cathedral app
@@ -181,6 +181,11 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
    the interpreter has no general loss survey yet. Right-click a closed
    install on the active bar to remove it and its private files. Cancel is
    the default. Install the new file separately to try a different build.
+
+Try [Folio](../../source/distribution/applications/folio/README.md) for a small
+file editor that runs as an independent CXE. Save two files and press F4
+to browse them. Each Matrix has its own copy and private volume. Removing
+the app deletes that volume.
 
 The Windows picker only supplies bytes on explicit host input. No app
 gets a Windows path, network authority or file handle. The
@@ -416,7 +421,10 @@ detects accidental corruption and provides no authentication.
 the distribution's [Chooser](../../source/distribution/applications/chooser/app/main.omg),
 [Background](../../source/distribution/applications/background/app/main.omg),
 [Colors](../../source/distribution/applications/colors/app/main.omg) and
-[Notes](../../source/distribution/applications/notes/app/main.omg) packages.
+[Notes](../../source/distribution/applications/notes/app/main.omg) packages for direct launches.
+With both staging arguments, CINE interprets their four CXEs instead.
+The [Chooser provider](hosted_chooser.omg) receives only the requests
+needed to serve the local directory, display, placement and app catalogue.
 [Workspace](workspace.omg) runs a separate instance of the launcher for
 each level, routes input to the foreground and retains the parent's app
 state. [Input routing](routing.omg) delegates the view and keyboard grant
@@ -513,6 +521,8 @@ corruption refusal, slot reuse, scoped imports and nested visibility. It checks
 per-task IPC counters, scoped reads and writes, malformed
 catalogue rows and short receive limits, released page
 charges and the effect of closing a launcher endpoint on nested launch.
+With both [staging arguments](STOCK.md), it also drives the interpreted
+picker and launcher, checks nested app launches and applies layout changes.
 Test window creation, key dispatch and title-bar close
 separately with the GUI.
 

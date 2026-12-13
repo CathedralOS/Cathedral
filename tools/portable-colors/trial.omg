@@ -1,0 +1,193 @@
+// A closed test fixture. The real Colors driver and scripted endpoints
+// live inside one module. Each exported call starts with fresh storage.
+use {driver}/application.omg as driver;
+use {app}/operations.omg as app;
+use {protocol}/main.omg as protocol;
+
+data Document { revision: u64; bytes: [u8; 6]; }
+machine seed() -> Document { Document { revision: 27, bytes: [77, 67, 48, 49, 0, 1] } }
+
+// Return the actual submitted background color. Zero signals failure.
+public machine probe_open() -> u64 {
+    mutable p: |driver|::Process;
+    let doc: Document = seed();
+    first(@mutable p, @doc)
+}
+public machine probe_toggle() -> u64 {
+    mutable doc: Document = seed();
+    save(@mutable doc, false)
+}
+public machine probe_reopen() -> u64 {
+    mutable doc: Document = seed();
+    let saved: u64 = save(@mutable doc, false);
+    mutable fresh: |driver|::Process;
+    transition saved == 0x315ca8 {
+        true -> first(@mutable fresh, @doc),
+        false -> 0
+    }
+}
+public machine probe_recover() -> u64 {
+    mutable doc: Document = seed();
+    save(@mutable doc, true)
+}
+public machine probe_denied() -> u64 {
+    mutable p: |driver|::Process;
+    let ok: bool = request(@mutable p);
+    finish(@mutable p, |protocol|::DENIED, |app|::Reply::Complete);
+    match ok && !|driver|::running(@p) { true -> 1, false -> 0 }
+}
+
+// One launch and 100 changes of the same process. Validate every
+// revision, emitted document, error indicator and frame, even in a batch.
+public machine probe_batch() -> u64 {
+    mutable doc: Document = seed();
+    mutable p: |driver|::Process;
+    transition first(@mutable p, @doc) == 0xd18b35 {
+        true -> repeat(@mutable p, @mutable doc, 100),
+        false -> 0
+    }
+}
+machine repeat(p: @mutable |driver|::Process, doc: @mutable Document, left: u64) -> u64
+terminates by left {
+    let enter: |app|::Input = |app|::Input::Key { code: |protocol|::ENTER, action: |protocol|::PRESS };
+    transition {
+        left == 0 -> (doc.revision),
+        input(p, enter) && commit(p, doc) -> {
+            finish(p, 0, |app|::Reply::Saved { status: 0, object: 19, revision: doc.revision });
+            let expected: u64 = match left & 1 == 0 { true -> 0x315ca8, false -> 0xd18b35 };
+            transition frame(p, 102 -| left, false) == expected {
+                true -> repeat(p, doc, left - 1),
+                false -> 0
+            }
+        },
+        _ -> 0
+    }
+}
+
+machine finish(p: @mutable |driver|::Process, status: u64, reply: |app|::Reply) {
+    let event: |app|::Completion = |app|::Completion { transport_status: status, reply: reply };
+    |driver|::complete(p, @event);
+}
+machine request(p: @mutable |driver|::Process) -> bool {
+    |driver|::start(p);
+    let ready: bool = p.pending in |app|::Command::AcquireInteraction;
+    finish(p, 0, |app|::Reply::Complete);
+    ready && p.pending in |app|::Command::AcquireStorage
+}
+
+machine load(p: @mutable |driver|::Process, doc: @Document) -> bool {
+    let bind: bool = p.pending in |app|::Command::BindStorage;
+    finish(p, 0, |app|::Reply::Bound { status: 0, realm: 43 });
+    let list: bool = match p.pending { |app|::Command::List { realm } -> realm == 43, _ -> false };
+    finish(p, 0, |app|::Reply::Listed { status: 0, count: 1, object: 19 });
+    let read: bool = match p.pending { |app|::Command::Read { object } -> object == 19, _ -> false };
+    finish(p, 0, |app|::Reply::Read { status: 0, revision: doc.revision, length: 6, bytes: doc.bytes });
+    bind && list && read && p.pending in |app|::Command::Poll
+}
+machine view(p: @mutable |driver|::Process, input: |app|::Input) {
+    let sample: |app|::View = |app|::View { status: 0, epoch: 1, width: 320, height: 200,
+        frames: true, more: false, input: input };
+    finish(p, 0, |app|::Reply::View { view: sample });
+}
+machine surface(p: @mutable |driver|::Process, i: u64) -> bool {
+    let ok: bool = match p.pending {
+        |app|::Command::CreateSurface { epoch, rank } -> epoch == 1 && rank == i,
+        _ -> false
+    };
+    finish(p, 0, |app|::Reply::Surface { status: 0, handle: i +| 1 });
+    ok
+}
+machine image(p: @mutable |driver|::Process, checker: bool) -> bool {
+    let ok: bool = match p.pending {
+        |app|::Command::Image { epoch, surface, x, y, asset } -> epoch == 1 && match asset {
+            |app|::Asset::Checker -> checker && surface == 3 && x == 180 && y == 110,
+            |app|::Asset::Close { width } -> !checker && surface == 4 && x == 296 && y == 2 && width == 20
+        },
+        _ -> false
+    };
+    finish(p, 0, |app|::Reply::Presented { status: 0 });
+    ok
+}
+machine frame(p: @mutable |driver|::Process, number: u64, uncertain: bool) -> u64 {
+    let accent: u64 = match uncertain { true -> 0xe96f6f, false -> 0xe5e7eb };
+    let color: u64 = match p.pending {
+        |app|::Command::Rectangles { epoch, revision, background, indicator } -> match
+            epoch == 1 && revision == number && background.surface == 1 && background.x == 0
+            && background.y == 0 && background.width == 320 && background.height == 200
+            && indicator.surface == 2 && indicator.x == 30 && indicator.y == 40
+            && indicator.width == 40 && indicator.height == 18 && indicator.color == accent {
+            true -> background.color, false -> 0
+        },
+        _ -> 0
+    };
+    finish(p, 0, |app|::Reply::Presented { status: 0 });
+    match image(p, false) && p.pending in |app|::Command::Wait { true -> color, false -> 0 }
+}
+machine first(p: @mutable |driver|::Process, doc: @Document) -> u64 {
+    let ready: bool = request(p);
+    finish(p, 0, |app|::Reply::Complete);
+    let opened: bool = load(p, doc);
+    view(p, |app|::Input::Other);
+    transition ready && opened && surface(p, 0) && surface(p, 1) && surface(p, 2)
+        && surface(p, 3) && image(p, true) {
+        true -> frame(p, 1, false),
+        false -> 0
+    }
+}
+machine input(p: @mutable |driver|::Process, event: |app|::Input) -> bool {
+    finish(p, 0, |app|::Reply::Wake);
+    let poll: bool = p.pending in |app|::Command::Poll;
+    view(p, event);
+    poll
+}
+
+machine commit(p: @|driver|::Process, doc: @mutable Document) -> bool {
+    transition p.pending {
+        |app|::Command::Publish { object, revision, realm, bytes } -> {
+            let ok: bool = object == 19 && revision == doc.revision && realm == 0
+                && bytes[0] == 77 && bytes[1] == 67 && bytes[2] == 48 && bytes[3] == 49
+                && bytes[4] == 0 && (bytes[5] ^ doc.bytes[5]) == 1;
+            transition ok {
+                true -> {
+                    doc.bytes = bytes;
+                    doc.revision = doc.revision +| 1;
+                    true
+                },
+                false -> false
+            }
+        },
+        _ -> false
+    }
+}
+machine save(doc: @mutable Document, lose: bool) -> u64 {
+    mutable p: |driver|::Process;
+    let enter: |app|::Input = |app|::Input::Key { code: |protocol|::ENTER, action: |protocol|::PRESS };
+    let ready: bool = first(@mutable p, doc) == 0xd18b35 && input(@mutable p, enter);
+    transition ready && commit(@p, doc) && doc.revision == 28 {
+        true -> {
+            let color: u64 = outcome(@mutable p, doc, enter, lose);
+            let close: |app|::Input = |app|::Input::Pointer { channel: 2, buttons: 1, x: 308, y: 8 };
+            match input(@mutable p, close) && !|driver|::running(@p) { true -> color, false -> 0 }
+        },
+        false -> 0
+    }
+}
+machine outcome(p: @mutable |driver|::Process, doc: @Document, enter: |app|::Input, lose: bool) -> u64 {
+    transition lose {
+        true -> reload(p, doc, enter),
+        false -> {
+            finish(p, 0, |app|::Reply::Saved { status: 0, object: 19, revision: doc.revision });
+            frame(p, 2, false)
+        }
+    }
+}
+machine reload(p: @mutable |driver|::Process, doc: @Document, enter: |app|::Input) -> u64 {
+    finish(p, |protocol|::IO_ERROR, |app|::Reply::Complete);
+    transition frame(p, 2, true) == 0xd18b35 && input(p, enter) && load(p, doc) {
+        true -> {
+            view(p, |app|::Input::Other);
+            frame(p, 3, false)
+        },
+        false -> 0
+    }
+}

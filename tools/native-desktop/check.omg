@@ -69,6 +69,15 @@ machine entry() blocks? crashes? Trap terminates? {
     check(|action_checks|::verify());
     check(|stock_checks|::verify());
     check(blocks? |stock|::mount(@mutable w.library));
+    match w.library.shell_ready {
+        true -> {
+            check(|stock_checks|::shell(@w.library));
+            |console|::Console::write_line("PASS: Background CXE painted and resized without storage");
+            blocks? shell();
+            w.library.shell_ready = false;
+        },
+        false -> {}
+    };
     match w.library.ready {
         true -> {
             check(|stock_checks|::exercise(@w.library));
@@ -588,7 +597,7 @@ machine configure(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen
         && w.realms[0].config.margin == before.margin);
     |console|::Console::write_line("PASS: unsaved layout blocked logout and stayed out of storage");
     click(w, s, 532, 570);
-    check(w.levels[0].bar.app.setting_status == 16 && |workspace|::can_leave(w, 0));
+    check((w.levels[0].bar.interpreted || w.levels[0].bar.app.setting_status == 16) && |workspace|::can_leave(w, 0));
     check(w.realms[0].config.revision == 2 && w.levels[0].bar.view.bar.y == 480);
     check(w.levels[0].bar.view.app.width == 752 && w.levels[0].bar.view.app.height == 448);
     |console|::Console::write_line("PASS: applied the new bar geometry and resized the application");
@@ -726,6 +735,22 @@ machine images() crashes? Trap terminates? {
 // A freestanding x86-64 fixture with a read-only CTHIMP03 segment. Its
 // entire text invokes Cathedral EXIT. Neither Windows nor a linked task
 // can implement this test by looking at the name or icon.
+machine layout_after_install(d: @mutable |directory|::Directory) crashes? Trap {
+    mutable p: |selection|::Exchange;
+    |selection|::message(@mutable p, |code|::LOOKUP, 1, 0, 0, 6, 0, 0, 0);
+    p.payload_bytes = 6;
+    p.payload[0] = 132394287128909;
+    |directory|::serve(d, @mutable p);
+    let id: u64 = p.frame[1];
+    check(p.frame[0] == 0 && id > 6 && p.frame[3] == 104);
+    |selection|::message(@mutable p, |code|::HEAD, id, 0, 0, 0, 0, 0, 0);
+    |directory|::serve(d, @mutable p);
+    check(p.frame[0] == 0 && p.frame[1] == id && p.frame[3] == 104);
+    |selection|::message(@mutable p, |code|::HEAD, 5, 0, 0, 0, 0, 0, 0);
+    |directory|::serve(d, @mutable p);
+    check(p.frame[0] == 0 && p.frame[1] == 5 && p.frame[3] == 64);
+}
+
 machine independent(native_image: bool) crashes? Trap terminates? {
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
@@ -744,6 +769,7 @@ machine independent(native_image: bool) crashes? Trap terminates? {
     verify(w.levels[0].bar.app.entries.count == 5 && w.levels[0].bar.app.entries.ids[4] == 5, "FAIL: local catalogue ID");
     verify(w.levels[0].bar.app.names[4][0] == 84 && w.levels[0].bar.app.icons[4][0] == 0x4fff, "FAIL: passive presentation");
     verify(|tasks|::active(@w.levels[0].bar.owner) == 0 && w.levels[0].guests[0].state == |runner|::EMPTY, "FAIL: no automatic execution");
+    layout_after_install(@mutable w.levels[0].bar.directory);
     persistence(@mutable w.shelves[0].items[0]);
     file.bytes[4096] = 0;
     |workspace|::shortcut(@mutable w, @mutable s, 3);
@@ -1004,4 +1030,44 @@ machine windows() crashes? Trap terminates? {
         verify(w.levels[0].windows.focus == 8 && !w.io.failed, "FAIL: lost parent windows");
         |console|::Console::write_line("PASS: scoped command approval, settings publication, read-only and per-Matrix panel focus");
     }
+}
+
+
+machine shell() blocks? crashes? Trap terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    check(blocks? |stock|::mount(@mutable w.library));
+    check(w.library.shell_ready);
+    |workspace|::start(@mutable w, @mutable s);
+    verify(w.picker.interpreted && !w.io.failed && w.picker.interpreter.state == |runner|::PARKED
+        && w.picker.interpreter.session.chooser, "FAIL: interpreted profile picker");
+    |console|::Console::write_line("PASS: Chooser CXE surveyed the user directory and parked");
+    click(@mutable w, @mutable s, 400, 300);
+    verify(w.picker.directory.users == 1 && w.depth == 0 && !w.io.failed, "FAIL: create profile in Chooser");
+    key(@mutable w, @mutable s, 5);
+    verify(w.depth == 1 && w.levels[0].bar.interpreted && w.levels[0].bar.reported
+        && w.levels[0].bar.app.dock.pitch != 0 && !w.io.failed, "FAIL: enter interpreted desktop");
+    |console|::Console::write_line("PASS: interpreted picker created a user and entered the launcher");
+    |workspace|::compose(@mutable w, @mutable s);
+    click(@mutable w, @mutable s, 258, 552);
+    verify(w.levels[0].bar.app.expanded && !w.io.failed, "FAIL: interpreted Apps menu");
+    click(@mutable w, @mutable s, 296, 552);
+    verify(w.levels[0].windows.focus == 2 && !w.io.failed, "FAIL: Colors from interpreted menu");
+    configure(@mutable w, @mutable s);
+    |workspace|::shortcut(@mutable w, @mutable s, 2);
+    verify(w.depth == 2 && w.levels[1].bar.reported && !w.io.failed, "FAIL: interpreted Nested");
+    |workspace|::shortcut(@mutable w, @mutable s, 1);
+    verify(w.levels[1].windows.focus == 3 && !w.io.failed, "FAIL: child Notes");
+    |workspace|::up(@mutable w, @mutable s);
+    verify(w.depth == 1 && w.live == 2 && !w.io.failed && w.levels[0].windows.focus == 2,
+        "FAIL: child or parent lost on return");
+    mutable file: |packages|::Source;
+    candidate(@mutable file);
+    cathedral(@mutable file);
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Added
+        && w.levels[0].bar.app.entries.ids[4] == 5 && !w.io.failed, "FAIL: interpreted catalogue refresh");
+    layout_after_install(@mutable w.levels[0].bar.directory);
+    verify(|install|::change(@mutable w, @mutable s, @file, 5) in |packages|::Result::Removed
+        && w.levels[0].bar.app.entries.count == 4 && !w.io.failed, "FAIL: interpreted catalogue removal");
+    |console|::Console::write_line("PASS: interpreted app launch and independent nested Chooser instances");
 }

@@ -1,0 +1,47 @@
+// Optional agreement between a launcher and its immediate owner. A report
+// describes the occupied interval and pin cells, not a request for any
+// capability. Ordinary launchers and user pickers never send this frame.
+use state.omg as local_state;
+use settings/settings.omg;
+use operations.omg;
+
+public const ROLE: u64 = 4u64;
+public const REPORT: u64 = 0x444f434bu64;
+// A reply can invalidate the local listing once, before sleeping.
+public const RELOAD: u64 = 1u64;
+public const EXPANDED: u64 = 1u64;
+public const EDITING: u64 = 2u64;
+public const PENDING: u64 = 4u64;
+
+public machine prepare(
+    s: @|local_state|::State,
+    p: @mutable |operations|::Exchange
+) {
+    let expanded: u64 = match s.expanded {
+        true -> EXPANDED,
+        false -> 0u64
+    };
+    let editing: u64 = match s.editing {
+        true -> EDITING,
+        false -> 0u64
+    };
+    let pending: u64 = match s.editing && |settings|::settings_dirty(s) {
+        true -> PENDING,
+        false -> 0u64
+    };
+    let ids: [u64; 6] = s.entries.ids;
+    // One bounded page of small local object numbers. Zero means there
+    // is no direct pin mapping, including for larger object numbers.
+    let cells: u64 = (s.entries.count & 255u64) | (small(ids[1]) << 8u64) | (small(ids[2]) << 16u64) | (small(ids[3]) << 24u64) | (small(ids[4]) << 32u64) | (small(ids[5]) << 40u64);
+    |operations|::message(p, REPORT, s.epoch, expanded | editing | pending, s.dock.left, s.dock.pins, s.dock.pitch, s.dock.end, cells)
+    machine small(
+        id: u64
+    ) -> u64
+        ensures result <= 255u64
+    {
+        match id <= 255u64 {
+            true -> id,
+            false -> 0u64
+        }
+    }
+}

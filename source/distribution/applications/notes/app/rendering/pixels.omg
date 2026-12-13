@@ -3,6 +3,7 @@
 use {omega}/language/core/math/nat.omg;
 use state.omg as local_state;
 use rendering/font.omg;
+use {typeface}/face.omg;
 use document/lines.omg;
 public machine layout(
     s: @mutable |local_state|::State
@@ -14,9 +15,9 @@ public machine layout(
         s: @mutable |local_state|::State,
         i: u64
     )
-        terminates by i -> |nat|::Nat::IncreasingTo(60u64)
+        terminates by i -> |nat|::Nat::IncreasingTo(90u64)
     {
-        transition i < 60u64 {
+        transition i < 90u64 {
             true -> zero(s, i),
             _ -> caret(s)
         }
@@ -25,10 +26,10 @@ public machine layout(
         s: @mutable |local_state|::State,
         i: u64
     )
-        requires i < 60u64
-        terminates by i -> |nat|::Nat::IncreasingTo(60u64)
+        requires i < 90u64
+        terminates by i -> |nat|::Nat::IncreasingTo(90u64)
     {
-        s.cells[i] = 0u64;
+        s.cells[i] = 0u8;
         transition {
             _ -> clear(s, i + 1u64)
         }
@@ -37,7 +38,7 @@ public machine layout(
         s: @mutable |local_state|::State
     ) {
         let pos: u64 = |lines|::position(s);
-        let top: u64 = (((pos / |lines|::COLUMNS) -| 3) *| |lines|::COLUMNS);
+        let top: u64 = (((pos / |lines|::COLUMNS) -| 2) *| |lines|::COLUMNS);
         s.caret = pos -| top;
         transition {
             _ -> text(s, 0u64, 0u64, top)
@@ -65,7 +66,7 @@ public machine layout(
         requires i < 240u64
         terminates by i -> |nat|::Nat::IncreasingTo(240u64)
     {
-        transition pos >= top && pos - top < 60u64 && s.draft[i] != 10u8 {
+        transition pos >= top && pos - top < 90u64 && s.draft[i] != 10u8 {
             true -> cell(s, i, pos, top),
             _ -> next(s, i, pos, top)
         }
@@ -76,10 +77,10 @@ public machine layout(
         pos: u64,
         top: u64
     )
-        requires i < 240u64 && pos >= top && pos - top < 60u64
+        requires i < 240u64 && pos >= top && pos - top < 90u64
         terminates by i -> |nat|::Nat::IncreasingTo(240u64)
     {
-        s.cells[pos - top] = s.draft[i] as u64;
+        s.cells[pos - top] = s.draft[i];
         transition {
             _ -> next(s, i, pos, top)
         }
@@ -105,19 +106,12 @@ public machine text_pixel(
     s: @|local_state|::State,
     at: u64
 ) -> u64 {
-    transition at < 11520u64 {
-        true -> pixel(s, at % 180u64, at / 180u64),
-        _ -> (0x182132u64)
-    }
-    machine pixel(
-        s: @|local_state|::State,
-        x: u64,
-        y: u64
-    ) -> u64 {
-        transition s.closing {
-            true -> dialog(s, x, y),
-            _ -> editor(s, x, y)
-        }
+    // Both layouts fit in one 46,080-byte object. Keep the established
+    // four-row close choices and their larger touch targets.
+    transition {
+        at >= 11520u64 -> 0x182132u64,
+        s.closing -> dialog(s, at % 180u64, at / 180u64),
+        _ -> editor(s, at % 240u64, at / 240u64)
     }
     machine dialog(
         s: @|local_state|::State,
@@ -132,23 +126,17 @@ public machine text_pixel(
         x: u64,
         y: u64
     ) -> u64 {
-        let cell: u64 = ((y / 16u64) *| |lines|::COLUMNS +| (x / 12u64));
-        transition cell < 60u64 {
-            true -> character(s, x, y, cell),
-            _ -> (0x182132u64)
-        }
-    }
-    machine character(
-        s: @|local_state|::State,
-        x: u64,
-        y: u64,
-        cell: u64
-    ) -> u64
-        requires cell < 60u64
-    {
-        transition cell == s.caret && y % 16u64 == 14u64 && x % 12u64 < 10u64 {
-            true -> (0x66ccffu64),
-            _ -> letter_pixel(s.cells[cell], (x % 12u64) / 2u64, (y % 16u64) / 2u64, 0x182132u64)
+        let cell: u64 = (y / 16) *| |lines|::COLUMNS +| x / 8;
+        transition {
+            cell == s.caret && y % 16 == 14 && x % 8 < 7 -> 0x66ccff,
+            cell < 90 && s.cells[cell] != 0 ->
+                match |face|::mask(s.cells[cell] as u64, x % 8, y % 16) {
+                    3 -> 0xeaf1fe,
+                    2 -> 0xa4acba,
+                    1 -> 0x5e6676,
+                    _ -> 0x182132
+                },
+            _ -> 0x182132
         }
     }
 }
@@ -211,8 +199,7 @@ public machine decoration_pixel(
 ) -> u64 {
     transition kind {
         0u64 -> close(at % 20u64, at / 20u64),
-        1u64 -> temporary(at % 180u64, at / 180u64),
-        _ -> tab(s, at % 124u64)
+        _ -> toolbar(s, at % 240, at / 240)
     }
     machine close(
         x: u64,
@@ -231,31 +218,47 @@ public machine decoration_pixel(
     {
         letter_pixel(88u64, (x - 5u64) / 2u64, (y - 1u64) / 2u64, 0x993f46u64)
     }
-    machine temporary(
+    // One compact, app-owned toolbar. The cyan underline selects a
+    // stored document, with one equal slot per available record.
+    machine toolbar(
+        s: @|local_state|::State,
         x: u64,
         y: u64
     ) -> u64 {
-        letter_pixel(|font|::label(6u64, x / 12u64), (x % 12u64) / 2u64, y / 2u64, 0x182132u64)
+        transition {
+            s.temporary -> label(" Temporary note - no storage", x -| 2, y, 0x322d4b),
+            y >= 14 -> marker(s, x),
+            x < 80 -> label(" F1 Save", x -| 4, y, 0x15534a),
+            x < 160 -> label(" F3 Copy", x -| 84, y, 0x263852),
+            _ -> label(" F4 Next", x -| 164, y, 0x203149)
+        }
     }
-    machine tab(
+    machine marker(
         s: @|local_state|::State,
         x: u64
     ) -> u64 {
-        let start: u64 = s.current *| 16;
-        let end: u64 = ((s.count *| 16) -| 4);
-        transition s.count != 0u64 && x >= start && (x -| start) < 12 {
-            true -> (0x66ccffu64),
-            _ -> track(s, x, end)
+        match {
+            x / 30 >= s.count || x % 30 >= 28 -> 0x182132,
+            x / 30 == s.current -> 0x66ccff,
+            _ -> 0x3a4a63
         }
     }
-    machine track(
-        s: @|local_state|::State,
+    machine label(
+        word: @[u8],
         x: u64,
-        end: u64
+        y: u64,
+        background: u64
     ) -> u64 {
-        transition s.count != 0u64 && x < end {
-            true -> (0x3a4a63u64),
-            _ -> (0x182132u64)
+        let cell: u64 = x / 8;
+        transition cell < word.length {
+            true ->
+                match |face|::mask(word[cell] as u64, x % 8, y) {
+                    3 -> 0xeaf1fe,
+                    2 -> 0xadc4d3,
+                    1 -> 0x698899,
+                    _ -> background
+                },
+            _ -> background
         }
     }
 }

@@ -15,6 +15,7 @@ use {services}/types.omg;
 use {protocol}/main.omg as protocol;
 use {colors}/storage/record.omg as color;
 use {notes}/document/encoding.omg;
+use {notes}/session/input.omg as editor;
 use screen.omg;
 use guest.omg;
 use packages.omg;
@@ -28,6 +29,8 @@ const NOTES: u64 = 3;
 public data Library {
     images: [|packages|::Package; 2];
     ready: bool;
+    shell: [|packages|::Package; 2];
+    shell_ready: bool;
 }
 public data Pair {
     apps: [|runner|::Process; 2];
@@ -36,46 +39,75 @@ public data Pair {
     final_save: [bool; 2];
 }
 
-// F5 passes --stock=<64 hex Notes><64 hex Colors> after the other options.
-// No argument keeps the linked fallback. An explicit invalid pair fails closed.
+// Parse both options before reading files. A malformed or duplicated option
+// must never silently select a linked implementation. The desktop accepts
+// one saved-session switch and one size option alongside the two pairs.
+data Options {
+    stock: [u8; 137];
+    shell: [u8; 137];
+    has_stock: bool;
+    has_shell: bool;
+}
+data Role [copy] { case Background; case Chooser; case Notes; case Colors; }
 public machine mount(lib: @mutable Library) -> bool blocks? terminates? {
-    lib.ready = false;
-    transition { _ -> blocks? option(lib, 1) }
-    machine option(lib: @mutable Library, i: u64) -> bool blocks? terminates? {
-        mutable flag: [u8; 137];
-        transition |args|::ProcessArgumentReader::read_argument(i, @mutable flag[..]) {
-            |args|::ArgumentRead::End -> (true),
-            |args|::ArgumentRead::Ok { length } -> {
-                transition {
-                    length >= 8 && flag[0] == 45 && flag[1] == 45 && flag[2] == 115 && flag[3] == 116
-                        && flag[4] == 111 && flag[5] == 99 && flag[6] == 107 && flag[7] == 61 -> {
-                        let ok: bool = length == 136
-                            && (blocks? read(@mutable lib.images[1], "build/apps/Notes.cxe", @flag[8..72], true))
-                            && (blocks? read(@mutable lib.images[0], "build/apps/Colors.cxe", @flag[72..136], false));
-                        lib.ready = ok;
-                        ok
-                    },
-                    i < 3 -> blocks? option(lib, i + 1),
-                    _ -> (true)
-                }
-            },
-            _ -> (false)
+    mutable opt: Options;
+    let ok: bool = (blocks? collect(@mutable opt, 1))
+        && (!opt.has_stock || !opt.has_shell || distinct(@opt, 72))
+        && (!opt.has_stock || ((blocks? read(@mutable lib.images[1], "build/apps/Notes.cxe", @opt.stock[8..72], Role::Notes))
+            && (blocks? read(@mutable lib.images[0], "build/apps/Colors.cxe", @opt.stock[72..136], Role::Colors))))
+        && (!opt.has_shell || ((blocks? read(@mutable lib.shell[0], "build/apps/Background.cxe", @opt.shell[8..72], Role::Background))
+            && (blocks? read(@mutable lib.shell[1], "build/apps/Chooser.cxe", @opt.shell[72..136], Role::Chooser))));
+    lib.ready = ok && opt.has_stock;
+    lib.shell_ready = ok && opt.has_shell;
+    ok
+    // Colors and Chooser have the same imports. Reject a duplicated digest
+    // in those two slots. All other role pairs differ in their declarations.
+    machine distinct(opt: @Options, i: u64) -> bool terminates? {
+        transition {
+            i >= 136 -> (false),
+            opt.stock[i] != opt.shell[i] -> (true),
+            _ -> distinct(opt, i +| 1)
         }
     }
 }
 
-machine read(file: @mutable |packages|::Package, path: @[u8], pin: @[u8], notes: bool) -> bool
+machine collect(opt: @mutable Options, i: u64) -> bool blocks? terminates? {
+    mutable flag: [u8; 137];
+    transition |args|::ProcessArgumentReader::read_argument(i, @mutable flag[..]) {
+        |args|::ArgumentRead::End -> (true),
+        |args|::ArgumentRead::Ok { length } -> {
+            let prefix: bool = length >= 7 && flag[0] == 45 && flag[1] == 45 && flag[2] == 115;
+            let stock: bool = prefix && flag[3] == 116 && flag[4] == 111 && flag[5] == 99 && flag[6] == 107;
+            let shell: bool = prefix && flag[3] == 104 && flag[4] == 101 && flag[5] == 108 && flag[6] == 108;
+            transition {
+                i > 4 || ((stock || shell) && (length != 136 || flag[7] != 61))
+                    || (stock && opt.has_stock) || (shell && opt.has_shell) -> (false),
+                _ -> {
+                    match {
+                        stock -> { opt.stock = flag; opt.has_stock = true; },
+                        shell -> { opt.shell = flag; opt.has_shell = true; },
+                        _ -> {}
+                    };
+                    transition { _ -> blocks? collect(opt, i +| 1) }
+                }
+            }
+        },
+        _ -> (false)
+    }
+}
+
+machine read(file: @mutable |packages|::Package, path: @[u8], pin: @[u8], role: Role) -> bool
 blocks? terminates? {
     transition |bytes|::no_nul(path) {
-        true -> blocks? snapshot(file, path, pin, notes),
+        true -> blocks? snapshot(file, path, pin, role),
         false -> (false)
     }
-    machine snapshot(file: @mutable |packages|::Package, path: @[u8], pin: @[u8], notes: bool) -> bool
+    machine snapshot(file: @mutable |packages|::Package, path: @[u8], pin: @[u8], role: Role) -> bool
     requires |bytes|::no_nul(path) blocks? terminates? {
         file.length = 0;
         transition blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable file.bytes[..], 2097152) {
             |fs|::IoResult::Ok { count } -> {
-                transition count >= 64 && count < 2097152 && check(@file.bytes[0..count], pin, notes) {
+                transition count >= 64 && count < 2097152 && check(@file.bytes[0..count], pin, role) {
                     true -> { file.length = count; true },
                     false -> (false)
                 }
@@ -85,14 +117,14 @@ blocks? terminates? {
     }
 }
 
-machine check(data_bytes: @[u8], pin: @[u8], notes: bool) -> bool terminates? {
+machine check(data_bytes: @[u8], pin: @[u8], role: Role) -> bool terminates? {
     let digest: [u8; 32] = |blake3|::hash_slice(data_bytes);
     mutable req: |requirements|::Requirements;
     pin.length == 64 && pinned(@digest, pin, 0)
         && |executable|::recognizes(data_bytes)
         && |decoder|::parse(data_bytes, false) in |geometry|::ImageOutcome::Ok
         && |requirements|::scan(@mutable req, data_bytes) && req.declared
-        && profile(@req.declaration, notes)
+        && profile(@req.declaration, role)
     machine pinned(digest: @[u8; 32], pin: @[u8], i: u64) -> bool terminates? {
         let at: u64 = i *| 2;
         let next: u64 = at +| 1;
@@ -104,11 +136,13 @@ machine check(data_bytes: @[u8], pin: @[u8], notes: bool) -> bool terminates? {
         }
     }
     machine hex(v: u8) -> u8 { match v < 10 { true -> 48 +| v, false -> 87 +| v } }
-    machine profile(d: @|types|::Declaration, notes: bool) -> bool {
-        d.brokered && d.funded && d.channels == 3 && d.descendants == 0 && d.count == 2
+    machine profile(d: @|types|::Declaration, role: Role) -> bool {
+        let count: u64 = match role { Role::Background -> 1, _ -> 2 };
+        d.brokered && d.funded && d.channels == count +| 1 && d.descendants == 0 && d.count == count
             && d.entries[0].contract == 1 && d.entries[0].minimum == 1 && d.entries[0].maximum == 1
-            && d.entries[0].required && d.entries[1].contract == 2 && d.entries[1].minimum == 1
-            && d.entries[1].maximum == 1 && d.entries[1].required == !notes
+            && d.entries[0].required && (count == 1 || (d.entries[1].contract == 2
+                && d.entries[1].minimum == 1 && d.entries[1].maximum == 1
+                && d.entries[1].required == !(role in Role::Notes)))
     }
 }
 
@@ -149,12 +183,19 @@ public machine deliver(pair: @mutable Pair, id: u64, s: @mutable |screen|::Scree
                 true -> { pair.uncertain[k] = true; pair.final_save[k] = false; },
                 false -> {}
             };
+            // Share Notes' geometry, including the close button's priority
+            // on narrow views. A pointer hit alone cannot settle a draft.
+            let click: bool = id == NOTES && (e.kind & 0x1ff) == 0x101;
+            let tool: u64 = match click {
+                true -> |editor|::toolbar(pair.apps[k].view.width, e.a, e.b),
+                false -> 0
+            };
             let save: bool = match id == COLORS {
                 true -> change,
-                false -> press && e.a == 6
+                false -> (press && e.a == 6) || tool == 6
             };
-            let other: bool = id == NOTES && ((press && e.a == 9)
-                || ((e.kind & 0x1ff) == 257 && e.a >= 10 && e.a < 190 && e.b >= 36 && e.b < 52));
+            let other: bool = id == NOTES && ((press && e.a == 9) || tool == 9
+                || (click && e.a >= 10 && e.a < 190 && e.b >= 36 && e.b < 52));
             match save || other {
                 true -> { pair.final_save[k] = save && !pair.pending[k]; pair.pending[k] = true; },
                 false -> {}

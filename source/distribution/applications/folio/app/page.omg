@@ -1,0 +1,296 @@
+// Three independently retained strips, each 30 columns by three lines.
+// The directory exposes only the first line, size and local position.
+use {notes}/document/lines.omg;
+use {notes}/operations.omg as op;
+use files.omg;
+use input.omg;
+
+public data Page [copy] {
+    cells: [u64; 270];
+}
+
+public machine compose(
+    p: @mutable Page,
+    b: @|files|::Cabinet
+)
+    terminates?
+{
+    let blank: Page;
+    $p = blank;
+    band(p, 0, 7, 7);
+    text(p, 1, "Folio", 0);
+    button(
+        p,
+        7,
+        6,
+        match b.listing {
+            true -> "Open",
+            false -> "Files"
+        },
+        2
+    );
+    button(
+        p,
+        13,
+        4,
+        "New",
+        match b.shelf.count < 8 && !b.blocked {
+            true -> 1,
+            false -> 3
+        }
+    );
+    button(
+        p,
+        17,
+        6,
+        "Save",
+        match |files|::writable(b) {
+            true -> 4,
+            false -> 3
+        }
+    );
+    button(p, 23, 7, "Reload", 1);
+    band(p, 30, 30, 3);
+    text(
+        p,
+        31,
+        match b.editor.temporary {
+            true -> "Session",
+            false -> "Private"
+        },
+        0
+    );
+    match b.listing {
+        true -> {
+            text(p, 41, "Files", 0);
+            number(p, 52, b.shelf.count);
+            text(p, 54, "/ 8", 0);
+            listing(p, b, |input|::first(b), 0);
+        },
+        false -> {
+            text(
+                p,
+                41,
+                match {
+                    b.blocked -> "Offline",
+                    b.editor.revision == 0 -> "New",
+                    |files|::changed(b) -> "Draft",
+                    _ -> "Saved"
+                },
+                0
+            );
+            number(p, 53, b.editor.length);
+            text(p, 54, "/240", 0);
+            let start: u64 = |input|::scroll(@b.editor);
+            draft(p, b, start, 0, 0);
+            let caret: u64 = 60 +| (|lines|::position(@b.editor) -| start);
+            match caret < 240 && !b.blocked {
+                true -> {
+                    p.cells[caret] = (p.cells[caret] & 255) | 0x500;
+                },
+                false -> {
+                }
+            };
+        }
+    };
+    band(p, 240, 30, 1);
+    match {
+        b.confirming -> text(p, 241, "Reload again to discard draft", 0),
+        b.blocked -> text(p, 241, "Check storage - press Reload", 0),
+        b.reminder -> text(p, 241, "Save or reload before leaving", 0),
+        b.listing -> {
+            button(
+                p,
+                240,
+                6,
+                "Up",
+                match b.selected > 0 {
+                    true -> 2,
+                    false -> 3
+                }
+            );
+            button(
+                p,
+                246,
+                6,
+                "Down",
+                match b.selected +| 1 < b.shelf.count {
+                    true -> 2,
+                    false -> 3
+                }
+            );
+            text(p, 253, "Enter to open", 0);
+        },
+        b.editor.temporary -> text(p, 241, "Files vanish on exit", 0),
+        b.editor.length == 240 -> text(p, 241, "Full - remove text to edit", 0),
+        _ -> text(p, 241, "F1 save   F3 new   F4 files", 0)
+    }
+}
+
+machine button(
+    p: @mutable Page,
+    start: u64,
+    count: u64,
+    label: @[u8],
+    tone: u64
+)
+    terminates?
+{
+    band(p, start, count, tone);
+    text(p, start +| (count -| label.length) / 2, label, 0)
+}
+machine band(
+    p: @mutable Page,
+    start: u64,
+    count: u64,
+    tone: u64
+)
+    terminates?
+{
+    transition start < 270 && count > 0 {
+        true -> {
+            p.cells[start] = (tone & 255) << 8;
+            transition {
+                _ -> band(p, start + 1, count - 1, tone)
+            }
+        },
+        false -> {
+        }
+    }
+}
+machine text(
+    p: @mutable Page,
+    start: u64,
+    label: @[u8],
+    i: u64
+)
+    terminates?
+{
+    let at: u64 = start +| i;
+    transition at < 270 && i < label.length && label[i] != 10 {
+        true -> {
+            p.cells[at] = (p.cells[at] & 0xff00) | (label[i] as u64);
+            transition {
+                _ -> text(p, start, label, i + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}
+machine number(
+    p: @mutable Page,
+    end: u64,
+    n: u64
+)
+    terminates?
+{
+    transition end < 270 {
+        true -> {
+            p.cells[end] = (p.cells[end] & 0xff00) | (48 + n % 10);
+            transition n >= 10 && end > 0 {
+                true -> number(p, end - 1, n / 10),
+                false -> {
+                }
+            }
+        },
+        false -> {
+        }
+    }
+}
+
+machine listing(
+    p: @mutable Page,
+    b: @|files|::Cabinet,
+    i: u64,
+    row: u64
+)
+    terminates?
+{
+    transition {
+        b.shelf.count == 0 -> text(p, 122, "Choose New to start", 0),
+        row < 6 && i < b.shelf.count && i < 8 -> {
+            let at: u64 = 60 + row * 30;
+            let record: |op|::Record = b.shelf.items[i].record;
+            let n: u64 = record.length;
+            let end: u64 = match n <= 23 {
+                true -> n,
+                false -> 23
+            };
+            band(
+                p,
+                at,
+                30,
+                match {
+                    b.selected == i -> 2,
+                    row % 2 == 1 -> 6,
+                    _ -> 0
+                }
+            );
+            band(
+                p,
+                at,
+                3,
+                match b.selected == i {
+                    true -> 4,
+                    false -> 8
+                }
+            );
+            number(p, at + 1, i + 1);
+            match end > 4 && end <= 23 && record.bytes[4] != 10 {
+                true -> text(p, at + 4, @record.bytes[4..end], 0),
+                false -> text(p, at + 4, "Untitled", 0)
+            };
+            number(p, at + 26, n -| 4);
+            text(p, at + 27, " B", 0);
+            transition {
+                _ -> listing(p, b, i + 1, row + 1)
+            }
+        },
+        _ -> {
+        }
+    }
+}
+machine draft(
+    p: @mutable Page,
+    b: @|files|::Cabinet,
+    start: u64,
+    i: u64,
+    pos: u64
+)
+    terminates?
+{
+    transition i < 240 && i < b.editor.length && pos < start +| 180 {
+        true -> {
+            let ch: u8 = b.editor.draft[i];
+            let at: u64 = 60 +| (pos -| start);
+            match ch != 10 && pos >= start && at < 240 {
+                true -> {
+                    p.cells[at] = ch as u64;
+                },
+                false -> {
+                }
+            };
+            transition {
+                _ -> draft(p, b, start, i + 1, |lines|::advance(pos, ch))
+            }
+        },
+        false -> {
+        }
+    }
+}
+
+public machine same(
+    a: @Page,
+    b: @Page,
+    start: u64,
+    count: u64
+) -> bool
+    terminates?
+{
+    transition {
+        count == 0 -> (true),
+        start >= 270 || a.cells[start] != b.cells[start] -> (false),
+        _ -> same(a, b, start + 1, count - 1)
+    }
+}
