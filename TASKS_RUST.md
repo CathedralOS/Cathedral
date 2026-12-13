@@ -201,6 +201,19 @@ isolation, syscall mediation and the other startup services.
 
 ### Virtual launches and desktop preview
 
+[Accelerated Preview](tools/boot-harness-rs/README.md#try-an-independently-built-app)
+combines the independent program with WHPX or KVM on a fresh disk.
+The harness self-test checks both accelerated launch modes, both TCG
+variants and disk selection. Linux staging verified 1,171 records and
+emitted `-cpu host -accel kvm` with a private disk path. For staging only,
+a temporary harness reused the current UEFI image described above.
+With that disk and kernel under QEMU 8.2.2 TCG, created User 1, launched
+Preview from page two, focused it and pressed Enter. Closing the app
+and reopening it showed the saved amber background. Snapshot mode
+preserved the original disk checksum. The input was the same Colors ELF
+inspected by the Windows workspace (SHA-256 prefix `15ba959f45c4`).
+No KVM device, WHPX or audio device was available for this run.
+
 [Launch policy](wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
 permits a contained virtual kernel. The installed implementation supports
 composing a monotonic offset and redirecting writes to an IPC sender.
