@@ -1,0 +1,55 @@
+// Regression checks drive the same picker, workspace and app adapters as
+// the Win32 event pump. Keep native window dispatch covered separately.
+use {system}/console.omg;
+use workspace.omg;
+use screen.omg;
+use tasks.omg;
+
+machine entry() crashes? Trap terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    |workspace|::start(@mutable w, @mutable s);
+    click(@mutable w, @mutable s, 400, 300);
+    key(@mutable w, @mutable s, 5);
+    check(w.user == 1 && w.depth == 1 && |tasks|::active(@w.levels[0].bar.owner) == 2);
+    |workspace|::shortcut(@mutable w, @mutable s, 1);
+    key(@mutable w, @mutable s, 15);
+    check(w.levels[0].notes.app.draft[0] == 97 && !|workspace|::can_leave(@w, 0));
+    |workspace|::shortcut(@mutable w, @mutable s, 2);
+    |workspace|::shortcut(@mutable w, @mutable s, 1);
+    key(@mutable w, @mutable s, 16);
+    key(@mutable w, @mutable s, 6);
+    check(w.depth == 2 && w.levels[1].notes.app.confirmed[0] == 98);
+    |workspace|::shortcut(@mutable w, @mutable s, 2);
+    |workspace|::shortcut(@mutable w, @mutable s, 2);
+    check(w.depth == 3 && |workspace|::can_leave(@w, 1));
+    |workspace|::leave(@mutable w, @mutable s, true);
+    check(w.refused && w.depth == 3);
+    |workspace|::leave(@mutable w, @mutable s, false);
+    check(w.depth == 2 && |tasks|::active(@w.levels[1].bar.owner) == 3);
+    |workspace|::leave(@mutable w, @mutable s, false);
+    check(w.depth == 1 && w.levels[0].notes.app.draft[0] == 97);
+    check(!|tasks|::select(@mutable w.levels[0].bar.owner, 3));
+    key(@mutable w, @mutable s, 6);
+    |workspace|::shortcut(@mutable w, @mutable s, 2);
+    |workspace|::shortcut(@mutable w, @mutable s, 1);
+    check(w.depth == 2 && w.levels[1].notes.app.draft[0] == 98);
+    |workspace|::leave(@mutable w, @mutable s, true);
+    check(w.depth == 0 && w.user == 0);
+    click(@mutable w, @mutable s, 476, 300);
+    key(@mutable w, @mutable s, 5);
+    |workspace|::shortcut(@mutable w, @mutable s, 1);
+    check(w.user == 2 && w.levels[0].notes.app.length == 0);
+    |console|::Console::write_line("PASS: user selection, nested Notes, protected close, ticket retirement and profile separation");
+}
+
+machine click(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, x: u64, y: u64) terminates? {
+    |workspace|::input(w, s, false, |screen|::Event { kind: 0x100000101, a: x, b: y });
+    transition { _ -> |workspace|::input(w, s, false, |screen|::Event { kind: 0x100000001, a: x, b: y }) }
+}
+machine key(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, code: u64) terminates? {
+    |workspace|::input(w, s, false, |screen|::Event { kind: 2, a: code, b: 1 })
+}
+machine check(value: bool) crashes? Trap {
+    transition value { true -> {}, false -> { crash Trap; } }
+}

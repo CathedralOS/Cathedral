@@ -5,21 +5,30 @@ use {chooser}/state.omg as local_state;
 use {chooser}/operations.omg as op;
 use {protocol}/main.omg as protocol;
 use {protocol}/matrix.omg;
-use {protocol}/storage/operations.omg as storage;
+use directory.omg;
+use tasks.omg;
 use screen.omg;
 
 public data Launcher {
     app: |local_state|::State;
     p: |op|::Exchange;
     pixels: [u64; 8192];
-    request: u64;
+    owner: |tasks|::Owner;
+    directory: |directory|::Directory;
+    epoch: u64;
     tick: u64;
 }
 
 public machine run(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
-    l.request = 0;
-    l.p.argument = 256;
-    l.tick = l.tick +% 1;
+    l.owner.changed = false;
+    l.owner.closed = 0;
+    l.p.argument = match l.directory.picker { true -> 1, false -> 256 };
+    l.owner.maximum = match {
+        l.directory.picker -> l.directory.users,
+        l.directory.allow_nested -> 3,
+        _ -> 2
+    };
+    l.tick = l.tick +% 11;
     transition { _ -> drive(l, s, e, 256) }
 }
 
@@ -35,7 +44,7 @@ machine drive(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::E
         match command {
             |op|::Command::Clock -> { let time: u64 = l.tick; |op|::message(@mutable l.p, time, 0, 0, 0, 0, 0, 0, 0); },
             |op|::Command::BindStorage -> |op|::message(@mutable l.p, 0, 1, 0, 0, 0, 0, 0, 0),
-            |op|::Command::Storage -> catalogue(@mutable l.p),
+            |op|::Command::Storage -> |directory|::serve(@mutable l.directory, @mutable l.p),
             |op|::Command::Interaction -> interaction(l, s, e),
             |op|::Command::StageImage -> { let offset: u64 = l.p.frame[1] / 8; stage(l, offset, 0); },
             _ -> {}
@@ -49,48 +58,36 @@ machine drive(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::E
     }
 }
 
-machine catalogue(p: @mutable |op|::Exchange) {
-    transition p.frame[0] == |storage|::ENTRIES && p.frame[3] == 0 {
-        true -> entries(p),
-        false -> |op|::message(p, |protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0)
-    }
-    machine entries(p: @mutable |op|::Exchange) {
-        mutable blank: [u64; 510];
-        p.payload = blank;
-        entry_at(p, 0, 1, 0x7265736f6f6843);
-        entry_at(p, 10, 2, 0x73726f6c6f43);
-        entry_at(p, 20, 3, 0x7365746f4e);
-        |op|::message(p, 0, 3, 3, 0, 0, 0, 0, 0);
-        p.payload_bytes = 240;
-    }
-    // Little-endian name and application/x-executable fields.
-    machine entry_at(p: @mutable |op|::Exchange, at: u64, id: u64, name: u64) requires at <= 20 {
-        p.payload[at] = id;
-        p.payload[at + 1] = 1;
-        p.payload[at + 2] = name;
-        p.payload[at + 6] = 0x746163696c707061;
-        p.payload[at + 7] = 0x78652d782f6e6f69;
-        p.payload[at + 8] = 0x656c626174756365;
-    }
-}
-
 machine interaction(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
     let f: [u64; 8] = l.p.frame;
     |op|::message(@mutable l.p, 0, 0, 0, 0, 0, 0, 0, 0);
+    let top: u64 = match l.directory.picker { true -> 0, false -> |screen|::HEIGHT };
+    let height: u64 = 600 -| top;
     transition f[0] {
-        |protocol|::MATRIX_POLL -> |op|::message(@mutable l.p, 0, 1, |screen|::WIDTH, |screen|::BAR, 0, e.kind, e.a, e.b),
-        |protocol|::MATRIX_VIEW -> |op|::message(@mutable l.p, 0, 1, |screen|::WIDTH, |screen|::BAR, 0, 0, 0, 0),
+        |protocol|::MATRIX_POLL -> |op|::message(@mutable l.p, 0, l.epoch, |screen|::WIDTH, height, 0, e.kind, e.a, e.b),
+        |protocol|::MATRIX_VIEW -> |op|::message(@mutable l.p, 0, l.epoch, |screen|::WIDTH, height, 0, 0, 0, 0),
         |protocol|::SURFACE_CREATE -> { l.p.frame[1] = f[2] +| 1; },
-        |protocol|::MATRIX_PAINT -> |screen|::fill(s, f[3], |screen|::HEIGHT +| f[4], f[5], f[6], f[7]),
-        |protocol|::SURFACE_IMAGE -> image_at(l, s, f[3], f[4], f[5], f[6], 0),
+        |protocol|::MATRIX_PAINT -> |screen|::fill(s, f[3], top +| f[4], f[5], f[6], f[7]),
+        |protocol|::SURFACE_IMAGE -> image_at(l, s, f[3], top +| f[4], f[5], f[6], 0),
         14 -> {
-            l.request = f[1];
-            l.p.frame[2] = f[1];
+            let ticket: u64 = |tasks|::open(@mutable l.owner, f[1]);
+            match ticket != 0 {
+                true -> { l.p.frame[2] = ticket; },
+                false -> { l.p.frame[0] = |protocol|::DENIED; }
+            };
         },
-        |matrix|::LAUNCH_STATUS -> { l.p.frame[1] = |protocol|::LAUNCH_RUNNING; },
-        18 -> {},
+        15 -> {
+            let closed: bool = |tasks|::close(@mutable l.owner);
+            match closed { true -> {}, false -> { l.p.frame[0] = |protocol|::BUSY; } };
+        },
+        |matrix|::LAUNCH_STATUS -> { l.p.frame[1] = |tasks|::status(@l.owner, f[1]); },
+        |matrix|::MANAGED_TASK -> {},
         21 -> {},
-        23 -> {},
+        23 -> { l.p.frame = |tasks|::row(@l.owner, f[1]); },
+        24 -> {
+            let selected: bool = |tasks|::select(@mutable l.owner, f[1]);
+            match selected { true -> {}, false -> { l.p.frame[0] = |protocol|::DENIED; } };
+        },
         _ -> { l.p.frame[0] = |protocol|::DENIED; }
     }
 }
@@ -112,7 +109,7 @@ machine image_at(l: @Launcher, s: @mutable |screen|::Screen, x: u64, y: u64, w: 
     machine pixel(l: @Launcher, s: @mutable |screen|::Screen, x: u64, y: u64, w: u64, h: u64, i: u64)
     requires w > 0 && i < 16384 terminates? {
         let color: u64 = l.pixels[i / 2] >> ((i % 2) * 32);
-        |screen|::point(s, x +| (i % w), |screen|::HEIGHT +| y +| (i / w), color);
+        |screen|::point(s, x +| (i % w), y +| (i / w), color);
         transition { _ -> image_at(l, s, x, y, w, h, i + 1) }
     }
 }

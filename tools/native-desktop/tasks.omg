@@ -1,0 +1,113 @@
+// Chooser uses the same per-owner instance tickets as the installed Matrix.
+// Only this adapter translates an admitted object to a trusted linked entry.
+use {matrix}/children/workspace/catalogue.omg;
+use {matrix}/children/control/main.omg as control;
+use {protocol}/main.omg as protocol;
+
+public const COLORS: u64 = 2;
+public const NOTES: u64 = 3;
+public const MATRIX: u64 = 4;
+
+public data Owner {
+    apps: |catalogue|::Catalogue;
+    maximum: u64;
+    protected_notes: bool;
+    changed: bool;
+    closed: u64;
+    prior_ticket: u64;
+}
+
+public machine active(o: @Owner) -> u64 {
+    transition o.apps.selected {
+        |catalogue|::Position::App { slot } -> (slot +| 1),
+        _ -> (0)
+    }
+}
+
+public machine open(o: @mutable Owner, program: u64) -> u64 {
+    let slot: u64 = program -| 1;
+    transition program >= 2 && slot <= o.maximum && slot <= 3 {
+        true -> admission(o, slot, program),
+        false -> (0)
+    }
+    machine admission(o: @mutable Owner, slot: u64, program: u64) -> u64 {
+        transition |catalogue|::entry(@o.apps, slot -| 1) {
+            |catalogue|::Entry::Empty -> {
+                let published: bool = |catalogue|::publish(@mutable o.apps, slot, program);
+                transition published { true -> activate(o, slot), false -> (0) }
+            },
+            |catalogue|::Entry::Present -> activate(o, slot),
+            _ -> (0)
+        }
+    }
+}
+machine activate(o: @mutable Owner, slot: u64) -> u64 {
+    match slot == 3 {
+        true -> {
+            let previous: [u64; 8] = row(o, active(o) -| 2);
+            o.prior_ticket = previous[1];
+        },
+        false -> {}
+    };
+    let activated: bool = |catalogue|::activate(@mutable o.apps, slot);
+    o.changed = activated;
+    transition |catalogue|::entry(@o.apps, slot -| 1) {
+        |catalogue|::Entry::Present { ticket, program, selected } -> (ticket),
+        _ -> (0)
+    }
+}
+
+public machine select(o: @mutable Owner, ticket: u64) -> bool {
+    transition |catalogue|::select(@o.apps, ticket, false) {
+        |catalogue|::Selection::Switch { slot } -> (activate(o, slot) == ticket),
+        |catalogue|::Selection::Current -> (true),
+        _ -> (false)
+    }
+}
+public machine status(o: @Owner, ticket: u64) -> u64 {
+    transition |catalogue|::select(@o.apps, ticket, false) {
+        |catalogue|::Selection::Missing -> (|protocol|::LAUNCH_EXITED),
+        _ -> (|protocol|::LAUNCH_RUNNING)
+    }
+}
+public machine row(o: @Owner, i: u64) -> [u64; 8] {
+    transition |catalogue|::entry(@o.apps, i) {
+        |catalogue|::Entry::Present { ticket, program, selected } ->
+            ([0, ticket, program, selected as u64, 0, 0, 0, 0]),
+        |catalogue|::Entry::Empty -> ([0,0,0,0,0,0,0,0]),
+        _ -> ([|protocol|::DENIED,0,0,0,0,0,0,0])
+    }
+}
+
+// A nested owner includes inactive editors when answering its parent's LOSS.
+public machine safe_to_close(o: @Owner) -> bool {
+    let answer: |control|::LossAnswer = match o.protected_notes {
+        true -> |control|::LossAnswer::Uncertain, false -> |control|::LossAnswer::NothingToLose
+    };
+    |control|::decide_close(false, answer) in |control|::CloseDecision::Stop
+}
+
+public machine close(o: @mutable Owner) -> bool {
+    let program: u64 = active(o);
+    transition program == 0 || (program == NOTES && !safe_to_close(o)) {
+        true -> (false),
+        false -> retire(o, program)
+    }
+}
+public machine retire(o: @mutable Owner, program: u64) -> bool {
+    let ok: bool = |catalogue|::retire(@mutable o.apps, program -| 1);
+    o.closed = program;
+    o.changed = true;
+    let prior: u64 = o.prior_ticket;
+    o.prior_ticket = 0;
+    transition prior != 0 && select(o, prior) {
+        true -> (ok),
+        false -> fallback(o, ok)
+    }
+}
+machine fallback(o: @mutable Owner, ok: bool) -> bool {
+    transition |catalogue|::fallback(@o.apps) {
+        |catalogue|::Position::App { slot } -> (|catalogue|::activate(@mutable o.apps, slot) && ok),
+        _ -> (ok)
+    }
+}

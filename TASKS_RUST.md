@@ -40,6 +40,17 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [nested workspace](tools/native-desktop/README.md#try-a-nested-desktop)
+uses the stock Chooser picker, Matrix instance catalogue and close policy.
+Omega `a2c7dfc721a` built both targets. The Linux regression check covered
+three levels, draft protection, stale tickets and separate profiles.
+Under Wine the Windows executable created two users, retained different
+parent and child Notes, reopened saved state after child retirement,
+refused logout with a hidden draft and honoured Cancel on title-bar close.
+Source layout (848 Omega edges) and the boundary check passed. This is a
+trusted linked session. Full Matrix process startup, independently loaded
+programs and hardware isolation remain separate work.
+
 [The native window](tools/native-desktop/README.md) runs the linked Chooser,
 Colors and Notes application packages with local services. F5 builds them.
 **Run last build** launches the existing executable without a source check.
