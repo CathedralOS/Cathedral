@@ -1,0 +1,65 @@
+// Local object IDs are scoped to the Chooser's directory. The picker sees
+// a hidden template and up to three users. Other levels see linked programs.
+use {chooser}/operations.omg as op;
+use {protocol}/main.omg as protocol;
+use {protocol}/storage/operations.omg as storage;
+
+public data Directory {
+    picker: bool;
+    users: u64;
+    allow_nested: bool;
+}
+
+public machine serve(d: @mutable Directory, p: @mutable |op|::Exchange) {
+    let f: [u64; 8] = p.frame;
+    transition {
+        f[0] == |storage|::ENTRIES && f[1] == 1 && f[3] == 0 -> entries(d, p),
+        d.picker && f[0] == |storage|::HEAD && f[1] == 1 ->
+            |op|::message(p, 0, 1, 1, 0, 0, 0, 0, 0),
+        d.picker && f[0] == |storage|::COPY_TREE && f[1] == 1 && f[2] == 1 && f[3] == 1
+            && d.users < 3 && p.payload_bytes == 6 && (p.payload[0] & 0xffffffffffff) == user(d.users +| 1) -> {
+            d.users = d.users +| 1;
+            |op|::message(p, 0, d.users +| 1, 1, 0, 0, 0, 0, 0);
+        },
+        _ -> |op|::message(p, |protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0)
+    }
+}
+
+machine user(number: u64) -> u64 {
+    0x302072657355 +| ((number & 3) << 40)
+}
+machine entries(d: @Directory, p: @mutable |op|::Exchange) {
+    mutable blank: [u64; 510];
+    p.payload = blank;
+    let count: u64 = match d.picker {
+        true -> profiles(d, p),
+        false -> programs(d, p)
+    };
+    |op|::message(p, 0, count, count, 0, 0, 0, 0, 0);
+    p.payload_bytes = count *| 80;
+}
+machine profiles(d: @Directory, p: @mutable |op|::Exchange) -> u64 {
+    entry_at(p, 0, 1, 0x6574616c706d6554);
+    match d.users >= 1 { true -> entry_at(p, 10, 2, user(1)), false -> {} };
+    match d.users >= 2 { true -> entry_at(p, 20, 3, user(2)), false -> {} };
+    match d.users >= 3 { true -> entry_at(p, 30, 4, user(3)), false -> {} };
+    d.users +| 1
+}
+machine programs(d: @Directory, p: @mutable |op|::Exchange) -> u64 {
+    entry_at(p, 0, 1, 0x7265736f6f6843);
+    entry_at(p, 10, 2, 0x73726f6c6f43);
+    entry_at(p, 20, 3, 0x7365746f4e);
+    transition d.allow_nested {
+        true -> { entry_at(p, 30, 4, 0x64657473654e); 4 },
+        false -> (3)
+    }
+}
+// Little-endian name and application/x-executable fields.
+machine entry_at(p: @mutable |op|::Exchange, at: u64, id: u64, name: u64) requires at <= 30 {
+    p.payload[at] = id;
+    p.payload[at + 1] = 1;
+    p.payload[at + 2] = name;
+    p.payload[at + 6] = 0x746163696c707061;
+    p.payload[at + 7] = 0x78652d782f6e6f69;
+    p.payload[at + 8] = 0x656c626174756365;
+}

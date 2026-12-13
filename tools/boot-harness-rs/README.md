@@ -25,7 +25,8 @@ For a user-installed LLVM toolchain, append its binary directory after the Omega
 
 Choose a [launch](../../.vscode/launch.json) in Run and Debug before pressing
 F5. **Native Windows** opens the [interactive workspace](../native-desktop/README.md)
-with three linked apps. The QEMU choices below use the full distribution and AC'97 audio.
+with the user picker, three levels of nesting and linked apps. The QEMU
+choices below use the full distribution and AC'97 audio.
 Close the previous window before starting another run.
 
 | Desktop | Windows | Linux and macOS | Data disk under `build/boot-harness-rs/` |

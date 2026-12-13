@@ -1,8 +1,8 @@
 # Interactive Windows workspace
 
 Select **Desktop · Native Windows · Chooser, Colors and Notes · Temporary workspace**
-in VS Code and press F5. On Windows x86-64 you can also run these commands
-from the Cathedral repository with Omega on PATH.
+in VS Code and press F5. On Windows x86-64 with Omega on PATH you can
+also run these commands from the Cathedral root.
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/native-desktop tools/native-desktop/build.omg
@@ -10,46 +10,57 @@ omega build --target windows_x86_64 --build-dir build/native-desktop tools/nativ
 ```
 
 For a fast restart select **Desktop · Native Windows · Run last build**
-or run the second command. Both skip compilation and source checks.
-Rebuild after editing sources.
-No QEMU, firmware or guest disk is involved. Closing the window discards
-all changes, including saved notes.
+or run the second command. Rebuild after editing sources. No QEMU, firmware
+or guest disk is involved. Closing this temporary window discards its data.
 
-## Try it
+## Try a nested desktop
 
-- Colors opens first. Press Enter to toggle the background. Use the close
-  control in the top right to retire the app.
-- Select an icon on the bottom bar or use F9 for Colors and F10 for Notes.
-  Switching preserves the editor's draft. Relaunching after an app closes
-  starts a fresh instance with its saved records.
-- In Notes type letters, digits, spaces and Enter. Use Backspace to edit.
-  F1 saves the draft. F2 reloads the saved version. F3 duplicates a saved
-  note and F4 advances through the notes. This workspace has eight slots.
+1. Click **New User** in Chooser, then select **User 1**. Create up to
+   three local profiles. These are development workspaces with separate
+   data. They have no passwords or Windows account integration.
+2. In Colors press Enter to toggle the background. Click Notes or press
+   F10. Type letters, digits, spaces and Enter. Backspace edits, F1 saves,
+   F2 reloads, F3 copies and F4 cycles through notes. Each level has eight
+   note slots. Switch to Colors with F9.
+3. Select **Nested** or press F11. The child gets its own launcher, Colors
+   and Notes. Save a different note here. Nest again to reach level three.
+4. F8 closes the current level and restores its parent. Reopen the same
+   child to check that its saved note survived. F12 returns to the user
+   picker. Both actions check for unsaved Notes in every affected level.
+   Save or discard through the editor before retrying.
+5. The X inside an app closes just that app. The title-bar X closes the
+   Windows workspace and asks before discarding an unsaved draft.
 
 ## Execution boundary
 
-[The window](main.omg) is one ahead-of-time Windows executable. It links the
-distribution's [Chooser](../../source/distribution/applications/chooser/app/main.omg),
+[The window](main.omg) is one ahead-of-time Windows executable. It links
+the distribution's [Chooser](../../source/distribution/applications/chooser/app/main.omg),
 [Colors](../../source/distribution/applications/colors/app/main.omg) and
 [Notes](../../source/distribution/applications/notes/app/main.omg) packages.
-Each runs its own application state machine. The host resumes it on input,
-completes requests synchronously and stops at a wait or exit. The window
-displays the resulting pixels with Win32. [Chooser](launcher.omg) reads its
-app directory and draws the launcher using its own image commands.
-[Colors](swatches.omg) and [Notes](editor.omg) each get a private temporary
-store. [Note objects](documents.omg) have local IDs and revisions.
+[Workspace](workspace.omg) runs a separate instance of the launcher for
+each level, routes input to the foreground and retains the parent's app
+state. The bottom strip belongs to the host. [Task management](tasks.omg)
+uses the stock Matrix [instance catalogue](../../source/distribution/matrix/service/children/workspace/catalogue.omg)
+and [close decisions](../../source/distribution/matrix/service/children/control/main.omg).
+[Directory replies](directory.omg) supply the linked entries and user
+templates. [Note objects](documents.omg) have local IDs and revisions.
 
-This is a trusted development executable for desktop interaction. The three
-apps share one Windows process. Service acquisition here is local to the
-adapters. There is no native syscall trap, independent process protection,
-hardware driver stack, user login or support for arbitrary downloaded code.
-The workspace supports one foreground app. System management, task history,
-cursor preferences and settings persistence need their installed services.
-
-For the full startup path or an independently built Cathedral ELF use the
-[interactive guest](../boot-harness-rs/README.md#try-an-independently-built-app).
-A future runtime could launch the same
-[Cathedral executable](../../wiki/spec/execution/executables.md) as the guest
-on a compatible CPU. It must isolate each independent program and enforce the
+This trusted host completes app requests synchronously. The installed Matrix
+process, native syscall path, independent address spaces, hardware drivers,
+background services, cursor policy and settings persistence still require
+the guest. For the full startup path or an independently built Cathedral ELF
+use the [interactive guest](../boot-harness-rs/README.md#try-an-independently-built-app).
+An isolated runtime must enforce the
 [virtual kernel contract](../../wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
 even for direct instructions outside the supplied gate.
+
+## Regression check
+
+The Linux x86-64 target runs a [workspace check](check.omg) with the same
+picker, task catalogue, editor, presentation and close logic. Test window
+creation, key dispatch and title-bar close separately with the GUI.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/native-desktop-check tools/native-desktop/build.omg
+build/native-desktop-check/omega-program
+```
