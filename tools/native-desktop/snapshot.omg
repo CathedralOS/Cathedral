@@ -2,6 +2,7 @@
 // 64-byte header followed by 9 fixed 2240-byte realms. Only committed
 // records cross this boundary. No app memory or native pointers are saved.
 use workspace.omg;
+use archive.omg;
 use resume.omg;
 use settings.omg;
 use {notes}/document/encoding.omg;
@@ -37,7 +38,24 @@ machine write_realms(w: @|workspace|::Session, out: @mutable Image, i: u64) term
             put(out, base + 2144, w.realms[i].config.revision, 0);
             put(out, base + 2152, w.realms[i].config.margin, 0);
             put(out, base + 2160, w.realms[i].config.height, 0);
+            // The package slots reference immutable bytes and private files
+            // in the matching bank. Empty slots remain zero for old images.
+            if_present(w, out, i, 0);
+            if_present(w, out, i, 1);
             transition { _ -> write_realms(w, out, i + 1) }
+        },
+        false -> {}
+    }
+}
+machine if_present(w: @|workspace|::Session, out: @mutable Image, i: u64, k: u64)
+requires i < 9 && k < 2 terminates? {
+    let n: u64 = w.shelves[i].items[k].length;
+    transition n > 0 && n <= 2097152 {
+        true -> {
+            let base: u64 = 64 + i * 2240 + 2168 + k * 16;
+            put(out, base, n, 0);
+            let hash: u64 = |archive|::digest(@w.shelves[i].items[k]);
+            transition { _ -> put(out, base + 8, hash, 0) }
         },
         false -> {}
     }
@@ -115,13 +133,13 @@ machine read_notes(r: @mutable |workspace|::Realm, src: @Image, base: u64, i: u6
     }
 }
 
-machine checksum(src: @Image, i: u64, h: u64) -> u64 terminates? {
+public machine checksum(src: @Image, i: u64, h: u64) -> u64 terminates? {
     transition i < SIZE {
         true -> checksum(src, i + 1, (h ^ (src.bytes[i] as u64)) *% 1099511628211),
         false -> (h)
     }
 }
-machine word(src: @Image, base: u64) -> u64 terminates? {
+public machine word(src: @Image, base: u64) -> u64 terminates? {
     read(src, base, 0, 0)
     machine read(src: @Image, base: u64, value: u64, i: u64) -> u64 terminates? {
         let at: u64 = base +| i;
@@ -131,7 +149,7 @@ machine word(src: @Image, base: u64) -> u64 terminates? {
         }
     }
 }
-machine put(out: @mutable Image, base: u64, value: u64, i: u64) terminates? {
+public machine put(out: @mutable Image, base: u64, value: u64, i: u64) terminates? {
     let at: u64 = base +| i;
     transition i < 8 && at < SIZE {
         true -> {

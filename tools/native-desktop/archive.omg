@@ -1,0 +1,92 @@
+// Each install has a checksummed record page followed by its file bytes.
+// The matching workspace bank supplies length and digest. No provider
+// binding, handle, process state or path is deserialized here.
+use packages.omg;
+use image.omg;
+use snapshot.omg;
+use {engine}/volume.omg;
+
+public machine digest(p: @|packages|::Package) -> u64 terminates? {
+    mutable page: |snapshot|::Image;
+    pack(@mutable page, @p.files);
+    transition { _ -> hash(p, @page) }
+}
+machine hash(p: @|packages|::Package, page: @|snapshot|::Image) -> u64 terminates? {
+    let start: u64 = |snapshot|::checksum(page, 0, 14695981039346656037);
+    transition { _ -> bytes(p, 0, start) }
+    machine bytes(p: @|packages|::Package, i: u64, h: u64) -> u64 terminates? {
+        transition i < p.length && i < 2097152 {
+            true -> bytes(p, i + 1, (h ^ (p.bytes[i] as u64)) *% 1099511628211),
+            false -> (h)
+        }
+    }
+}
+public machine pack(page: @mutable |snapshot|::Image, files: @|volume|::Volume) terminates? {
+    mutable empty: [u8; 20480];
+    page.bytes = empty;
+    |snapshot|::put(page, 0, files.count, 0);
+    |snapshot|::put(page, 8, files.writes, 0);
+    transition { _ -> records(page, files, 0) }
+    machine records(page: @mutable |snapshot|::Image, files: @|volume|::Volume, i: u64) terminates? {
+        transition i < 8 && i < files.count {
+            true -> {
+                let at: u64 = 16 + i * 264;
+                |snapshot|::put(page, at, files.items[i].length, 0);
+                |snapshot|::put(page, at + 8, files.items[i].revision, 0);
+                words(page, @files.items[i], at + 16, 0);
+                transition { _ -> records(page, files, i + 1) }
+            },
+            false -> {}
+        }
+    }
+    machine words(page: @mutable |snapshot|::Image, record: @|volume|::Record, base: u64, i: u64) terminates? {
+        transition i < 31 {
+            true -> {
+                |snapshot|::put(page, base +| i * 8, record.words[i], 0);
+                transition { _ -> words(page, record, base, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+public machine validate(p: @mutable |packages|::Package, page: @|snapshot|::Image, expected: u64) -> bool terminates? {
+    mutable files: |volume|::Volume;
+    files.count = |snapshot|::word(page, 0);
+    files.writes = |snapshot|::word(page, 8);
+    mutable program: |image|::Program;
+    let n: u64 = p.length;
+    transition n >= 64 && n <= 2097152 && hash(p, page) == expected && files.count <= 8
+        && files.writes >= files.count && unpack(page, @mutable files, 0)
+        && |image|::load(@mutable program, @p.bytes[0..n]) in |image|::Result::Loaded && program.requirements.declared {
+        true -> { p.files = files; true },
+        false -> (false)
+    }
+    machine unpack(page: @|snapshot|::Image, files: @mutable |volume|::Volume, i: u64) -> bool terminates? {
+        transition i < files.count && i < 8 {
+            true -> {
+                let at: u64 = 16 + i * 264;
+                let n: u64 = |snapshot|::word(page, at);
+                let rev: u64 = |snapshot|::word(page, at + 8);
+                transition n > 0 && n <= 244 && rev > 0 && rev <= files.writes {
+                    true -> {
+                        files.items[i].length = n;
+                        files.items[i].revision = rev;
+                        words(page, @mutable files.items[i], at + 16, 0);
+                        transition { _ -> unpack(page, files, i + 1) }
+                    },
+                    false -> (false)
+                }
+            },
+            false -> (true)
+        }
+    }
+    machine words(page: @|snapshot|::Image, record: @mutable |volume|::Record, base: u64, i: u64) terminates? {
+        transition i < 31 {
+            true -> {
+                record.words[i] = |snapshot|::word(page, base +| i * 8);
+                transition { _ -> words(page, record, base, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}

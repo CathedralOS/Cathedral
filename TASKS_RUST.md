@@ -38,6 +38,49 @@ Fresh staging also produced a separate disk and QEMU argument file. The
 saved disk was deliberately left unopened. Linux and macOS launches have
 not been run in this Windows session.
 
+### Independent Windows workspace apps
+
+In the [Windows desktop](tools/native-desktop/README.md#install-a-cathedral-app),
+open Apps and click Install or press Insert in the current Matrix.
+Choose a trusted Cathedral x86-64 executable. Insert also installs an
+inspected image without rereading the host path. The directory exports
+passive presentation records. Only a tile selection starts the saved
+bytes. Right-click to remove a closed install and its private files.
+
+The desktop remains one trusted Windows process. Linked apps use the
+existing scheduled transport. Independent binaries use the Omega x64
+interpreter and its process-local control, Interaction and optional
+Storage peers. Each Matrix has two 2 MiB install slots and three live
+task positions. Installed programs have no Windows bindings or JIT.
+Programs outside the supported instruction and broker subset still need
+a guest. Use trusted development builds. No network transport, package
+authenticity or Windows process isolation is implied.
+
+The saved workspace extends the two existing checkpoints with alternate
+program and private record banks. Back up before using an older host.
+Restart keeps program bytes, committed records and presentation choices.
+It never resumes interpreted execution without user selection. The host
+asks before discarding an interactive instance after input. A general
+guest LOSS exchange, more providers and less conservative storage limits
+remain follow-up work.
+
+Windows x64 under Wine loaded a snapshot through the inspector and a
+second file through the native picker, launched both via Chooser, accepted
+input and saves, and restored Notes text and Colors state from a copy
+containing only native-workspace.bin. Tested nested visibility, installing
+in a child, removing a closed install and recovery with a damaged executable
+in the latest bank. Direct Windows hardware remains unverified.
+
+All 34 Linux desktop checks passed, including independent admission,
+metadata, actual guest EXIT, fallback, damaged records, child scope
+and required versus optional imports. The standalone x64 suite passed
+against independently packaged Notes
+and Colors, including read-only refusal for create, update and copy.
+Source layout (848 edges), ABI boundary and the QMP runner compiler
+check passed. The Settings test now establishes the click Y bound.
+Fresh UEFI staging remains blocked by the compiler's MSR read footprint
+diagnostic. No new full-system boot is claimed here.
+
 ### Chooser island and app resources
 
 The [launcher](source/distribution/applications/chooser/README.md) now
@@ -50,7 +93,8 @@ before the existing title. Chooser never runs the target to obtain these.
 Fresh linked Windows workspaces start on the Dusk landscape. Apps acquire
 their endpoints on demand. Resume can restore an empty workspace. The
 linked program list still consists of Colors, Notes and Nested when
-offered. Standalone execution remains a separate path. The guest keeps
+offered. The desktop can add independent programs as described above.
+The guest keeps
 the Background solid paint and loads programs from the installed volume.
 
 The Linux native desktop checks passed, including three bars, resize,

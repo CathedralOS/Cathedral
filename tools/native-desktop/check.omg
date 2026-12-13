@@ -27,6 +27,11 @@ use {runtime}/storage/main.omg as storage;
 use {notes}/operations.omg as op;
 use {protocol}/main.omg as protocol;
 use image.omg;
+use install.omg;
+use packages.omg;
+use {engine}/process.omg as runner;
+use {engine}/volume.omg;
+use archive.omg;
 use requirements.omg;
 use {services}/types.omg;
 use {chooser}/rendering/rendering.omg;
@@ -43,6 +48,7 @@ machine entry() crashes? Trap terminates? {
     status_placement();
     routed();
     visual();
+    independent();
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
     |workspace|::start(@mutable w, @mutable s);
@@ -687,4 +693,110 @@ machine images() crashes? Trap terminates? {
     check(program.bytes[0] == 33 && program.bytes[1] == 0);
     check(program.geometry.segments[0].file_size == 1 && program.geometry.stack_pages == program.stack_pages);
     |console|::Console::write_line("PASS: program decoding, replacement, zero fill and rejected image preservation");
+}
+
+
+// A freestanding x86-64 fixture with a read-only CTHIMP03 segment. Its
+// entire text invokes Cathedral EXIT. Neither Windows nor a linked task
+// can implement this test by looking at the name or icon.
+machine independent() crashes? Trap terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    mutable file: |packages|::Source;
+    candidate(@mutable file);
+    |workspace|::start(@mutable w, @mutable s);
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Denied, "FAIL: no picker installs");
+    click(@mutable w, @mutable s, 400, 300);
+    key(@mutable w, @mutable s, 5);
+    |workspace|::toggle(@mutable w, false);
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Denied, "FAIL: read-only installation");
+    |workspace|::toggle(@mutable w, false);
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Added, "FAIL: first admission");
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Exists, "FAIL: same bytes twice");
+    verify(w.levels[0].bar.app.entries.count == 5 && w.levels[0].bar.app.entries.ids[4] == 5, "FAIL: local catalogue ID");
+    verify(w.levels[0].bar.app.names[4][0] == 84 && w.levels[0].bar.app.icons[4][0] == 0x4fff, "FAIL: passive presentation");
+    verify(|tasks|::active(@w.levels[0].bar.owner) == 0 && w.levels[0].guests[0].state == |runner|::EMPTY, "FAIL: no automatic execution");
+    persistence(@mutable w.shelves[0].items[0]);
+    file.bytes[4096] = 0;
+    |workspace|::shortcut(@mutable w, @mutable s, 3);
+    verify(|tasks|::active(@w.levels[0].bar.owner) == 5 && w.levels[0].guests[0].state == |runner|::ACTIVE, "FAIL: start via pin");
+    verify(w.levels[0].guests[0].session.storage.enabled && (|resume|::position(@w) >> 19) == 1, "FAIL: private offer and idle resume");
+    verify(|install|::change(@mutable w, @mutable s, @file, 5) in |packages|::Result::Running, "FAIL: running removal");
+    |workspace|::shortcut(@mutable w, @mutable s, 0);
+    verify(|tasks|::active(@w.levels[0].bar.owner) == 2 && !|workspace|::pulse(@mutable w, @mutable s), "FAIL: background pause");
+    |workspace|::shortcut(@mutable w, @mutable s, 3);
+    verify(|workspace|::pulse(@mutable w, @mutable s), "FAIL: foreground slice");
+    verify(w.levels[0].guests[0].state == |runner|::EMPTY && |tasks|::active(@w.levels[0].bar.owner) == 2, "FAIL: exit and linked fallback");
+    |workspace|::child_storage(@mutable w);
+    |workspace|::shortcut(@mutable w, @mutable s, 2);
+    verify(w.depth == 2 && w.levels[1].bar.app.entries.count == 4 && !w.levels[1].bar.owner.offered[0], "FAIL: child catalogue");
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Unsupported, "FAIL: missing required import");
+    file.bytes[8264] = 0;
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Added, "FAIL: optional import");
+    |workspace|::shortcut(@mutable w, @mutable s, 3);
+    verify(w.levels[1].guests[0].state == |runner|::ACTIVE && !w.levels[1].guests[0].session.storage.enabled, "FAIL: no implicit grant");
+    |workspace|::up(@mutable w, @mutable s);
+    verify(|install|::change(@mutable w, @mutable s, @file, 5) in |packages|::Result::Removed, "FAIL: remove closed item");
+    verify(w.shelves[0].items[0].length == 0 && w.shelves[1].items[0].length == 8400, "FAIL: realm isolation");
+    |console|::Console::write_line("PASS: private installs, metadata, actual x64 exit, slot reuse and nested import policy");
+}
+machine persistence(p: @mutable |packages|::Package) crashes? Trap terminates? {
+    mutable page: |snapshot|::Image;
+    p.files.count = 1;
+    p.files.writes = 2;
+    p.files.items[0].revision = 2;
+    p.files.items[0].length = 1;
+    p.files.items[0].words[0] = 65;
+    let sum: u64 = |archive|::digest(p);
+    |archive|::pack(@mutable page, @p.files);
+    let empty: |volume|::Volume;
+    p.files = empty;
+    page.bytes[32] = 66;
+    verify(!|archive|::validate(p, @page, sum) && p.files.count == 0, "FAIL: damaged records");
+    page.bytes[32] = 65;
+    p.bytes[4096] = 0;
+    verify(!|archive|::validate(p, @page, sum) && p.files.count == 0, "FAIL: damaged image");
+    p.bytes[4096] = 184;
+    verify(|archive|::validate(p, @page, sum) && p.files.items[0].words[0] == 65, "FAIL: valid archive");
+}
+machine verify(value: bool, message: @[u8]) crashes? Trap {
+    transition value { true -> {}, false -> { |console|::Console::write_line(message); crash Trap; } }
+}
+machine candidate(file: @mutable |packages|::Source) {
+    file.length = 8400;
+    file.bytes[0] = 127; file.bytes[1] = 69; file.bytes[2] = 76; file.bytes[3] = 70; file.bytes[4] = 2; file.bytes[5] = 1; file.bytes[6] = 1;
+    file.bytes[16] = 2; file.bytes[18] = 62; file.bytes[20] = 1;
+    file.bytes[28] = 128;
+    file.bytes[32] = 64;
+    file.bytes[52] = 64; file.bytes[54] = 56; file.bytes[56] = 2;
+    file.bytes[64] = 1; file.bytes[68] = 5;
+    file.bytes[73] = 16;
+    file.bytes[84] = 128;
+    file.bytes[92] = 128;
+    file.bytes[96] = 7;
+    file.bytes[105] = 16;
+    file.bytes[113] = 16;
+    file.bytes[120] = 1; file.bytes[124] = 4;
+    file.bytes[129] = 32;
+    file.bytes[137] = 16;
+    file.bytes[140] = 128;
+    file.bytes[145] = 16;
+    file.bytes[148] = 128;
+    file.bytes[152] = 144;
+    file.bytes[161] = 16;
+    file.bytes[169] = 16;
+    // MOV EAX, EXIT followed by Cathedral's INT 80 gate.
+    file.bytes[4096] = 184; file.bytes[4097] = 2;
+    file.bytes[4101] = 0xcd; file.bytes[4102] = 0x80;
+    file.bytes[8192] = 67; file.bytes[8193] = 84; file.bytes[8194] = 72; file.bytes[8195] = 73; file.bytes[8196] = 77; file.bytes[8197] = 80; file.bytes[8198] = 48; file.bytes[8199] = 51; file.bytes[8200] = 2; file.bytes[8202] = 3;
+    file.bytes[8208] = 1;
+    file.bytes[8216] = 1;
+    file.bytes[8224] = 1;
+    file.bytes[8232] = 1;
+    file.bytes[8240] = 2;
+    file.bytes[8248] = 1;
+    file.bytes[8256] = 1;
+    file.bytes[8264] = 1;
+    file.bytes[8336] = 67; file.bytes[8337] = 84; file.bytes[8338] = 72; file.bytes[8339] = 73; file.bytes[8340] = 67; file.bytes[8341] = 79; file.bytes[8342] = 48; file.bytes[8343] = 49; file.bytes[8344] = 255; file.bytes[8345] = 79;
+    file.bytes[8368] = 67; file.bytes[8369] = 84; file.bytes[8370] = 72; file.bytes[8371] = 84; file.bytes[8372] = 73; file.bytes[8373] = 84; file.bytes[8374] = 48; file.bytes[8375] = 49; file.bytes[8376] = 84; file.bytes[8377] = 69; file.bytes[8378] = 83; file.bytes[8379] = 84;
 }

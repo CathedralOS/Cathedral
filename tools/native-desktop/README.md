@@ -120,9 +120,51 @@ Click **Apps** again to return to task switching.
 The linked presentation adapter samples [Dusk](../../source/distribution/applications/background/app/dusk.omg)
 inside the empty app pane after Background's paint succeeds. The installed
 Background uses its existing solid paint. Both use the distribution's Chooser.
-The linked provider has no way to install or run arbitrary programs through
-an icon. The separately loaded program in the inspector retains its own
-image checks, execution path and service offers.
+## Install a Cathedral app
+
+1. Download or build a **trusted Cathedral x86-64 executable**. For a local
+   example, use `build/omega-user/distribution/applications/notes/native/program.elf`
+   from a guest build. Windows executables and ordinary Linux programs use
+   different ABIs. This development interpreter implements a subset of the
+   Cathedral ABI and has no security audit for untrusted binaries.
+2. Enter a user or child Matrix. Open **Apps** and click **Install** to the
+   left of the island, or press **Insert** directly. Narrow bars may only
+   have room for the keyboard shortcut. Choose a file in the Windows picker.
+   If you already inspected it with F6 and F8, press **Insert** in the
+   inspector to install the exact snapshot you reviewed.
+3. Click the new tile. The [guest adapter](guest.omg) starts the saved
+   bytes with a private x86-64 interpreter, a fresh view, a local instance
+   ticket and the services available here. Switch apps or open **Nested**
+   to pause it. Re-select the tile to resume the same instance. The other
+   Matrix has its own installs. To run there, install another copy there.
+4. Close using the X on the task. After input, an installed app may have
+   unsaved work. Its owner asks before discarding that instance because
+   the interpreter has no general loss survey yet. Right-click a closed
+   install on the active bar to remove it and its private files. Cancel is
+   the default. Install the new file separately to try a different build.
+
+The Windows picker only supplies bytes on explicit host input. No app
+gets a Windows path, network authority or file handle. The
+[installer](install.omg) requires a writable Matrix outside Settings.
+It accepts up to two distinct snapshots of at most 2 MiB each per Matrix.
+Same bytes are a duplicate. A matching title or icon grants nothing.
+[Package discovery](packages.omg) exposes passive title and icon records
+through the Chooser directory, with a generic label for missing metadata.
+No app starts during installation, catalogue refresh or session restore.
+The existing three concurrent task slots include Nested and linked apps.
+Close a task to free a slot.
+
+The [import resolver](requirements.omg) requires an Interaction binding.
+Storage may be required, optional or absent. A missing required contract
+refuses admission. Each granted volume holds up to eight records of 244
+bytes each. The host enforces inherited write restrictions on create,
+publish and copy. The keyboard follows the same focus and key grants as
+the linked apps. A guest sees local coordinates inside its own view.
+Only the foreground interpreter gets instruction slices. Unsupported
+instructions, traps and exhausted budgets stop that task. The host
+never executes guest code natively and never forwards an unknown call
+to Windows. These are in-process development checks. Use the guest
+kernel for full syscall coverage and hardware tests.
 
 ## Adjust a workspace
 
@@ -183,8 +225,8 @@ Open a user or nested Matrix, then press **F6**. The two switches
 apply immediately to this level and any children you open below it.
 The host keeps its own shortcuts and controls so you can always return.
 
-* **F3 Writes** toggles write access for Notes, Colors and the Settings
-  object. Try saving an edited note under the restriction. The service
+* **F3 Writes** toggles write access for Notes, Colors, installs, their private
+  files and the Settings object. Try saving an edited note under the restriction. The service
   refuses publication and the draft stays open. Restore access in the
   inspector. In Notes press F1 once to check the last saved revision
   and again to publish the still-pending draft.
@@ -311,13 +353,20 @@ The [Windows storage adapter](storage.omg) exclusively opens
 `build/native-workspace.bin` relative to the working directory. Start
 from the repository root after building. Close an existing saved window
 before opening another. The [checkpoint](snapshot.omg) contains profiles,
-Colors records, saved layouts and Notes for each user and level. Drafts, active tasks
-and window state stay in memory. The file contains plaintext developer data.
+Colors records, saved layouts, Notes and references to installed programs
+and their committed files for each user and level. Drafts and running
+tasks stay in memory. The file contains plaintext developer data.
 It is independent of the QEMU disk. Keep a copy outside `build/` before
 cleaning build products if you want to keep the data.
 
-After a change the host writes and flushes the alternate 20 KiB slot. If
-writing fails, a warning appears below the desktop. Press F5 in the window
+After a change the host writes installed snapshots and their
+[private records](archive.omg) into the alternate bank, then publishes
+and flushes the corresponding 20 KiB checkpoint. The two original
+checkpoint slots are still at the beginning of the file. The extension
+is bounded at about 73 MiB including both generations. Older workspaces
+open with empty install slots. Back up before switching versions, since
+older builds cannot open the extended file. Removal is logical and
+earlier generations may retain the old bytes. If writing fails, a warning appears below the desktop. Press F5 in the window
 to retry. At startup the host checks both generations and reports recovery
 when a damaged slot leaves a usable one. If neither slot is usable the host
 refuses to open a nonempty file. Move it aside to start fresh. The checksum
@@ -342,8 +391,13 @@ Its Chooser keeps a separate grant for its bar and can receive clicks
 while its child has keyboard focus. [Task management](tasks.omg)
 uses the stock Matrix [instance catalogue](../../source/distribution/matrix/service/children/workspace/catalogue.omg)
 and [close decisions](../../source/distribution/matrix/service/children/control/main.omg).
-[Directory replies](directory.omg) supply the linked entries and user
-templates. [Note objects](documents.omg) have local IDs and revisions.
+[Directory replies](directory.omg) supply linked entries, installed app cards
+and user templates. [Note objects](documents.omg) have local IDs and revisions.
+
+The [guest interpreter](../hosted-x64/core/process.omg) has its own
+process-local [syscall adapter](../hosted-x64/core/bridge.omg) and
+[service broker](../hosted-x64/core/mail.omg). The linked apps use the
+following transport separately.
 
 The [transport](bus.omg) creates a Cathedral kernel session for the window.
 The picker has one client and provider pair. Each level has four more
@@ -395,7 +449,7 @@ the reply and eventually parks when the application waits for input.
 These scheduler slots share one trusted process. The installed Matrix
 process, native trap entry, independent address spaces, hardware drivers,
 background services and cursor policy still require
-the guest. For the full startup path or an independent app needing storage
+the guest. For the full startup path or an app needing other services
 use the [interactive guest](../boot-harness-rs/README.md#try-an-independently-built-app).
 An isolated runtime must enforce the
 [virtual kernel contract](../../wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
@@ -407,7 +461,10 @@ The Linux x86-64 target runs a [workspace check](check.omg) with the same
 picker, task catalogue, editor, presentation and close logic. Mouse
 checks sample the three launchers, switch at an ancestor, protect a
 draft, reopen the branch and close it from the parent. The suite also
-checks per-task IPC counters, scoped reads and writes, malformed
+installs an independent x86-64 process with its own declaration and
+presentation records, launches it through Chooser and checks real exit,
+corruption refusal, slot reuse, scoped imports and nested visibility. It checks
+per-task IPC counters, scoped reads and writes, malformed
 catalogue rows and short receive limits, released page
 charges and the effect of closing a launcher endpoint on nested launch.
 Test window creation, key dispatch and title-bar close

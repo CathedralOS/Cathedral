@@ -6,6 +6,11 @@ use {chooser}/operations.omg as op;
 use {protocol}/main.omg as protocol;
 use {protocol}/matrix.omg;
 use directory.omg;
+use packages.omg;
+use {services}/types.omg;
+use {chooser}/catalogue/catalogue.omg as listing;
+use controls.omg;
+use {decisions}/outcomes.omg;
 use catalogue.omg;
 use binding.omg;
 use {runtime}/storage/main.omg as storage;
@@ -17,6 +22,7 @@ use bus.omg;
 use acquisition.omg;
 
 public data Launcher {
+    refresh: bool;
     rights: |acquisition|::Rights;
     scope: |storage|::Scope;
     pair: u64;
@@ -30,6 +36,20 @@ public data Launcher {
     tick: u64;
 }
 
+public machine discover(l: @mutable Launcher, shelf: @|packages|::Shelf) terminates? {
+    let first: |types|::Binding = |packages|::binding(@shelf.items[0], !l.owner.no_app_storage);
+    let second: |types|::Binding = |packages|::binding(@shelf.items[1], !l.owner.no_app_storage);
+    l.owner.offered[0] = first.status == 0 && (first.mask & |types|::INTERACTION) != 0;
+    l.owner.offered[1] = second.status == 0 && (second.mask & |types|::INTERACTION) != 0;
+    l.directory.cards[0] = |packages|::card(@shelf.items[0]);
+    l.directory.cards[1] = |packages|::card(@shelf.items[1]);
+}
+
+// This control belongs to the Windows host. It occupies only unused bar
+// space outside the Chooser island and cannot be invoked by a guest frame.
+public machine install_button(l: @Launcher) -> bool {
+    !l.directory.picker && l.app.expanded && !l.app.editing && l.app.dock.left >= 150
+}
 public machine pending(l: @Launcher) -> bool {
     l.app.editing && |edits|::settings_dirty(@l.app)
 }
@@ -51,6 +71,17 @@ public machine run(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |sc
         true -> {
             drive(b, l, s, e, 256);
             |bus|::leave(b);
+            match install_button(l) {
+                true -> {
+                    let top: u64 = (l.view.bar.height -| 36) / 2;
+                    let left: u64 = l.app.dock.left -| 140;
+                    |screen|::fill(s, left, top, 128, 36, 0x263c55);
+                    |screen|::fill(s, left +| 12, top +| 17, 14, 2, 0x83cfef);
+                    |screen|::fill(s, left +| 18, top +| 11, 2, 14, 0x83cfef);
+                    |controls|::text_at(s, left +| 34, top +| 11, "INSTALL", 0xc9e5fa);
+                },
+                false -> {}
+            };
         },
         false -> {}
     }
@@ -62,7 +93,18 @@ machine drive(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|
         false -> step(b, l, s, e, remaining -| 1)
     }
     machine step(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event, remaining: u64) terminates? {
-        let command: |op|::Command = |chooser|::advance(@mutable l.app, @mutable l.p);
+        let command: |op|::Command = match l.refresh {
+            true -> {
+                l.refresh = false;
+                l.app.notice = |outcomes|::Notice::None;
+                l.app.force_refresh = true;
+                l.app.catalogue_request.start = 0;
+                l.app.selected = 1;
+                l.app.dirty = true;
+                |listing|::reload(@mutable l.app, @mutable l.p)
+            },
+            false -> |chooser|::advance(@mutable l.app, @mutable l.p)
+        };
         let poll: bool = l.p.frame[0] == |protocol|::MATRIX_POLL && command in |op|::Command::Interaction;
         l.p.transport_status = 0;
         match command {

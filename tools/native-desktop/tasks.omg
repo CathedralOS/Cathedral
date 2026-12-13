@@ -1,5 +1,5 @@
 // Chooser uses the same per-owner instance tickets as the installed Matrix.
-// Only this adapter translates an admitted object to a trusted linked entry.
+// Only this adapter translates an admitted object to a task.
 use {matrix}/children/workspace/catalogue.omg;
 use {matrix}/children/control/main.omg as control;
 use {protocol}/main.omg as protocol;
@@ -12,6 +12,9 @@ public const MATRIX: u64 = 4;
 
 public data Owner {
     apps: |catalogue|::Catalogue;
+    offered: [bool; 2];
+    uncertain: [bool; 2];
+    confirm: u64;
     maximum: u64;
     protected_notes: bool;
     protected_child: bool;
@@ -24,14 +27,53 @@ public data Owner {
 
 public machine active(o: @Owner) -> u64 {
     transition o.apps.selected {
-        |catalogue|::Position::App { slot } -> (slot +| 1),
+        |catalogue|::Position::App { slot } -> program_at(o, slot),
         _ -> (0)
     }
 }
 
+machine program_at(o: @Owner, slot: u64) -> u64 {
+    transition |catalogue|::entry(@o.apps, slot -| 1) {
+        |catalogue|::Entry::Present { ticket, program, selected } -> (program),
+        _ -> (0)
+    }
+}
+public machine position(o: @Owner, program: u64) -> u64 {
+    match {
+        program == 0 -> 0,
+        program_at(o, 1) == program -> 1,
+        program_at(o, 2) == program -> 2,
+        program_at(o, 3) == program -> 3,
+        _ -> 0
+    }
+}
+public machine ticket(o: @Owner, program: u64) -> u64 {
+    let slot: u64 = position(o, program);
+    let instance: [u64; 8] = row(o, slot -| 1);
+    match slot == 0 { true -> 0, false -> instance[1] }
+}
+// Prefer the traditional slot for a linked task, but never infer the
+// identity of a program from where its live instance happened to fit.
+machine available(o: @Owner, program: u64) -> u64 {
+    let slot: u64 = position(o, program);
+    match {
+        slot != 0 -> slot,
+        program >= 2 && program <= 4 && program_at(o, program -| 1) == 0 -> program -| 1,
+        program_at(o, 1) == 0 -> 1,
+        program_at(o, 2) == 0 -> 2,
+        program_at(o, 3) == 0 -> 3,
+        _ -> 0
+    }
+}
+
 public machine open(o: @mutable Owner, program: u64) -> u64 {
-    let slot: u64 = program -| 1;
-    transition program >= 2 && slot <= o.maximum && slot <= 3 && permitted(program, o.no_app_storage) {
+    let allowed: bool = match program {
+        5 -> o.offered[0],
+        6 -> o.offered[1],
+        _ -> program >= 2 && program <= 4 && program -| 1 <= o.maximum && permitted(program, o.no_app_storage)
+    };
+    let slot: u64 = available(o, program);
+    transition slot != 0 && allowed {
         true -> admission(o, slot, program),
         false -> (0)
     }
@@ -56,10 +98,9 @@ public machine open(o: @mutable Owner, program: u64) -> u64 {
     }
 }
 machine activate(o: @mutable Owner, slot: u64) -> u64 {
-    match slot == 3 && active(o) != MATRIX {
+    match program_at(o, slot) == MATRIX && active(o) != MATRIX {
         true -> {
-            let previous: [u64; 8] = row(o, active(o) -| 2);
-            o.prior_ticket = previous[1];
+            o.prior_ticket = ticket(o, active(o));
         },
         false -> {}
     };
@@ -95,7 +136,7 @@ public machine row(o: @Owner, i: u64) -> [u64; 8] {
 
 // A nested owner includes inactive editors when answering its parent's LOSS.
 public machine safe_to_close(o: @Owner) -> bool {
-    let answer: |control|::LossAnswer = match o.protected_notes {
+    let answer: |control|::LossAnswer = match o.protected_notes || o.uncertain[0] || o.uncertain[1] {
         true -> |control|::LossAnswer::Uncertain, false -> |control|::LossAnswer::NothingToLose
     };
     |control|::decide_close(false, answer) in |control|::CloseDecision::Stop
@@ -104,13 +145,18 @@ public machine safe_to_close(o: @Owner) -> bool {
 public machine close(o: @mutable Owner) -> bool {
     let program: u64 = active(o);
     // The host surveys all descendants before retiring a nested owner.
-    transition program == 0 || (program == MATRIX && o.protected_child) || (program == NOTES && !safe_to_close(o)) {
-        true -> (false),
-        false -> retire(o, program)
+    transition {
+        program == 0 || (program == MATRIX && o.protected_child) || (program == NOTES && o.protected_notes) -> (false),
+        (program == 5 && o.uncertain[0]) || (program == 6 && o.uncertain[1]) -> {
+            o.confirm = ticket(o, program);
+            false
+        },
+        _ -> retire(o, program)
     }
 }
 public machine retire(o: @mutable Owner, program: u64) -> bool {
-    let ok: bool = |catalogue|::retire(@mutable o.apps, program -| 1);
+    let slot: u64 = position(o, program);
+    let ok: bool = |catalogue|::retire(@mutable o.apps, slot);
     o.closed = program;
     o.changed = true;
     let prior: u64 = o.prior_ticket;
@@ -125,7 +171,7 @@ public machine retire(o: @mutable Owner, program: u64) -> bool {
 }
 machine fallback(o: @mutable Owner, ok: bool) -> bool {
     transition |catalogue|::fallback(@o.apps) {
-        |catalogue|::Position::App { slot } -> ((slot == 3 && o.parked || |catalogue|::activate(@mutable o.apps, slot)) && ok),
+        |catalogue|::Position::App { slot } -> ((program_at(o, slot) == MATRIX && o.parked || |catalogue|::activate(@mutable o.apps, slot)) && ok),
         _ -> (ok)
     }
 }
