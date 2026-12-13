@@ -387,7 +387,25 @@ pinned Rust evaluator reports StoreToInvalidReferenceType for both stores.
 
 ## Normal Field requests at the region boundary
 
-When a method reaches a direct named Store of an evaluated Integer into a normal Field, its `UnresolvedRegion` result carries the source Integer, Field metadata and declaring OperationRegion. An alias identifies the same Field. The snapshot is taken at the rejection, while the method's private namespace still exists. Reading the result performs no I/O. Computed targets and other region operations retain their existing unresolved results. A prior operand failure or work limit returns no Store request.
+When AML presents an Integer, String or Buffer to a named Field, the pending
+request preserves the evaluated source while method-private names and storage
+are still available. An alias identifies the same Field. A byte source keeps
+its kind, exact logical length and contents before any field-width conversion.
+Normal, Bank and Index fields support byte sources in SystemMemory, SystemIO,
+PCI configuration and EmbeddedControl. Bank and Index requests retain their
+selector and payload register descriptions. An SMBus or GenericSerialBus
+BufferAcc write keeps its transaction-specific request. Earlier failures,
+including an unresolved Field read used to produce the source, surface first.
+
+At both DSDT widths the public runner reported the first request from twelve
+methods. They include an aliased Field, a source-producing method, a private
+Buffer, one-byte and 256-byte sources, empty values, and three String targets.
+ACPICA ran the same methods with its simulated region. For the single-byte
+source 0xB7, ACPICA's final 80-bit field value had nine padding bytes. The
+pending request in Cathedral preserved the single source byte. A native
+counter fixture checks that evaluation stops immediately after the request.
+[Field request regression](../../../../../../tools/acpi-method-canary/field_buffer_requests.omg)
+
 
 The original `tests/operation_region.rs::test_region_in_method` declares a SystemMemory region inside RDWR from Arg0. The recording Rust handler writes and then reads 0xa5 at 0x40000, then at 0x50000 on the second call. Calling Cathedral's RDWR with each of those arguments returns a separate request for the same byte and value at the corresponding address. In both cases the named Field and OperationRegion have left the namespace when the caller receives the request. The original MAIN stops at its first Store, at TermList offset 0x26. [Native method and lifetime checks](../../../../../../tools/acpi-method-canary/field_requests.omg)
 
