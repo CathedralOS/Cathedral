@@ -40,6 +40,16 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [F6 inspector](tools/native-desktop/README.md#inspect-a-running-workspace-or-a-local-program)
+shows kernel counters and loads `build/preview.elf` as data on F7. In
+Wine the same session handled a missing file, loaded the installed Colors
+program, kept it across a rejected replacement and reloaded Notes. Escape
+restored the active child draft. Linux checked the decoder, permissions,
+zero fill and replacement, and status positioning at narrow and wide
+launcher widths. Format, layout and boundary checks passed.
+Independent execution still requires an isolated backend. The inspector
+does not verify service availability, call an entry point or grant access.
+
 The [linked transport](tools/native-desktop/bus.omg) uses the Cathedral
 kernel session, scheduler and IPC syscall handlers. Chooser exchanges its
 interaction and storage frames. Colors and Notes exchange view, poll and
@@ -63,8 +73,10 @@ restored a previous workspace, retained 96/24 after restart, applied a
 112-pixel bar, accepted the next Cancel click and opened Notes at both
 the updated and child defaults. Linux checked draft protection, geometry
 and checkpoint round trips. Chooser passed in Psi and native mode.
-Format, source layout and boundary checks passed. Guest rendering of
-the shared Chooser change has not been exercised in QEMU.
+Format, source layout and boundary checks passed. Below 880 pixels the
+status stays in the Save panel. Wider launchers keep their usual footer.
+The pinned compiler refused an MSR read during the UEFI build, before
+the QEMU Settings test ran. Rechecking with a newer compiler.
 
 The linked window now routes a single seat through the picker and each
 level's Cathedral World. The Linux regression covers local coordinates,

@@ -1,0 +1,109 @@
+// A private data backing for one admitted program image. No host code is
+// entered and no supplied byte is treated as a Windows address or handle.
+use {user_tasks}/elf.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Region [copy] {
+    start: u64;
+    length: u64;
+    initialized: u64;
+    executable: bool;
+    writable: bool;
+}
+public data Program {
+    entry: u64;
+    stack_pages: u64;
+    count: u64;
+    regions: [Region; 8];
+    bytes: [u8; 2097152];
+}
+public data Result [copy] {
+    case Empty;
+    case Loaded;
+    case Unavailable;
+    case InvalidLength;
+    case BadHeader;
+    case Unsupported;
+    case InvalidRegion;
+    case InvalidEntry;
+}
+public machine load(out: @mutable Program, bytes: @[u8]) -> Result terminates? {
+    transition |elf|::elf_parse(bytes, |elf|::ELF_MACHINE_X86_64) {
+        |elf|::ElfOutcome::Err { err } -> reason(err),
+        |elf|::ElfOutcome::Ok { image } -> prepare(out, bytes, @image)
+    }
+}
+machine reason(error: |elf|::ElfError) -> Result {
+    transition error {
+        |elf|::ElfError::Header -> (Result::BadHeader),
+        |elf|::ElfError::Bounds -> (Result::InvalidLength),
+        |elf|::ElfError::Unsupported -> (Result::Unsupported),
+        |elf|::ElfError::Segments -> (Result::InvalidRegion),
+        |elf|::ElfError::Entry -> (Result::InvalidEntry)
+    }
+}
+// Keep the decoder's file offsets out of the published representation.
+// All possible rejections precede any change to an existing image.
+machine prepare(out: @mutable Program, bytes: @[u8], image: @|elf|::ElfImage) -> Result terminates? {
+    transition image.count > 0 && image.count <= 8 && image.file_len == bytes.length
+        && image.stack_pages > 0 && image.stack_pages <= |elf|::MAX_STACK_PAGES && fits(image, 0) {
+        true -> {
+            clear(out, 0);
+            out.entry = image.entry;
+            out.stack_pages = image.stack_pages;
+            out.count = image.count;
+            populate(out, bytes, image, 0);
+            Result::Loaded
+        },
+        false -> (Result::InvalidRegion)
+    }
+}
+machine fits(image: @|elf|::ElfImage, i: u64) -> bool
+terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+    transition i < image.count && i < 8 {
+        true -> {
+            let seg: |elf|::UserSegment = image.segments[i];
+            transition seg.address >= |elf|::USER_CODE && seg.address < |elf|::USER_IMAGE_END
+                && seg.memory_size <= |elf|::USER_IMAGE_END -| seg.address
+                && seg.file_size <= seg.memory_size && seg.file_offset <= image.file_len
+                && seg.file_size <= image.file_len -| seg.file_offset {
+                true -> fits(image, i + 1),
+                false -> (false)
+            }
+        },
+        false -> (i == image.count)
+    }
+}
+machine clear(out: @mutable Program, i: u64) terminates? {
+    transition i < 2097152 {
+        true -> {
+            out.bytes[i] = 0;
+            transition { _ -> clear(out, i + 1) }
+        },
+        false -> {
+            let none: [Region; 8];
+            out.regions = none;
+        }
+    }
+}
+machine populate(out: @mutable Program, bytes: @[u8], image: @|elf|::ElfImage, i: u64) terminates? {
+    transition i < image.count && i < 8 {
+        true -> {
+            let seg: |elf|::UserSegment = image.segments[i];
+            out.regions[i] = Region { start: seg.address, length: seg.memory_size,
+                initialized: seg.file_size, executable: seg.executable, writable: seg.writable };
+            copy_bytes(out, bytes, seg.file_offset, seg.address -| |elf|::USER_CODE, seg.file_size);
+            transition { _ -> populate(out, bytes, image, i + 1) }
+        },
+        false -> {}
+    }
+}
+machine copy_bytes(out: @mutable Program, bytes: @[u8], at: u64, to: u64, n: u64) terminates? {
+    transition n > 0 && at < bytes.length && to < 2097152 {
+        true -> {
+            out.bytes[to] = bytes[at];
+            transition { _ -> copy_bytes(out, bytes, at + 1, to + 1, n - 1) }
+        },
+        false -> {}
+    }
+}

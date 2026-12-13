@@ -72,7 +72,11 @@ to test actual pixels, cold persistence, and isolation.
 ### Loading an independently built program
 
 The [Windows workspace](../../../tools/native-desktop/README.md) links its
-apps into one executable. The [interactive guest](../../../tools/boot-harness-rs/README.md#try-an-independently-built-app)
+apps into one executable. Its
+[inspector](../../../tools/native-desktop/README.md#inspect-a-running-workspace-or-a-local-program)
+can decode an independent x86-64 program into private data, report its
+regions and reload it without a restart. No instructions from the file
+execute. The [interactive guest](../../../tools/boot-harness-rs/README.md#try-an-independently-built-app)
 can already launch an independently built Colors ELF. The next test for an
 isolated foreign host is to give both environments the same Colors
 artifact without rebuilding the host. Launch it with equivalent services,

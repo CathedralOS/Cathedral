@@ -8,11 +8,16 @@ use snapshot.omg;
 use routing.omg;
 use settings.omg;
 use bus.omg;
+use image.omg;
+use {chooser}/rendering/rendering.omg;
+use {chooser}/state.omg as chooser_state;
 use {hosted}/channel.omg;
 use {session}/session.omg;
 use {contracts}/user.omg;
 
 machine entry() crashes? Trap terminates? {
+    images();
+    status_placement();
     routed();
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
@@ -62,6 +67,21 @@ machine entry() crashes? Trap terminates? {
     |console|::Console::write_line("PASS: scheduled picker and three launcher IPC pairs returned to idle");
     |console|::Console::write_line("PASS: user selection, nested Notes, protected close, ticket retirement and profile separation");
     disconnected(@mutable w, @mutable s);
+}
+
+machine status_placement() crashes? Trap {
+    mutable bar: |chooser_state|::State;
+    bar.width = 784;
+    check(!|rendering|::inline_status(@bar));
+    bar.editing = true;
+    check(|rendering|::inline_status(@bar));
+    bar.width = 879;
+    check(|rendering|::inline_status(@bar));
+    bar.width = 880;
+    check(!|rendering|::inline_status(@bar));
+    bar.width = 1008;
+    check(!|rendering|::inline_status(@bar));
+    |console|::Console::write_line("PASS: narrow Settings status and wide guest footer");
 }
 
 // Closing the launcher's request channel must not silently fall back to
@@ -149,4 +169,36 @@ machine key(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, code
 }
 machine check(value: bool) crashes? Trap {
     transition value { true -> {}, false -> { crash Trap; } }
+}
+
+// One initialized page prefix and a zero-fill tail exercise replacement
+// without running code or depending on any Windows or repository file.
+machine images() crashes? Trap terminates? {
+    mutable program: |image|::Program;
+    mutable sample: [u8; 4098];
+    sample[0] = 127; sample[1] = 69; sample[2] = 76; sample[3] = 70;
+    sample[4] = 2; sample[5] = 1; sample[6] = 1;
+    sample[16] = 2; sample[18] = 62; sample[20] = 1;
+    sample[28] = 128; sample[32] = 64;
+    sample[52] = 64; sample[54] = 56; sample[56] = 1;
+    sample[64] = 1; sample[68] = 5; sample[73] = 16;
+    sample[84] = 128; sample[92] = 128;
+    sample[96] = 2; sample[105] = 16; sample[113] = 16;
+    sample[4096] = 11; sample[4097] = 22;
+    check(|image|::load(@mutable program, @sample[..]) in |image|::Result::Loaded);
+    check(program.count == 1 && program.regions[0].initialized == 2 && program.regions[0].length == 4096);
+    check(program.bytes[0] == 11 && program.bytes[1] == 22 && program.bytes[4095] == 0);
+    sample[4096] = 33;
+    sample[68] = 7;
+    check(|image|::load(@mutable program, @sample[..]) in |image|::Result::InvalidRegion);
+    sample[68] = 5;
+    sample[18] = 183;
+    check(|image|::load(@mutable program, @sample[..]) in |image|::Result::BadHeader);
+    sample[18] = 62;
+    check(|image|::load(@mutable program, @sample[0..4097]) in |image|::Result::InvalidLength);
+    check(program.bytes[0] == 11 && program.bytes[1] == 22);
+    sample[96] = 1;
+    check(|image|::load(@mutable program, @sample[..]) in |image|::Result::Loaded);
+    check(program.bytes[0] == 33 && program.bytes[1] == 0);
+    |console|::Console::write_line("PASS: program decoding, replacement, zero fill and rejected image preservation");
 }
