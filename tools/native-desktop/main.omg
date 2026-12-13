@@ -13,7 +13,6 @@ public boundary trait Clock {
 data Desktop {
     surface: |screen|::Screen;
     session: |workspace|::Session;
-    bar_pressed: bool;
     store: |storage|::Store;
     down: bool;
     capture_depth: u64;
@@ -50,6 +49,11 @@ machine entry_start() blocks? terminates? {
 machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
     mutable message: |gui|::WindowsMessage;
     let received: bool = |win|::receive(window, @mutable message);
+    // Capture can transfer during dispatch without a queued button-up.
+    match d.down && |win|::Messages::captured() != window {
+        true -> dispatch(d, 514, 0, 0),
+        false -> {}
+    };
     transition {
         !|gui|::WindowsGuiHost::is_window(window) -> {},
         received -> {
@@ -70,7 +74,15 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                     }
                 },
                 _ -> {
+                    match kind == 513 && ((message.words[3] >> 16) & 0xffff) < 600 {
+                        true -> { _ = |win|::Messages::capture(window); },
+                        false -> {}
+                    };
                     dispatch(d, kind, key, message.words[3]);
+                    match kind == 514 && |win|::Messages::captured() == window {
+                        true -> { _ = |win|::Messages::release(); },
+                        false -> {}
+                    };
                     match kind == 256 || kind == 260 || kind == 513 || kind == 514 {
                         true -> {
                             let ok: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
@@ -119,7 +131,6 @@ machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates?
                 true -> {
                     d.down = true;
                     d.capture_depth = d.session.depth;
-                    d.bar_pressed = d.session.depth != 0 && y >= 512;
                     transition { _ -> pointer(d, 0x100000101, x, y) }
                 },
                 false -> {
@@ -129,15 +140,21 @@ machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates?
                 }
             }
         },
-        kind == 256 || (kind == 260 && key == 121) -> {
+        kind == 256 || kind == 257 || (kind == 260 && key == 121) -> {
             let code: u64 = translate(key);
-            d.surface.dirty = true;
-            let e: |screen|::Event = |screen|::Event { kind: 2, a: code, b: 1 };
+            let action: u64 = match {
+                kind == 257 -> 0,
+                arg & 0x40000000 != 0 -> 2,
+                _ -> 1
+            };
+            let e: |screen|::Event = |screen|::Event { kind: 2, a: code, b: action };
+            match action == 1 { true -> { d.surface.dirty = true; }, false -> {} };
             transition {
+                key >= 119 && key <= 123 && action != 1 -> {},
                 key == 119 || key == 123 -> |workspace|::leave(@mutable d.session, @mutable d.surface, key == 123),
                 key >= 120 && key <= 122 -> |workspace|::shortcut(@mutable d.session, @mutable d.surface, key -| 120),
                 code == 0 -> {},
-                _ -> |workspace|::input(@mutable d.session, @mutable d.surface, false, e)
+                _ -> |workspace|::input(@mutable d.session, @mutable d.surface, e)
             }
         },
         _ -> {}
@@ -160,9 +177,11 @@ machine translate(key: u64) -> u64 {
 }
 
 machine pointer(d: @mutable Desktop, tag: u64, x: u64, y: u64) terminates? {
-    let top: u64 = match d.bar_pressed { true -> 512, false -> 0 };
-    let e: |screen|::Event = |screen|::Event { kind: tag, a: x, b: y -| top };
-    transition { _ -> |workspace|::input(@mutable d.session, @mutable d.surface, d.bar_pressed, e) }
+    // Captured coordinates in LPARAM are signed 16-bit client offsets.
+    let e: |screen|::Event = |screen|::Event { kind: tag,
+        a: match { x >= 32768 -> 0, x < 800 -> x, _ -> 799 },
+        b: match { y >= 32768 -> 0, y < 600 -> y, _ -> 599 } };
+    transition { _ -> |workspace|::input(@mutable d.session, @mutable d.surface, e) }
 }
 
 machine present(window: u64, s: @|screen|::Screen) {

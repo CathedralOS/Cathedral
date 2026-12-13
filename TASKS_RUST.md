@@ -40,6 +40,12 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The linked window now routes a single seat through the picker and each
+level's Cathedral World. The Linux regression covers local coordinates,
+pointer capture, excluded host controls and a withheld keyboard grant.
+On Wine, mouse launches and F10 opened separate parent and child Notes,
+F1 saved at level three and the host close control restored level two.
+
 **Saved workspace** and **Saved workspace · Run last build** use
 [`build/native-workspace.bin`](tools/native-desktop/README.md#what-survives-a-restart).
 On Wine the Windows executable restored a user, a Colors choice and
