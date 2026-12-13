@@ -12,6 +12,7 @@ public data Owner {
     apps: |catalogue|::Catalogue;
     maximum: u64;
     protected_notes: bool;
+    parked: bool;
     changed: bool;
     closed: u64;
     prior_ticket: u64;
@@ -89,7 +90,8 @@ public machine safe_to_close(o: @Owner) -> bool {
 
 public machine close(o: @mutable Owner) -> bool {
     let program: u64 = active(o);
-    transition program == 0 || (program == NOTES && !safe_to_close(o)) {
+    // The host surveys all descendants before retiring a nested owner.
+    transition program == 0 || (program == MATRIX && o.parked) || (program == NOTES && !safe_to_close(o)) {
         true -> (false),
         false -> retire(o, program)
     }
@@ -107,7 +109,20 @@ public machine retire(o: @mutable Owner, program: u64) -> bool {
 }
 machine fallback(o: @mutable Owner, ok: bool) -> bool {
     transition |catalogue|::fallback(@o.apps) {
-        |catalogue|::Position::App { slot } -> (|catalogue|::activate(@mutable o.apps, slot) && ok),
+        |catalogue|::Position::App { slot } -> ((slot == 3 && o.parked || |catalogue|::activate(@mutable o.apps, slot)) && ok),
         _ -> (ok)
     }
+}
+
+// Keep the child's original ticket in the catalogue. Switch back to
+// the app that opened it, or show the empty desktop if none was active.
+public machine park(o: @mutable Owner) {
+    let prior: u64 = o.prior_ticket;
+    o.parked = true;
+    o.prior_ticket = 0;
+    o.apps.selected = |catalogue|::Position::None;
+    match prior != 0 && select(o, prior) {
+        true -> {},
+        false -> { _ = fallback(o, true); }
+    };
 }

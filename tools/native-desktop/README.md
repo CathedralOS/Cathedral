@@ -26,13 +26,19 @@ No QEMU, firmware or guest disk is involved.
    note slots. Switch to Colors with F9.
 3. Select **Nested** or press F11. The child gets its own launcher, Colors
    and Notes. Save a different note here. Nest again to reach level three.
-4. F8 closes the current level and restores its parent. Reopen the same
-   child to check that its saved note survived. F12 returns to the user
-   picker. Both actions check for unsaved Notes and Settings in every
-   affected level. Save or discard through the editor before retrying.
-5. The X inside an app closes just that app. The title-bar X closes the
+4. Leave a draft in the child and press **F7 Up** to return to its
+   parent. Type in the parent, then press **F11 Back** to resume the same
+   child. Its draft, Settings and restrictions stay in memory. You can
+   do this twice to move between the root and a grandchild. The launcher
+   keeps the same Nested instance ticket. This host pauses inactive apps.
+5. **F8 Close** retires the current level and all its children. Reopen the
+   same child to check that its saved note survived. **F12 Users** returns
+   to the user picker. Both check for unsaved Notes and Settings in every
+   affected level, including hidden children. Resume the relevant level
+   and save or discard through the editor before retrying.
+6. The X inside an app closes just that app. The title-bar X closes the
    Windows workspace and asks before discarding an unsaved draft.
-6. Restart the saved workspace. Select the same user, open Nested and press
+7. Restart the saved workspace. Select the same user, open Nested and press
    F10. The saved child note is available again. A temporary launch starts
    with an empty picker and leaves the saved file alone.
 
@@ -84,7 +90,8 @@ security boundary.
 ### Check a program
 
 To check a Cathedral x86-64 program, put it at `build/preview.elf` and
-press **F7** in the inspector. Only this explicit action reads the file.
+press **F7** in the inspector. Outside the inspector F7 goes to the parent.
+Only the explicit inspector action reads the file.
 You can replace the file and press F7 again without restarting the host.
 The last successful load remains visible if the new file cannot be read
 or fails validation. An existing guest build supplies a sample at

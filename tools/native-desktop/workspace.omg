@@ -20,6 +20,8 @@ public data Realm [copy] {
     revision: u64;
 }
 public data Level {
+    no_keys: bool;
+    no_writes: bool;
     bar: |launcher|::Launcher;
     colors: |swatches|::Task;
     notes: |editor|::Task;
@@ -29,7 +31,9 @@ public data Session {
     seat: |routing|::Seat;
     picker: |launcher|::Launcher;
     user: u64;
+    // depth identifies the visible Matrix. live includes parked descendants.
     depth: u64;
+    live: u64;
     read_only_at: u64;
     levels: [Level; 3];
     realms: [Realm; 9];
@@ -43,14 +47,30 @@ public machine toggle(w: @mutable Session, keyboard: bool) {
     let i: u64 = w.depth -| 1;
     transition {
         w.depth == 0 || i >= 3 -> {},
-        keyboard -> { w.seat.withheld_at = switch_at(w.depth, w.seat.withheld_at); },
-        _ -> {
-            w.read_only_at = switch_at(w.depth, w.read_only_at);
-            w.levels[i].bar.directory.read_only = w.read_only_at != 0;
-        }
+        keyboard && (w.seat.withheld_at == 0 || w.seat.withheld_at == w.depth) -> {
+            w.levels[i].no_keys = !w.levels[i].no_keys;
+            grants(w);
+        },
+        !keyboard && (w.read_only_at == 0 || w.read_only_at == w.depth) -> {
+            w.levels[i].no_writes = !w.levels[i].no_writes;
+            grants(w);
+        },
+        _ -> {}
     }
-    machine switch_at(depth: u64, blocked: u64) -> u64 {
-        match { blocked == depth -> 0, blocked == 0 -> depth, _ -> blocked }
+}
+
+// Recompute from each owner's local policy on every switch, so that a
+// narrower child policy survives the parent changing its own grants.
+machine grants(w: @mutable Session) {
+    w.seat.withheld_at = restricted(w.depth, w.levels[0].no_keys, w.levels[1].no_keys, w.levels[2].no_keys);
+    w.read_only_at = restricted(w.depth, w.levels[0].no_writes, w.levels[1].no_writes, w.levels[2].no_writes);
+    let i: u64 = w.depth -| 1;
+    match w.depth != 0 && i < 3 {
+        true -> { w.levels[i].bar.directory.read_only = w.read_only_at != 0; },
+        false -> {}
+    };
+    machine restricted(depth: u64, first: bool, second: bool, third: bool) -> u64 {
+        match { depth >= 1 && first -> 1, depth >= 2 && second -> 2, depth >= 3 && third -> 3, _ -> 0 }
     }
 }
 
@@ -157,10 +177,21 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
     transition i < 3 && realm < 9 {
         true -> {
             w.depth = i + 1;
-            let backing: Realm = w.realms[realm];
-            w.levels[i].bar.pair = 1 + i * 3;
-            w.levels[i].bar.directory.read_only = w.read_only_at != 0;
-            transition { _ -> boot(@mutable w.io, @mutable w.levels[i], s, backing, i < 2) }
+            grants(w);
+            let parent: u64 = i -| 1;
+            match i > 0 && parent < 3 {
+                true -> { w.levels[parent].bar.owner.parked = false; },
+                false -> {}
+            };
+            transition i < w.live {
+                true -> show(@mutable w.io, @mutable w.levels[i], s),
+                false -> {
+                    w.live = i + 1;
+                    let backing: Realm = w.realms[realm];
+                    w.levels[i].bar.pair = 1 + i * 3;
+                    transition { _ -> boot(@mutable w.io, @mutable w.levels[i], s, backing, i < 2) }
+                }
+            }
         },
         false -> {}
     }
@@ -257,8 +288,24 @@ machine resume(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::
     }
 }
 
+public machine up(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
+    let parent: u64 = w.depth -| 2;
+    transition w.depth > 1 && parent < 3 && !w.io.failed {
+        true -> {
+            w.refused = false;
+            w.depth = parent + 1;
+            grants(w);
+            |tasks|::park(@mutable w.levels[parent].bar.owner);
+            |launcher|::run(@mutable w.io, @mutable w.levels[parent].bar, s,
+                |screen|::Event { kind: 0x100000001, a: 0, b: 0 });
+            transition { _ -> show(@mutable w.io, @mutable w.levels[parent], s) }
+        },
+        false -> {}
+    }
+}
+
 public machine can_leave(w: @Session, first: u64) -> bool terminates? {
-    transition first < w.depth && first < 3 {
+    transition first < w.live && first < 3 {
         true -> { transition !|launcher|::pending(@w.levels[first].bar) && |tasks|::safe_to_close(@w.levels[first].bar.owner) {
             true -> can_leave(w, first + 1),
             false -> (false)
@@ -275,8 +322,8 @@ public machine leave(w: @mutable Session, s: @mutable |screen|::Screen, all: boo
         _ -> {
             w.refused = false;
             retire(w, first);
-            match w.seat.withheld_at > w.depth { true -> { w.seat.withheld_at = 0; }, false -> {} };
-            match w.read_only_at > w.depth { true -> { w.read_only_at = 0; }, false -> {} };
+            w.depth = first;
+            grants(w);
             let parent: u64 = w.depth -| 1;
             transition {
                 w.depth == 0 -> logout(w, s),
@@ -314,12 +361,12 @@ machine publish(w: @mutable Session, i: u64) requires i < 3 {
     }
 }
 machine retire(w: @mutable Session, first: u64) terminates? {
-    let i: u64 = w.depth -| 1;
-    transition w.depth > first && i < 3 {
+    let i: u64 = w.live -| 1;
+    transition w.live > first && i < 3 {
         true -> {
             mutable fresh: Level;
             w.levels[i] = fresh;
-            w.depth = i;
+            w.live = i;
             transition { _ -> retire(w, first) }
         },
         false -> {}
