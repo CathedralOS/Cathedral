@@ -37,6 +37,7 @@ Close the previous window before starting another run.
 | Fresh disk every run | `interactive-fresh` | `interactive-fresh-stage` | Replaces only `<mode>/guest.raw` on each launch. |
 | Hardware acceleration | `interactive-hardware` | `interactive-hardware-stage` on Linux x86-64 only | Replaces only `<mode>/guest.raw` on each launch. |
 | Try build/preview.elf | `interactive-app` | `interactive-app-stage` | Adds Preview to a fresh `<mode>/guest.raw`. |
+| Hardware acceleration with build/preview.elf | `interactive-app-hardware` | `interactive-app-hardware-stage` on Linux x86-64 only | Adds Preview to a fresh `<mode>/guest.raw`. |
 | Keep changes on saved disk | `interactive` | `interactive-stage` | Creates or updates `cathedral-storage.raw`. Guest writes persist. |
 
 Hardware acceleration runs the full guest kernel and independently built
@@ -68,8 +69,16 @@ Put a trusted, prebuilt Cathedral x86-64 app at `build/preview.elf`.
 For a local example use the `program.elf` produced by the
 [Colors native package](../../source/distribution/applications/colors/native/build.omg)
 under `build/omega-user/distribution/applications/colors/native/` after a
-desktop build. Choose **Desktop · QEMU · Try build/preview.elf · Fresh disk**
-and press **F5**. Create a user and enter that workspace. Use the arrow at
+desktop build. Choose a launch and press **F5**.
+
+* **Desktop · QEMU hardware acceleration · Try build/preview.elf · Fresh disk**
+  uses WHPX on Windows x86-64 or KVM on Linux x86-64. Check the
+  [accelerator requirements](#vs-code-launches) first.
+* **Desktop · QEMU · Try build/preview.elf · Fresh disk** runs the
+  same installation with software CPU emulation. Choose this if the
+  hardware accelerator is unavailable or to compare behavior.
+
+Create a user and enter that workspace. Use the arrow at
 the right edge of the last app tile to page through the catalogue. Open
 **Preview** on the second page, next to Tone. For Colors, click inside
 the app before pressing Enter to toggle its background. Pressing Enter
