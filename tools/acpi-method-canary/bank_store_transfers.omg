@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {aml}/operation_regions.omg as regions;
+use {execution}/field_request.omg as fields;
+use {pipeline}/bank_store_pass.omg as bank;
+use {field_writes}/transfer_model.omg as tx;
+use {integers}/integers.omg;
+
+public machine original(request: @|fields|::Request, size: |integers|::IntegerSize) -> bool {
+    match |bank|::begin(request,size,0,47) {
+        |bank|::Start::Ready {total,pass as started} -> {
+            mutable pass: |bank|::Pass = started;
+            total == 1 && selection(@mutable pass,0,0x40000,0,0)
+                && write(@mutable pass,0,0x40000,6,2,0xa55a)
+                && |bank|::progress(@pass) in |bank|::Progress::Finished
+        }, _ -> false
+    }
+}
+public machine partial(request: @|fields|::Request, size: |integers|::IntegerSize) -> bool {
+    match |bank|::begin(request,size,0,47) {
+        |bank|::Start::Ready {total,pass as started} -> {
+            mutable pass: |bank|::Pass = started;
+            let initial: |tx|::Request = pass.selector.request;
+            let first: bool = selection(@mutable pass,0,0x80,1,4);
+            let read: bool = match |bank|::progress(@pass) {
+                |bank|::Progress::Pending {stage,datum,region,request as op} -> stage == |bank|::Stage::Payload && datum == 0
+                    && region.space in |regions|::Space::SystemMemory && region.base == 0x60000 && op.kind == |tx|::RequestKind::Read && op.offset == 2 && op.width == 2
+                    && |bank|::complete(@mutable pass,stage,datum,|tx|::Completion::Word {request:op,value:0xb00b}) == |tx|::Acceptance::Accepted,
+                _ -> false
+            };
+            let stale: bool = |bank|::complete(@mutable pass,|bank|::Stage::Select,0,|tx|::Completion::Written {request:initial}) == |tx|::Acceptance::Rejected;
+            total == 1 && first && read && stale && selection(@mutable pass,1,0x80,1,4)
+                && write(@mutable pass,1,0x60000,2,2,0xba5b) && |bank|::progress(@pass) in |bank|::Progress::Finished
+                && denied(started)
+        }, _ -> false
+    }
+}
+machine selection(pass: @mutable |bank|::Pass, serial: u64, base: u64, offset: u64, value: u64) -> bool {
+    match |bank|::progress(pass) {
+        |bank|::Progress::Pending {stage,datum,region,request} -> stage == |bank|::Stage::Select && datum == serial
+            && region.base == base && request.correlation == 47 && request.kind == |tx|::RequestKind::Write
+            && request.offset == offset && request.width == 1 && request.value == value
+            && |bank|::complete(pass,|bank|::Stage::Payload,datum,|tx|::Completion::Written {request:request}) == |tx|::Acceptance::Rejected
+            && |bank|::complete(pass,stage,datum,|tx|::Completion::Written {request:request}) == |tx|::Acceptance::Accepted,
+        _ -> false
+    }
+}
+machine write(pass: @mutable |bank|::Pass, serial: u64, base: u64, offset: u64, width: u64, value: u64) -> bool {
+    match |bank|::progress(pass) {
+        |bank|::Progress::Pending {stage,datum,region,request} -> stage == |bank|::Stage::Payload && datum == serial
+            && region.base == base && request.correlation == 47 && request.kind == |tx|::RequestKind::Write
+            && request.offset == offset && request.width == width && request.value == value
+            && |bank|::complete(pass,stage,datum,|tx|::Completion::Written {request:request}) == |tx|::Acceptance::Accepted,
+        _ -> false
+    }
+}
+machine denied(started: |bank|::Pass) -> bool {
+    mutable pass: |bank|::Pass = started;
+    let first: |tx|::Request = pass.selector.request;
+    let result: |tx|::Acceptance = |bank|::complete(@mutable pass,|bank|::Stage::Select,0,
+        |tx|::Completion::Failure {request:first,cause:|tx|::ProviderFailure::Denied});
+    result == |tx|::Acceptance::Accepted && |bank|::progress(@pass) in |bank|::Progress::Failed && pass.payload.writes == 0
+        && |bank|::complete(@mutable pass,|bank|::Stage::Select,0,|tx|::Completion::Written {request:first}) == |tx|::Acceptance::Rejected
+}

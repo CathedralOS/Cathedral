@@ -164,3 +164,21 @@ No Omega modification or compiler blocker is required for this slice.
 Namespace integration, dynamic BankValue evaluation, recursive field protocols,
 payload assembly, providers, synchronization and opcode retirement remain
 ordinary pending work. ACPI-004/005/006 remain open.
+
+## BankField Store completions
+
+The pipeline can now prepare a source pass from a pending BankField Store.
+It admits both registers, the bank value, the complete native footprints
+and their lock requirements before exposing the first selector operation.
+The caller receives the address space, region base, relative offset and
+native width for the active register. Completing the selector exposes the
+payload request. A partial Preserve write selects the bank again after its
+read and before its write. Each selector transfer uses its own field update
+rule. A failed selector ends the pass with the payload untouched.
+
+A reply identifies its stage and data operation as well as the underlying
+transfer. This distinguishes two otherwise identical selector writes.
+In the original bank-fields method, the first Store selects bank zero with
+a byte write at 0x40000, then requests a word write of 0xa55a at 0x40006.
+A method-private example selects through SystemIO and stores to SystemMemory.
+[Bank transfer](../pipeline/bank_store_pass.omg) · [Completion checks](../../../../../tools/acpi-method-canary/bank_store_transfers.omg)
