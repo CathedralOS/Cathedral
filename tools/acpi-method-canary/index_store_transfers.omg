@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {pipeline}/index_store_pass.omg as store;
+use {field_writes}/transfer_model.omg as tx;
+use {execution}/field_request.omg as fields;
+use {aml}/field_model.omg;
+use {aml}/byte_storage.omg;
+use {integers}/integers.omg;
+
+public machine original(req:@|fields|::Request,size:|integers|::IntegerSize) -> bool {
+    match |store|::begin(req,size,0,49) {
+        |store|::Start::Ready {total,pass as initial} -> {
+            mutable pass:|store|::Pass=initial;
+            let select:|store|::Stage=|store|::Stage::Select;
+            let payload:|store|::Stage=|store|::Stage::Data;
+            total==1
+                && event(@mutable pass,select,0,0x40000,8,1,false,1)
+                && event(@mutable pass,payload,0,0x40000,9,1,true,0x0a)
+                && event(@mutable pass,select,1,0x40000,8,1,false,1)
+                && event(@mutable pass,payload,1,0x40000,9,1,false,0x6a)
+                && event(@mutable pass,select,2,0x40000,8,1,false,2)
+                && event(@mutable pass,payload,2,0x40000,9,1,true,0xf0)
+                && event(@mutable pass,select,3,0x40000,8,1,false,2)
+                && event(@mutable pass,payload,3,0x40000,9,1,false,0xfb)
+                && |store|::progress(@pass) in |store|::Progress::Finished
+                && narrow(req,size)
+        }, _ -> false
+    }
+}
+machine event(pass:@mutable |store|::Pass, stage:|store|::Stage, operation:u64, base:u64, offset:u64, width:u64, read:bool, word:u64) -> bool {
+    match |store|::progress(pass) {
+        |store|::Progress::Pending {stage as active,operation as id,region,request} -> {
+            let reply:|tx|::Completion=match read {
+                true -> |tx|::Completion::Word {request:request,value:word},
+                false -> |tx|::Completion::Written {request:request}
+            };
+            let wrong:|store|::Stage=match stage {
+                |store|::Stage::Select -> |store|::Stage::Data,
+                |store|::Stage::Data -> |store|::Stage::Select
+            };
+            stage==active && id==operation && region.base==base && request.offset==offset && request.width==width && request.correlation==49
+                && ((read && request.kind==|tx|::RequestKind::Read) || (!read && request.kind==|tx|::RequestKind::Write && request.value==word))
+                && |store|::complete(pass,wrong,id,reply)==|tx|::Acceptance::Rejected && |store|::complete(pass,stage,515,reply)==|tx|::Acceptance::Rejected
+                && |store|::complete(pass,stage,id,reply)==|tx|::Acceptance::Accepted && |store|::complete(pass,stage,id,reply)==|tx|::Acceptance::Rejected
+        }, _ -> false
+    }
+}
+// DataName is four bits. Its own Preserve read and write are one register
+// operation under the same index selection. The high nibble stays unchanged.
+machine narrow(req:@|fields|::Request,size:|integers|::IntegerSize) -> bool {
+    match req {
+        |fields|::Request::Index {selector,data_register,field,access} -> {
+            mutable reg:|fields|::Register=data_register;
+            reg.field.bit_length=4;
+            mutable outer:|field_model|::Field=field;
+            outer.bit_offset=0;
+            let test:|fields|::Request=|fields|::Request::Index {selector:selector,data_register:reg,field:outer,access:access};
+            match |store|::begin(@test,size,0,49) {
+                |store|::Start::Ready {total,pass as initial} -> {
+                    mutable pass:|store|::Pass=initial;
+                    event(@mutable pass,|store|::Stage::Select,0,0x40000,8,1,false,0)
+                        && event(@mutable pass,|store|::Stage::Data,0,0x40000,9,1,true,0xc0)
+                        && event(@mutable pass,|store|::Stage::Data,0,0x40000,9,1,false,0xc6)
+                        && |store|::progress(@pass) in |store|::Progress::Finished
+                }, _ -> false
+            }
+        }, _ -> false
+    }
+}
+public machine private_write(req:@|fields|::Request,size:|integers|::IntegerSize) -> bool {
+    match |store|::begin(req,size,0,49) {
+        |store|::Start::Ready {total,pass as initial} -> {
+            mutable pass:|store|::Pass=initial;
+            let decline:bool=denied(initial);
+            let select:|store|::Stage=|store|::Stage::Select;
+            let payload:|store|::Stage=|store|::Stage::Data;
+            total==1 && decline
+                && event(@mutable pass,select,0,0x80,1,1,false,0)
+                && event(@mutable pass,payload,0,0x50000,4,4,true,0xaabbccdd)
+                && event(@mutable pass,select,1,0x80,1,1,false,0)
+                && event(@mutable pass,payload,1,0x50000,4,4,false,0x345678dd)
+                && event(@mutable pass,select,2,0x80,1,1,false,4)
+                && event(@mutable pass,payload,2,0x50000,4,4,true,0x77aabbcc)
+                && event(@mutable pass,select,3,0x80,1,1,false,4)
+                && event(@mutable pass,payload,3,0x50000,4,4,false,0x77aabb12)
+                && |store|::progress(@pass) in |store|::Progress::Finished && wide(req,size)
+        }, _ -> false
+    }
+}
+machine denied(initial:|store|::Pass) -> bool {
+    mutable pass:|store|::Pass=initial;
+    let selected:bool=event(@mutable pass,|store|::Stage::Select,0,0x80,1,1,false,0);
+    selected && match |store|::progress(@pass) {
+        |store|::Progress::Pending {stage,operation,region,request} ->
+            |store|::complete(@mutable pass,stage,operation,|tx|::Completion::Failure {request:request,cause:|tx|::ProviderFailure::Denied})==|tx|::Acceptance::Accepted
+            && match |store|::progress(@pass) {
+                |store|::Progress::Failed {stage as failed,reason} -> failed==|store|::Stage::Data && reason in |tx|::TransferFailure::Provider && pass.outer.writes==0,
+                _ -> false
+            }, _ -> false
+    }
+}
+// An eight-byte Buffer supplies a QWord even for a revision-1 caller.
+// The 72-bit DataName accepts two full DWords and preserves its last 24 bits.
+machine wide(req:@|fields|::Request,size:|integers|::IntegerSize) -> bool {
+    match req {
+        |fields|::Request::Index {selector,data_register,field,access} -> {
+            mutable outer:|field_model|::Field=field;
+            outer.bit_offset=0;
+            outer.bit_length=64;
+            outer.access.kind=|field_model|::AccessType::QWord;
+            outer.access.flags=4;
+            mutable reg:|fields|::Register=data_register;
+            reg.field.bit_length=72;
+            mutable bytes:[u8;256];
+            bytes[0]=0xde; bytes[3]=0xad; bytes[4]=0xbe; bytes[7]=0xef;
+            let test:|fields|::Request=|fields|::Request::Index {selector:selector,data_register:reg,field:outer,
+                access:|fields|::Access::StoreBytes {kind:|byte_storage|::ByteKind::Buffer,length:8,bytes:bytes}};
+            match |store|::begin(@test,size,0,49) {
+                |store|::Start::Ready {total,pass as initial} -> {
+                    mutable pass:|store|::Pass=initial;
+                    total==1 && event(@mutable pass,|store|::Stage::Select,0,0x80,1,1,false,0)
+                        && event(@mutable pass,|store|::Stage::Data,0,0x50000,4,4,false,0xad0000de)
+                        && event(@mutable pass,|store|::Stage::Data,0,0x50000,8,4,false,0xef0000be)
+                        && event(@mutable pass,|store|::Stage::Data,0,0x50000,12,4,true,0xc0ffeeae)
+                        && event(@mutable pass,|store|::Stage::Data,0,0x50000,12,4,false,0xc0ffee00)
+                        && |store|::progress(@pass) in |store|::Progress::Finished
+                }, _ -> false
+            }
+        }, _ -> false
+    }
+}

@@ -611,3 +611,9 @@ has completed. The raw and table-catalog queries cover the five original
 index-field layouts, with read-only methods added to observe their first
 selection independently of earlier Stores.
 [IndexField read completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#indexfield-read-completions)
+
+An indexed Store reports its source pass count and the first native operation
+on IndexName. A partial field can require another selection between reading
+its previous value and writing its updated value. The native suite follows
+the whole sequence, including the independent update rule of DataName.
+[IndexField Store completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#indexfield-store-completions)
