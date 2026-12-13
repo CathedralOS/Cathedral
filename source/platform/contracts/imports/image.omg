@@ -1,8 +1,9 @@
-// Discover one import record through bounded reads of a sealed ELF64 image,
+// Discover one import record through bounded reads of a sealed executable,
 // and the stack the program declares beside it. This is declaration
 // discovery, not kernel executable/load validation.
 use {omega}/language/core/math/nat.omg;
 use record.omg;
+use {kernel}/executable.omg;
 // The program header that declares the stack; its memory size is the stack's bytes.
 const PT_GNU_STACK: u64 = 1685382481u64;
 public const IMAGE_READ: u64 = 1u64;
@@ -54,10 +55,56 @@ public machine advance_image(
     length: u64
 ) -> ImageRead {
     transition scan.phase {
-        1u64 -> elf_header(scan, bytes, length),
+        1u64 -> header(scan, bytes, length),
+        4u64 -> declaration(scan, bytes, length),
         2u64 -> segment(scan, bytes, length),
         3u64 -> prefix(scan, bytes, length),
         _ -> malformed(scan)
+    }
+}
+machine header(
+    scan: @mutable ImageScan,
+    bytes: @[u8; 64],
+    length: u64
+) -> ImageRead {
+    transition length == 64 && |executable|::recognizes(@bytes[..]) {
+        true -> native_header(scan, bytes),
+        false -> elf_header(scan, bytes, length)
+    }
+}
+machine native_header(
+    scan: @mutable ImageScan,
+    bytes: @[u8; 64]
+) -> ImageRead {
+    mutable h: |executable|::Header;
+    transition |executable|::decode(@bytes[..], scan.length, true, @mutable h) {
+        true -> {
+            scan.stack = h.stack_pages *| |executable|::PAGE;
+            scan.segment = h.ro_offset;
+            scan.segment_bytes = h.ro;
+            scan.phase = 4;
+            ImageRead { kind: IMAGE_READ, offset: h.ro_offset, bytes: 8 }
+        },
+        false -> malformed(scan)
+    }
+}
+// A Cathedral app always declares imports. Never fall through to legacy
+// defaults when the declaration is missing, truncated or unknown.
+machine declaration(
+    scan: @mutable ImageScan,
+    bytes: @[u8; 64],
+    length: u64
+) -> ImageRead {
+    let size: u64 = |record|::record_bytes(image_word(bytes, 0));
+    transition length == 8 && size != 0 && size <= scan.segment_bytes {
+        true -> {
+            scan.found = scan.segment;
+            scan.found_bytes = size;
+            transition {
+                _ -> finish(scan)
+            }
+        },
+        false -> malformed(scan)
     }
 }
 machine elf_header(

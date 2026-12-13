@@ -12,7 +12,8 @@
 // PT frames. `PML4[0]` aliases the active supervisor-only W^X kernel hierarchy.
 // Every operation here is pure (`reaches none`) over `pool: @mutable [u8]`.
 
-use {core_user_tasks}/elf.omg;
+use {core_user_tasks}/program.omg as decoder;
+use {core_user_tasks}/geometry.omg;
 use {kernel_contracts}/framebuffer.omg as kfb;
 use {omega}/language/core/math/nat.omg;
 
@@ -2098,7 +2099,7 @@ public machine space_load_elf(
     requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE
     reaches none
 {
-    transition elf_off <= RAM_POOL_BYTES && elf_len > 0u64 && elf_len <= |elf|::MAX_FILE {
+    transition elf_off <= RAM_POOL_BYTES && elf_len > 0u64 && elf_len <= |geometry|::MAX_FILE {
         true -> check_elf_end(pool, bitmap, pool_base, kernel_pml4_entry0, elf_off, elf_len),
         _ -> (ElfLoad::Failed)
     }
@@ -2111,7 +2112,7 @@ public machine space_load_elf(
         elf_off: u64,
         elf_len: u64
     ) -> ElfLoad
-        requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && elf_off <= RAM_POOL_BYTES && elf_len <= |elf|::MAX_FILE
+        requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && elf_off <= RAM_POOL_BYTES && elf_len <= |geometry|::MAX_FILE
         reaches none
     {
         transition elf_len <= RAM_POOL_BYTES - elf_off {
@@ -2131,9 +2132,9 @@ public machine space_load_elf(
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && elf_off <= RAM_POOL_BYTES && elf_len <= RAM_POOL_BYTES - elf_off
         reaches none
     {
-        transition |elf|::elf_parse(@pool[elf_off..elf_off + elf_len], |elf|::ELF_MACHINE_X86_64) {
-            |elf|::ElfOutcome::Ok { image } -> build_space(pool, bitmap, pool_base, kernel_pml4_entry0, elf_off, elf_len, image),
-            |elf|::ElfOutcome::Err { err } -> (ElfLoad::Failed)
+        transition |decoder|::parse(@pool[elf_off..elf_off + elf_len], true) {
+            |geometry|::ImageOutcome::Ok { image } -> build_space(pool, bitmap, pool_base, kernel_pml4_entry0, elf_off, elf_len, image),
+            |geometry|::ImageOutcome::Err { err } -> (ElfLoad::Failed)
         }
     }
 
@@ -2144,12 +2145,12 @@ public machine space_load_elf(
         kernel_pml4_entry0: u64,
         elf_off: u64,
         elf_len: u64,
-        image: |elf|::ElfImage
+        image: |geometry|::ProgramImage
     ) -> ElfLoad
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && elf_off <= RAM_POOL_BYTES && elf_len <= RAM_POOL_BYTES - elf_off
         reaches none
     {
-        transition image.count <= |elf|::MAX_SEGMENTS && image.stack_pages >= 1u64 && image.stack_pages <= |elf|::MAX_STACK_PAGES {
+        transition image.count <= |geometry|::MAX_SEGMENTS && image.stack_pages >= 1u64 && image.stack_pages <= |geometry|::MAX_STACK_PAGES {
             true -> create_and_load(pool, bitmap, pool_base, kernel_pml4_entry0, elf_off, elf_len, image),
             _ -> (ElfLoad::Failed)
         }
@@ -2162,15 +2163,15 @@ public machine space_load_elf(
         kernel_pml4_entry0: u64,
         elf_off: u64,
         elf_len: u64,
-        image: |elf|::ElfImage
+        image: |geometry|::ProgramImage
     ) -> ElfLoad
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
-            && image.count <= |elf|::MAX_SEGMENTS
+            && image.count <= |geometry|::MAX_SEGMENTS
             && image.stack_pages >= 1u64
-            && image.stack_pages <= |elf|::MAX_STACK_PAGES
+            && image.stack_pages <= |geometry|::MAX_STACK_PAGES
         reaches none
     {
         let pml4_frame: u64 = space_create(pool, bitmap, pool_base, kernel_pml4_entry0);
@@ -2186,7 +2187,7 @@ public machine space_load_elf(
         pool_base: u64,
         elf_off: u64,
         elf_len: u64,
-        image: |elf|::ElfImage,
+        image: |geometry|::ProgramImage,
         pml4_frame: u64,
         cr3: u64
     ) -> ElfLoad
@@ -2194,9 +2195,9 @@ public machine space_load_elf(
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
-            && image.count <= |elf|::MAX_SEGMENTS
+            && image.count <= |geometry|::MAX_SEGMENTS
             && image.stack_pages >= 1u64
-            && image.stack_pages <= |elf|::MAX_STACK_PAGES
+            && image.stack_pages <= |geometry|::MAX_STACK_PAGES
             && pml4_frame < RAM_POOL_FRAMES
         reaches none
     {
@@ -2214,14 +2215,14 @@ public machine space_load_elf(
         pml4_frame: u64,
         elf_off: u64,
         elf_len: u64,
-        image: @|elf|::ElfImage,
+        image: @|geometry|::ProgramImage,
         idx: u64
     ) -> bool
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
-            && image.count <= |elf|::MAX_SEGMENTS
+            && image.count <= |geometry|::MAX_SEGMENTS
             && pml4_frame < RAM_POOL_FRAMES
             && idx <= image.count
         reaches none
@@ -2240,22 +2241,22 @@ public machine space_load_elf(
         pml4_frame: u64,
         elf_off: u64,
         elf_len: u64,
-        image: @|elf|::ElfImage,
+        image: @|geometry|::ProgramImage,
         idx: u64
     ) -> bool
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
-            && image.count <= |elf|::MAX_SEGMENTS
+            && image.count <= |geometry|::MAX_SEGMENTS
             && pml4_frame < RAM_POOL_FRAMES
             && idx < image.count
         reaches none
         terminates by idx -> |nat|::Nat::IncreasingTo(image.count)
     {
-        let seg: |elf|::UserSegment = image.segments[idx];
-        transition seg.memory_size > 0u64 && seg.memory_size <= |elf|::USER_IMAGE_SPAN && seg.file_size <= seg.memory_size && seg.address >= USER_VA_BASE
-                && seg.address <= USER_VA_END - |elf|::USER_IMAGE_SPAN && seg.file_offset <= elf_len {
+        let seg: |geometry|::UserSegment = image.segments[idx];
+        transition seg.memory_size > 0u64 && seg.memory_size <= |geometry|::USER_IMAGE_SPAN && seg.file_size <= seg.memory_size && seg.address >= USER_VA_BASE
+                && seg.address <= USER_VA_END - |geometry|::USER_IMAGE_SPAN && seg.file_offset <= elf_len {
             true -> run_seg(pool, bitmap, pool_base, pml4_frame, elf_off, elf_len, image, idx, seg, (seg.memory_size + 4095u64) / PAGE_SIZE),
             _ -> (false)
         }
@@ -2268,22 +2269,22 @@ public machine space_load_elf(
         pml4_frame: u64,
         elf_off: u64,
         elf_len: u64,
-        image: @|elf|::ElfImage,
+        image: @|geometry|::ProgramImage,
         idx: u64,
-        seg: |elf|::UserSegment,
+        seg: |geometry|::UserSegment,
         pages: u64
     ) -> bool
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
-            && image.count <= |elf|::MAX_SEGMENTS
+            && image.count <= |geometry|::MAX_SEGMENTS
             && pml4_frame < RAM_POOL_FRAMES
             && idx < image.count
-            && seg.memory_size <= |elf|::USER_IMAGE_SPAN
+            && seg.memory_size <= |geometry|::USER_IMAGE_SPAN
             && seg.file_size <= seg.memory_size
             && seg.address >= USER_VA_BASE
-            && seg.address <= USER_VA_END - |elf|::USER_IMAGE_SPAN
+            && seg.address <= USER_VA_END - |geometry|::USER_IMAGE_SPAN
             && seg.file_offset <= elf_len
             && pages <= 512u64
         reaches none
@@ -2303,7 +2304,7 @@ public machine space_load_elf(
         pml4_frame: u64,
         elf_off: u64,
         elf_len: u64,
-        seg: |elf|::UserSegment,
+        seg: |geometry|::UserSegment,
         pages: u64,
         p: u64
     ) -> bool
@@ -2312,10 +2313,10 @@ public machine space_load_elf(
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
             && pml4_frame < RAM_POOL_FRAMES
-            && seg.memory_size <= |elf|::USER_IMAGE_SPAN
+            && seg.memory_size <= |geometry|::USER_IMAGE_SPAN
             && seg.file_size <= seg.memory_size
             && seg.address >= USER_VA_BASE
-            && seg.address <= USER_VA_END - |elf|::USER_IMAGE_SPAN
+            && seg.address <= USER_VA_END - |geometry|::USER_IMAGE_SPAN
             && seg.file_offset <= elf_len
             && pages <= 512u64
             && p <= pages
@@ -2335,7 +2336,7 @@ public machine space_load_elf(
         pml4_frame: u64,
         elf_off: u64,
         elf_len: u64,
-        seg: |elf|::UserSegment,
+        seg: |geometry|::UserSegment,
         pages: u64,
         p: u64
     ) -> bool
@@ -2344,10 +2345,10 @@ public machine space_load_elf(
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
             && pml4_frame < RAM_POOL_FRAMES
-            && seg.memory_size <= |elf|::USER_IMAGE_SPAN
+            && seg.memory_size <= |geometry|::USER_IMAGE_SPAN
             && seg.file_size <= seg.memory_size
             && seg.address >= USER_VA_BASE
-            && seg.address <= USER_VA_END - |elf|::USER_IMAGE_SPAN
+            && seg.address <= USER_VA_END - |geometry|::USER_IMAGE_SPAN
             && seg.file_offset <= elf_len
             && pages <= 512u64
             && p < pages
@@ -2368,7 +2369,7 @@ public machine space_load_elf(
         pml4_frame: u64,
         elf_off: u64,
         elf_len: u64,
-        seg: |elf|::UserSegment,
+        seg: |geometry|::UserSegment,
         pages: u64,
         p: u64,
         frame: u64
@@ -2378,10 +2379,10 @@ public machine space_load_elf(
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
             && pml4_frame < RAM_POOL_FRAMES
-            && seg.memory_size <= |elf|::USER_IMAGE_SPAN
+            && seg.memory_size <= |geometry|::USER_IMAGE_SPAN
             && seg.file_size <= seg.memory_size
             && seg.address >= USER_VA_BASE
-            && seg.address <= USER_VA_END - |elf|::USER_IMAGE_SPAN
+            && seg.address <= USER_VA_END - |geometry|::USER_IMAGE_SPAN
             && seg.file_offset <= elf_len
             && pages <= 512u64
             && p < pages
@@ -2569,19 +2570,19 @@ public machine space_load_elf(
         pool_base: u64,
         pml4_frame: u64,
         cr3: u64,
-        image: |elf|::ElfImage
+        image: |geometry|::ProgramImage
     ) -> ElfLoad
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
             && image.stack_pages >= 1u64
-            && image.stack_pages <= |elf|::MAX_STACK_PAGES
+            && image.stack_pages <= |geometry|::MAX_STACK_PAGES
         reaches none
     {
-        let stack_base: u64 = |elf|::USER_STACK_TOP - image.stack_pages * PAGE_SIZE;
+        let stack_base: u64 = |geometry|::USER_STACK_TOP - image.stack_pages * PAGE_SIZE;
         let ok: bool = map_stack_pages(pool, bitmap, pool_base, pml4_frame, stack_base, image.stack_pages, 0u64);
         transition ok {
-            true -> (ElfLoad::Ok { pml4_frame: pml4_frame, cr3: cr3, entry_rip: image.entry, stack_rsp: |elf|::USER_STACK_TOP - 8u64, }),
+            true -> (ElfLoad::Ok { pml4_frame: pml4_frame, cr3: cr3, entry_rip: image.entry, stack_rsp: |geometry|::USER_STACK_TOP - 8u64, }),
             _ -> fail_destroy(pool, bitmap, pool_base, pml4_frame)
         }
     }
@@ -2598,9 +2599,9 @@ public machine space_load_elf(
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
-            && pages <= |elf|::MAX_STACK_PAGES
+            && pages <= |geometry|::MAX_STACK_PAGES
             && stack_base >= USER_VA_BASE
-            && stack_base <= |elf|::USER_STACK_TOP
+            && stack_base <= |geometry|::USER_STACK_TOP
             && p <= pages
         reaches none
         terminates by p -> |nat|::Nat::IncreasingTo(pages)
@@ -2623,9 +2624,9 @@ public machine space_load_elf(
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
-            && pages <= |elf|::MAX_STACK_PAGES
+            && pages <= |geometry|::MAX_STACK_PAGES
             && stack_base >= USER_VA_BASE
-            && stack_base <= |elf|::USER_STACK_TOP
+            && stack_base <= |geometry|::USER_STACK_TOP
             && p < pages
         reaches none
         terminates by p -> |nat|::Nat::IncreasingTo(pages)
@@ -2650,9 +2651,9 @@ public machine space_load_elf(
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
-            && pages <= |elf|::MAX_STACK_PAGES
+            && pages <= |geometry|::MAX_STACK_PAGES
             && stack_base >= USER_VA_BASE
-            && stack_base <= |elf|::USER_STACK_TOP
+            && stack_base <= |geometry|::USER_STACK_TOP
             && p < pages
             && frame < RAM_POOL_FRAMES
         reaches none
