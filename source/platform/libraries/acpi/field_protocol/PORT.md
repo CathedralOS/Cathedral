@@ -182,3 +182,20 @@ In the original bank-fields method, the first Store selects bank zero with
 a byte write at 0x40000, then requests a word write of 0xa55a at 0x40006.
 A method-private example selects through SystemIO and stores to SystemMemory.
 [Bank transfer](../pipeline/bank_store_pass.omg) · [Completion checks](../../../../../tools/acpi-method-canary/bank_store_transfers.omg)
+
+## IndexField read completions
+
+An indexed read writes the outer datum's aligned byte offset to IndexName,
+then reads DataName through its own address space, access width and bit range.
+Each accepted native word advances only the current register read. When the
+register is wider than the outer datum, its low bits supply the datum.
+The outer Field assembles the final AML Integer or Buffer after all data arrive.
+The selector keeps the complete byte offset at both AML Integer widths.
+
+The misaligned field in the original Rust test selects bytes 1 and 2.
+Supplying 0x60 and 0x0b at the data register produces 0xb6. A method-private
+test selects through SystemIO and reads a DWord register in SystemMemory.
+Its 72-bit register variant reads all three native words before selecting
+the next index. Replies carry the outer datum number so a delayed reply for
+the same physical register cannot advance a later selection.
+[IndexField reader](../pipeline/index_field_read.omg) · [Native checks](../../../../../tools/acpi-method-canary/index_read_transfers.omg)
