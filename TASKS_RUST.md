@@ -71,7 +71,13 @@ restored the original dirty document. This run also exposed a guest-only
 management grant widening the bar on every launch. The follow-up keeps
 ordinary Settings visible and puts End App in Apps and on warnings.
 The native policy test now covers the granted, expanded and revoked cases.
-The full QMP workload matrix and a clean normal-clock run remain open.
+A second fresh disk with the follow-up build passed normal-clock QEMU
+TCG with the concurrent compiles paused. Created a user, launched Notes,
+typed a draft, opened Apps, verified End App defaulted to Cancel and
+kept the draft, paged to Tone and back, and opened a nested user with its
+own four-icon bar above the five-icon parent. Checked both bars against
+the updated pixel probes. The earlier startup exit under load has no
+confirmed cause. Full QMP workload coverage remains open.
 
 ### Interactive Windows workspace
 
