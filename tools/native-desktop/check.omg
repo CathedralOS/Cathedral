@@ -52,6 +52,7 @@ machine entry() crashes? Trap terminates? {
     visual();
     independent(false);
     independent(true);
+    coexistence();
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
     |workspace|::start(@mutable w, @mutable s);
@@ -769,12 +770,7 @@ machine verify(value: bool, message: @[u8]) crashes? Trap {
 // Identical application, imports, title and icon. The format's first page
 // is produced independently of the tool, so this also pins the wire ABI.
 machine cathedral(file: @mutable |packages|::Source) crashes? Trap terminates? {
-    clear(file, 0);
-    file.bytes[0] = 67; file.bytes[1] = 84; file.bytes[2] = 72; file.bytes[3] = 73;
-    file.bytes[4] = 77; file.bytes[5] = 71; file.bytes[6] = 48; file.bytes[7] = 49;
-    file.bytes[8] = 1; file.bytes[16] = 1;
-    file.bytes[24] = 208; file.bytes[25] = 32;
-    file.bytes[36] = 128; file.bytes[40] = 8; file.bytes[48] = 7; file.bytes[56] = 144;
+    native_header(file);
     verify(admitted(@file.bytes[0..8400], false) && admitted(@file.bytes[0..12288], true), "FAIL: file and sealed object");
     verify(!admitted(@file.bytes[0..8399], false) && !admitted(@file.bytes[0..8401], true)
         && !admitted(@file.bytes[0..12288], false) && !admitted(@file.bytes[0..16384], true), "FAIL: exact and rounded lengths");
@@ -799,12 +795,6 @@ machine cathedral(file: @mutable |packages|::Source) crashes? Trap terminates? {
     verify(!|requirements|::scan(@mutable r, @file.bytes[0..8400]), "FAIL: declaration runs into icon");
     file.bytes[8199] = 51;
     |console|::Console::write_line("PASS: CTHIMG01 target, ABI, exact lengths, sealed pages, entry, stack, regions and mandatory declaration");
-    machine clear(file: @mutable |packages|::Source, i: u64) terminates? {
-        transition i < 4096 {
-            true -> { file.bytes[i] = 0; transition { _ -> clear(file, i + 1) } },
-            false -> {}
-        }
-    }
     machine admitted(bytes: @[u8], padded: bool) -> bool terminates? {
         transition |decoder|::parse(bytes, padded) {
             |geometry|::ImageOutcome::Ok { image } -> (image.count == 2 && image.file_len == 8400 && image.stack_pages == 8
@@ -820,6 +810,52 @@ machine cathedral(file: @mutable |packages|::Source) crashes? Trap terminates? {
         verify(|decoder|::parse(@file.bytes[0..8400], false) in |geometry|::ImageOutcome::Err, "FAIL: malformed header admitted");
         file.bytes[pos] = prior;
     }
+}
+machine native_header(file: @mutable |packages|::Source) terminates? {
+    clear(file, 0);
+    file.bytes[0] = 67; file.bytes[1] = 84; file.bytes[2] = 72; file.bytes[3] = 73;
+    file.bytes[4] = 77; file.bytes[5] = 71; file.bytes[6] = 48; file.bytes[7] = 49;
+    file.bytes[8] = 1; file.bytes[16] = 1;
+    file.bytes[24] = 208; file.bytes[25] = 32;
+    file.bytes[36] = 128; file.bytes[40] = 8; file.bytes[48] = 7; file.bytes[56] = 144;
+    machine clear(file: @mutable |packages|::Source, i: u64) terminates? {
+        transition i < 4096 {
+            true -> { file.bytes[i] = 0; transition { _ -> clear(file, i + 1) } },
+            false -> {}
+        }
+    }
+}
+
+// Same program and display metadata, different immutable artifacts. A failed
+// admission must leave the live task, its catalogue row and its volume intact.
+machine coexistence() crashes? Trap terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    mutable file: |packages|::Source;
+    candidate(@mutable file);
+    |workspace|::start(@mutable w, @mutable s);
+    click(@mutable w, @mutable s, 400, 300);
+    key(@mutable w, @mutable s, 5);
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Added, "FAIL: ELF install");
+    persistence(@mutable w.shelves[0].items[0]);
+    |workspace|::shortcut(@mutable w, @mutable s, 3);
+    native_header(@mutable file);
+    file.bytes[16] = 2;
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Invalid
+        && w.shelves[0].items[1].length == 0 && w.levels[0].bar.app.entries.count == 5
+        && w.levels[0].guests[0].state == |runner|::ACTIVE && |tasks|::active(@w.levels[0].bar.owner) == 5, "FAIL: failed admission touched live program");
+    file.bytes[16] = 1;
+    verify(|install|::change(@mutable w, @mutable s, @file, 0) in |packages|::Result::Added
+        && w.shelves[0].items[0].bytes[0] == 127 && w.shelves[0].items[1].bytes[0] == 67
+        && w.shelves[0].items[0].files.count == 1 && w.shelves[0].items[1].files.count == 0, "FAIL: installs shared backing or files");
+    |workspace|::shortcut(@mutable w, @mutable s, 4);
+    verify(|tasks|::active(@w.levels[0].bar.owner) == 6 && w.levels[0].guests[0].state == |runner|::ACTIVE
+        && w.levels[0].guests[1].state == |runner|::ACTIVE, "FAIL: simultaneous installs");
+    verify(|workspace|::pulse(@mutable w, @mutable s) && w.levels[0].guests[1].state == |runner|::EMPTY
+        && w.levels[0].guests[0].state == |runner|::ACTIVE, "FAIL: CTH exit disturbed ELF");
+    |workspace|::shortcut(@mutable w, @mutable s, 3);
+    verify(|workspace|::pulse(@mutable w, @mutable s) && w.levels[0].guests[0].state == |runner|::EMPTY, "FAIL: ELF resume");
+    |console|::Console::write_line("PASS: failed CTH admission, retry beside a live ELF, distinct stores and independent exits");
 }
 machine candidate(file: @mutable |packages|::Source) {
     file.length = 8400;

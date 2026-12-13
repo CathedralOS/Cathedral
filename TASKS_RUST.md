@@ -523,8 +523,12 @@ uses the same header contract for bounded reads. Keep ELF support during
 the migration. Direct compiler emission can follow qualification of the
 layout and target requirements.
 
-On Linux x86-64, 36 desktop checks passed, including the same install,
+On Linux x86-64, 37 desktop checks passed, including the same install,
 launch, persistence, nested grants and removal scenarios in both encodings.
+An incompatible ABI left a running ELF and its catalogue row intact.
+Installing the corrected image alongside it preserved the old backing.
+The two instances had distinct stores and exited independently. These
+are separate installs. Atomic replacement remains future work.
 Colors, Notes and Background produced identical interpreted logs with
 the two formats. A truncated preferred file with a valid ELF beside it
 failed before the first instruction. Source layout passed after the Boot
