@@ -38,7 +38,7 @@ Close the previous window before starting another run.
 | Hardware acceleration | `interactive-hardware` | `interactive-hardware-stage` on Linux x86-64 only | Replaces only `<mode>/guest.raw` on each launch. |
 | Try build/preview.elf | `interactive-app` | `interactive-app-stage` | Adds Preview to a fresh `<mode>/guest.raw`. |
 | Hardware acceleration with build/preview.elf | `interactive-app-hardware` | `interactive-app-hardware-stage` on Linux x86-64 only | Adds Preview to a fresh `<mode>/guest.raw`. |
-| Replace Preview · Run last build | Same preview mode as its full build | Same preview mode as its full build | Recreates only `<mode>/preview-refresh.raw`. |
+| Replace Preview · Run last build | Same preview mode as its full build | Same preview mode as its full build | A temporary overlay on `<mode>/preview-refresh.raw`. |
 | Keep changes on saved disk | `interactive` | `interactive-stage` | Creates or updates `cathedral-storage.raw`. Guest writes persist. |
 
 Hardware acceleration runs the full guest kernel and independently built
@@ -99,11 +99,19 @@ Each full preview build records its installation plan in
 `build/boot-harness-rs/<mode>/preview-plan.tsv` after building the disk.
 The replacement launch reuses that plan, EFI image, bundle, numbered
 programs, migration labels and host tools. It trims and size checks the
-new app, installs a fresh guarded volume, and starts the guest again.
-It leaves `guest.raw`, the saved desktop disk and the native workspace
-alone. Run the full launch after changing the OS, profile, labels or
-tooling. Reuse assumes a trusted, complete build directory and skips
-source freshness checks.
+app on every run. The first replacement installs a fresh guarded volume.
+The [disk check](harness/preview_disk.omg) records BLAKE3 digests of
+the installation inputs and the finished disk. A later launch checks
+the plan, trimmed app, numbered programs, labels and whole disk before
+reusing it. A changed input, damaged disk or missing record triggers a
+fresh install. An invalid app stops the launch.
+
+QEMU writes to a temporary overlay. The base disk stays clean after closing
+the guest. Neither path updates `guest.raw`, the saved desktop disk or
+the native workspace. Run the full launch after changing the OS, profile,
+labels or tools. This check detects changes within a trusted build
+directory. It skips source freshness checks and cannot authenticate a
+download. Close a running guest before restarting it.
 
 From the command line, pass `reuse-preview` in the compiler position of
 `--boot` for one of the four preview modes. For example, on Windows with

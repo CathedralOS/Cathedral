@@ -244,6 +244,21 @@ isolation, syscall mediation and the other startup services.
 
 ### Virtual launches and desktop preview
 
+The [Preview disk check](tools/boot-harness-rs/harness/preview_disk.omg)
+now compares the installation inputs and the entire guarded volume
+before reusing it. QEMU opens this base with `snapshot=on`. Each boot
+starts fresh. After replacing an app once, Linux x86-64 measured
+668–842 ms to prepare a repeat run. The Windows x64 harness under Wine
+reused the relocated Colors disk in 1,137 ms. After a four-byte change
+to the scratch disk, both harnesses rebuilt it with the original checksum.
+In Wine, staging Notes for WHPX took 42 s, and rechecking it took 3.7 s.
+Its disk matched the earlier TCG guest. A TCG boot of this Windows-made
+disk opened a fresh picker, launched Notes from Preview and committed
+WIN KIT. After shutdown the base disk was unchanged. Times exclude QEMU startup.
+The Linux malformed-app case kept the previous disk intact. Harness
+self-test, source layout and boundary checks passed. Native Windows
+and accelerated boots remain unverified.
+
 [Replace Preview](tools/boot-harness-rs/README.md#replace-just-the-app)
 uses the last successful preview build for the selected accelerator.
 It needs QEMU and firmware but skips the compiler. Each run trims the

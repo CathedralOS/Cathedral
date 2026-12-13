@@ -78,8 +78,14 @@ can decode an independent x86-64 program into private data, report its
 regions and reload it without a restart. F2 checks the program's declared
 imports against hypothetical offers using the stock Matrix resolver.
 No instructions from the file execute. The [interactive guest](../../../tools/boot-harness-rs/README.md#try-an-independently-built-app)
-can already launch an independently built Colors ELF. The next test for an
-isolated foreign host is to give both environments the same Colors
+has launched independently built Colors and Notes executables. Use
+[Replace Preview](../../../tools/boot-harness-rs/README.md#replace-just-the-app)
+to swap the app while keeping the kernel and distribution fixed.
+The guest Matrix admits and starts the program. Each run uses a
+disposable disk overlay, so check saved state by closing and reopening
+the app before exiting the guest.
+
+The next test for an isolated foreign host is to give both environments the same Colors
 artifact without rebuilding the host. Launch it with equivalent services,
 toggle the color, reopen the app and compare the saved value.
 
