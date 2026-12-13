@@ -34,12 +34,20 @@ also offer playback (contract 32, version 1). A playback grant authorizes stream
 operations on the existing broker connection. Brokered startup may additionally
 offer input production. Capture is available through other hosts. Programs
 without a declaration keep their original two required interfaces. See the
-[stock import policy](../../../distribution/matrix/service/children/launch/imports.omg).
+[stock import policy](../../../distribution/matrix/process/children/launch/imports.omg).
 
-ELF record discovery starts at [image.omg](image.omg). `begin_image` and
+Service record discovery starts at [image.omg](image.omg). `begin_image` and
 `advance_image` request bounded byte spans from one immutable image, then return
-absent, found or malformed. The caller supplies each requested span exactly;
-terminal scans refuse further replies. The scanner checks the ELF64 header and
+absent, found or malformed. The caller supplies each requested span exactly.
+Terminal scans refuse further replies.
+
+For [CTHIMG01](../../../kernel/contracts/executable.omg) the first read
+establishes the target, ABI, stack and both region bounds. A second read
+at the start of the read-only region identifies the mandatory record.
+The owner reads the full declaration from that same image. A missing
+record or one extending into passive artwork fails discovery.
+
+For ELF the scanner checks the ELF64 header and
 the complete table of at most 16 program headers, inspecting read-only load
 segments for a supported record and noting the stack size a `PT_GNU_STACK`
 header declares, which a funder reads from the scan beside the record. Unknown
@@ -47,9 +55,9 @@ versions, duplicate records, truncated ranges and overflow refuse, including
 bad segments after an earlier match. This is declaration discovery, not the
 kernel's executable validation.
 
-Record encoding remains in Rust. The ordinary matrix uses this Omega scanner,
-decoder and matcher; its host supplies checked reads from the sealed mapping. Its
-[declaration adapter](../../../distribution/matrix/bridge/policy/launch/declaration.omg)
+The [manifest tool](../../../../tools/omega-user/manifest/build.omg) encodes
+the declaration. The Matrix supplies checked reads from the sealed mapping.
+Its [declaration adapter](../../../distribution/matrix/process/children/declaration.omg)
 unpacks bytes and publishes metadata only after full validation. Discovery does
 not substitute for content validation. Host tests in
 [matrix-policy-test](../../../../tools/omega-user/matrix-policy-test/main.rs)
