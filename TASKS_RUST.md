@@ -46,7 +46,10 @@ Colors and Notes application packages with local services. F5 builds them.
 Session data lives in memory. The Windows x86-64 build with Omega
 `a2c7dfc721a` ran under Wine on a private X display. Verified a Colors
 toggle, launcher clicks, Notes input, save, reload, copy, tab switching,
-app close and reopen. A physical Windows desktop still needs qualification.
+app close and reopen. A separate Wine desktop test reproduced the title-bar
+X leaving the process alive. Handling the dialog's queued IDCANCEL fixed it.
+With the same click sequence the inner X retired Colors, then the title-bar
+X exited the workspace. Physical Windows still needs qualification.
 The window does not load external binaries. That requires isolated guest
 execution, syscall mediation and support for the other startup services.
 
