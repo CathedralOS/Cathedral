@@ -1,0 +1,44 @@
+// The launcher, app and host shortcuts share one 800 by 640 coordinate
+// system. Scale the complete frame once at the Windows boundary.
+public data Frame [copy] {
+    left: u64;
+    top: u64;
+    width: u64;
+    height: u64;
+}
+
+public machine fit(width: i32, height: i32) -> Frame {
+    let empty: Frame;
+    // Windows supplies pointer coordinates as signed 16-bit client offsets.
+    transition width >= 5 && height >= 4 && width <= 32767 && height <= 32767 {
+        true -> center(width as u64, height as u64),
+        false -> (empty)
+    }
+    machine center(w: u64, h: u64) -> Frame {
+        let units: u64 = match w / 5 < h / 4 { true -> w / 5, false -> h / 4 };
+        let dx: u64 = units *| 5;
+        let dy: u64 = units *| 4;
+        Frame { left: (w -| dx) / 2, top: (h -| dy) / 2, width: dx, height: dy }
+    }
+}
+
+public machine inside(frame: Frame, arg: u64) -> bool {
+    let x: u64 = arg & 0xffff;
+    let y: u64 = (arg >> 16) & 0xffff;
+    x >= frame.left && x < frame.left +| frame.width && y >= frame.top && y < frame.top +| frame.height
+}
+
+// A captured release outside the picture still belongs to the app.
+// Clamp each signed offset to the corresponding edge of the picture.
+public machine map(frame: Frame, arg: u64) -> u64 {
+    let x: u64 = axis(arg & 0xffff, frame.left, frame.width, 800);
+    let y: u64 = axis((arg >> 16) & 0xffff, frame.top, frame.height, 640);
+    (x & 0xffff) | ((y & 0xffff) << 16)
+    machine axis(value: u64, start: u64, length: u64, extent: u64) -> u64 {
+        transition {
+            value >= 32768 || value < start || length == 0 -> (0),
+            value >= start +| length -> (extent -| 1),
+            _ -> (((value -| start) *| extent) / length)
+        }
+    }
+}

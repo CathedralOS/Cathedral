@@ -2,6 +2,7 @@ use {omega}/language/core/authority/time_authority.omg as time;
 use {system}/families/windows/gui_host.omg as gui;
 use window.omg as win;
 use screen.omg;
+use viewport.omg;
 use workspace.omg;
 use resume.omg;
 use controls.omg;
@@ -15,6 +16,9 @@ public boundary trait Clock {
 
 data Desktop {
     surface: |screen|::Screen;
+    width: i32;
+    height: i32;
+    frame: |viewport|::Frame;
     session: |workspace|::Session;
     store: |storage|::Store;
     inspector: |inspector|::Inspector;
@@ -24,14 +28,14 @@ data Desktop {
 
 machine entry_start() blocks? terminates? {
     mutable d: Desktop;
-    // Windows supplies the dialog class. The client area has a fixed size.
+    // Windows supplies the dialog class and the resize/maximize controls.
     let class_name: [u8; 7] = [35,51,50,55,55,48,0];
     let mode: |storage|::Mode = |storage|::requested();
     let saved: bool = !(mode in |storage|::Mode::Temporary);
     let temporary: [u8; 41] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,116,101,109,112,111,114,97,114,121,41,0];
     let persistent: [u8; 37] = [67,97,116,104,101,100,114,97,108,32,45,32,78,97,116,105,118,101,32,119,111,114,107,115,112,97,99,101,32,40,115,97,118,101,100,41,0];
     let title: @[u8] = match saved { true -> @persistent[..], false -> @temporary[..] };
-    let window: u64 = |gui|::WindowsGuiHost::window_create_client(@class_name[..], title, 0x10ca0000, 80, 60, 800, 640);
+    let window: u64 = |gui|::WindowsGuiHost::window_create_client(@class_name[..], title, 0x10cf0000, 80, 60, 800, 640);
     transition window != 0 {
         true -> {
             let ready: bool = !saved || (blocks? |storage|::mount(@mutable d.store, @mutable d.session));
@@ -89,11 +93,10 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                     }
                 },
                 _ -> {
-                    match kind == 513 && ((message.words[3] >> 16) & 0xffff) < 600 {
-                        true -> { _ = |win|::Messages::capture(window); },
-                        false -> {}
+                    match kind == 513 || kind == 514 {
+                        true -> { blocks? button(window, d, kind, message.words[3]); },
+                        false -> { blocks? host_input(window, d, kind, key, message.words[3]); }
                     };
-                    blocks? host_input(window, d, kind, key, message.words[3]);
                     d.surface.dirty = d.surface.dirty || d.session.io.failed;
                     match kind == 514 && |win|::Messages::captured() == window {
                         true -> { _ = |win|::Messages::release(); },
@@ -111,6 +114,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
             }
         },
         _ -> {
+            measure(window, d);
             match d.surface.dirty {
                 true -> {
                     |controls|::draw(@mutable d.surface, d.session.user, d.session.depth, d.session.refused,
@@ -118,7 +122,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                         d.session.seat.withheld_at != 0, d.session.read_only_at != 0, d.session.live > d.session.depth);
                     match d.inspector.visible {
                         true -> inspect(window, d),
-                        false -> present(window, @d.surface)
+                        false -> present(window, @d.surface, d.frame, d.width, d.height)
                     };
                 },
                 false -> {}
@@ -133,7 +137,37 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
 machine inspect(window: u64, d: @Desktop) terminates? {
     mutable overlay: |screen|::Screen;
     |inspector|::draw(@mutable overlay, @d.inspector, @d.session);
-    present(window, @overlay)
+    present(window, @overlay, d.frame, d.width, d.height)
+}
+
+// The dialog receives resize messages synchronously during dispatch. The
+// queue alone cannot tell us when to repaint, including after restore.
+machine measure(window: u64, d: @mutable Desktop) {
+    mutable rect: |gui|::WindowsRectangle;
+    let ok: i32 = |gui|::WindowsGuiHost::client_rectangle(window, @mutable rect);
+    match ok != 0 && (rect.right != d.width || rect.bottom != d.height) {
+        true -> {
+            d.width = rect.right;
+            d.height = rect.bottom;
+            d.frame = |viewport|::fit(rect.right, rect.bottom);
+            d.surface.dirty = true;
+        },
+        false -> {}
+    };
+}
+
+machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? terminates? {
+    measure(window, d);
+    let arg: u64 = |viewport|::map(d.frame, raw);
+    let hit: bool = |viewport|::inside(d.frame, raw);
+    match kind == 513 && hit && !d.inspector.visible && (arg >> 16) < 600 {
+        true -> { _ = |win|::Messages::capture(window); },
+        false -> {}
+    };
+    transition kind == 514 || hit {
+        true -> blocks? host_input(window, d, kind, 0, arg),
+        false -> {}
+    }
 }
 
 machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u64) blocks? terminates? {
@@ -251,16 +285,39 @@ machine translate(key: u64) -> u64 {
 }
 
 machine pointer(d: @mutable Desktop, tag: u64, x: u64, y: u64) terminates? {
-    // Captured coordinates in LPARAM are signed 16-bit client offsets.
+    // The bottom 40 rows belong to the host even during capture.
     let e: |screen|::Event = |screen|::Event { kind: tag,
-        a: match { x >= 32768 -> 0, x < 800 -> x, _ -> 799 },
-        b: match { y >= 32768 -> 0, y < 600 -> y, _ -> 599 } };
+        a: x, b: match y < 600 { true -> y, false -> 599 } };
     transition { _ -> |workspace|::input(@mutable d.session, @mutable d.surface, e) }
 }
 
-machine present(window: u64, s: @|screen|::Screen) {
+machine present(window: u64, s: @|screen|::Screen, frame: |viewport|::Frame, width: i32, height: i32) {
+    transition frame.width > 0 && frame.width <= 32767 && frame.height > 0 && frame.height <= 32767
+        && frame.left <= 32767 && frame.top <= 32767 {
+        true -> paint(window, s, frame.left as i32, frame.top as i32, frame.width as i32,
+            frame.height as i32, width, height),
+        false -> {}
+    }
+}
+
+machine paint(window: u64, s: @|screen|::Screen, x: i32, y: i32, w: i32, h: i32, width: i32, height: i32) {
     let device: u64 = |gui|::WindowsGuiHost::get_dc(window);
     let info: [i32; 11] = [40,800,-640,1572865,0,0,0,0,0,0,0];
-    _ = |win|::Display::blit(device, 0, 0, 800, 640, 0, 0, 800, 640, @s.pixels, @info, 0, 0x00cc0020);
+    // PatBlt BLACKNESS touches only the unused margins.
+    match width > w {
+        true -> {
+            _ = |win|::Display::black(device, 0, 0, x, height, 0x42);
+            _ = |win|::Display::black(device, x +| w, 0, width -| x -| w, height, 0x42);
+        },
+        false -> {}
+    };
+    match height > h {
+        true -> {
+            _ = |win|::Display::black(device, x, 0, w, y, 0x42);
+            _ = |win|::Display::black(device, x, y +| h, w, height -| y -| h, 0x42);
+        },
+        false -> {}
+    };
+    _ = |win|::Display::blit(device, x, y, w, h, 0, 0, 800, 640, @s.pixels, @info, 0, 0x00cc0020);
     _ = |gui|::WindowsGuiHost::release_dc(window, device);
 }
