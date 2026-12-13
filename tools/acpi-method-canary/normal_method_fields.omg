@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// The six original methods and word sequences are from rust-osdev/acpi
+// 257aa561, tests/normal_fields.rs and tests/operation_region.rs.
+// Copyright 2018 Isaac Woods, bounded Omega adaptation 2026.
+use {aml}/operation_regions.omg as regions;
+use {aml}/byte_storage.omg;
+use {integers}/integers.omg;
+use {pipeline}/module_initialization.omg as init;
+use {execution}/execution_model.omg as exec;
+use scripted_field_words.omg as handler;
+use linear_fields.omg as linear;
+use field_requests.omg as private_region;
+use pci_addresses.omg as fixture;
+use method_regions.omg as methods;
+
+const TOP_LEVEL: [u8; 66] = [
+    0x5b, 0x80, 0x4d, 0x45, 0x4d, 0x5f, 0x00, 0x0c, 0x00, 0x00, 0x04, 0x00,
+    0x0b, 0x00, 0x10, 0x5b, 0x81, 0x0b, 0x4d, 0x45, 0x4d, 0x5f, 0x01, 0x44,
+    0x41, 0x54, 0x41, 0x08, 0x14, 0x12, 0x52, 0x44, 0x57, 0x52, 0x00, 0x70,
+    0x0a, 0xa5, 0x44, 0x41, 0x54, 0x41, 0xa4, 0x44, 0x41, 0x54, 0x41, 0x14,
+    0x12, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0x70, 0x52, 0x44, 0x57, 0x52, 0x60,
+    0xa4, 0x92, 0x93, 0x60, 0x0a, 0xa5
+];
+const DEVICE: [u8; 89] = [
+    0x5b, 0x82, 0x3e, 0x54, 0x45, 0x53, 0x54, 0x08, 0x5f, 0x48, 0x49, 0x44,
+    0x0c, 0x41, 0xd0, 0x0c, 0x01, 0x5b, 0x80, 0x4d, 0x45, 0x4d, 0x5f, 0x00,
+    0x0c, 0x00, 0x00, 0x04, 0x00, 0x0b, 0x00, 0x10, 0x5b, 0x81, 0x0b, 0x4d,
+    0x45, 0x4d, 0x5f, 0x01, 0x44, 0x41, 0x54, 0x41, 0x08, 0x14, 0x12, 0x52,
+    0x44, 0x57, 0x52, 0x00, 0x70, 0x0a, 0xa5, 0x44, 0x41, 0x54, 0x41, 0xa4,
+    0x44, 0x41, 0x54, 0x41, 0x14, 0x18, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0x70,
+    0x5e, 0x2e, 0x54, 0x45, 0x53, 0x54, 0x52, 0x44, 0x57, 0x52, 0x60, 0xa4,
+    0x92, 0x93, 0x60, 0x0a, 0xa5
+];
+const EXPRESSIONS: [u8; 114] = [
+    0x5b, 0x80, 0x4d, 0x45, 0x4d, 0x30, 0x00, 0x0c, 0x00, 0x00, 0x04, 0x00,
+    0x0a, 0x10, 0x5b, 0x81, 0x13, 0x4d, 0x45, 0x4d, 0x30, 0x01, 0x4c, 0x4f,
+    0x57, 0x34, 0x04, 0x00, 0x04, 0x57, 0x49, 0x44, 0x45, 0x48, 0x04, 0x14,
+    0x0e, 0x53, 0x56, 0x41, 0x4c, 0x00, 0xa4, 0x70, 0x0a, 0xa5, 0x4c, 0x4f,
+    0x57, 0x34, 0x14, 0x11, 0x41, 0x44, 0x44, 0x49, 0x00, 0xa4, 0x72, 0x70,
+    0x0a, 0xa5, 0x4c, 0x4f, 0x57, 0x34, 0x01, 0x00, 0x14, 0x12, 0x53, 0x42,
+    0x55, 0x46, 0x00, 0xa4, 0x70, 0x11, 0x05, 0x0a, 0x02, 0x1a, 0x2b, 0x4c,
+    0x4f, 0x57, 0x34, 0x14, 0x0e, 0x53, 0x57, 0x49, 0x44, 0x00, 0xa4, 0x70,
+    0x0a, 0xa5, 0x57, 0x49, 0x44, 0x45, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44,
+    0x00, 0xa4, 0x4c, 0x4f, 0x57, 0x34
+];
+
+const MAIN: u32 = 0x4e49414d;
+
+machine mem(
+    writing: bool,
+    address: u64,
+    width: u64,
+    value: u64
+) -> |handler|::Word {
+    |handler|::Word {
+        space: |regions|::Space::SystemMemory,
+        writing: writing,
+        address: address,
+        width: width,
+        value: value
+    }
+}
+machine io(
+    writing: bool,
+    address: u64,
+    width: u64,
+    value: u64
+) -> |handler|::Word {
+    |handler|::Word {
+        space: |regions|::Space::SystemIO,
+        writing: writing,
+        address: address,
+        width: width,
+        value: value
+    }
+}
+machine evaluate(
+    body: @[u8],
+    size: |integers|::IntegerSize,
+    name: u32,
+    words: @[|handler|::Word],
+    budget: u64
+) -> |handler|::Trace {
+    mutable loaded: |init|::Initialized = |fixture|::load(body, size);
+    |handler|::run(@mutable loaded.program, size, name, words, budget)
+}
+machine expect(
+    body: @[u8],
+    size: |integers|::IntegerSize,
+    name: u32,
+    words: @[|handler|::Word],
+    value: u64
+) -> bool {
+    let trace: |handler|::Trace = evaluate(body, size, name, words, 256);
+    trace.used == words.length && |methods|::number(trace.result, value)
+}
+machine check(
+    size: |integers|::IntegerSize
+) -> bool {
+    let basic: [|handler|::Word; 3] = [
+        mem(true, 0x40000, 2, 0xa5a5),
+        mem(false, 0x40000, 2, 0xa5a5),
+        mem(true, 0x40002, 2, 0xa5a5)
+    ];
+    let narrow: [|handler|::Word; 6] = [
+        io(true, 0x40, 1, 0x5a),
+        io(true, 0x41, 1, 0xa5),
+        io(false, 0x40, 1, 0x5a),
+        io(false, 0x41, 1, 0xa5),
+        io(true, 0x42, 1, 0x5a),
+        io(true, 0x43, 1, 0xa5)
+    ];
+    let partial: [|handler|::Word; 5] = [
+        io(false, 0x40, 2, 0),
+        io(true, 0x40, 2, 4),
+        io(false, 0x40, 2, 4),
+        io(false, 0x40, 2, 4),
+        io(true, 0x40, 2, 0x204)
+    ];
+    let nested: [|handler|::Word; 4] = [
+        mem(true, 0x40000, 1, 0xa5),
+        mem(false, 0x40000, 1, 0xa5),
+        mem(true, 0x50000, 1, 0xa5),
+        mem(false, 0x50000, 1, 0xa5)
+    ];
+    expect(@|linear|::BASIC[..], size, MAIN, @basic[..], 0) && expect(@|linear|::NARROW[..], size, MAIN, @narrow[..], 0) && expect(
+        @|linear|::PARTIAL[..],
+        size,
+        MAIN,
+        @partial[..],
+        0
+    ) && expect(@TOP_LEVEL[..], size, MAIN, @nested[0..2], 0) && expect(@DEVICE[..], size, MAIN, @nested[0..2], 0) && expect(
+        @|private_region|::TERMS[..],
+        size,
+        MAIN,
+        @nested[..],
+        0
+    ) && controls(size, basic, nested) && expressions(size)
+}
+machine controls(
+    size: |integers|::IntegerSize,
+    basic: [|handler|::Word; 3],
+    nested: [|handler|::Word; 4]
+) -> bool {
+    mutable changed: [|handler|::Word; 4] = nested;
+    changed[3].value = 0xa4;
+    let changed_read: |handler|::Trace = evaluate(@|private_region|::TERMS[..], size, MAIN, @changed[..], 256);
+    let partial: |handler|::Trace = evaluate(@|linear|::BASIC[..], size, MAIN, @basic[0..2], 256);
+    mutable wrong: [|handler|::Word; 3] = basic;
+    wrong[2].value = 0x5a5a;
+    let mismatch: |handler|::Trace = evaluate(@|linear|::BASIC[..], size, MAIN, @wrong[..], 256);
+    let full: |handler|::Trace = evaluate(@|linear|::BASIC[..], size, MAIN, @basic[..], 256);
+    let used: u64 = full.result.steps;
+    changed_read.used == 4 && |methods|::number(changed_read.result, |integers|::integer_mask(size)) && partial.used == 2 && |methods|::error(
+        partial.result,
+        |exec|::ExecutionOutcome::UnresolvedRegion
+    ) && mismatch.used == 2 && |methods|::error(mismatch.result, |exec|::ExecutionOutcome::UnresolvedRegion) && used > 0 && used <= 256 && |methods|::number(
+        evaluate(@|linear|::BASIC[..], size, MAIN, @basic[..], used).result,
+        0
+    ) && evaluate(@|linear|::BASIC[..], size, MAIN, @basic[..], used - 1).result.outcome == |exec|::ExecutionOutcome::WorkLimit
+}
+machine expressions(
+    size: |integers|::IntegerSize
+) -> bool {
+    let operations: [|handler|::Word; 2] = [mem(false, 0x40000, 1, 0x30), mem(true, 0x40000, 1, 0x35)];
+    let wide: [|handler|::Word; 9] = [
+        mem(true, 0x40001, 1, 0xa5),
+        mem(true, 0x40002, 1, 0),
+        mem(true, 0x40003, 1, 0),
+        mem(true, 0x40004, 1, 0),
+        mem(true, 0x40005, 1, 0),
+        mem(true, 0x40006, 1, 0),
+        mem(true, 0x40007, 1, 0),
+        mem(true, 0x40008, 1, 0),
+        mem(true, 0x40009, 1, 0)
+    ];
+    expect(@EXPRESSIONS[..], size, 0x4c415653, @operations[..], 0xa5) && expect(@EXPRESSIONS[..], size, 0x49444441, @operations[..], 0xa6) && expect(
+        @EXPRESSIONS[..],
+        size,
+        0x44495753,
+        @wide[..],
+        0xa5
+    ) && buffer_expression(size)
+}
+
+machine buffer_expression(
+    size: |integers|::IntegerSize
+) -> bool {
+    // The pinned byte-source rule writes four successive nibbles to LOW4.
+    let words: [|handler|::Word; 8] = [
+        mem(false, 0x40000, 1, 0x30),
+        mem(true, 0x40000, 1, 0x3a),
+        mem(false, 0x40000, 1, 0x3a),
+        mem(true, 0x40000, 1, 0x31),
+        mem(false, 0x40000, 1, 0x31),
+        mem(true, 0x40000, 1, 0x3b),
+        mem(false, 0x40000, 1, 0x3b),
+        mem(true, 0x40000, 1, 0x32)
+    ];
+    mutable loaded: |init|::Initialized = |fixture|::load(@EXPRESSIONS[..], size);
+    let trace: |handler|::Trace = |handler|::run(@mutable loaded.program, size, 0x46554253, @words[..], 256);
+    trace.used == 8 && trace.result.outcome == |exec|::ExecutionOutcome::Success && match trace.result.operand {
+        |exec|::Operand::Object { object_id } -> {
+            let data: |byte_storage|::ByteRead = |byte_storage|::read_bytes(
+                @loaded.program.source,
+                loaded.program.length,
+                loaded.program.unit,
+                @loaded.program.store,
+                object_id
+            );
+            data.outcome == |byte_storage|::ByteOutcome::Success && data.kind in |byte_storage|::ByteKind::Buffer && data.length == 2 && data.bytes[0] == 0x1a
+                && data.bytes[1] == 0x2b
+        },
+        _ -> false
+    }
+}

@@ -142,3 +142,31 @@ same entry accepts the String and Buffer captured from a method before it
 returns. ACPICA independently executed all three original methods through
 the second Store in its simulated regions.
 [Store planning](../pipeline/normal_store_pass.omg) · [Original transfer checks](../../../../../tools/acpi-method-canary/normal_store_transfers.omg)
+
+## Normal region access inside a running method
+
+A normal Field Store suspends the interpreter with its source operand still
+in the frame. Once a caller has completed all write passes, it can contribute
+the original source as the Store expression's result. Returning
+`Store(0xa5, LOW4)` therefore produces 0xa5 even when the field accepts only
+the low four bits. A surrounding Add sees the same 0xa5. The existing table
+copy service continues to service reads only. The test handler supplies an
+ordered list of native words and checks each space, direction, address,
+width and write value. A missing or mismatched word leaves the method
+suspended. [Field completion](../pipeline/field_completion.omg) · [Test handler](../../../../../tools/acpi-method-canary/scripted_field_words.omg)
+
+Three original normal Field methods and three OperationRegion methods from
+rust-osdev/acpi return zero after their expected word operations. They cover
+ByteAcc and WordAcc, unaligned Preserve, declarations inside a Device and
+a method that creates its region at 0x40000 and then at 0x50000. The original
+Rust tests include host mutex construction before these AML operations.
+Cathedral's single-invocation fixture compares the AML access sequence.
+Across both DSDT widths ACPICA returned zero twelve times and reported 44
+region accesses. Its verbose trace gives every address, width and value for
+SystemMemory and the access count for SystemIO. The Rust command lists
+supply the SystemIO word details.
+[Original method checks](../../../../../tools/acpi-method-canary/normal_method_fields.omg)
+
+When a two-byte Buffer is stored to a four-bit field, the pinned source
+sequencer makes four passes over the same field. ACPICA 20250404 writes
+only the first nibble. Both return the original two-byte Buffer.
