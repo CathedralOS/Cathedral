@@ -1,4 +1,4 @@
-// Pure-Omega profile staging: builds user ELFs, packs CATHBND1 v2 `BUNDLE.BIN`,
+// Pure-Omega profile staging: builds user programs, packs CATHBND1 v2 `BUNDLE.BIN`,
 // formats and seeds 32 MiB guarded storage volumes via `volume-cli`, `elf-trim`,
 // and `storage-lab`, and emits `verify-desktop` argument files.
 
@@ -10,6 +10,7 @@ use {system}/stderr.omg;
 use tools.omg as reg;
 use util.omg as u;
 use preview_disk.omg;
+use stock.omg;
 use {omega}/language/core/cryptography/blake3.omg as hash;
 
 const DIR_CAP: u64 = 160;
@@ -45,6 +46,7 @@ data RealmItem [copy] {
 }
 
 data EntryPlan {
+    cxe: bool;
     has_init: bool;
     init_dir: DirStr;
     exec_count: u64;
@@ -434,6 +436,7 @@ reaches none {
 
 machine parse_entries_tsv(raw: @[u8], ov: u8, plan: @mutable EntryPlan) -> bool
 reaches none {
+    plan.cxe = false;
     plan.has_init = false;
     plan.exec_count = 0;
     plan.launch_count = 0;
@@ -551,6 +554,40 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
         && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 24, @mutable tp.user_manifest))
 }
 
+// The Windows desktop remains usable without the cross toolchain.
+// Once preparation starts, a failed build must never bless old files.
+public machine stock_apps(
+    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8], llvm_dir: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable tp: ToolPaths;
+    mutable cache: |u|::PathBuf;
+    mutable dir: |u|::PathBuf;
+    mutable option: |u|::PathBuf;
+    transition {
+        !(blocks? resolve_llvm(target, llvm_dir, @mutable tp)) -> {
+            |stderr|::ErrorConsole::write_line("Skipping stock CXEs because LLVM is unavailable");
+            0
+        },
+        // omega-kernel provides --digest-tree for reusing the host tools.
+        !(blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 10, @mutable cache))
+            || !(blocks? ensure_user_tools(repo, compiler, target, lib_root, llvm_dir, @mutable tp))
+            || !(blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 16, @mutable tp.elf_trim))
+            -> |u|::fail("Cannot prepare the stock application builder"),
+        |u|::p_join(repo, "build/apps", @mutable dir) && (blocks? |u|::ensure_dir(|u|::pslice(@dir)))
+            && (blocks? build_one_user(repo, compiler, |stock|::source(true), @tp, true))
+            && (blocks? build_one_user(repo, compiler, |stock|::source(false), @tp, true))
+            && |u|::p_set(@mutable option, "--stock=")
+            && (blocks? |stock|::publish(repo, |u|::pslice(@tp.elf_trim), true, @mutable option))
+            && (blocks? |stock|::publish(repo, |u|::pslice(@tp.elf_trim), false, @mutable option))
+            -> { |u|::info(|u|::pslice(@option)); 0 },
+        _ -> |u|::fail("Stock application preparation failed")
+    }
+}
+
 // Building one independent application requires no firmware or guest disk.
 public machine build_cxe(
     repo: @[u8], compiler: @[u8], target: @[u8], rel: @[u8], lib_root: @[u8], llvm_dir: @[u8]
@@ -600,7 +637,7 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::F
     mutable output: |u|::PathBuf;
     let ok_p: bool = |u|::p_join3(repo, "source", rel, @mutable src_dir)
         && match cxe {
-            true -> |u|::p_join4(repo, "build/omega-cxe", rel, "program.cxe", @mutable output),
+            true -> |stock|::linked_path(repo, rel, @mutable output),
             false -> user_elf_path(repo, rel, @mutable output)
         };
     transition ok_p {
@@ -639,6 +676,21 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::F
     }
 }
 
+// Startup roles in BUNDLE.BIN always consume ELF. If a custom profile
+// also places a stock app in the bundle, prepare both encodings.
+machine bundled(plan: @EntryPlan, dir: @[u8]) -> bool reaches none {
+    |u|::bytes_eq(dslice(@plan.init_dir), dir) || in_lists(plan, dir, 0)
+    machine in_lists(plan: @EntryPlan, dir: @[u8], i: u64) -> bool
+    requires i <= 16 terminates by 16u64 - i {
+        transition {
+            i >= 16 -> false,
+            i < plan.launch_count && |u|::bytes_eq(dslice(@plan.launch_dirs[i]), dir) -> true,
+            i < plan.exec_count && |u|::bytes_eq(dslice(@plan.exec_dirs[i]), dir) -> true,
+            _ -> in_lists(plan, dir, i + 1)
+        }
+    }
+}
+
 machine build_all_unique(
     repo: @[u8], compiler: @[u8], plan: @EntryPlan, tp: @ToolPaths
 ) -> bool
@@ -657,7 +709,9 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 let dir: @[u8] = dslice(@plan.unique_dirs[i]);
                 |console|::Console::write("Preparing guest program: ");
                 |console|::Console::write_line(dir);
-                match blocks? build_one_user(repo, compiler, dir, tp, false) {
+                let cxe: bool = |stock|::eligible(plan.cxe, dir);
+                match (blocks? build_one_user(repo, compiler, dir, tp, cxe))
+                    && (!cxe || !bundled(plan, dir) || (blocks? build_one_user(repo, compiler, dir, tp, false))) {
                     true -> blocks? walk(repo, compiler, plan, tp, i + 1, n),
                     false -> false
                 }
@@ -753,13 +807,32 @@ reaches |launch_auth|::ProgramLaunch {
     blocks? |u|::spawn_capture(exe, @av[..], repo, @env[..], @mutable cap) == 0
 }
 
-machine trimmed_item_path(out_dir: @[u8], prefix: @[u8], idx: u64, dst: @mutable |u|::PathBuf) -> bool
+machine item_path(out_dir: @[u8], plan: @EntryPlan, realm: bool, idx: u64, dst: @mutable |u|::PathBuf) -> bool
 reaches none {
+    let prefix: @[u8] = match realm { true -> "realm-", false -> "prog-" };
+    let cxe: bool = match {
+        realm && idx < MAX_REALM -> plan.realms[idx].is_pkg && |stock|::eligible(plan.cxe, dslice(@plan.realms[idx].val)),
+        !realm && idx < MAX_PROG -> !plan.progs[idx].is_folder && |stock|::eligible(plan.cxe, dslice(@plan.progs[idx].dir)),
+        _ -> false
+    };
     |u|::p_join(out_dir, "programs", dst)
         && |u|::p_append(dst, "/")
         && |u|::p_append(dst, prefix)
         && |u|::p_append_u64(dst, idx)
-        && |u|::p_append(dst, ".elf")
+        && |u|::p_append(dst, match cxe { true -> ".cxe", false -> ".elf" })
+}
+
+machine stage_item(repo: @[u8], cxe: bool, dir: @[u8], title: @[u8], dst: @[u8], tp: @ToolPaths) -> bool
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch {
+    mutable src: |u|::PathBuf;
+    match |stock|::eligible(cxe, dir) {
+        true -> |stock|::linked_path(repo, dir, @mutable src)
+            && (blocks? |stock|::package(repo, |u|::pslice(@tp.elf_trim), |u|::pslice(@src), dst, title))
+            && (blocks? run_size_check(repo, |u|::pslice(@tp.qemu_runner), dst)),
+        false -> user_elf_path(repo, dir, @mutable src)
+            && (blocks? trim_and_check(repo, |u|::pslice(@src), dst, title, tp))
+    }
 }
 
 // Only the explicit preview launch may consume a locally supplied app.
@@ -815,6 +888,18 @@ machine append_preview(args: @mutable |u|::OutBuf, path: @[u8], install: bool) -
 // A full build owns the plan, EFI files and numbered desktop programs.
 // Rebuild the installer arguments from relative entries so the template
 // can move between directories. Never reuse an old absolute disk path.
+// A pre-CXE preview template contains numbered ELFs. Remember the
+// staging policy explicitly, independent of stale files in programs/.
+machine preview_plan(raw: @[u8], plan: @mutable EntryPlan) -> bool reaches none {
+    transition raw.length >= 6 && |u|::starts_with(raw, "CXE\t1\n") {
+        true -> {
+            let ok: bool = parse_entries_tsv(@raw[6..], 0, plan);
+            plan.cxe = true;
+            ok
+        },
+        false -> parse_entries_tsv(raw, 0, plan)
+    }
+}
 public machine refresh_preview(
     repo: @[u8], target: @[u8], mode: @[u8], out_dir: @[u8],
     qr_bin: @mutable |u|::PathBuf, res: @mutable StageResult
@@ -835,7 +920,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     let ready: bool = preview_mode(mode)
         && |u|::p_join(out_dir, "preview-plan.tsv", @mutable path)
         && (blocks? |u|::read_file_out(|u|::pslice(@path), @mutable raw)) && raw.len < |u|::OUT_CAP
-        && parse_entries_tsv(|u|::oslice(@raw), 0, @mutable plan)
+        && preview_plan(|u|::oslice(@raw), @mutable plan)
         && plan.has_disk && plan.prog_count > 0 && plan.realm_count > 0 && plan.realm_count < MAX_REALM
         && |u|::p_join(out_dir, "esp/EFI/BOOT/BOOTX64.EFI", @mutable path)
         && (blocks? |u|::is_regular_file(|u|::pslice(@path)))
@@ -902,8 +987,8 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 blocks? programs(out_dir, plan, key, i +| 1),
             _ -> {
                 let ok: bool = match i < plan.prog_count {
-                    true -> trimmed_item_path(out_dir, "prog-", i, @mutable path),
-                    false -> trimmed_item_path(out_dir, "realm-", r, @mutable path)
+                    true -> item_path(out_dir, plan, false, i, @mutable path),
+                    false -> item_path(out_dir, plan, true, r, @mutable path)
                 };
                 transition ok && (blocks? |preview_disk|::add(key, |u|::pslice(@path))) {
                     true -> blocks? programs(out_dir, plan, key, i +| 1),
@@ -1056,14 +1141,13 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         transition i < n {
             true -> {
                 mutable dst: |u|::PathBuf;
-                mutable src: |u|::PathBuf;
                 let ok_one: bool = match plan.progs[i].is_folder {
-                    true -> trimmed_item_path(out_dir, "prog-", i, @mutable dst)
+                    true -> item_path(out_dir, plan, false, i, @mutable dst)
                         && (blocks? |u|::write_file(|u|::pslice(@dst), "")),
                     false -> {
-                        let ok_t: bool = trimmed_item_path(out_dir, "prog-", i, @mutable dst)
-                            && user_elf_path(repo, dslice(@plan.progs[i].dir), @mutable src)
-                            && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(@dst), tslice(@plan.progs[i].title), tp));
+                        let ok_t: bool = item_path(out_dir, plan, false, i, @mutable dst)
+                            && (blocks? stage_item(repo, plan.cxe, dslice(@plan.progs[i].dir),
+                                tslice(@plan.progs[i].title), |u|::pslice(@dst), tp));
                         let is_notes: bool = |u|::bytes_eq(dslice(@plan.progs[i].dir), "distribution/applications/notes/native");
                         let need_undef: bool = is_notes && |u|::bytes_eq(mode, "desktop-service-imports");
                         let need_inc: bool = is_notes && |u|::bytes_eq(mode, "desktop-service-imports-incompatible");
@@ -1091,11 +1175,10 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         transition i < n {
             true -> {
                 mutable dst: |u|::PathBuf;
-                mutable src: |u|::PathBuf;
                 let ok_one: bool = match plan.realms[i].is_pkg {
-                    true -> trimmed_item_path(out_dir, "realm-", i, @mutable dst)
-                        && user_elf_path(repo, dslice(@plan.realms[i].val), @mutable src)
-                        && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(@dst), tslice(@plan.realms[i].title), tp)),
+                    true -> item_path(out_dir, plan, true, i, @mutable dst)
+                        && (blocks? stage_item(repo, plan.cxe, dslice(@plan.realms[i].val),
+                            tslice(@plan.realms[i].title), |u|::pslice(@dst), tp)),
                     false -> true
                 };
                 match ok_one {
@@ -1144,7 +1227,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         transition i < n {
             true -> {
                 mutable tp_item: |u|::PathBuf;
-                let ok: bool = trimmed_item_path(out_dir, "prog-", i, @mutable tp_item)
+                let ok: bool = item_path(out_dir, plan, false, i, @mutable tp_item)
                     && |u|::o_append_u64(dst, plan.progs[i].parent)
                     && |u|::o_append(dst, "\n")
                     && |u|::o_append(dst, |u|::pslice(@tp_item))
@@ -1162,7 +1245,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             true -> {
                 mutable tp_item: |u|::PathBuf;
                 let ok_src: bool = match plan.realms[i].is_pkg {
-                    true -> trimmed_item_path(out_dir, "realm-", i, @mutable tp_item),
+                    true -> item_path(out_dir, plan, true, i, @mutable tp_item),
                     false -> |u|::p_set(@mutable tp_item, dslice(@plan.realms[i].val))
                 };
                 let ok: bool = ok_src
@@ -1220,7 +1303,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     }
 }
 
-// Stage all user ELFs, `BUNDLE.BIN`, and (if required by profile) the 32 MiB
+// Stage all user programs, `BUNDLE.BIN`, and (if required by profile) the 32 MiB
 // guarded storage volume for `profile_path` into `out_dir`.
 public machine stage_profile(
     repo: @[u8],
@@ -1281,10 +1364,14 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 let ok_parse: bool = parse_entries_tsv(|u|::oslice(@entries_raw), ov, @mutable plan);
                 transition ok_parse {
                     true -> {
+                        plan.cxe = |stock|::interactive(mode);
                         mutable marker: |u|::PathBuf;
+                        mutable template: |u|::OutBuf;
                         (blocks? build_pack_and_disk(repo, compiler, out_dir, mode, persistent_disk, @plan, tp, @mutable startup_env, res))
                             && (!preview_mode(mode) || (res.has_disk && |u|::p_join(out_dir, "preview-plan.tsv", @mutable marker)
-                                && (blocks? |u|::write_file(|u|::pslice(@marker), |u|::oslice(@entries_raw)))))
+                                && |u|::o_append(@mutable template, "CXE\t1\n")
+                                && |u|::o_append(@mutable template, |u|::oslice(@entries_raw))
+                                && (blocks? |u|::write_file(|u|::pslice(@marker), |u|::oslice(@template)))))
                     },
                     false -> { _ = |u|::fail("bundle: failed to parse profile entries"); false }
                 }
@@ -1332,7 +1419,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                     false -> { _ = |u|::fail("bundle: failed to pack BUNDLE.BIN"); false }
                 }
             },
-            false -> { _ = |u|::fail("bundle: failed to build user ELFs"); false }
+            false -> { _ = |u|::fail("bundle: failed to build user programs"); false }
         }
     }
 
@@ -1545,6 +1632,18 @@ reaches none {
         && plan.has_mig
         && plan.app_close
         && plan.has_disk;
+    mutable item: |u|::PathBuf;
+    let ok_preview: bool = preview_plan(
+        "CXE\t1\ninit\tdistribution/matrix/boot/native\nprog\t0\t0\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tColors\tpkg\tdistribution/applications/colors/native\tCOLORS\nrealm\t1\tNested\tpkg\tdistribution/matrix/native\tNESTED\nmeta\t-\t0\t1\n", @mutable plan
+    ) && item_path("/out", @plan, false, 0, @mutable item)
+        && |u|::bytes_eq(|u|::pslice(@item), "/out/programs/prog-0.cxe")
+        && item_path("/out", @plan, true, 0, @mutable item)
+        && |u|::bytes_eq(|u|::pslice(@item), "/out/programs/realm-0.cxe")
+        && item_path("/out", @plan, true, 1, @mutable item)
+        && |u|::bytes_eq(|u|::pslice(@item), "/out/programs/realm-1.elf")
+        && preview_plan(sample, @mutable plan)
+        && item_path("/out", @plan, false, 1, @mutable item)
+        && |u|::bytes_eq(|u|::pslice(@item), "/out/programs/prog-1.elf");
     let ok_ui: bool = parse_entries_tsv(
         "init\tdistribution/matrix/boot/native\nrealm\t0\tOmega UI\tpkg\tdistribution/applications/omega-ui/native\tOMEGA UI\nmeta\t-\t0\t1\n",
         2,
@@ -1580,5 +1679,5 @@ reaches none {
         |u|::oslice(@env_out),
         "CATHEDRAL_INIT_ELF=/p/init.elf\nCATHEDRAL_LAUNCH_0_ELF=/a/l0.elf\nCATHEDRAL_LAUNCH_2_ELF=/p/l2.elf\nCATHEDRAL_LAUNCH_3_ELF=/p/l3.elf\n"
     );
-    ok1 && ok_ui && ok_storage && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw
+    ok1 && ok_preview && ok_ui && ok_storage && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw && |stock|::self_test()
 }

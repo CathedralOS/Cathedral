@@ -1,0 +1,130 @@
+// No host paths, staged packages or persistent profile required.
+use {engine}/volume.omg;
+use {engine}/process.omg as runner;
+use stock.omg;
+use documents.omg;
+use swatches.omg;
+use screen.omg;
+
+public machine verify() -> bool terminates? {
+    mutable notes: |documents|::Files;
+    mutable colors: |swatches|::Task;
+    mutable v: |volume|::Volume;
+    colors.bytes = [77u8, 67u8, 48u8, 49u8, 0u8, 1u8];
+    colors.revision = 4;
+    notes.count = 1;
+    notes.revisions[0] = 3;
+    notes.records[0].length = 244;
+    notes.records[0].bytes[0] = 78;
+    notes.records[0].bytes[1] = 84;
+    notes.records[0].bytes[2] = 83;
+    notes.records[0].bytes[3] = 49;
+    fill(@mutable notes.records[0].bytes, 4);
+    |stock|::seed(@mutable v, 3, @notes, @colors);
+    let packed: bool = v.count == 1 && v.items[0].revision == 3 && v.items[0].length == 244
+        && v.items[0].words[0] == 0x616161613153544e && v.items[0].words[30] == 0x61616161;
+    v.items[0].words[30] = 0x62616161;
+    v.items[0].revision = 4;
+    v.count = 2;
+    v.items[1].revision = 1;
+    v.items[1].length = 5;
+    let atomic: bool = !|stock|::publish(@v, 3, @mutable notes, @mutable colors, 2)
+        && notes.count == 1 && notes.revisions[0] == 3 && notes.records[0].bytes[243] == 97;
+    v.items[1].words[0] = 0x633153544e;
+    let updated: bool = |stock|::publish(@v, 3, @mutable notes, @mutable colors, 2)
+        && notes.count == 2 && notes.writes == 2 && notes.revisions[0] == 4
+        && notes.records[0].bytes[243] == 98 && notes.records[1].bytes[4] == 99 && colors.revision == 4
+        && !|stock|::publish(@v, 3, @mutable notes, @mutable colors, 2);
+    |stock|::seed(@mutable v, 2, @notes, @colors);
+    let isolated: bool = v.count == 1 && v.items[0].revision == 4 && v.items[0].length == 6
+        && v.items[0].words[0] == 0x01003130434d && v.items[1].length == 0
+        && !|stock|::publish(@v, 2, @mutable notes, @mutable colors, 1);
+    v.items[0].revision = 5;
+    v.items[0].words[0] = 0x02003130434d;
+    let malformed: bool = !|stock|::publish(@v, 2, @mutable notes, @mutable colors, 1)
+        && colors.revision == 4 && colors.bytes[5] == 1;
+    v.items[0].words[0] = 0x3130434d;
+    let swapped: bool = |stock|::publish(@v, 2, @mutable notes, @mutable colors, 1)
+        && colors.revision == 5 && colors.bytes[5] == 0 && notes.count == 2 && notes.writes == 2;
+    |stock|::seed(@mutable v, 5, @notes, @colors);
+    packed && atomic && updated && isolated && malformed && swapped && v.count == 0
+        && !|stock|::publish(@v, 5, @mutable notes, @mutable colors, 1)
+}
+
+// With a staged pair, drive both executables through the same input, slice
+// and publication path as the window. Keep all changes in test-local stores.
+data Desktop {
+    pair: |stock|::Pair;
+    s: |screen|::Screen;
+    notes: |documents|::Files;
+    colors: |swatches|::Task;
+}
+public machine exercise(lib: @|stock|::Library) -> bool terminates? {
+    mutable d: Desktop;
+    d.s.size.width = 800;
+    d.s.size.height = 600;
+    d.s.area.width = 800;
+    d.s.area.height = 600;
+    |stock|::available(lib, 2) && |stock|::available(lib, 3) && !|stock|::available(lib, 5)
+        && swatch(@mutable d, lib) && editor(@mutable d, lib)
+}
+machine swatch(d: @mutable Desktop, lib: @|stock|::Library) -> bool terminates? {
+    let created: bool = open(d, lib, 2, true) && d.colors.revision == 1;
+    let first: u64 = d.pair.apps[0].view.color;
+    key(d, 2, 5);
+    let changed: bool = d.pair.uncertain[0] && drive(d, 2, false, 2000) && !d.pair.uncertain[0]
+        && d.colors.revision == 2 && d.colors.bytes[5] == 1 && d.pair.apps[0].view.color != first;
+    let second: u64 = d.pair.apps[0].view.color;
+    let restored: bool = open(d, lib, 2, true) && d.pair.apps[0].view.color == second
+        && d.colors.revision == 2 && d.pair.apps[0].session.storage.scope.volume.writes == 0;
+    key(d, 2, 5);
+    let protected: bool = drive(d, 2, true, 2000) && d.pair.uncertain[0] && d.colors.revision == 2;
+    created && changed && restored && protected && !open(d, lib, 2, false)
+}
+machine editor(d: @mutable Desktop, lib: @|stock|::Library) -> bool terminates? {
+    let started: bool = open(d, lib, 3, true) && d.pair.apps[1].view.images > 0;
+    key(d, 3, 15);
+    key(d, 3, 6);
+    let saved: bool = drive(d, 3, false, 2000) && d.notes.count == 1
+        && d.notes.records[0].bytes[4] == 97 && !d.pair.uncertain[1];
+    key(d, 3, 16);
+    key(d, 3, 6);
+    key(d, 3, 17);
+    let pending: bool = drive(d, 3, false, 2000) && d.pair.uncertain[1] && d.notes.records[0].bytes[5] == 98;
+    key(d, 3, 6);
+    let committed: bool = drive(d, 3, false, 2000) && !d.pair.uncertain[1]
+        && d.notes.records[0].bytes[6] == 99 && d.notes.writes == 3;
+    let restored: bool = open(d, lib, 3, true) && d.pair.apps[1].session.storage.scope.volume.count == 1
+        && d.pair.apps[1].session.storage.scope.volume.writes == 0;
+    let temporary: bool = open(d, lib, 3, false) && !d.pair.apps[1].session.storage.enabled
+        && d.pair.apps[1].session.storage.scope.volume.count == 0;
+    key(d, 3, 18);
+    key(d, 3, 6);
+    started && saved && pending && committed && restored && temporary
+        && drive(d, 3, false, 2000) && d.pair.uncertain[1] && d.notes.writes == 3 && d.colors.revision == 2
+}
+machine open(d: @mutable Desktop, lib: @|stock|::Library, id: u64, storage: bool) -> bool terminates? {
+    |stock|::retire(@mutable d.pair, id);
+    |stock|::launch(@mutable d.pair, lib, id, @d.notes, @d.colors, storage, @mutable d.s);
+    drive(d, id, false, 2000)
+}
+machine key(d: @mutable Desktop, id: u64, code: u64) terminates? {
+    |stock|::deliver(@mutable d.pair, id, @mutable d.s, |screen|::Event { kind: 2, a: code, b: 1 }, false);
+    |stock|::deliver(@mutable d.pair, id, @mutable d.s, |screen|::Event { kind: 2, a: code, b: 0 }, false);
+}
+machine drive(d: @mutable Desktop, id: u64, read_only: bool, left: u64) -> bool terminates? {
+    let i: u64 = id -| 2;
+    transition {
+        i < 2 && d.pair.apps[i].state == |runner|::ACTIVE && left > 0 -> {
+            _ = |stock|::turn(@mutable d.pair, id, @mutable d.notes, @mutable d.colors, read_only, @mutable d.s);
+            transition { _ -> drive(d, id, read_only, left - 1) }
+        },
+        _ -> (i < 2 && d.pair.apps[i].state == |runner|::PARKED && d.pair.apps[i].view.painted)
+    }
+}
+machine fill(dst: @mutable [u8; 244], i: u64) terminates? {
+    transition i < 244 {
+        true -> { dst[i] = 97; transition { _ -> fill(dst, i + 1) } },
+        false -> {}
+    }
+}

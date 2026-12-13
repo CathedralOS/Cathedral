@@ -3,7 +3,11 @@
 Select **Windows** in VS Code's **Run and Debug** menu and press **F5**.
 Choose **Fresh install** for a temporary session or **Saved install** to
 keep users, apps and files between runs. Both choices build the native
-desktop and open the user picker.
+desktop and open the user picker. With LLVM available, Windows F5 also
+[stages Notes and Colors](STOCK.md) and verifies their Cathedral executables
+before startup. Without LLVM or with a direct launch as below, the desktop
+uses the linked versions of those two apps. This choice does not change the
+interpreter used for independent installs.
 
 On Windows x86-64 with Omega on PATH you can also run these commands
 from the Cathedral root.
@@ -16,6 +20,39 @@ omega build --target windows_x86_64 --build-dir build/native-desktop tools/nativ
 For a fast restart, repeat the second command. Omit `--saved` for
 a temporary session. Rebuild after editing sources.
 No QEMU, firmware or guest disk is involved.
+
+### Work with several windows
+
+Open a user, start **Notes**, then choose **Files**. Click a visible part
+of either window to bring it forward. Drag its title to move it or its
+bottom right corner to resize it. Release the title at the left or right
+edge for a half-width window or at the top to maximize it. Side snapping
+needs at least 708 pixels across the work area. The three buttons on the
+right minimize, maximize or restore, and close. Choose a minimized app
+on the bar to bring it back. The same shortcut or button reopens a tool.
+
+Each Matrix keeps its own stacking order. Opening **Nested** gives the
+child the whole work area and its own bar. The parent keeps its windows.
+Click a parent app or press F7 to return. Window positions live for the
+session. Saving an install keeps committed records and preferences.
+
+| Shortcut | What opens |
+| --- | --- |
+| Ctrl+E | Files, with published notes and the local app catalogue |
+| Ctrl+, | Settings for this Matrix, also labeled Layout on the bar |
+| Ctrl+T | Tasks, with the current catalogue of running apps |
+| Ctrl+M | Monitor, with interpreter and storage counters |
+| Ctrl+Space | Ask, with local commands and a confirmation step |
+| Ctrl+grave | Terminal, with short commands such as `ps` and `ls` |
+
+More [utility instructions](UTILITIES.md) and [command examples](OPERATIONS.md)
+cover storage restrictions, approvals and history. Try **Ctrl+Space**,
+type **open files**, press **Enter** to review and **Enter** to approve.
+**Esc** cancels. The **>_** button opens Terminal. Neither panel has
+access to a Windows shell or a network service. On narrow desktops some
+buttons disappear. The shortcuts still work when the keyboard is granted.
+The mouse wheel moves the selection in a focused owner panel or command
+list. It does not generate keyboard events for a guest app.
 
 ### Resize the desktop
 
@@ -99,8 +136,8 @@ at the picker regardless of the last destination.
    and save through the editor before retrying. To discard all unsaved
    changes in the current subtree, press **F8** a second time after a
    refusal. A Windows dialog asks for confirmation and defaults to Cancel.
-6. The X inside an app closes just that app. The title-bar X closes the
-   Windows workspace and asks before discarding an unsaved draft.
+6. The X on an app window closes that app. The X in the outer Windows
+   title bar closes the workspace and asks before discarding an unsaved draft.
 7. Restart the saved workspace. Select the same user, open Nested and press
    F10. The saved child note is available again. A temporary launch starts
    with an empty picker and leaves the saved file alone.
@@ -162,7 +199,9 @@ refuses admission. Each granted volume holds up to eight records of 244
 bytes each. The host enforces inherited write restrictions on create,
 publish and copy. The keyboard follows the same focus and key grants as
 the linked apps. A guest sees local coordinates inside its own view.
-Only the foreground interpreter gets instruction slices. Unsupported
+Each runnable interpreter in the visible Matrix gets a bounded slice,
+including while another app covers it. A save can finish in the background.
+A parked Matrix waits until selected again. Unsupported
 instructions, traps and exhausted budgets stop that task. The host
 never executes guest code natively and never forwards an unknown call
 to Windows. These are in-process development checks. Use the guest
@@ -170,7 +209,8 @@ kernel for full syscall coverage and hardware tests.
 
 ## Adjust a workspace
 
-Click **Settings** in the launcher. Change **Bar height** and **Spacing**
+For immediate changes open **Settings** with Ctrl+comma. To preview edits
+before saving, use the original settings control inside the Chooser island. Change **Bar height** and **Spacing**
 with the minus and plus buttons, or use the arrow keys and Enter.
 **Save** applies the change immediately. **Cancel** returns to the
 launcher and discards any changes since the last save. App shortcuts
@@ -391,6 +431,14 @@ uses the stock Matrix [instance catalogue](../../source/distribution/matrix/serv
 and [close decisions](../../source/distribution/matrix/service/children/control/main.omg).
 [Directory replies](directory.omg) supply linked entries, installed app cards
 and user templates. [Note objects](documents.omg) have local IDs and revisions.
+
+[Window geometry](panes.omg) and [owner controls](chrome.omg) operate in
+local coordinates. [Interaction](interaction.omg) resolves title controls,
+panel hits and commands before [routing](routing.omg) delegates input to
+the selected app's client rectangle. [Compositing](desk.omg) replays
+published content back to front without ticking covered apps. Files,
+Settings, Tasks, Monitor and the command panels currently run as local
+owner tools. They occupy no application tickets and have no host file picker.
 
 The [guest interpreter](../hosted-x64/core/process.omg) has its own
 process-local [syscall adapter](../hosted-x64/core/bridge.omg) and

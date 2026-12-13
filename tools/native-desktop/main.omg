@@ -5,6 +5,7 @@ use screen.omg;
 use viewport.omg;
 use placement.omg;
 use workspace.omg;
+use stock.omg;
 use resume.omg;
 use controls.omg;
 use storage.omg;
@@ -34,6 +35,9 @@ data Desktop {
     sample: |sandbox|::Preview;
     foreground: bool;
     down: bool;
+    control: bool;
+    chord: u64;
+    last: u64;
     capture_depth: u64;
 }
 
@@ -57,7 +61,8 @@ machine entry_start() blocks? terminates? {
     let window: u64 = |gui|::WindowsGuiHost::window_create(@class_name[..], title, style, p.x, p.y, p.width, p.height);
     transition window != 0 {
         true -> {
-            let ready: bool = !saved || (blocks? |storage|::mount(@mutable d.store, @mutable d.session));
+            let staged: bool = direct || (blocks? |stock|::mount(@mutable d.session.library));
+            let ready: bool = staged && (!saved || (blocks? |storage|::mount(@mutable d.store, @mutable d.session)));
             match ready {
                 true -> {
                     mutable client: |gui|::WindowsRectangle;
@@ -84,7 +89,10 @@ machine entry_start() blocks? terminates? {
                     };
                 },
                 false -> {
-                    blocks? |win|::unavailable(window);
+                    match staged {
+                        true -> blocks? |win|::unavailable(window),
+                        false -> blocks? |win|::explain(window, "Could not verify Notes and Colors. Rebuild the stock apps and start Cathedral again.")
+                    };
                     _ = |gui|::WindowsGuiHost::window_destroy(window);
                 }
             };
@@ -99,7 +107,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
     let received: bool = |win|::receive(window, @mutable message);
     // Capture can transfer during dispatch without a queued button-up.
     match d.down && |win|::Messages::captured() != window {
-        true -> dispatch(d, 514, 0, 0),
+        true -> { let pos: u64 = d.last; dispatch(d, 514, 0, pos); },
         false -> {}
     };
     transition {
@@ -167,6 +175,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
             let foreground: bool = |gui|::WindowsGuiHost::foreground_window() == window;
             d.surface.dirty = d.surface.dirty || (foreground && !d.foreground);
             d.foreground = foreground;
+            match !foreground { true -> { d.control = false; d.chord = 0; }, false -> {} };
             match |sandbox|::active(@d.sample) {
                 true -> {
                     let changed: bool = |sandbox|::step(@mutable d.sample);
@@ -181,6 +190,10 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
             };
             match d.surface.dirty {
                 true -> {
+                    match !d.inspector.visible {
+                        true -> |workspace|::compose(@mutable d.session, @mutable d.surface),
+                        false -> {}
+                    };
                     match d.frame.source.height > d.surface.size.height && !d.inspector.visible {
                         true -> |controls|::warning(@mutable d.surface, d.session.io.failed,
                             d.store.saved && d.session.changed, d.store.recovered && d.session.depth == 0),
@@ -247,7 +260,7 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
     measure(window, d);
     let arg: u64 = |viewport|::map(d.frame, raw);
     let hit: bool = |viewport|::inside(d.frame, raw);
-    let control: u64 = match hit && !d.down && !d.inspector.visible && (kind == 513 || kind == 516) {
+    let control: u64 = match hit && !d.down && !d.inspector.visible && !|workspace|::modal(@d.session) && (kind == 513 || kind == 516) {
         true -> |install|::hit(@d.session, arg & 0xffff, arg >> 16, kind == 516),
         false -> 0
     };
@@ -314,6 +327,8 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
     let strip: bool = kind == 513 && y >= 600 && y < 640;
     let back: bool = d.inspector.visible && ((press && key == 27) || (strip && x >= 590));
     transition {
+        kind == 257 && key == 17 -> { d.control = false; },
+        !d.inspector.visible && |workspace|::modal(@d.session) -> dispatch(d, kind, key, arg),
         !d.down && !d.inspector.visible && press && key == 45 && d.session.depth > 0 -> blocks? browse_install(window, d),
         !d.sample.visible && d.inspector.visible && press && key == 45 && d.session.depth > 0
             && !d.inspector.dialog_error && d.inspector.status in |image|::Result::Loaded -> blocks? apply_install(window, d, 0),
@@ -389,11 +404,19 @@ machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates?
     let x: u64 = arg & 0xffff;
     let y: u64 = (arg >> 16) & 0xffff;
     transition {
+        kind == 522 && !d.down && ((key >> 16) & 0xffff) != 0 ->
+            |workspace|::wheel(@mutable d.session, @mutable d.surface, (key & 0x80000000) == 0),
+        kind == 512 && d.down && d.capture_depth == d.session.depth -> {
+            let pos: u64 = |viewport|::map(d.frame, arg);
+            d.last = pos;
+            |workspace|::motion(@mutable d.session, @mutable d.surface, pos & 0xffff, pos >> 16);
+        },
         kind == 15 -> { d.surface.dirty = true; },
         kind == 513 && y >= d.surface.size.height -> {},
         kind == 513 || kind == 514 -> {
             transition kind == 513 {
                 true -> {
+                    d.last = arg;
                     d.down = true;
                     d.capture_depth = d.session.depth;
                     transition { _ -> pointer(d, 0x100000101, x, y) }
@@ -413,8 +436,24 @@ machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates?
                 _ -> 1
             };
             let e: |screen|::Event = |screen|::Event { kind: 2, a: code, b: action };
+            let panel: u64 = match key { 69 -> 7, 188 -> 8, 84 -> 9, 77 -> 10, 32 -> 11, 192 -> 12, _ -> 0 };
             match action == 1 { true -> { d.surface.dirty = true; }, false -> {} };
             transition {
+                d.chord == key && key != 0 -> {
+                    match action == 0 { true -> { d.chord = 0; }, false -> {} };
+                },
+                |workspace|::modal(@d.session) -> {
+                    transition key == 27 || code != 0 {
+                        true -> |workspace|::input(@mutable d.session, @mutable d.surface,
+                            |screen|::Event { kind: 2, a: match key == 27 { true -> 53, false -> code }, b: action }),
+                        false -> {}
+                    }
+                },
+                key == 17 -> { d.control = action != 0; },
+                d.control && panel != 0 && !d.down && action == 1 && d.session.depth != 0 -> {
+                    d.chord = key;
+                    transition { _ -> |workspace|::hotkey(@mutable d.session, @mutable d.surface, panel) }
+                },
                 key >= 119 && key <= 123 && action != 1 -> {},
                 key == 119 || key == 123 -> |workspace|::leave(@mutable d.session, @mutable d.surface, key == 123),
                 key >= 120 && key <= 122 -> |workspace|::shortcut(@mutable d.session, @mutable d.surface, key -| 120),

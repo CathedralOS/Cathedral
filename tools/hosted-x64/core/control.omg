@@ -1,5 +1,5 @@
 // Stack and control transfers. The next instruction must itself pass FETCH.
-// REP moves a single element per turn, even for an unbounded guest count.
+// REP observes the same fuel limit as ordinary control flow.
 use state.omg as cpu;
 use operands.omg as op;
 use arithmetic.omg as alu;
@@ -61,5 +61,26 @@ public machine string(m: @mutable |cpu|::Cpu, code: u64, n: u64, repeated: bool)
             };
         },
         false -> {}
+    }
+}
+
+// A complete REP MOVS or STOS instruction has already passed FETCH.
+// Charge one step per element, capped by the caller's remaining slice.
+// In the middle of a repetition the next fetch is the same instruction.
+public machine repeated(m: @mutable |cpu|::Cpu, code: u64, width: u64, fuel: u64) -> u64 {
+    let move: bool = code == 0xa4 || code == 0xa5;
+    let left: u64 = m.regs[1];
+    let available: u64 = match left < fuel { true -> left, false -> fuel };
+    let count: u64 = match available > 4096 { true -> 4096, false -> available };
+    transition |cpu|::repeat(m, move, width, count) {
+        true -> {
+            let bytes: u64 = count *% width;
+            m.regs[7] = m.regs[7] +% bytes;
+            match move { true -> { m.regs[6] = m.regs[6] +% bytes; }, false -> {} };
+            m.regs[1] = left -| count;
+            match m.regs[1] != 0 { true -> { m.next = m.pc; }, false -> {} };
+            count
+        },
+        false -> { string(m, code, width, true); 1 }
     }
 }

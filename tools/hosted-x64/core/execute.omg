@@ -6,15 +6,16 @@ use operands.omg as op;
 use arithmetic.omg as alu;
 use control.omg;
 use wide.omg;
+use ladder.omg;
 
 public machine run(m: @mutable |cpu|::Cpu, fuel: u64) terminates? {
     transition fuel > 0 && m.status == |cpu|::RUN {
         true -> {
-            m.steps = m.steps +| 1;
             m.next = m.pc;
-            decode(m);
+            let cost: u64 = decode(m, fuel);
+            m.steps = m.steps +| cost;
             match m.status == |cpu|::RUN { true -> { m.pc = m.next; }, false -> {} };
-            transition { _ -> run(m, fuel - 1) }
+            transition { _ -> run(m, fuel -| cost) }
         },
         false -> {}
     }
@@ -36,31 +37,50 @@ public machine reply(m: @mutable |cpu|::Cpu, value: u64) -> bool {
 // The hot path reads an optional REX, opcode and register selector
 // under one RX check. Never speculate across the end of the mapping.
 // Special prefixes, short tails and secondary RX ranges use take().
-machine decode(m: @mutable |cpu|::Cpu) {
+machine decode(m: @mutable |cpu|::Cpu, fuel: u64) -> u64 {
     let offset: u64 = m.pc -% |cpu|::BASE;
     transition offset <= 2097149 && 3 <= m.text_end -| m.pc {
-        true -> window(m, offset),
-        false -> prefixes(m)
+        true -> window(m, offset, fuel),
+        false -> { prefixes(m); 1 }
     }
 }
 
-machine window(m: @mutable |cpu|::Cpu, offset: u64) requires offset <= 2097149 {
+machine window(m: @mutable |cpu|::Cpu, offset: u64, fuel: u64) -> u64 requires offset <= 2097149 {
     let first: u64 = m.ram[offset] as u64;
-    transition first == 0xf3 || first == 0x66 {
-        true -> prefixes(m),
-        false -> {
+    transition {
+        first == 0xf3 -> repeat(m, offset, fuel),
+        first == 0x66 -> { prefixes(m); 1 },
+        _ -> {
             let rex: u64 = match first >= 0x40 && first <= 0x4f { true -> first, false -> 0 };
             let second: u64 = m.ram[offset + 1] as u64;
             let code: u64 = match rex != 0 { true -> second, false -> first };
             let selector: u64 = match rex != 0 { true -> m.ram[offset + 2] as u64, false -> second };
             let n: u64 = match (rex & 8) != 0 { true -> 8, false -> 4 };
             m.next = match rex != 0 { true -> m.pc +% 2, false -> m.pc +% 1 };
-            transition selector >= 0xc0 && (code == 0x89 || code == 0x8b || code == 0x85
-                || (code < 0x40 && (code & 5) == 1)) {
-                true -> registers(m, rex, code, selector, n),
-                false -> dispatch(m, false, false, rex, code, n)
+            transition {
+                code == 0x83 && selector >= 0xf8 -> |ladder|::compare(m, rex, selector, n, fuel),
+                selector >= 0xc0 && (code == 0x89 || code == 0x8b || code == 0x85
+                    || (code < 0x40 && (code & 5) == 1)) -> {
+                    registers(m, rex, code, selector, n);
+                    1
+                },
+                _ -> { dispatch(m, false, false, rex, code, n); 1 }
             }
         }
+    }
+}
+
+machine repeat(m: @mutable |cpu|::Cpu, offset: u64, fuel: u64) -> u64 requires offset <= 2097149 {
+    let second: u64 = m.ram[offset + 1] as u64;
+    let rex: bool = second >= 0x40 && second <= 0x4f;
+    let code: u64 = match rex { true -> m.ram[offset + 2] as u64, false -> second };
+    transition code == 0xa4 || code == 0xa5 || code == 0xaa || code == 0xab {
+        true -> {
+            let width: u64 = match { (code & 1) == 0 -> 1, rex && (second & 8) != 0 -> 8, _ -> 4 };
+            m.next = match rex { true -> m.pc +% 3, false -> m.pc +% 2 };
+            transition { _ -> |control|::repeated(m, code, width, fuel) }
+        },
+        false -> { prefixes(m); 1 }
     }
 }
 

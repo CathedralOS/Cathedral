@@ -1,5 +1,5 @@
-// One private interpreter per running install. Only the current task gets
-// slices, input or a presentation rectangle. Switching tasks parks its RAM.
+// Each app in the visible Matrix gets a bounded turn and a clipped view.
+// Only the focused ticket gets input. Parked Matrices keep their RAM.
 use {engine}/state.omg as cpu;
 use {engine}/process.omg as runner;
 use {engine}/objects.omg;
@@ -65,21 +65,28 @@ machine resize(p: @mutable |runner|::Process, s: @|screen|::Screen) {
 }
 public machine turn(p: @mutable |runner|::Process, file: @mutable |packages|::Package,
     read_only: bool, s: @mutable |screen|::Screen) -> bool terminates? {
+    advance(p, read_only, s);
+    let saved: bool = p.session.storage.enabled && p.session.storage.scope.volume.writes != file.files.writes;
+    match saved { true -> { file.files = p.session.storage.scope.volume; }, false -> {} };
+    saved
+}
+
+// Stock and independently installed CXEs share scheduling, presentation
+// and grant checks. The caller owns publication to the appropriate store.
+public machine advance(p: @mutable |runner|::Process,
+    read_only: bool, s: @mutable |screen|::Screen) terminates? {
     let frames: u64 = p.view.frames;
     let images: u64 = p.view.images;
     let painted: bool = p.view.painted;
     p.session.storage.scope.read_only = read_only;
     |runner|::slice(p, 24000);
-    let saved: bool = p.session.storage.enabled && p.session.storage.scope.volume.writes != file.files.writes;
-    match saved { true -> { file.files = p.session.storage.scope.volume; }, false -> {} };
     match p.state != |runner|::ACTIVE || p.view.frames != frames || p.view.images != images || p.view.painted != painted {
         true -> draw(p, s),
         false -> {}
     };
-    match p.state == |runner|::PARKED { true -> resize(p, s), false -> {} };
-    saved
+    match p.state == |runner|::PARKED { true -> resize(p, s), false -> {} }
 }
-machine draw(p: @|runner|::Process, s: @mutable |screen|::Screen) terminates? {
+public machine draw(p: @|runner|::Process, s: @mutable |screen|::Screen) terminates? {
     let visible: bool = p.state == |runner|::PARKED || p.state == |runner|::ACTIVE;
     let color: u64 = match visible && p.view.painted { true -> p.view.color, false -> 0x101827 };
     let width: u64 = s.area.width;

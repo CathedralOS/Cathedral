@@ -94,6 +94,13 @@ default and leaves your saved data alone.
 For quick app and UX changes, choose **Windows**. Click **New User**, then **User 1**. The desktop starts idle.
 Choose an icon on the centered island, or click **Apps** to refresh the
 local catalogue and see full labels. F10 opens Notes and F1 saves.
+Press **Ctrl+E** for Files or **Ctrl+Space** for the
+[local command panel](tools/native-desktop/OPERATIONS.md). You can
+[move, resize, snap and stack windows](tools/native-desktop/README.md#work-with-several-windows).
+With LLVM installed, Windows F5 stages the same [Notes and Colors
+executables](tools/native-desktop/STOCK.md) used on a fresh interactive
+guest disk. Otherwise it uses the linked versions of both apps.
+
 Click **Nested** to open another desktop above the
 parent's bar. Click Nested on the new bar to go another level deeper.
 Each bar controls its own Matrix. F11 also enters a child, F7 returns

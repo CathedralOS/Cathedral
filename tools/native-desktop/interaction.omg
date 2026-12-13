@@ -1,0 +1,130 @@
+// Resolve owner input before delegating anything to a client. A command
+// conveys a local request only. Admission, grants and retirement are still
+// decided by the owner in workspace.omg.
+use desk.omg;
+use panes.omg;
+use screen.omg;
+use settings.omg;
+use {matrix}/children/configuration/placement.omg as place;
+use chrome.omg;
+use command.omg;
+use utilities.omg;
+use actions.omg as ops;
+
+public const FORWARD: u64 = 0;
+public const CONSUME: u64 = 1;
+public const RELAYOUT: u64 = 2;
+public const SELECT: u64 = 3;
+public const HIDE: u64 = 4;
+public const CLOSE: u64 = 5;
+public const PREFERENCE: u64 = 6;
+public const CLIENT: u64 = 7;
+
+public data Request [copy] { action: u64; target: u64; }
+machine request(action: u64, target: u64) -> Request { Request { action: action, target: target } }
+machine local(e: |screen|::Event, r: |place|::Rectangle) -> |screen|::Event {
+    match e.kind & 255 == 1 {
+        true -> |screen|::Event { kind: e.kind, a: e.a -| r.x, b: e.b -| r.y },
+        false -> e
+    }
+}
+public machine resolve(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, e: |screen|::Event, keys: bool)
+-> Request terminates? {
+    let a: |place|::Rectangle = |desk|::area(l);
+    let bar: |place|::Rectangle = |settings|::absolute(l.bar.view, l.bar.view.bar);
+    let id: u64 = l.windows.focus;
+    let down: bool = e.kind & 0x7ff == 257;
+    let key: bool = e.kind & 255 == 2;
+    let event: |screen|::Event = local(e, a);
+    match down { true -> { l.windows.consume = false; }, false -> {} };
+    transition {
+        key && !keys -> request(CONSUME, 0),
+        e.kind & 0x7ff == 1 && l.windows.consume -> {
+            l.windows.consume = false;
+            transition l.windows.drag != 0 {
+                true -> {
+                    |panes|::drag(@mutable l.windows, a, event.a, event.b, true);
+                    transition { _ -> request(RELAYOUT, id) }
+                },
+                false -> request(CONSUME, 0)
+            }
+        },
+        l.prompt.visible -> prompt(l, s, e, down),
+        down && |panes|::inside(bar, e.a, e.b) -> {
+            let button: u64 = |chrome|::hit(@l.bar, e.a -| bar.x, e.b -| bar.y);
+            l.windows.consume = button != 0;
+            transition button != 0 {
+                true -> request(SELECT, button),
+                false -> request(FORWARD, 0)
+            }
+        },
+        down && |panes|::inside(a, e.a, e.b) && !l.bar.app.editing -> {
+            let hit: |panes|::Hit = |panes|::hit(@l.windows, a, event.a, event.b, false);
+            l.windows.consume = hit.action != |panes|::BODY || hit.id >= 7;
+            transition {
+                hit.id == 0 -> request(CONSUME, 0),
+                hit.action == |panes|::BODY && hit.id < 7 -> request(CLIENT, hit.id),
+                hit.action == |panes|::BODY -> tool(l, s, hit.id, e),
+                _ -> decoration(l, a, hit, event)
+            }
+        },
+        key && !l.bar.app.editing && !l.bar.app.expanded && id >= 7 -> tool(l, s, id, e),
+        key && id == 0 && !l.bar.app.editing && !l.bar.app.expanded -> request(CONSUME, 0),
+        _ -> request(FORWARD, 0)
+    }
+}
+machine tool(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, id: u64, e: |screen|::Event) -> Request terminates? {
+    s.area = |panes|::client(@l.windows, id, |desk|::area(l));
+    match l.windows.focus != id {
+        true -> |panes|::show(@mutable l.windows, id, id, l.bar.view.app),
+        false -> {}
+    };
+    let choice: u64 = |utilities|::input(s, @mutable l.tools, id, @l.bar, @l.notes.files, local(e, s.area));
+    transition {
+        choice >= 2 && choice <= 10 -> request(SELECT, choice),
+        choice >= 11 && choice <= 15 -> request(PREFERENCE, choice),
+        _ -> request(CONSUME, 0)
+    }
+}
+machine decoration(l: @mutable |desk|::Level, a: |place|::Rectangle, h: |panes|::Hit, e: |screen|::Event) -> Request {
+    let id: u64 = h.id;
+    transition id > 0 && id < 11 {
+        true -> {
+            let ticket: u64 = l.windows.items[id].ticket;
+            |panes|::show(@mutable l.windows, id, ticket, a);
+            transition {
+                h.action == |panes|::CLOSE -> request(CLOSE, id),
+                h.action == |panes|::HIDE -> request(HIDE, id),
+                h.action == |panes|::ZOOM -> {
+                    l.windows.items[id].mode = match l.windows.items[id].mode == 1 { true -> 0, false -> 1 };
+                    transition { _ -> request(RELAYOUT, id) }
+                },
+                _ -> {
+                    |panes|::begin(@mutable l.windows, a, h.action, e.a, e.b);
+                    transition { _ -> request(RELAYOUT, id) }
+                }
+            }
+        },
+        false -> request(CONSUME, 0)
+    }
+}
+machine prompt(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, e: |screen|::Event, down: bool) -> Request terminates? {
+    let offered: u64 = |desk|::offer(l);
+    let epoch: u64 = |desk|::epoch(l);
+    s.area = l.bar.view.bounds;
+    l.windows.consume = down;
+    let op: u64 = |command|::input(@mutable l.prompt, s, local(e, s.area), offered, epoch);
+    let id: u64 = l.windows.focus;
+    transition {
+        !|ops|::available(|desk|::offer(l), op) || epoch != |desk|::epoch(l) -> request(CONSUME, 0),
+        op == |ops|::MINIMIZE -> request(HIDE, id),
+        (op == |ops|::MAXIMIZE || op == |ops|::RESTORE) && id > 0 && id < 11 -> {
+            l.windows.items[id].mode = match op == |ops|::MAXIMIZE { true -> 1, false -> 0 };
+            transition { _ -> request(RELAYOUT, id) }
+        },
+        _ -> request(SELECT, match op {
+            |ops|::NOTES -> 3, |ops|::COLORS -> 2, |ops|::NESTED -> 4, |ops|::FILES -> 7,
+            |ops|::SETTINGS -> 8, |ops|::TASKS -> 9, |ops|::MONITOR -> 10, _ -> 0
+        })
+    }
+}

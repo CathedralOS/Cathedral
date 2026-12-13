@@ -1,0 +1,162 @@
+// Single-step the same immutable program through the general decoder
+// and through the optimized decoder with different slice boundaries.
+use {engine}/state.omg as cpu;
+use {engine}/execute.omg;
+
+public machine verify(m: @mutable |cpu|::Cpu) -> bool terminates? {
+    // CMP R8, {-3,-2,-1}, each followed by JE to a different INT 80.
+    let wide: [u8; 38] = [
+        0x49,0x83,0xf8,0xfd, 0x0f,0x84,22,0,0,0,
+        0x49,0x83,0xf8,0xfe, 0x0f,0x84,14,0,0,0,
+        0x49,0x83,0xf8,0xff, 0x0f,0x84,6,0,0,0,
+        0xcd,0x80, 0xcd,0x80, 0xcd,0x80, 0xcd,0x80
+    ];
+    // CMP EAX, {126,127,-128}. The third immediate breaks the run
+    // because byte 0x80 is sign-extended to 0xffffff80, not 128.
+    let narrow: [u8; 35] = [
+        0x83,0xf8,126, 0x0f,0x84,20,0,0,0,
+        0x83,0xf8,127, 0x0f,0x84,13,0,0,0,
+        0x83,0xf8,128, 0x0f,0x84,6,0,0,0,
+        0xcd,0x80, 0xcd,0x80, 0xcd,0x80, 0xcd,0x80
+    ];
+    let end: u64 = m.text_end;
+    let tail: bool = edge(m, @narrow[..17]);
+    let a: bool = sample(m, @wide[..], 0xfffffffffffffffd, end, 3);
+    let b: bool = sample(m, @narrow[..], 0x10000007e, end, 2);
+    let c: bool = compare(m, 0xaffffff80, end, 0);
+    m.text_end = end;
+    tail && a && b && c && strings(m) && chunk(m)
+}
+
+machine sample(m: @mutable |cpu|::Cpu, bytes: @[u8], first: u64, end: u64, expected: u64) -> bool terminates? {
+    // The fixture alone mutates text. Actual loads always clear the cache.
+    mutable blank: [|cpu|::Ladder; 16];
+    m.ladders = blank;
+    install(m, bytes, 0, 0);
+    compare(m, first, end, 0) && compare(m, first +% 1, end, 0) && compare(m, first +% 2, end, 0)
+        && compare(m, first +% 3, end, 0) && m.ladders[0].count == expected
+}
+machine install(m: @mutable |cpu|::Cpu, bytes: @[u8], offset: u64, i: u64) terminates? {
+    let at: u64 = offset +| i;
+    transition i < bytes.length && i < 40 && at < 2097152 {
+        true -> { m.ram[at] = bytes[i]; transition { _ -> install(m, bytes, offset, i + 1) } },
+        false -> {}
+    }
+}
+
+// A complete CMP/JE and all but the last byte of another. The first
+// pair must retire without fault and the truncated JE must fault on
+// the displacement, precisely when it is fetched in the fourth step.
+machine edge(m: @mutable |cpu|::Cpu, bytes: @[u8]) -> bool terminates? {
+    let pc: u64 = m.text_end -| 17;
+    let slot: u64 = (pc >> 3) & 15;
+    install(m, bytes, pc -| |cpu|::BASE, 0);
+    m.pc = pc;
+    m.status = |cpu|::RUN;
+    m.steps = 0;
+    m.regs[0] = 0;
+    |execute|::run(m, 3);
+    let before: bool = m.pc == pc +| 12 && m.status == |cpu|::RUN && m.steps == 3
+        && m.ladders[slot].pc == pc && m.ladders[slot].count == 1;
+    |execute|::run(m, 1);
+    before && m.pc == pc +| 12 && m.steps == 4 && m.status == |cpu|::FETCH && m.address == pc +| 14
+}
+
+machine compare(m: @mutable |cpu|::Cpu, value: u64, end: u64, fuel: u64) -> bool terminates? {
+    once(m, value, |cpu|::BASE, fuel);
+    let pc: u64 = m.pc;
+    let next: u64 = m.next;
+    let status: u64 = m.status;
+    let address: u64 = m.address;
+    let rax: u64 = m.regs[0];
+    let r8: u64 = m.regs[8];
+    let steps: u64 = m.steps;
+    let f: |cpu|::Flags = m.flags;
+    once(m, value, end, fuel);
+    transition pc == m.pc && next == m.next && status == m.status && steps == m.steps && steps <= fuel
+        && address == m.address && m.regs[0] == rax && m.regs[8] == r8 && f.carry == m.flags.carry
+        && f.zero == m.flags.zero && f.sign == m.flags.sign
+        && f.parity == m.flags.parity && f.overflow == m.flags.overflow {
+        true -> {
+            transition fuel < 8 {
+                true -> compare(m, value, end, fuel + 1),
+                false -> (true)
+            }
+        },
+        false -> (false)
+    }
+    machine once(m: @mutable |cpu|::Cpu, value: u64, end: u64, fuel: u64) terminates? {
+        m.pc = |cpu|::BASE;
+        m.next = m.pc;
+        m.status = |cpu|::RUN;
+        m.steps = 0;
+        m.address = 0;
+        m.regs[0] = match m.ram[0] == 0x49 { true -> 42, false -> value };
+        m.regs[8] = match m.ram[0] == 0x49 { true -> value, false -> 42 };
+        m.text_end = end;
+        |execute|::run(m, fuel)
+    }
+}
+
+machine strings(m: @mutable |cpu|::Cpu) -> bool terminates? {
+    let source: u64 = |cpu|::TOP -| 32;
+    m.status = |cpu|::RUN;
+    m.steps = 0;
+    m.pc = |cpu|::BASE;
+    m.ram[0] = 0xf3; m.ram[1] = 0xa4;
+    m.regs[6] = source;
+    m.regs[7] = source +| 1;
+    m.regs[1] = 7;
+    // Forward MOVSB overlap must propagate the first byte.
+    |cpu|::write(m, source, 8, 0x1122334455667788);
+    |execute|::run(m, 3);
+    let paused: bool = m.status == |cpu|::RUN && m.pc == |cpu|::BASE && m.steps == 3
+        && m.regs[1] == 4 && |cpu|::read(m, source, 8) == 0x1122334488888888;
+    |execute|::run(m, 4);
+    let copied: bool = m.pc == |cpu|::BASE +| 2 && m.steps == 7 && m.regs[1] == 0
+        && m.regs[6] == source +| 7 && m.regs[7] == source +| 8
+        && |cpu|::read(m, source, 8) == 0x8888888888888888;
+    // MOVSD crossing a read boundary must stop at the third element.
+    m.pc = |cpu|::BASE;
+    m.ram[1] = 0xa5;
+    m.regs[6] = |cpu|::TOP -| 8;
+    m.regs[7] = source;
+    m.regs[1] = 4;
+    |execute|::run(m, 4);
+    let partial: bool = m.status == |cpu|::READ && m.address == |cpu|::TOP
+        && m.steps == 10 && m.regs[1] == 2 && m.regs[7] == source +| 8;
+    m.status = |cpu|::RUN;
+    m.pc = |cpu|::BASE;
+    m.ram[1] = 0x48; m.ram[2] = 0xab;
+    m.regs[0] = 0x123456789abcdef0;
+    m.regs[7] = |cpu|::TOP -| 16;
+    m.regs[1] = 0xffffffffffffffff;
+    |execute|::run(m, 2);
+    let filled: bool = m.pc == |cpu|::BASE && m.steps == 12 && m.regs[1] == 0xfffffffffffffffd
+        && |cpu|::read(m, |cpu|::TOP -| 16, 8) == m.regs[0] && |cpu|::read(m, |cpu|::TOP -| 8, 8) == m.regs[0];
+    |execute|::run(m, 2);
+    let boundary: bool = m.status == |cpu|::WRITE && m.address == |cpu|::TOP && m.steps == 13 && m.regs[7] == |cpu|::TOP;
+    m.status = |cpu|::RUN;
+    m.regs[1] = 0;
+    |execute|::run(m, 1);
+    paused && copied && partial && filled && boundary && m.status == |cpu|::RUN
+        && m.pc == |cpu|::BASE +| 3 && m.steps == 14
+}
+
+// A full internal chunk must leave the next element pending. It is
+// that element which faults on crossing the top of the one-page span.
+machine chunk(m: @mutable |cpu|::Cpu) -> bool terminates? {
+    m.pc = |cpu|::BASE;
+    m.steps = 0;
+    m.status = |cpu|::RUN;
+    m.ram[0] = 0xf3;
+    m.ram[1] = 0xaa;
+    m.regs[0] = 0xd0;
+    m.regs[1] = 4097;
+    m.regs[7] = |cpu|::TOP -| 4096;
+    |execute|::run(m, 4097);
+    m.status == |cpu|::WRITE && m.address == |cpu|::TOP && m.pc == |cpu|::BASE
+        && m.steps == 4097 && m.regs[1] == 1 && m.regs[7] == |cpu|::TOP
+        && |cpu|::input(m, |cpu|::TOP -| 4096, 8) == 0xd0d0d0d0d0d0d0d0
+        && |cpu|::input(m, |cpu|::TOP -| 8, 8) == 0xd0d0d0d0d0d0d0d0
+}

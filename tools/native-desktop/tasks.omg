@@ -14,6 +14,7 @@ public data Owner {
     apps: |catalogue|::Catalogue;
     offered: [bool; 2];
     uncertain: [bool; 2];
+    stock_pending: [bool; 2];
     confirm: u64;
     maximum: u64;
     protected_notes: bool;
@@ -66,17 +67,13 @@ machine available(o: @Owner, program: u64) -> u64 {
     }
 }
 
-public machine open(o: @mutable Owner, program: u64) -> u64 {
+public machine can_open(o: @Owner, program: u64) -> bool {
     let allowed: bool = match program {
         5 -> o.offered[0],
         6 -> o.offered[1],
         _ -> program >= 2 && program <= 4 && program -| 1 <= o.maximum && permitted(program, o.no_app_storage)
     };
-    let slot: u64 = available(o, program);
-    transition slot != 0 && allowed {
-        true -> admission(o, slot, program),
-        false -> (0)
-    }
+    allowed && available(o, program) != 0
     machine permitted(program: u64, absent: bool) -> bool {
         transition absent && (program == COLORS || program == NOTES) {
             true -> {
@@ -85,6 +82,13 @@ public machine open(o: @mutable Owner, program: u64) -> u64 {
             },
             false -> (true)
         }
+    }
+}
+public machine open(o: @mutable Owner, program: u64) -> u64 {
+    let slot: u64 = available(o, program);
+    transition can_open(o, program) {
+        true -> admission(o, slot, program),
+        false -> (0)
     }
     machine admission(o: @mutable Owner, slot: u64, program: u64) -> u64 {
         transition |catalogue|::entry(@o.apps, slot -| 1) {
@@ -136,7 +140,7 @@ public machine row(o: @Owner, i: u64) -> [u64; 8] {
 
 // A nested owner includes inactive editors when answering its parent's LOSS.
 public machine safe_to_close(o: @Owner) -> bool {
-    let answer: |control|::LossAnswer = match o.protected_notes || o.uncertain[0] || o.uncertain[1] {
+    let answer: |control|::LossAnswer = match o.stock_pending[0] || o.stock_pending[1] || o.protected_notes || o.uncertain[0] || o.uncertain[1] {
         true -> |control|::LossAnswer::Uncertain, false -> |control|::LossAnswer::NothingToLose
     };
     |control|::decide_close(false, answer) in |control|::CloseDecision::Stop
@@ -147,7 +151,8 @@ public machine close(o: @mutable Owner) -> bool {
     // The host surveys all descendants before retiring a nested owner.
     transition {
         program == 0 || (program == MATRIX && o.protected_child) || (program == NOTES && o.protected_notes) -> (false),
-        (program == 5 && o.uncertain[0]) || (program == 6 && o.uncertain[1]) -> {
+        (program == COLORS && o.stock_pending[0]) || (program == NOTES && o.stock_pending[1])
+            || (program == 5 && o.uncertain[0]) || (program == 6 && o.uncertain[1]) -> {
             o.confirm = ticket(o, program);
             false
         },

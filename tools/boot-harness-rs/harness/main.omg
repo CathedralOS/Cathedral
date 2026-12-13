@@ -18,7 +18,7 @@ use util.omg as u;
 machine print_usage() -> i32
 reaches |proc_auth|::StandardError {
     _ = |u|::fail(
-        "usage:\n  cathedral-harness --self-test\n  cathedral-harness --format <repo> <compiler> [base]\n  cathedral-harness --format-check <repo> <compiler> [base]\n  cathedral-harness --build-cxe <repo> <compiler> <host-target> <path-under-source> [omega-lib-root] [llvm-bin-dir]\n  cathedral-harness --build-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-all <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --source-layout <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --check-boundary <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --canary-check <repo> <compiler> <canary-name> [omega-lib-root]\n  cathedral-harness --canary-run <repo> <compiler> <target> <canary-name> [omega-lib-root]\n  cathedral-harness --compare-colors <host-log> <guest-log>\n  cathedral-harness --hosted <repo> <compiler> <policy|session|colors|notes|chooser|all> <psi|native|cached|both> [omega-lib-root] [host-target]\n  cathedral-harness --boot <repo> <compiler> <target> <mode> <timeout-ms> <memory-mib> <qemu> <ovmf> [omega-lib-root] [llvm-bin-dir]"
+        "usage:\n  cathedral-harness --self-test\n  cathedral-harness --format <repo> <compiler> [base]\n  cathedral-harness --format-check <repo> <compiler> [base]\n  cathedral-harness --stock-apps <repo> <compiler> <host-target> [omega-lib-root] [llvm-bin-dir]\n  cathedral-harness --build-cxe <repo> <compiler> <host-target> <path-under-source> [omega-lib-root] [llvm-bin-dir]\n  cathedral-harness --build-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-all <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --source-layout <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --check-boundary <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --canary-check <repo> <compiler> <canary-name> [omega-lib-root]\n  cathedral-harness --canary-run <repo> <compiler> <target> <canary-name> [omega-lib-root]\n  cathedral-harness --compare-colors <host-log> <guest-log>\n  cathedral-harness --hosted <repo> <compiler> <policy|session|colors|notes|chooser|all> <psi|native|cached|both> [omega-lib-root] [host-target]\n  cathedral-harness --boot <repo> <compiler> <target> <mode> <timeout-ms> <memory-mib> <qemu> <ovmf> [omega-lib-root] [llvm-bin-dir]"
     );
     2
 }
@@ -52,7 +52,7 @@ reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth
     }
 }
 
-machine dispatch_cxe() -> i32
+machine dispatch_cxe(stock: bool) -> i32
 blocks? terminates?
 reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError
       + |launch_auth|::ProgramLaunch
@@ -65,12 +65,17 @@ reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth
     mutable lib: |u|::PathBuf;
     mutable llvm: |u|::PathBuf;
     mutable extra: |u|::PathBuf;
+    let next: u64 = match stock { true -> 5, false -> 6 };
     transition |u|::read_arg(2, @mutable repo) == 1 && |u|::read_arg(3, @mutable compiler) == 1
-        && |u|::read_arg(4, @mutable target) == 1 && |u|::read_arg(5, @mutable rel) == 1
-        && |u|::read_arg(6, @mutable lib) != 2 && |u|::read_arg(7, @mutable llvm) != 2
-        && |u|::read_arg(8, @mutable extra) == 0 {
-        true -> blocks? |bnd|::build_cxe(|u|::pslice(@repo), |u|::pslice(@compiler), |u|::pslice(@target),
-            |u|::pslice(@rel), |u|::pslice(@lib), |u|::pslice(@llvm)),
+        && |u|::read_arg(4, @mutable target) == 1 && (stock || |u|::read_arg(5, @mutable rel) == 1)
+        && |u|::read_arg(next, @mutable lib) != 2 && |u|::read_arg(next +| 1, @mutable llvm) != 2
+        && |u|::read_arg(next +| 2, @mutable extra) == 0 {
+        true -> match stock {
+            true -> blocks? |bnd|::stock_apps(|u|::pslice(@repo), |u|::pslice(@compiler), |u|::pslice(@target),
+                |u|::pslice(@lib), |u|::pslice(@llvm)),
+            false -> blocks? |bnd|::build_cxe(|u|::pslice(@repo), |u|::pslice(@compiler), |u|::pslice(@target),
+                |u|::pslice(@rel), |u|::pslice(@lib), |u|::pslice(@llvm))
+        },
         false -> print_usage()
     }
 }
@@ -250,7 +255,8 @@ reaches |time_host|::TimeHost + |proc_auth|::ProcessArguments + |proc_auth|::Sta
         |u|::bytes_eq(cmd, "--self-test") -> run_self_test(),
         |u|::bytes_eq(cmd, "--format") -> blocks? dispatch_format(false),
         |u|::bytes_eq(cmd, "--format-check") -> blocks? dispatch_format(true),
-        |u|::bytes_eq(cmd, "--build-cxe") -> blocks? dispatch_cxe(),
+        |u|::bytes_eq(cmd, "--build-cxe") -> blocks? dispatch_cxe(false),
+        |u|::bytes_eq(cmd, "--stock-apps") -> blocks? dispatch_cxe(true),
         |u|::bytes_eq(cmd, "--build-tool") -> blocks? dispatch_named_tool(false),
         |u|::bytes_eq(cmd, "--self-test-tool") -> blocks? dispatch_named_tool(true),
         |u|::bytes_eq(cmd, "--self-test-all") -> blocks? dispatch_repo_cmd(0),

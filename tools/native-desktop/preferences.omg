@@ -1,0 +1,96 @@
+// A request is a one-step adjustment, never an arbitrary rectangle. The
+// owner checks its current grants and applies the revision at commit time.
+use screen.omg;
+use ink.omg;
+use utility_ui.omg as ui;
+use launcher.omg;
+use settings.omg;
+use {protocol}/main.omg as protocol;
+
+public machine adjust(r: |settings|::Record, action: u64) -> |settings|::Record {
+    let initial: |settings|::Record = |settings|::initial();
+    let target: |settings|::Record = |settings|::Record {
+        revision: r.revision +| 1,
+        margin: match action { 11 -> r.margin -| 16, 12 -> r.margin +| 16, 15 -> initial.margin, _ -> r.margin },
+        height: match action { 13 -> r.height -| 16, 14 -> r.height +| 16, 15 -> initial.height, _ -> r.height }
+    };
+    match |settings|::valid(r) && |settings|::valid(target) && target.revision > r.revision
+        && (target.margin != r.margin || target.height != r.height) {
+        true -> target, false -> r
+    }
+}
+
+machine enabled(bar: @|launcher|::Launcher, action: u64) -> bool {
+    !bar.owner.no_app_storage && !bar.directory.read_only && !bar.app.editing
+        && adjust(bar.directory.config, action).revision != bar.directory.config.revision
+}
+
+machine pitch(h: u64) -> u64 { match h >= 300 { true -> 76, false -> 56 } }
+
+public machine input(s: @|screen|::Screen, choice: @mutable u64,
+    bar: @|launcher|::Launcher, e: |screen|::Event) -> u64 {
+    let w: u64 = s.area.width;
+    let h: u64 = s.area.height;
+    let step: u64 = pitch(h);
+    let key: u64 = |ui|::key(e);
+    let first: u64 = match $choice == 1 { true -> 13, false -> 11 };
+    let action: u64 = match {
+        key == |protocol|::UP -> { $choice = 0; 0 },
+        key == |protocol|::DOWN -> { $choice = 1; 0 },
+        key == |protocol|::LEFT -> first,
+        key == |protocol|::RIGHT -> first +| 1,
+        |ui|::hit(e, 16, h -| 44, 108, 30) -> 15,
+        |ui|::hit(e, 16, 44, w -| 32, step -| 6) -> { $choice = 0; change(e, w, 44, step, 11) },
+        |ui|::hit(e, 16, 44 +| step, w -| 32, step -| 6) -> { $choice = 1; change(e, w, 44 +| step, step, 13) },
+        _ -> 0
+    };
+    match enabled(bar, action) { true -> action, false -> 0 }
+    machine change(e: |screen|::Event, w: u64, y: u64, step: u64, action: u64) -> u64 {
+        let top: u64 = y +| step / 2 -| 18;
+        match {
+            |ui|::hit(e, w -| 171, top, 36, 30) -> action,
+            |ui|::hit(e, w -| 64, top, 36, 30) -> action +| 1,
+            _ -> 0
+        }
+    }
+}
+
+public machine draw(s: @mutable |screen|::Screen, choice: u64, bar: @|launcher|::Launcher) terminates? {
+    let h: u64 = s.area.height;
+    let step: u64 = pitch(h);
+    let r: |settings|::Record = bar.directory.config;
+    |ink|::text(s, 20, 14, "Desktop layout", |ui|::TEXT);
+    let mode: @[u8] = match {
+        bar.owner.no_app_storage -> "No storage", bar.directory.read_only -> "Read only",
+        bar.app.editing -> "Editing in bar", _ -> "Saved on change"
+    };
+    let w: u64 = s.area.width;
+    |ink|::text(s, w -| 144, 14, mode, |ui|::MINT);
+    field(s, bar, 44, step, 11, "Outer margin", r.margin, choice == 0);
+    field(s, bar, 44 +| step, step, 13, "Bar height", r.height, choice == 1);
+    match h >= 300 {
+        true -> {
+            |ink|::text(s, 20, 215, "Workspace", |ui|::DIM);
+            |ui|::number(s, 118, 215, bar.view.bounds.width, |ui|::TEXT);
+            |ink|::text(s, 160, 215, "x", |ui|::DIM);
+            |ui|::number(s, 180, 215, bar.view.bounds.height, |ui|::TEXT);
+            |ink|::text(s, 222, 215, "px", |ui|::DIM);
+        },
+        false -> {}
+    };
+    |ui|::button(s, 16, h -| 44, 108, "Defaults", false, enabled(bar, 15));
+    let compact: bool = r.height != bar.view.bar.height || r.margin != bar.view.bar.x;
+    |ink|::text(s, 140, h -| 37, match compact { true -> "Compact layout in use", false -> "Arrows to adjust" }, |ui|::DIM)
+}
+
+machine field(s: @mutable |screen|::Screen, bar: @|launcher|::Launcher, y: u64, step: u64,
+    action: u64, label: @[u8], value: u64, current: bool) terminates? {
+    let w: u64 = s.area.width;
+    let top: u64 = y +| step / 2 -| 18;
+    |ink|::round(s, 16, y, w -| 32, step -| 6, 10, match current { true -> |ui|::SELECT, false -> |ui|::CARD });
+    |ink|::text(s, 32, top +| 7, label, |ui|::TEXT);
+    |ui|::button(s, w -| 171, top, 36, "-", false, enabled(bar, action));
+    |ui|::number(s, w -| 121, top +| 7, value, |ui|::TEXT);
+    |ink|::text(s, w -| 90, top +| 7, "px", |ui|::DIM);
+    |ui|::button(s, w -| 64, top, 36, "+", false, enabled(bar, action +| 1))
+}
