@@ -1,6 +1,7 @@
 // Local object IDs are scoped to the Chooser's directory. The picker sees
 // a hidden template and up to three users. Other levels see linked programs.
 use settings.omg;
+use {decisions}/catalogue/assets.omg;
 use {chooser}/operations.omg as op;
 use {protocol}/main.omg as protocol;
 use {protocol}/storage/operations.omg as storage;
@@ -24,6 +25,7 @@ public machine serve(d: @mutable Directory, p: @mutable |op|::Exchange) {
             d.users = d.users +| 1;
             |op|::message(p, 0, d.users +| 1, 1, 0, 0, 0, 0, 0);
         },
+        !d.picker && f[1] >= 2 && (f[1] <= 3 || (f[1] == 4 && d.allow_nested)) -> presentation(p, @f),
         !d.picker && !(d.read_only && f[0] == |storage|::PUBLISH) -> |settings|::serve(@mutable d.config, p),
         _ -> |op|::message(p, |protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0)
     }
@@ -66,4 +68,19 @@ machine entry_at(p: @mutable |op|::Exchange, at: u64, id: u64, name: u64) requir
     p.payload[at + 6] = 0x746163696c707061;
     p.payload[at + 7] = 0x78652d782f6e6f69;
     p.payload[at + 8] = 0x656c626174756365;
+}
+
+// The linked programs publish only a read-only, revisioned resource view.
+// No host path, process address, or executable contents are exposed.
+machine presentation(p: @mutable |op|::Exchange, f: @[u64; 8]) {
+    let id: u64 = f[1];
+    let label: u64 = match id { 2 -> |assets|::COLORS, 3 -> |assets|::NOTES, _ -> |assets|::NESTED };
+    let art: [u64; 4] = |assets|::stock(label);
+    let read: bool = f[0] == |storage|::READ && f[2] == 1 && f[4] == 32;
+    transition {
+        f[0] == |storage|::HEAD -> |op|::message(p, 0, id, 1, 64, 0, 0, 0, 0),
+        read && f[3] == 32 -> |op|::message(p, 0, id, 1, 64, |assets|::TITLE, label, 0, 0),
+        read && f[3] == 0 -> |op|::message(p, 0, id, 1, 64, art[0], art[1], art[2], art[3]),
+        _ -> |op|::message(p, |protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0)
+    }
 }

@@ -6,17 +6,31 @@ The app takes named `State` and `Exchange` values and returns a `Command`. `Exch
 
 Start at [app/main.omg](app/main.omg), then [session/session.omg](app/session/session.omg): acquire services, list the realm, refresh state, poll, dispatch input, render, and wait (with an optional 100-tick idle refresh to observe task exits after surface notices). Responsibilities:
 
-- [Catalogue](app/catalogue/catalogue.omg): streams `ENTRIES` pages, resolves hidden roles, and lists visible items.
+- [Catalogue](app/catalogue/catalogue.omg) streams `ENTRIES` pages and resolves hidden roles before [reading optional titles and icons](app/catalogue/resources.omg).
 - [Input](app/session/input.omg): tracks pointer edges per channel and routes clicks to tasks, settings, confirmations, or tiles.
 - [Actions](app/session/actions.omg): runs launch, copy, and close intents and handles replies; [Management](app/management.omg) ties force-stop confirmation to the observed task ticket and cancels on replacement.
 - [Settings](app/settings/settings.omg): holds layout edits; [persistence](app/settings/persistence.omg) resolves `Matrix`, reads a pinned revision, rejects concurrent edits, reads back uncertain saves before retry, applies geometry separately, and reports dirty/uncertain drafts to owner `LOSS`.
 - [Rendering](app/rendering/rendering.omg): updates retained surfaces and full images; [Images](app/rendering/images.omg) stages chunks and [pixels](app/rendering/pixels.omg) rasterizes tiles and panels. Epoch changes rebuild surfaces without losing app state.
 
-In taskbar mode each page holds up to five apps. When more apps are installed,
+The centered island has two modes. The compact bar selects a running
+instance by the ticket it displayed. Its X selects that exact instance
+before requesting ordinary close. Additional instances and off-page tasks
+get their own numbered controls. **Apps** asks the local directory for a
+new listing, shows wider labels, and requests launch by object even if an
+instance is already running. Click Apps again to leave that view. The
+owner decides admission. [Presentation metadata](RESOURCES.md) has no role
+in service selection, executable identity, task control or grants.
+
+When the owner offers task management, open **Apps** to see **End App**
+or press F3 with Chooser focused. The same action can appear beside an
+actual warning. The confirmation starts on Cancel and is bound to the
+observed ticket. Ordinary launches leave Settings in place.
+
+Each page holds up to five apps. When more apps are installed,
 click the arrow at the right edge of the final tile or press Right with that tile
 selected. Left from the first tile selects the final app on the preceding page.
 Both directions wrap around the full installed list. Press Enter to launch the
-selected app, or click an app icon to launch it directly.
+selected app. The keyboard and mouse use the same scoped catalogue.
 
 The [policy map](policy/README.md) passes named values directly without intermediate local policy packets (wire formats decode at the session boundary).
 

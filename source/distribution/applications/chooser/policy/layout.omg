@@ -1,5 +1,123 @@
-// The rightmost fourteen pixels of the last visible app advance the catalogue.
-public const PAGE_EDGE: u64 = 34u64;
+// The leading cell opens a fresh directory view. In compact mode the first
+// instance of each visible app occupies its pin. Keep duplicate instances
+// and off-page tasks independently reachable by their own tickets.
+use {omega}/language/core/math/nat.omg;
+public const APPS: u64 = 64;
+public const MORE: u64 = 14;
+public data Dock [copy] {
+    left: u64;
+    pins: u64;
+    pitch: u64;
+    controls: u64;
+    end: u64;
+    extra: u64;
+    slots: [u64; 3];
+    tickets: [u64; 3];
+    running: [u64; 6];
+}
+
+public machine dock(
+    width: u64,
+    count: u64,
+    expanded: bool,
+    notice: bool,
+    ids: @[u64; 6],
+    tasks: @[[u64; 8]; 3]
+) -> Dock {
+    mutable d: Dock;
+    match !expanded {
+        true -> assign(@mutable d, count, ids, tasks, 0),
+        false -> {
+        }
+    };
+    let controls: u64 = match notice {
+        true -> 180,
+        false -> 80
+    };
+    let n: u64 = tile_count(count, false);
+    let leading: u64 = APPS +| d.extra *| 64;
+    let room: u64 = (width -| leading) -| controls;
+    let requested: u64 = match expanded {
+        true -> 96,
+        false -> 68
+    };
+    let cap: u64 = match n > 0 {
+        true -> room / n,
+        false -> requested
+    };
+    d.pitch = match cap < requested {
+        true -> cap & ~1u64,
+        false -> requested
+    };
+    let slack: u64 = room -| (d.pitch *| n);
+    let centered: u64 = (slack +| (controls -| 80)) / 2;
+    d.left = match centered <= slack {
+        true -> centered,
+        false -> slack
+    };
+    d.pins = d.left +| leading;
+    d.controls = d.pins +| d.pitch *| n;
+    d.end = d.controls +| controls;
+    d
+}
+
+machine assign(
+    d: @mutable Dock,
+    count: u64,
+    ids: @[u64; 6],
+    tasks: @[[u64; 8]; 3],
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(3u64)
+{
+    transition i < 3 {
+        true -> {
+            match tasks[i][0] == 0 && tasks[i][1] != 0 {
+                true -> {
+                    d.tickets[i] = tasks[i][1];
+                    let pin: u64 = find(ids, count, tasks[i][2], 1);
+                    match pin > 0 && pin < 6 && d.running[pin] == 0 {
+                        true -> {
+                            d.running[pin] = i + 1;
+                        },
+                        false -> {
+                            match d.extra < 3 {
+                                true -> {
+                                    d.slots[d.extra] = i;
+                                    d.extra = d.extra +| 1;
+                                },
+                                false -> {
+                                }
+                            };
+                        }
+                    };
+                },
+                false -> {
+                }
+            };
+            transition {
+                _ -> assign(d, count, ids, tasks, i + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}
+
+machine find(
+    ids: @[u64; 6],
+    count: u64,
+    id: u64,
+    i: u64
+) -> u64
+    terminates by i -> |nat|::Nat::IncreasingTo(6u64)
+{
+    transition {
+        i >= 6 || i >= count -> (0),
+        ids[i] == id -> (i),
+        _ -> find(ids, count, id, i + 1)
+    }
+}
 
 public data Geometry [copy] {
     count: u64;
@@ -7,7 +125,6 @@ public data Geometry [copy] {
     height: u64;
     x: u64;
     y: u64;
-    tasks_left: u64;
     item: u64;
 }
 
@@ -34,54 +151,24 @@ public machine tile_id(
         _ -> (next)
     }
 }
-public machine tile_width(
-    picker: bool
-) -> u64 {
-    transition picker {
-        true -> (128u64),
-        _ -> (48u64)
-    }
-}
-public machine tile_height(
-    picker: bool
-) -> u64 {
-    transition picker {
-        true -> (96u64),
-        _ -> (48u64)
-    }
-}
-public machine tile_left(
+public machine picker_left(
     width: u64,
     n: u64,
-    picker: bool,
     tile: u64
 ) -> u64 {
-    transition picker {
-        true -> centered(width, n, tile),
-        _ -> (plus(8u64, times(limit(tile), 56u64)))
-    }
-    machine centered(
-        width: u64,
-        n: u64,
-        tile: u64
-    ) -> u64 {
-        let total: u64 = minus(times(limit(n), 152u64), 24u64);
-        let left: u64 = minus(width, total) / 2u64;
-        plus(left, times(limit(tile), 152u64))
-    }
+    let total: u64 = minus(times(limit(n), 152u64), 24u64);
+    let left: u64 = minus(width, total) / 2u64;
+    plus(left, times(limit(tile), 152u64))
 }
 public machine tile_top(
     height: u64,
     picker: bool
 ) -> u64 {
-    let h: u64 = tile_height(picker);
+    let h: u64 = match picker {
+        true -> 96,
+        false -> 64
+    };
     minus(height, h) / 2u64
-}
-public machine tasks_left(
-    count: u64
-) -> u64 {
-    let n: u64 = (limit(count) -| 1) as u64;
-    plus(16u64, times(n, 56u64))
 }
 public machine inside(
     value: u64,
@@ -107,15 +194,24 @@ public machine geometry(
     count: u64,
     width: u64,
     height: u64,
-    tile: u64
+    tile: u64,
+    d: @Dock
 ) -> Geometry {
     Geometry {
         count: tile_count(count, picker),
-        width: tile_width(picker),
-        height: tile_height(picker),
-        x: tile_left(width, tile_count(count, picker), picker, tile),
+        width: match picker {
+            true -> 128,
+            false -> d.pitch
+        },
+        height: match picker {
+            true -> 96,
+            false -> 64
+        },
+        x: match picker {
+            true -> picker_left(width, tile_count(count, picker), tile),
+            false -> d.pins +| d.pitch *| tile
+        },
         y: tile_top(height, picker),
-        tasks_left: tasks_left(count),
         item: tile_id(count, picker, tile)
     }
 }

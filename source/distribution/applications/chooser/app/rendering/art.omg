@@ -1,0 +1,89 @@
+// Interpret at most six closed shapes or one inline mask. All samples are
+// local to a 32px square inside the tile. Transparent pixels keep the shell.
+use {decisions}/catalogue/resource.omg;
+
+public machine sample(
+    art: @[u64; 3],
+    x: u64,
+    y: u64,
+    base: u64
+) -> u64 {
+    transition {
+        x >= 32 || y >= 32 -> (base),
+        art[0] == 0 -> fallback(x, y, base),
+        art[0] >> 12 == 4 -> {
+            let bit: u64 = ((y / 2) % 8) * 8 + x / 4;
+            transition (art[1 + y / 16] >> bit) & 1 != 0 {
+                true -> rgb(art[0]),
+                false -> (base)
+            }
+        },
+        _ -> layer(art, x, y, base, 6)
+    }
+}
+
+machine rgb(
+    c: u64
+) -> u64 {
+    (((c >> 8) & 15) * 0x110000) | (((c >> 4) & 15) * 0x1100) | ((c & 15) * 17)
+}
+machine layer(
+    art: @[u64; 3],
+    x: u64,
+    y: u64,
+    base: u64,
+    n: u64
+) -> u64
+    terminates by n
+{
+    transition n > 0 && n <= 6 {
+        true -> {
+            let c: u64 = |resource|::command(art, n - 1);
+            let ax: u64 = ((c >> 12) & 15) * 2;
+            let ay: u64 = ((c >> 8) & 15) * 2;
+            let w: u64 = (((c >> 4) & 15) + 1) * 2;
+            let h: u64 = ((c & 15) + 1) * 2;
+            let r: u64 = match c >> 28 {
+                3 -> w / 2,
+                2 -> 4,
+                _ -> 0
+            };
+            transition c != 0 && x >= ax && y >= ay && rounded(x -| ax, y -| ay, w, h, r) {
+                true -> rgb(c >> 16),
+                false -> layer(art, x, y, base, n - 1)
+            }
+        },
+        false -> (base)
+    }
+}
+
+public machine rounded(
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+    radius: u64
+) -> bool {
+    let small: u64 = match w < h {
+        true -> w / 2,
+        false -> h / 2
+    };
+    let r: u64 = match small < radius {
+        true -> small,
+        false -> radius
+    };
+    let dx: u64 = (r -| x) +| ((x +| r +| 1) -| w);
+    let dy: u64 = (r -| y) +| ((y +| r +| 1) -| h);
+    x < w && y < h && dx *| dx +| dy *| dy <= r *| r +| r
+}
+machine fallback(
+    x: u64,
+    y: u64,
+    base: u64
+) -> u64 {
+    transition {
+        x >= 7 && y >= 8 && rounded(x -| 7, y -| 8, 18, 16, 3) -> (0x52629a),
+        x >= 3 && y >= 4 && rounded(x -| 3, y -| 4, 26, 24, 6) -> (0xb6c8ff),
+        _ -> (base)
+    }
+}

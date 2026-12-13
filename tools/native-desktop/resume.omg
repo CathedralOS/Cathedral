@@ -1,5 +1,5 @@
 // A launch destination contains only an existing profile number, visible
-// depth, and one Notes selection bit per level. No code, authority, draft
+// depth, and separate Notes and empty desktop bits per level. No code, authority, draft
 // data, task identifiers or running continuations cross a restart.
 use workspace.omg;
 use screen.omg;
@@ -20,7 +20,9 @@ public machine position(w: @|workspace|::Session) -> u64 {
                 let notes: [u64; 8] = |tasks|::row(@w.levels[i].bar.owner, 1);
                 let parent: bool = app == |tasks|::MATRIX && notes[1] != 0 && notes[1] == w.levels[i].bar.owner.prior_ticket;
                 let bit: u64 = match app == |tasks|::NOTES || parent { true -> 1u64 << (16 + i), false -> 0 };
-                transition { _ -> choices(w, code | bit, i + 1) }
+                let empty: bool = app == 0 || (app == |tasks|::MATRIX && w.levels[i].bar.owner.prior_ticket == 0);
+                let idle: u64 = match empty { true -> 1u64 << (19 + i), false -> 0 };
+                transition { _ -> choices(w, code | bit | idle, i + 1) }
             },
             false -> (code)
         }
@@ -34,11 +36,11 @@ public machine open(w: @mutable |workspace|::Session, s: @mutable |screen|::Scre
     let depth: u64 = (destination >> 8) & 255;
     let users: u64 = w.picker.directory.users;
     transition w.depth == 0 && !w.io.failed && user >= 1 && user <= users && users <= 3
-        && depth >= 1 && depth <= 3 && destination >> 19 == 0 {
+        && depth >= 1 && depth <= 3 && destination >> 22 == 0 && (((destination >> 16) & (destination >> 19)) & 7) == 0 {
         true -> {
             let count: u64 = |layout|::tile_count(users +| 1, true);
             let y: u64 = s.size.height / 2;
-            let x: u64 = |layout|::tile_left(s.size.width, count, true, user -| 1) +| |layout|::tile_width(true) / 2;
+            let x: u64 = |layout|::picker_left(s.size.width, count, user -| 1) +| 64;
             |workspace|::input(w, s, |screen|::Event { kind: 0x100000101, a: x, b: y });
             match w.depth == 0 {
                 true -> |workspace|::input(w, s, |screen|::Event { kind: 0x100000001, a: x, b: y }),
@@ -52,9 +54,10 @@ public machine open(w: @mutable |workspace|::Session, s: @mutable |screen|::Scre
 machine enter(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, depth: u64, notes: u64, expected: u64) terminates? {
     transition expected <= 3 && expected == w.depth && !w.io.failed {
         true -> {
-            match notes & 1 != 0 {
-                true -> |workspace|::shortcut(w, s, 1),
-                false -> {}
+            match {
+                notes & 1 != 0 -> |workspace|::shortcut(w, s, 1),
+                notes & 8 == 0 -> |workspace|::shortcut(w, s, 0),
+                _ -> {}
             };
             transition expected < depth && !w.io.failed {
                 true -> {

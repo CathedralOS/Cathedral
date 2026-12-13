@@ -1,6 +1,12 @@
 # Hosted desktop policy tests
 
-This program links the shipping Background, Chooser, Colors and Notes Omega applications for a Linux host. It supplies protocol replies directly to each application's state machine. The assertions exercise Background handling unavailable storage, Notes using a temporary document and encoding NTS1, and Chooser acquiring services in picker mode, wrapping keyboard selection and rendering a named Notes icon.
+This program links the shipping Background, Chooser, Colors and Notes Omega applications for a Linux host. It supplies protocol replies directly to each application's state machine. The assertions exercise Background handling unavailable storage, Notes using a temporary document and encoding NTS1, and Chooser acquiring services in picker mode and wrapping keyboard selection.
+
+The [Chooser cases](chooser.omg) also check title and artwork parsing,
+bitmap and shape sampling, stale revisions, wrong objects and refusal on
+catalogue refresh. A duplicate task and an off-page task must keep distinct
+targets. Replacing a task row after drawing must leave the old ticket on
+the close request.
 
 The Colors cases reopen an MC01 document, press Enter, and inspect the exact write and expected revision. They cover an acknowledged commit, rejection before commit and loss of a reply after commit. After either failure, Enter reloads the document. Each case counts every emitted write and requires exactly one.
 

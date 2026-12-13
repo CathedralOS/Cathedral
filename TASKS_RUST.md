@@ -38,6 +38,47 @@ Fresh staging also produced a separate disk and QEMU argument file. The
 saved disk was deliberately left unopened. Linux and macOS launches have
 not been run in this Windows session.
 
+### Chooser island and app resources
+
+The [launcher](source/distribution/applications/chooser/README.md) now
+centers a compact strip in each granted bar. Apps reopens the scoped list.
+The owner decides whether to start another instance. Select and ordinary
+close use the ticket drawn on the bar. [Presentation records](source/distribution/applications/chooser/RESOURCES.md)
+are optional and bounded. The packager can add a small bitmap or shapes
+before the existing title. Chooser never runs the target to obtain these.
+
+Fresh linked Windows workspaces start on the Dusk landscape. Apps acquire
+their endpoints on demand. Resume can restore an empty workspace. The
+linked program list still consists of Colors, Notes and Nested when
+offered. Standalone execution remains a separate path. The guest keeps
+the Background solid paint and loads programs from the installed volume.
+
+The Linux native desktop checks passed, including three bars, resize,
+protected drafts, profile separation, inherited restrictions and service
+retirement. Under Wine the Windows build opened Apps and Notes, switched
+to Colors and back, nested twice by pointer and refused parent close with
+a dirty descendant. Native policy and elf-trim tests passed. A bad custom
+icon was refused before modifying the output. Source layout and executable
+boundary checks passed.
+
+On a separate guarded disk, installed the newly linked Chooser and
+repackaged icons with the existing desktop kernel and services. The first
+TCG attempt under compile load returned 1 between the ready message and
+the picker. With `-icount shift=2,sleep=off`, QEMU drew the picker, created
+a user, read the five first-page icons, launched Notes, accepted a draft
+and started a second blank Notes via Apps. Selecting the first pin
+restored the original dirty document. This run also exposed a guest-only
+management grant widening the bar on every launch. The follow-up keeps
+ordinary Settings visible and puts End App in Apps and on warnings.
+The native policy test now covers the granted, expanded and revoked cases.
+A second fresh disk with the follow-up build passed normal-clock QEMU
+TCG with the concurrent compiles paused. Created a user, launched Notes,
+typed a draft, opened Apps, verified End App defaulted to Cancel and
+kept the draft, paged to Tone and back, and opened a nested user with its
+own four-icon bar above the five-icon parent. Checked both bars against
+the updated pixel probes. The earlier startup exit under load has no
+confirmed cause. Full QMP workload coverage remains open.
+
 ### Interactive Windows workspace
 
 The [native desktop](tools/native-desktop/README.md#resize-the-desktop)

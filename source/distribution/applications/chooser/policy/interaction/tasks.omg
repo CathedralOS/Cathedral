@@ -1,37 +1,65 @@
+use layout.omg;
 use interaction/model.omg;
 
-use layout.omg;
-
-// A hit on empty taskbar space is consumed without selecting a task.
-public machine task_click(left: u64, height: u64, input: |model|::Input, tasks: @[|model|::Task; 3]) -> |model|::TaskHit {
+// Dispatch against the exact task ticket the user saw. An app can be
+// launched afresh in Apps mode, even if a previous instance is active.
+public machine task_click(
+    d: @|layout|::Dock,
+    height: u64,
+    input: |model|::Input,
+    paged: bool
+) -> |model|::TaskHit {
     transition input {
-        |model|::Input::Pointer { x, y, clicked } -> pointer(left, height, x, y, clicked, tasks),
-        _ -> (|model|::TaskHit { hit: false, ticket: 0u64, close: false })
+        |model|::Input::Pointer { x, y, clicked } -> {
+            let top: u64 = |layout|::tile_top(height, false);
+            let start: u64 = d.left +| |layout|::APPS;
+            transition {
+                !clicked || !|layout|::inside(y, top, 64) || x < start || x >= d.controls -> miss(),
+                x < d.pins && (x -| start) / 64 < 3 -> hit(@d.tickets, d.slots[(x -| start) / 64], (x -| start) % 64, y -| top, 64),
+                d.pitch > 0 -> {
+                    let cell: u64 = ((x -| d.pins) / d.pitch) +| 1;
+                    let local: u64 = (x -| d.pins) % d.pitch;
+                    let last: bool = x -| local +| d.pitch == d.controls;
+                    let width: u64 = match paged && last {
+                        true -> d.pitch -| |layout|::MORE,
+                        false -> d.pitch
+                    };
+                    transition cell < 6 && local < width {
+                        true -> pin(@d.tickets, d.running[cell], local, y -| top, width),
+                        false -> miss()
+                    }
+                },
+                _ -> miss()
+            }
+        },
+        _ -> miss()
     }
-    machine pointer(left: u64, height: u64, x: u64, y: u64, clicked: bool, tasks: @[|model|::Task; 3]) -> |model|::TaskHit {
-        let top: u64 = (height -| 32) / 2u64;
-        transition clicked && |layout|::inside(x, left, 432u64) && |layout|::inside(y, top, 32u64) {
-            true -> hit(left, x, tasks),
-            _ -> (|model|::TaskHit { hit: false, ticket: 0u64, close: false })
-        }
+}
+machine pin(
+    tasks: @[u64; 3],
+    slot: u64,
+    x: u64,
+    y: u64,
+    width: u64
+) -> |model|::TaskHit {
+    transition slot > 0 {
+        true -> hit(tasks, slot - 1, x, y, width),
+        false -> miss()
     }
-    machine hit(left: u64, x: u64, tasks: @[|model|::Task; 3]) -> |model|::TaskHit {
-        transition x >= left {
-            true -> offset(x - left, tasks),
-            _ -> (|model|::TaskHit { hit: true, ticket: 0u64, close: false })
-        }
-    }
-    machine offset(x: u64, tasks: @[|model|::Task; 3]) -> |model|::TaskHit {
-        transition x < 432u64 {
-            true -> ticket(x, tasks),
-            _ -> (|model|::TaskHit { hit: true, ticket: 0u64, close: false })
-        }
-    }
-    machine ticket(x: u64, tasks: @[|model|::Task; 3]) -> |model|::TaskHit requires x < 432u64 {
-        let index: u64 = x / 144u64;
-        transition tasks[index].available && tasks[index].ticket != 0u64 {
-            true -> (|model|::TaskHit { hit: true, ticket: tasks[index].ticket, close: x % 144u64 >= 124u64 }),
-            _ -> (|model|::TaskHit { hit: true, ticket: 0u64, close: false })
-        }
+}
+machine miss(
+) -> |model|::TaskHit {
+    |model|::TaskHit { hit: false, ticket: 0, close: false }
+}
+machine hit(
+    tasks: @[u64; 3],
+    index: u64,
+    x: u64,
+    y: u64,
+    width: u64
+) -> |model|::TaskHit {
+    transition index < 3 && tasks[index] != 0 {
+        true -> (|model|::TaskHit { hit: true, ticket: tasks[index], close: x >= width -| 18 && y < 22 }),
+        false -> miss()
     }
 }
