@@ -11,8 +11,10 @@ use settings.omg;
 use {chooser}/settings/settings.omg as edits;
 use screen.omg;
 use bus.omg;
+use acquisition.omg;
 
 public data Launcher {
+    rights: |acquisition|::Rights;
     pair: u64;
     app: |local_state|::State;
     p: |op|::Exchange;
@@ -60,6 +62,12 @@ machine drive(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|
         let poll: bool = l.p.frame[0] == |protocol|::MATRIX_POLL && command in |op|::Command::Interaction;
         l.p.transport_status = 0;
         match command {
+            |op|::Command::AcquireInteraction -> {
+                l.p.transport_status = |acquisition|::acquire(b, @mutable l.rights, false, true, l.p.frame[0], l.p.frame[1]);
+            },
+            |op|::Command::AcquireStorage -> {
+                l.p.transport_status = |acquisition|::acquire(b, @mutable l.rights, true, true, l.p.frame[0], l.p.frame[1]);
+            },
             |op|::Command::Clock -> { let time: u64 = l.tick; |op|::message(@mutable l.p, time, 0, 0, 0, 0, 0, 0, 0); },
             |op|::Command::BindStorage -> |op|::message(@mutable l.p, 0, 1, 0, 0, 0, 0, 0, 0),
             |op|::Command::Storage -> service(b, l, s, e, true),
@@ -84,7 +92,7 @@ machine drive(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|
 // still use the same staging page for the out-of-line body.
 machine service(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|::Screen,
     e: |screen|::Event, storage: bool) terminates? {
-    transition |bus|::request(b, @mutable l.p.frame) {
+    transition |acquisition|::available(b, @l.rights, storage) && |bus|::request(b, @mutable l.p.frame) {
         true -> {
             match storage {
                 true -> |directory|::serve(@mutable l.directory, @mutable l.p),
@@ -92,7 +100,7 @@ machine service(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |scree
             };
             _ = |bus|::reply(b, @mutable l.p.frame);
         },
-        false -> {}
+        false -> { l.p.transport_status = |protocol|::IO_ERROR; }
     }
 }
 

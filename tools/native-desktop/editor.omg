@@ -6,6 +6,7 @@ use {notes}/rendering/pixels.omg;
 use {protocol}/main.omg as protocol;
 use screen.omg;
 use bus.omg;
+use acquisition.omg;
 use presentation.omg;
 use {notes_process}/application/application.omg as application;
 use {notes_process}/services/replies.omg;
@@ -14,6 +15,7 @@ use {runtime}/storage/main.omg as storage;
 use {notes}/document/document.omg;
 
 public data Task {
+    rights: |acquisition|::Rights;
     no_storage: bool;
     scope: |storage|::Scope;
     read_only: bool;
@@ -42,8 +44,12 @@ machine drive(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Sc
     transition {
         remaining == 0 || cmd in |op|::Command::Exit -> retire(t),
         cmd in |op|::Command::Wait -> { t.waiting = true; true },
-        t.no_storage && cmd in |op|::Command::AcquireStorage ->
-            drive(b, t, s, e, |op|::Reply::Complete, |protocol|::UNAVAILABLE, remaining -| 1),
+        cmd in |op|::Command::AcquireInteraction || cmd in |op|::Command::AcquireStorage -> {
+            let result: u64 = |acquisition|::acquire(b, @mutable t.rights,
+                cmd in |op|::Command::AcquireStorage, !t.no_storage, 1, 1);
+            transition { _ -> drive(b, t, s, e, |op|::Reply::Complete, result, remaining -| 1) }
+        },
+        !|acquisition|::available(b, @t.rights, false) -> retire(t),
         _ -> {
             let result: |op|::Reply = execute(b, t, s, e, cmd);
             let next: |screen|::Event = match cmd in |op|::Command::Poll {
@@ -53,6 +59,8 @@ machine drive(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Sc
         }
     }
     machine retire(t: @mutable Task) -> bool {
+        mutable empty: |acquisition|::Rights;
+        t.rights = empty;
         mutable fresh: |local_state|::State;
         t.app = fresh;
         t.waiting = false;
@@ -66,15 +74,15 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
         |op|::Command::View -> decode(cmd, |presentation|::view(b, s, t.epoch, e, false)),
         |op|::Command::CreateSurface { epoch, rank } -> decode(cmd, |presentation|::create(b, t.epoch, epoch, rank)),
         |op|::Command::Paint { epoch, surface, width, height, color } -> {
-            |screen|::fill(s, 0, 0, width, height, color);
+            let words: [u64; 8] = |presentation|::paint(b, s, t.epoch, epoch, surface, width, height, color);
             // Repainting the base must preserve unchanged higher surfaces.
-            match t.close_image.epoch == epoch {
+            match words[0] == 0 && t.close_image.epoch == epoch {
                 true -> { _ = draw(@t.app, s, t.close_image, 0, 0); }, false -> {}
             };
-            match t.tabs.epoch == epoch {
+            match words[0] == 0 && t.tabs.epoch == epoch {
                 true -> { _ = draw(@t.app, s, t.tabs, t.tab_kind, 0); }, false -> {}
             };
-            |op|::Reply::Presented { status: 0 }
+            transition { _ -> decode(cmd, words) }
         },
         // The native display reads the app's raster on publication.
         |op|::Command::StageText { offset, words } -> (|op|::Reply::Complete),
@@ -90,7 +98,7 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
             transition { _ -> draw(@t.app, s, image, kind, 0) }
         },
         |op|::Command::Cursor { epoch, channel, hidden } -> (|op|::Reply::Cursor { status: |protocol|::DENIED }),
-        _ -> match t.no_storage {
+        _ -> match !|acquisition|::available(b, @t.rights, true) {
             true -> |op|::Reply::Complete,
             false -> |documents|::execute(b, @mutable t.scope, @mutable t.files, cmd, t.read_only)
         }

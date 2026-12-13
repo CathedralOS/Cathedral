@@ -32,6 +32,28 @@ public machine create(b: @mutable |bus|::Bus, current: u64, epoch: u64, rank: u6
         false -> denied()
     }
 }
+// The base layer fills exactly one current view. Rasterize only after the
+// scheduled provider receives and validates the complete paint message.
+public machine paint(b: @mutable |bus|::Bus, s: @mutable |screen|::Screen, current: u64, epoch: u64,
+    surface: u64, width: u64, height: u64, color: u64) -> [u64; 8] terminates? {
+    mutable frame: [u64; 8] = [|protocol|::MATRIX_PAINT, epoch, surface, 0, 0, width, height, color];
+    transition |bus|::request(b, @mutable frame) {
+        true -> {
+            let valid: bool = frame[0] == |protocol|::MATRIX_PAINT && frame[1] == current && current != 0
+                && frame[2] == 1 && frame[3] == 0 && frame[4] == 0
+                && frame[5] == s.area.width && frame[6] == s.area.height && frame[7] <= 0xffffff;
+            match valid {
+                true -> {
+                    |screen|::fill(s, 0, 0, frame[5], frame[6], frame[7]);
+                    frame = [0, 0, 0, 0, 0, 0, 0, 0];
+                },
+                false -> { frame = denied(); }
+            };
+            transition |bus|::reply(b, @mutable frame) { true -> (frame), false -> denied() }
+        },
+        false -> denied()
+    }
+}
 machine denied() -> [u64; 8] {
     [|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0]
 }

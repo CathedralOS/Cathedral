@@ -97,6 +97,14 @@ transferred record increases **Objects sent**, even if the provider
 later refuses to store it.
 Press **Escape** or **F6** to return.
 
+Before loading an image, **Current services** shows what each running
+client at the visible level actually acquired. Compare **Chooser** and
+**Background**. Only the launcher gets storage. Open Notes, then compare
+its storage row with a temporary child using the steps below. The live
+rows track startup grants. Turning off writes leaves a read-only grant
+in place. The program inspection pages replace this view after a file
+loads.
+
 ### Try a restricted subtree
 
 To start a child without app storage, press **F6**, then **F1**. The
@@ -149,7 +157,9 @@ initialized bytes, zero-fills the remaining memory and reports the entry,
 stack size and access rights. The loaded image is data in the host. It is
 never entered, granted a service, persisted or installed by this action.
 To run that file with the installed kernel and its isolation, use
-**Desktop · QEMU · Try build/preview.elf · Fresh disk** in VS Code.
+**Desktop · QEMU · Try build/preview.elf · Fresh disk** or the
+[hardware accelerated launch](../boot-harness-rs/README.md#try-an-independently-built-app)
+in VS Code.
 
 ### Check a program's service requirements
 
@@ -191,6 +201,7 @@ detects accidental corruption and provides no authentication.
 
 [The window](main.omg) is one ahead-of-time Windows executable. It links
 the distribution's [Chooser](../../source/distribution/applications/chooser/app/main.omg),
+[Background](../../source/distribution/applications/background/app/main.omg),
 [Colors](../../source/distribution/applications/colors/app/main.omg) and
 [Notes](../../source/distribution/applications/notes/app/main.omg) packages.
 [Workspace](workspace.omg) runs a separate instance of the launcher for
@@ -207,14 +218,24 @@ and [close decisions](../../source/distribution/matrix/service/children/control/
 templates. [Note objects](documents.omg) have local IDs and revisions.
 
 The [transport](bus.omg) creates a Cathedral kernel session for the window.
-The picker has one client and provider pair. Each level has three more
-pairs, one each for Chooser, Colors and Notes. These adapters live for the
+The picker has one client and provider pair. Each level has four more
+pairs for Chooser, Background, Colors and Notes. These adapters live for the
 session and the kernel schedules their turns. The Matrix catalogue still
 issues and retires the app instance tickets. For a request the client sends
 an eight-word frame on its own endpoint and blocks. The provider receives
 that frame and responds on the reverse endpoint. The client resumes, reads
 the reply and eventually parks when the application waits for input.
 
+- [Startup](acquisition.omg) sends ACQUIRE frames through each pair.
+  The provider uses the [service selector](../../source/platform/contracts/reference/services.omg)
+  to check the version, grant and requested part. The linked client
+  records the service parts locally for the lifetime of that instance.
+  In the guest the provider transfers a notification and storage endpoints.
+  The linked adapters still share their original channel.
+- [Background](backdrop.omg) probes storage, confirms its refusal and
+  paints the workspace whenever it receives a new view. It has no input.
+  Background and Notes send base paint frames through the scheduled
+  provider, which checks the view, base layer and dimensions.
 - Chooser sends interaction and storage frames through these channels.
   Image staging and out-of-line data use linked buffers.
 - Colors and Notes send [view, poll and surface creation](presentation.omg)
@@ -225,8 +246,8 @@ the reply and eventually parks when the application waits for input.
   object](loan.omg) through the kernel's memory IPC operations. The host
   supplies one page for the duration of the transfer. The receiver uses
   its own read grant, then releases it. Colors reads fit inside the reply.
-  The provider stores the records locally. Drawing and owner queries
-  still use local calls.
+  The provider stores the records locally. Raster images, Colors
+  rectangles and owner queries still use local calls.
 - The host completes each turn synchronously. An IPC failure stops the
   session and is reported in the host strip. Restart the window to recover.
 

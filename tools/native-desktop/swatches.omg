@@ -10,10 +10,12 @@ use binding.omg;
 use screen.omg;
 use loan.omg;
 use bus.omg;
+use acquisition.omg;
 use presentation.omg;
 use {colors_process}/replies.omg;
 
 public data Task {
+    rights: |acquisition|::Rights;
     scope: |storage|::Scope;
     read_only: bool;
     app: |local_state|::State;
@@ -28,24 +30,32 @@ public data Task {
 public machine run(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) -> bool terminates? {
     match focus { true -> { t.epoch = t.epoch +| 1; }, false -> {} };
     let reply: |op|::Reply = match t.waiting { true -> |op|::Reply::Wake, false -> |op|::Reply::Complete };
-    transition { _ -> drive(b, t, s, e, reply, 128) }
+    transition { _ -> drive(b, t, s, e, reply, 0, 128) }
 }
 
-machine drive(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, reply: |op|::Reply, remaining: u64) -> bool terminates? {
-    let done: |op|::Completion = |op|::Completion { transport_status: 0, reply: reply };
+machine drive(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event,
+    reply: |op|::Reply, status: u64, remaining: u64) -> bool terminates? {
+    let done: |op|::Completion = |op|::Completion { transport_status: status, reply: reply };
     let cmd: |op|::Command = |app|::advance(@mutable t.app, @done);
     transition {
         remaining == 0 || cmd in |op|::Command::Exit -> retire(t),
         cmd in |op|::Command::Wait -> { t.waiting = true; true },
+        cmd in |op|::Command::AcquireInteraction || cmd in |op|::Command::AcquireStorage -> {
+            let result: u64 = |acquisition|::acquire(b, @mutable t.rights, cmd in |op|::Command::AcquireStorage, true, 1, 1);
+            transition { _ -> drive(b, t, s, e, |op|::Reply::Complete, result, remaining -| 1) }
+        },
+        !|acquisition|::available(b, @t.rights, true) -> retire(t),
         _ -> {
             let result: |op|::Reply = execute(b, t, s, e, cmd);
             let next: |screen|::Event = match cmd in |op|::Command::Poll {
                 true -> |screen|::Event { kind: 0, a: 0, b: 0 }, false -> e
             };
-            transition { _ -> drive(b, t, s, next, result, remaining -| 1) }
+            transition { _ -> drive(b, t, s, next, result, 0, remaining -| 1) }
         }
     }
     machine retire(t: @mutable Task) -> bool {
+        mutable empty: |acquisition|::Rights;
+        t.rights = empty;
         mutable fresh: |local_state|::State;
         t.app = fresh;
         t.waiting = false;
