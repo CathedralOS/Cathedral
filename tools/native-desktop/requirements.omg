@@ -1,0 +1,57 @@
+// Inspect the same file snapshot that passed kernel image validation.
+// The platform scanner chooses the ranges. The stock Matrix resolves the
+// declared imports against hypothetical offers, without issuing a grant.
+use {services}/types.omg;
+use {services}/image.omg as scanner;
+use {services}/main.omg as contracts;
+use {matrix}/children/launch/imports.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Requirements {
+    declaration: |types|::Declaration;
+    declared: bool;
+}
+public machine scan(out: @mutable Requirements, bytes: @[u8]) -> bool terminates? {
+    mutable state: |scanner|::ImageScan;
+    let first: |scanner|::ImageRead = |scanner|::begin_image(bytes.length, @mutable state);
+    transition { _ -> inspect(out, bytes, @mutable state, first, 34) }
+}
+machine inspect(out: @mutable Requirements, bytes: @[u8], state: @mutable |scanner|::ImageScan,
+    read: |scanner|::ImageRead, budget: u64) -> bool terminates? {
+    // At most one ELF header and two reads per program header.
+    transition {
+        read.kind == |scanner|::IMAGE_ABSENT -> { out.declared = false; true },
+        read.offset > bytes.length || read.bytes > bytes.length -| read.offset -> (false),
+        read.kind == |scanner|::IMAGE_READ && budget > 0 && read.bytes <= 64 -> {
+            mutable chunk: [u8; 64];
+            collect(@mutable chunk[..], bytes, read, 0);
+            let next: |scanner|::ImageRead = |scanner|::advance_image(state, @chunk, read.bytes);
+            transition { _ -> inspect(out, bytes, state, next, budget -| 1) }
+        },
+        read.kind == |scanner|::IMAGE_FOUND && read.bytes <= 168 -> {
+            mutable record: [u8; 168];
+            collect(@mutable record[..], bytes, read, 0);
+            out.declared = |contracts|::decode(@record, read.bytes, @mutable out.declaration);
+            out.declared
+        },
+        _ -> (false)
+    }
+}
+machine collect(dest: @mutable [u8], bytes: @[u8], read: |scanner|::ImageRead, i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(168u64) {
+    let at: u64 = read.offset +| i;
+    transition i < 168 && i < read.bytes && i < dest.length && at < bytes.length {
+        true -> {
+            dest[i] = bytes[at];
+            transition { _ -> collect(dest, bytes, read, i + 1) }
+        },
+        false -> {}
+    }
+}
+public machine resolve(r: @Requirements, storage: bool) -> |types|::Binding {
+    let offered: u64 = match storage { true -> |types|::INTERACTION | |types|::STORAGE, false -> |types|::INTERACTION };
+    transition r.declared {
+        true -> |imports|::select(@r.declaration.entries, r.declaration.count, r.declaration.brokered, offered),
+        false -> (|types|::Binding { status: |types|::MALFORMED, mask: 0, contract: 0 })
+    }
+}

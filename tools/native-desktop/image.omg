@@ -1,6 +1,7 @@
 // A private data backing for one admitted program image. No host code is
 // entered and no supplied byte is treated as a Windows address or handle.
 use {user_tasks}/elf.omg;
+use requirements.omg;
 use {omega}/language/core/math/nat.omg;
 
 public data Region [copy] {
@@ -11,6 +12,7 @@ public data Region [copy] {
     writable: bool;
 }
 public data Program {
+    requirements: |requirements|::Requirements;
     entry: u64;
     stack_pages: u64;
     count: u64;
@@ -26,6 +28,7 @@ public data Result [copy] {
     case Unsupported;
     case InvalidRegion;
     case InvalidEntry;
+    case InvalidDeclaration;
 }
 public machine load(out: @mutable Program, bytes: @[u8]) -> Result terminates? {
     transition |elf|::elf_parse(bytes, |elf|::ELF_MACHINE_X86_64) {
@@ -48,12 +51,19 @@ machine prepare(out: @mutable Program, bytes: @[u8], image: @|elf|::ElfImage) ->
     transition image.count > 0 && image.count <= 8 && image.file_len == bytes.length
         && image.stack_pages > 0 && image.stack_pages <= |elf|::MAX_STACK_PAGES && fits(image, 0) {
         true -> {
-            clear(out, 0);
-            out.entry = image.entry;
-            out.stack_pages = image.stack_pages;
-            out.count = image.count;
-            populate(out, bytes, image, 0);
-            Result::Loaded
+            mutable metadata: |requirements|::Requirements;
+            transition |requirements|::scan(@mutable metadata, bytes) {
+                true -> {
+                    clear(out, 0);
+                    out.requirements = metadata;
+                    out.entry = image.entry;
+                    out.stack_pages = image.stack_pages;
+                    out.count = image.count;
+                    populate(out, bytes, image, 0);
+                    Result::Loaded
+                },
+                false -> (Result::InvalidDeclaration)
+            }
         },
         false -> (Result::InvalidRegion)
     }
