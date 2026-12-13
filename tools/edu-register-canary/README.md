@@ -849,3 +849,25 @@ with vector 81 and no asserted line. The kernel reported the entry unavailable.
 In all four guests, QEMU independently read back the original selector (2)
 and both redirection words after the workload returned. This check neither
 programs the route nor grants it to a driver.
+
+### Checking the processor mode before local APIC acknowledgement
+
+The q35 MADT supplies a local APIC address. The running CPU's
+`IA32_APIC_BASE` register identifies the enabled access mode and selected
+page. Reading this register is a prerequisite for using a local xAPIC MMIO
+EOI on the bootstrap processor. The standalone EFI check reads selector
+`0x1b` once. It expects global enable, the bootstrap processor bit, x2APIC
+disabled and the supported q35 page at `0xfee00000`. Its EFI status is zero
+for that combination and EFI_UNSUPPORTED otherwise. [Mode check](apic-mode/main.omg) · [Register facts](../../source/platform/drivers/facts/local_apic.omg)
+
+```sh
+omega --target uefi_x86_64 --build-dir build/edu-apic-mode tools/edu-register-canary/apic-mode/build.omg
+```
+
+Stock Omega `7cf2551d06bc` and `63ed2c66b718` both stopped during native
+publication with `MSR read selector has no target-defined architectural
+footprint`. Changing only the selector to `IA32_PAT` (`0x277`) produced
+an EFI application on each compiler. The mode check therefore has no guest
+result yet. A stopped q35 guest reported an enabled local APIC through
+QEMU; the guest kernel still needs its own checked mode observation before
+it can use the local EOI register. [Omega's x86-64 MSR model](https://github.com/CathedralOS/Omega/blob/63ed2c66b7180b8c4f19b6bbf70788b86c503e6d/source-rust/subsystems/compiler/psi-to-native/targets/target-x86_64/src/model_specific_state.rs)

@@ -11315,6 +11315,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   preserved the selector and both redirection words, including an unmasked
   entry that the kernel rejected.
   [Post-exit controller checks](tools/edu-register-canary/README.md#inspecting-the-selected-io-apic-entry-after-exit).
+  Local APIC acknowledgement also needs a native `IA32_APIC_BASE` read. Two
+  released compiler snapshots rejected selector 0x1b and published the
+  identical EFI check with the PAT selector instead. The checked target
+  needs a read footprint for this MSR before the kernel can confirm its
+  xAPIC access mode. [Mode check and compiler results](tools/edu-register-canary/README.md#checking-the-processor-mode-before-local-apic-acknowledgement).
   The ring-3 driver still needs a live register lease, a routed interrupt
   waiter, retirement and a fresh lease on relaunch.
   Omega `2bc3a70c706` builds and runs lifetime-qualified static callbacks
