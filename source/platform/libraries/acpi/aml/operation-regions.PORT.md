@@ -156,3 +156,11 @@ extent, or when a field requires a Global Lock, evaluation returns its
 outstanding region request. Stores and read-modify-write targets also return
 their requests. [Method continuation](../pipeline/table_field_resume.omg) ·
 [Method and budget cases](../../../../../tools/acpi-method-canary/table_method_reads.omg)
+
+DerefOf can supply a value from the copy when its String or indexed NameString
+resolves to a normal Field. An explicit RefOf can also carry a descriptor to a
+numeric consumer in a calling method. In these cases the engine has finished
+the expression or call before the read. It contributes the bytes to the parent
+operation at its existing execution position. A write target, Increment target
+or register outside the supplied copy keeps its unresolved request.
+[Reference and nested-call cases](../../../../../tools/acpi-method-canary/table_reference_reads.omg)
