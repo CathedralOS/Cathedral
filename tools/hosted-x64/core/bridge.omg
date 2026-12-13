@@ -1,3 +1,4 @@
+use storage.omg;
 use objects.omg;
 // One process-local control peer and one preinstalled Matrix connector.
 // Handles name no host objects. A stopped trap is an explicit handoff to
@@ -13,11 +14,13 @@ const WRITER: u64 = 10;
 const READER: u64 = 11;
 const WAIT: u64 = 12;
 public const SIGNAL: u64 = 13;
-const TX: u64 = 14;
+public const TX: u64 = 14;
 const RX: u64 = 15;
-const WAKE: u64 = 16;
+public const WAKE: u64 = 16;
 
 public data Session {
+    storage: |storage|::Peer;
+    right: u64;
     object: |objects|::Object;
     step: u64;
     tick: u64;
@@ -50,6 +53,9 @@ public machine handle(m: @mutable |cpu|::Cpu, s: @mutable Session) -> bool {
         op == |user|::MEMORY_SHARE_MUTABLE && (a == |owner|::WRITER || (s.issued && a == WRITER))
             && b == 0 && c == 0 -> |execute|::reply(m, |user|::BUSY),
         op == |user|::WRITE && c == 0 && b <= |user|::MAX_WRITE && |cpu|::permits(m, a, b, |cpu|::READ) -> |execute|::reply(m, b),
+        |storage|::service(m, @mutable s.storage) -> (true),
+        op == |user|::IPC_SEND_MEMORY && a == |storage|::TX && s.storage.step == |storage|::READY
+            -> |objects|::handle(m, @mutable s.object, |storage|::TX),
         |objects|::handle(m, @mutable s.object, TX) -> (true),
         (op == |user|::MEMORY_PAGES || op == |user|::MEMORY_MAP_SHARED) && b == 0 && c == 0 -> mapping(m, s, op, a),
         op == |user|::NOTIFY_WAIT && a == WAIT && s.bell -> {
@@ -62,10 +68,21 @@ public machine handle(m: @mutable |cpu|::Cpu, s: @mutable Session) -> bool {
             transition { _ -> |execute|::reply(m, value) }
         },
         op == |user|::NOTIFY_WAIT && (a == WAIT || a == |owner|::WAIT) && c == 1 -> |execute|::reply(m, |user|::NOTIFY_TIMED_OUT),
-        op == |user|::NOTIFY_RECEIVE && a == RX && s.grant != 0 -> {
-            let packet: [u64; 3] = [8, WAKE, s.grant];
+        op == |user|::NOTIFY_RECEIVE && a == RX && s.grant != 0 && s.right != WAKE -> |execute|::reply(m, |user|::TOO_SMALL),
+        a == RX && s.grant != 0 && ((op == |user|::NOTIFY_RECEIVE && s.right == WAKE)
+            || (op == |user|::IPC_RECEIVE_CAP && s.right != WAKE)) -> {
+            let packet: [u64; 3] = [8, s.right, s.grant];
             transition |gate|::output(m, b, @packet[..], 24, 8) && m.regs[0] == 8 {
-                true -> { s.grant = 0; true },
+                true -> {
+                    match s.right {
+                        |storage|::TX -> { s.storage.parts = s.storage.parts | 1; },
+                        |storage|::RX -> { s.storage.parts = s.storage.parts | 2; },
+                        _ -> {}
+                    };
+                    s.grant = 0;
+                    s.right = 0;
+                    true
+                },
                 false -> (false)
             }
         },
@@ -83,13 +100,15 @@ machine mapping(m: @mutable |cpu|::Cpu, s: @Session, op: u64, name: u64) -> bool
     let slot: u64 = match {
         name == |owner|::WRITER -> 0, name == |owner|::READER -> 1,
         s.issued && name == WRITER -> 2, s.issued && name == READER -> 3,
+        s.storage.step == |storage|::READY && name == |storage|::WRITER -> 6,
+        s.storage.step == |storage|::READY && name == |storage|::READER -> 7,
         _ -> 4
     };
     transition {
-        slot >= 4 -> |execute|::reply(m, |user|::BAD_HANDLE),
+        slot == 4 -> |execute|::reply(m, |user|::BAD_HANDLE),
         op == |user|::MEMORY_PAGES -> |execute|::reply(m, 1),
         _ -> {
-            m.active = m.active | (1u64 << (slot & 3));
+            m.active = m.active | (1u64 << (slot & 7));
             transition { _ -> |execute|::reply(m, |cpu|::page_address(slot)) }
         }
     }
@@ -101,8 +120,10 @@ terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
             let kind: u64 = |cpu|::input(m, a, 8);
             let handle: u64 = |cpu|::input(m, a +| 8, 8);
             let ready: bool = match kind {
-                0 -> (handle == |owner|::RX && |owner|::queued(s.step)) || (handle == RX && s.grant != 0),
-                2 -> (handle == WAIT && s.bell) || (handle == WAKE && s.wake),
+                0 -> (handle == |owner|::RX && |owner|::queued(s.step)) || (handle == RX && s.grant != 0)
+                    || (handle == |storage|::RX && |storage|::queued(@s.storage)),
+                2 -> (handle == WAIT && s.bell) || (handle == WAKE && s.wake)
+                    || (handle == |storage|::WAIT && s.storage.bell),
                 _ -> false
             };
             transition ready {

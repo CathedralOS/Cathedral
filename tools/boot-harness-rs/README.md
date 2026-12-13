@@ -134,8 +134,9 @@ This tests an installed app in the full QEMU guest. In the
 [native Windows inspector](../native-desktop/README.md#inspect-a-running-workspace-or-a-local-program)
 F6 then F7 loads the same file as data and reports its memory layout.
 F5 in the inspector explicitly starts the [interpreted preview](../native-desktop/README.md#run-an-independent-program).
-It supports Interaction without storage. Use Notes for typing or Background
-for paint. Colors requires storage and can run in the full guest.
+Use F5 for Interaction without storage or F9 to offer a private in-memory
+store as well. Try Notes for typing or Background for paint. Colors
+requires storage, so use F9 or the full guest for it.
 
 ## Choosing a test
 

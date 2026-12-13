@@ -1,0 +1,114 @@
+// A disposable storage realm for one isolated launch. Records never leave
+// this value. The caller preserves it only across an explicit same-file restart.
+use {protocol}/main.omg as protocol;
+use state.omg as cpu;
+use {omega}/language/core/math/nat.omg;
+
+public data Record [copy] {
+    words: [u64; 31];
+    length: u64;
+    revision: u64;
+}
+public data Volume [copy] {
+    items: [Record; 8];
+    count: u64;
+    writes: u64;
+}
+public data Scope {
+    volume: Volume;
+    bound: bool;
+    serial: u64;
+    grant: u64;
+    live: bool;
+}
+
+public machine request(m: @mutable |cpu|::Cpu, s: @mutable Scope, frame: @[u64; 8], id: u64,
+    pages: u64, attached: bool, tick: u64) -> [u64; 8] {
+    let op: u64 = frame[0] & 255;
+    let name: u64 = frame[1];
+    let n: u64 = frame[4];
+    let create: bool = name == 0 && frame[2] == 0 && frame[3] == 1;
+    transition {
+        frame[7] <= tick || frame[5] != 0 || frame[6] != 0 -> denied(),
+        frame[0] == 12 && !s.bound && !attached && name == 0 && frame[2] == 0 && frame[3] == 0 && n == 0 -> {
+            s.bound = true;
+            [0, 1, 1, 0, 0, 0, 0, 0]
+        },
+        !s.bound || (frame[0] >> 8) != 0x101 || attached != (op == |protocol|::STORE_PUBLISH) -> denied(),
+        op == |protocol|::STORE_LIST && name == 1 -> list(@s.volume, frame[3]),
+        attached && (n == 0 || n > 244 || n > pages *| 4096) -> denied(),
+        attached && create -> {
+            let record: Record = read(m, n);
+            transition { _ -> add(@mutable s.volume, record) }
+        },
+        name > 0 && name <= 8 && name <= s.volume.count -> existing(m, s, frame, id, name - 1),
+        _ -> failed()
+    }
+}
+machine existing(m: @mutable |cpu|::Cpu, s: @mutable Scope, f: @[u64; 8], id: u64, i: u64) -> [u64; 8]
+requires i < 8 {
+    let op: u64 = f[0] & 255;
+    let r: Record = s.volume.items[i];
+    transition {
+        op == |protocol|::STORE_HEAD -> ([0, i + 1, r.revision, r.length, 0, 0, 0, 0]),
+        op == |protocol|::STORE_READ && f[4] >= r.length && r.length <= 8 -> ([0, i + 1, r.revision, r.length, r.words[0], 0, 0, 0]),
+        r.revision != f[2] -> failed(),
+        op == |protocol|::STORE_COPY && f[3] == 1 -> add(@mutable s.volume, r),
+        op == |protocol|::STORE_PUBLISH && f[3] == 0 && r.revision < 0xffffffffffffffff -> {
+            let record: Record = read(m, f[4]);
+            transition { _ -> save(@mutable s.volume, i, record, r.revision +| 1) }
+        },
+        op == |protocol|::STORE_BULK && f[4] >= r.length && !s.live && s.serial < 0x7fffffffffffffff -> {
+            s.serial = s.serial +| 1;
+            s.live = true;
+            s.grant = id;
+            publish(m, @r, 0);
+            [0, i + 1, r.revision, r.length, r.length, 0, 0, 0]
+        },
+        _ -> failed()
+    }
+}
+machine denied() -> [u64; 8] { [|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0] }
+machine failed() -> [u64; 8] { [|protocol|::IO_ERROR, 0, 0, 0, 0, 0, 0, 0] }
+machine list(v: @Volume, after: u64) -> [u64; 8] {
+    let n: u64 = v.count -| after;
+    let count: u64 = match n > 6 { true -> 6, false -> n };
+    [0, count, after +| 1, after +| 2, after +| 3, after +| 4, after +| 5, after +| 6]
+}
+machine add(v: @mutable Volume, r: Record) -> [u64; 8] {
+    let i: u64 = v.count;
+    transition i < 8 {
+        true -> { v.count = i + 1; transition { _ -> save(v, i, r, 1) } },
+        false -> failed()
+    }
+}
+machine save(v: @mutable Volume, i: u64, r: Record, revision: u64) -> [u64; 8] requires i < 8 {
+    v.items[i] = r;
+    v.items[i].revision = revision;
+    v.writes = v.writes +| 1;
+    [0, i + 1, revision, r.length, 0, 0, 0, 0]
+}
+machine read(m: @|cpu|::Cpu, length: u64) -> Record {
+    mutable r: Record;
+    r.length = length;
+    collect(m, @mutable r, 0);
+    r
+    machine collect(m: @|cpu|::Cpu, r: @mutable Record, i: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(31u64) {
+        let left: u64 = r.length -| (i *| 8);
+        transition i < 31 && left > 0 {
+            true -> {
+                r.words[i] = |cpu|::frozen_word(m, i, left);
+                transition { _ -> collect(m, r, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+machine publish(m: @mutable |cpu|::Cpu, r: @Record, i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(31u64) {
+    transition i < 31 {
+        true -> { |cpu|::publish(m, 9, i, r.words[i]); transition { _ -> publish(m, r, i + 1) } },
+        false -> {}
+    }
+}

@@ -192,6 +192,28 @@ saved documents and nested Matrices. Interpreted pixel generation is
 slower. Use known development builds. This experimental instruction
 subset and broker have not been audited for untrusted downloads.
 
+### Run with private storage in memory
+
+Choose **Interpret build/preview.elf with memory storage · Run last build**
+or pass `--scratch` to the same executable. From the linked workspace use
+**F6 → F7 → F9**. F9 in the inspector offers Storage alongside Interaction.
+The same stock import selection limits the offer to the program's
+declaration. Background still receives only Interaction.
+
+* In standalone Notes, type a short line and press **F1**. Wait for
+  the app to return to **Ready for input**. Press **F5** to start a
+  new instance against the same private records. It should load the line.
+* With standalone Colors press **Enter** and wait for the color to change.
+  Press **F5** to verify the next instance loads the same color.
+* **F7** discards the records before loading a replacement. **Escape**
+  and **F6** end this preview. Returning to the inspector and starting
+  another program always starts with empty records.
+
+The store holds eight records, each up to 244 bytes. No guest receives
+the saved workspace file or a host path. F5 keeps successful writes
+from this snapshot only. Exiting the Windows host discards everything
+in this store.
+
 ### Check a program's service requirements
 
 With an image loaded, click **F2 Show Services** or press F2 inside

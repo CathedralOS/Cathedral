@@ -2,8 +2,9 @@
 
 This is a bounded, pure Omega userspace interpreter for the experimental
 Cathedral x86-64 process ABI. The [Windows window](../native-desktop/README.md#run-an-independent-program)
-can now run an independently built Notes or Background with `--preview`.
-Use F6, F7 and F5 from the linked workspace. The Windows host never
+can run an independently built Notes or Background with `--preview`.
+Use `--scratch` for an in-memory store with Colors or Notes. From the
+workspace use F6, F7 and then F5 or F9 respectively. The Windows host never
 enters supplied bytes as native code.
 
 Run from the Cathedral root, with a built x86-64 Colors, Background or Notes
@@ -40,10 +41,16 @@ legitimately have a different startup sequence.
 * Each shared page has a separate address in the kernel mapping geometry.
   Replies are guest read-only. The [mailbox](core/mail.omg) checks sequence,
   acknowledgement and attachment correlation. Service selection uses the
-  platform contract with only Interaction offered. The view accepts a
-  background color and four retained image layers. [Staging](core/objects.omg)
+  platform contract. The view accepts a background, a pair of packed
+  rectangles and four retained image layers. [Staging](core/objects.omg)
   permits one allocation of up to 16 pages. Freezing it removes guest
   access before its pixels can be transferred to the host-owned layers.
+* The optional [storage connection](core/storage.omg) uses two brokered
+  endpoints and its own handshake, page pair and notification. Each
+  [volume](core/volume.omg) supports bind, list, head, small reads,
+  bulk objects, copy and revision-checked publication. Only records
+  survive a same-snapshot restart. The next instance must establish
+  its own connection. Loading another file never reuses the volume.
 * [Checks](checks.omg) withhold the owner, observe the actual program
   clean up and exit with DENIED, then exercise rejected writes, fetch
   protection, a partial-copy attempt, instruction limits and arithmetic.
@@ -53,6 +60,8 @@ legitimately have a different startup sequence.
   must generate a new text raster after a key event, and Colors must
   clean up when required storage is refused. Only this test forces the
   latter scenario. The GUI checks declared dependencies before execution.
+  The storage path runs Colors and Notes again and compares the visible
+  result of a save with a fresh launch against the same private volume.
 
 This is a development tool for known Cathedral builds. It implements
 neither a complete processor nor a reviewed security boundary. It does

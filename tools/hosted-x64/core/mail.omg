@@ -1,3 +1,5 @@
+use volume.omg;
+use storage.omg;
 use objects.omg;
 // A synchronous broker consumes one complete publication at a time.
 // Snapshot the words before processing. Publish the response sequence last.
@@ -14,7 +16,16 @@ public data Event [copy] {
     a: u64;
     b: u64;
 }
+public data Rectangle [copy] {
+    x: u64;
+    y: u64;
+    width: u64;
+    height: u64;
+    color: u64;
+}
 public data View {
+    revision: u64;
+    indicator: Rectangle;
     queue: [Event; 256];
     head: u64;
     count: u64;
@@ -33,38 +44,59 @@ public data View {
 }
 
 public machine dispatch(m: @mutable |cpu|::Cpu, s: @mutable |bridge|::Session, view: @mutable View) -> bool {
-    let sequence: u64 = |cpu|::word(m, 2, 0);
-    let id: u64 = |cpu|::word(m, 2, 3);
-    transition !s.closing && m.status == |cpu|::TRAP && m.regs[0] == |user|::NOTIFY_SIGNAL && m.regs[7] == |bridge|::SIGNAL
-        && m.regs[6] == 0 && m.regs[2] == 0 && s.issued && s.step == |owner|::READY
-        && s.grant == 0 && s.sequence < 0xffffffffffffffff && sequence == s.sequence +| 1
-        && |cpu|::word(m, 2, 1) == s.sequence && |cpu|::word(m, 2, 2) == 80
-        && id != 0 && ((|cpu|::word(m, 2, 4) == 0 && s.object.pending == 0)
-            || (|cpu|::word(m, 2, 4) == 1 && s.object.pending == id)) {
+    let disk: bool = m.regs[7] == |storage|::SIGNAL && s.storage.step == |storage|::READY;
+    let slot: u64 = match disk { true -> 6, false -> 2 };
+    let dest: u64 = match disk { true -> |storage|::TX, false -> |bridge|::TX };
+    let previous: u64 = match disk { true -> s.storage.sequence, false -> s.sequence };
+    let awaiting: u64 = match disk { true -> s.storage.scope.grant, false -> s.grant };
+    let sequence: u64 = |cpu|::word(m, slot, 0);
+    let id: u64 = |cpu|::word(m, slot, 3);
+    transition !s.closing && m.status == |cpu|::TRAP && m.regs[0] == |user|::NOTIFY_SIGNAL
+        && (disk || m.regs[7] == |bridge|::SIGNAL) && m.regs[6] == 0 && m.regs[2] == 0
+        && s.issued && s.step == |owner|::READY && awaiting == 0 && id != 0
+        && previous < 0xffffffffffffffff && sequence == previous +| 1
+        && |cpu|::word(m, slot, 1) == previous && |cpu|::word(m, slot, 2) == 80
+        && ((|cpu|::word(m, slot, 4) == 0 && s.object.pending == 0)
+            || (|cpu|::word(m, slot, 4) == 1 && s.object.pending == id && s.object.destination == dest)) {
         true -> {
-            let frame: [u64; 8] = [|cpu|::word(m, 2, 5), |cpu|::word(m, 2, 6), |cpu|::word(m, 2, 7),
-                |cpu|::word(m, 2, 8), |cpu|::word(m, 2, 9), |cpu|::word(m, 2, 10), |cpu|::word(m, 2, 11), |cpu|::word(m, 2, 12)];
-            let response: [u64; 8] = serve(m, s, view, @frame, id);
+            let frame: [u64; 8] = [|cpu|::word(m, slot, 5), |cpu|::word(m, slot, 6), |cpu|::word(m, slot, 7),
+                |cpu|::word(m, slot, 8), |cpu|::word(m, slot, 9), |cpu|::word(m, slot, 10), |cpu|::word(m, slot, 11), |cpu|::word(m, slot, 12)];
+            let response: [u64; 8] = match disk {
+                true -> |volume|::request(m, @mutable s.storage.scope, @frame, id, s.object.pages, s.object.pending != 0, s.tick),
+                false -> serve(m, s, view, @frame, id)
+            };
             s.object.pending = 0;
-            s.sequence = sequence;
-            s.bell = true;
-            |cpu|::publish(m, 3, 1, sequence);
-            |cpu|::publish(m, 3, 2, 80);
-            |cpu|::publish(m, 3, 3, id);
-            |cpu|::publish(m, 3, 4, match s.grant == 0 { true -> 0, false -> 3 });
-            |cpu|::publish(m, 3, 5, response[0]);
-            |cpu|::publish(m, 3, 6, response[1]);
-            |cpu|::publish(m, 3, 7, response[2]);
-            |cpu|::publish(m, 3, 8, response[3]);
-            |cpu|::publish(m, 3, 9, response[4]);
-            |cpu|::publish(m, 3, 10, response[5]);
-            |cpu|::publish(m, 3, 11, response[6]);
-            |cpu|::publish(m, 3, 12, response[7]);
-            |cpu|::publish(m, 3, 0, sequence);
+            s.object.destination = 0;
+            let kind: u64 = match {
+                disk && s.storage.scope.grant != 0 -> 1,
+                disk || s.grant == 0 -> 0,
+                s.right == |bridge|::WAKE -> 3,
+                _ -> 2
+            };
+            match disk {
+                true -> { s.storage.sequence = sequence; s.storage.bell = true; },
+                false -> { s.sequence = sequence; s.bell = true; }
+            };
+            publish(m, slot +| 1, sequence, id, kind, @response);
             transition { _ -> |execute|::reply(m, 0) }
         },
         false -> (false)
     }
+}
+machine publish(m: @mutable |cpu|::Cpu, slot: u64, sequence: u64, id: u64, kind: u64, words: @[u64; 8]) {
+    |cpu|::publish(m, slot, 1, sequence);
+    |cpu|::publish(m, slot, 2, 80);
+    |cpu|::publish(m, slot, 3, id);
+    |cpu|::publish(m, slot, 4, kind);
+    |cpu|::publish(m, slot, 5, words[0]);
+    |cpu|::publish(m, slot, 6, words[1]);
+    |cpu|::publish(m, slot, 7, words[2]);
+    |cpu|::publish(m, slot, 8, words[3]);
+    |cpu|::publish(m, slot, 9, words[4]);
+    |cpu|::publish(m, slot, 10, words[5]);
+    |cpu|::publish(m, slot, 11, words[6]);
+    |cpu|::publish(m, slot, 12, words[7]);
+    |cpu|::publish(m, slot, 0, sequence);
 }
 
 machine serve(m: @|cpu|::Cpu, s: @mutable |bridge|::Session, view: @mutable View, frame: @[u64; 8], id: u64) -> [u64; 8] {
@@ -107,6 +139,7 @@ machine serve(m: @|cpu|::Cpu, s: @mutable |bridge|::Session, view: @mutable View
             view.surfaces = view.surfaces +| 1;
             [0, view.surfaces, 0, 0, 0, 0, 0, 0]
         },
+        frame[0] == |protocol|::PRESENT_RECTS -> rectangles(view, frame),
         frame[0] == |protocol|::MATRIX_PAINT && frame[2] == 1 && view.surfaces != 0
             && frame[3] == 0 && frame[4] == 0 && frame[5] == view.width && frame[6] == view.height
             && frame[7] <= 0xffffff -> {
@@ -118,14 +151,24 @@ machine serve(m: @|cpu|::Cpu, s: @mutable |bridge|::Session, view: @mutable View
     }
 }
 machine acquire(s: @mutable |bridge|::Session, view: @mutable View, frame: @[u64; 8], id: u64) -> [u64; 8] {
-    transition |services|::select(|services|::INTERACTION, frame) {
-        |services|::Selection::Right { index } -> match s.acquired {
-            true -> [|services|::TAKEN, 0, 0, 0, 0, 0, 0, 0],
-            false -> {
+    let mask: u64 = match s.storage.enabled {
+        true -> |services|::INTERACTION | |services|::STORAGE, false -> |services|::INTERACTION
+    };
+    transition |services|::select(mask, frame) {
+        |services|::Selection::Right { index } -> match {
+            frame[2] == |services|::INTERACTION && !s.acquired -> {
                 s.acquired = true;
                 s.grant = id;
+                s.right = |bridge|::WAKE;
                 [0, 1, 0, 0, 0, 0, 0, 0]
-            }
+            },
+            frame[2] == |services|::STORAGE && s.storage.enabled && s.acquired
+                && ((frame[5] == 0 && s.storage.parts == 0) || (frame[5] == 1 && s.storage.parts == 1)) -> {
+                s.grant = id;
+                s.right = match frame[5] == 0 { true -> |storage|::TX, false -> |storage|::RX };
+                [0, 1, 0, 0, 0, 0, 0, 0]
+            },
+            _ -> [|services|::TAKEN, 0, 0, 0, 0, 0, 0, 0]
         },
         |services|::Selection::Refused { code } -> {
             match frame[2] == |services|::STORAGE && code == |services|::UNAVAILABLE {
@@ -137,4 +180,24 @@ machine acquire(s: @mutable |bridge|::Session, view: @mutable View, frame: @[u64
 }
 machine denied() -> [u64; 8] {
     [|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0]
+}
+
+// Two packed rectangles on the first two ranked surfaces.
+machine rectangles(v: @mutable View, f: @[u64; 8]) -> [u64; 8] {
+    let x: u64 = (f[6] >> 32) & 65535;
+    let y: u64 = f[6] >> 48;
+    let w: u64 = f[7] & 65535;
+    let h: u64 = (f[7] >> 16) & 65535;
+    transition v.surfaces >= 2 && f[2] > v.revision && f[3] == 1 && (f[4] & 0xffffffff) == 0
+        && ((f[4] >> 32) & 65535) == v.width && (f[4] >> 48) == v.height
+        && (f[5] >> 32) == 2 && (f[6] & 0xffffffff) == 0 && (f[5] & 0xffffffff) <= 0xffffff && (f[7] >> 32) <= 0xffffff {
+        true -> {
+            v.painted = true;
+            v.revision = f[2];
+            v.color = f[5] & 0xffffff;
+            v.indicator = Rectangle { x: x, y: y, width: w, height: h, color: f[7] >> 32 };
+            [0, 0, 0, 0, 0, 0, 0, 0]
+        },
+        false -> denied()
+    }
 }
