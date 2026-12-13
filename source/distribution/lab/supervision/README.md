@@ -13,6 +13,14 @@ startup word and checks the fixture's completion value. The supervisor and
 the tested programs share only the installed process and service protocols.
 Each case gets its own address spaces, grants and connections.
 
+The compact case launches the upstream fixture with a shifted clock and
+redirects diagnostic writes to its supervisor. The fixture reads both time
+units, waits two local ticks and writes `VK` using the ordinary diagnostic
+call. The supervisor receives those two bytes through the transferred IPC
+endpoint. Errors 6016, 6017 and 6018 distinguish channel creation, launch
+and delivery. The following launch reuses the grant with the ordinary
+clock. [Virtual launch contract](../../../../wiki/spec/execution/components_and_matrices.md#virtual-clock-at-launch)
+
 The [app suite](process/scenarios/apps.omg) reuses the same runner for
 [installed Colors, Notes and Background](../omega-harnesses/README.md). Each fixture
 borrows just its own app launch. The supervisor can start the next fixture

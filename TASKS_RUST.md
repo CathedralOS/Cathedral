@@ -50,6 +50,35 @@ app close and reopen. A physical Windows desktop still needs qualification.
 The window does not load external binaries. That requires isolated guest
 execution, syscall mediation and support for the other startup services.
 
+### Virtual launches and desktop preview
+
+[Launch policy](wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
+permits a contained virtual kernel. The installed implementation supports
+composing a monotonic offset and redirecting writes to an IPC sender.
+The [upstream Matrix profile](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
+tests grant reuse across launches. General syscall delegation and an
+isolated foreign ELF runtime remain open.
+
+Omega `a2c7dfc721a` passed the hosted session checks in Psi and native
+Linux x86-64 and as a Windows x86-64 executable under Wine. Both host
+harness self-tests, source layout (846 Omega edges) and boundary checks
+passed. This compiler lacks the MSR read footprints needed for the current
+UEFI kernel. In a separate checkout the seven kernel file changes applied
+to `5dda579f` built a UEFI image (SHA-256 prefix `60dda59dc9871ae4`).
+A temporary harness supplied that image at the kernel build step. Under
+QEMU 8.2 TCG the four installed upstream Matrix scenarios passed, including
+the shifted clock, IPC write, stalled subtree cancellation and restoration.
+Recheck the complete firmware build on current Omega.
+
+The [preview launch](tools/boot-harness-rs/README.md#try-an-independently-built-app)
+installed a separate Colors ELF on a fresh disk (1,171 verified records).
+An earlier login timed out under compiler load. With compilation paused
+and the patched image above, creating a user, entering the workspace and
+opening Preview twice on the second page succeeded. Clicking the app
+and pressing Enter changed blue to amber. Linux hardware staging used
+`-cpu host -accel kvm` and omitted Preview (1,163 records). WHPX selection
+has self-test coverage only. Neither accelerator is available on this builder.
+
 ### Hosted session replay
 
 Start with [Choosing a test](tools/boot-harness-rs/README.md#choosing-a-test)
@@ -92,8 +121,8 @@ passed. The comparison diagnoses a trace and leaves each suite's exit
 status and cold persistence checks separate.
 
 [Native gate issuance](wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
-stays with the kernel through installed startup. A parent can substitute
-providers and restrict a nested launch. Foreign hosts use separate adapters.
+stays with the kernel through installed startup. A parent can select
+virtual syscall behavior. An isolated foreign runtime may implement the ABI.
 The runtime keeps all three issuance domains closed. Formatting, ELF
 admission, both ABI checks and the 120-entry gate tables passed with
 Omega `a2c7dfc721a`. Source layout found 809 Omega package edges and

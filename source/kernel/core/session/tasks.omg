@@ -13,8 +13,11 @@ use {cathedral_core_user_tasks}/supervision.omg as sup;
 use {cathedral_core_user_tasks}/telemetry.omg as tel;
 use {cathedral_core_user_tasks}/waits.omg;
 use session.omg as sess;
+use virtualization.omg as view;
 
 public data SpawnRequest [copy] {
+    shift_ticks: u64;
+    redirect: bool;
     argument: u64;
     initial_count: u64;
     initial: [u64; 5];
@@ -57,6 +60,8 @@ public machine empty_spawn_request(
     let init: [u64; 5];
     let del: [u64; 30];
     SpawnRequest {
+        shift_ticks: 0u64,
+        redirect: false,
         argument: arg,
         initial_count: 0u64,
         initial: init,
@@ -184,6 +189,8 @@ public machine parse_spawn_bytes(
             !is_tree ->
                 (SpawnParseOutcome::Ok {
                     req: SpawnRequest {
+                        shift_ticks: 0u64,
+                        redirect: false,
                         argument: arg,
                         initial_count: init_cnt,
                         initial: init,
@@ -204,8 +211,8 @@ public machine parse_spawn_bytes(
         requires bytes.length >= 176u64
         reaches none
     {
-        let del_cnt: u64 = read_le64(bytes, 56u64);
-        transition del_cnt > |user|::MAX_SPAWN_LOANS || del_cnt > 14u64 {
+        let del_cnt: u64 = |view|::loan_count(read_le64(bytes, 56u64));
+        transition del_cnt > |user|::MAX_SPAWN_LOANS || del_cnt > 14u64 || (init_cnt == 0u64 && |view|::redirects(read_le64(bytes, 56u64))) {
             true -> (SpawnParseOutcome::Err { code: |user|::INVALID_ARGUMENT }),
             _ -> fill_del(bytes, arg, init_cnt, init, del_cnt)
         }
@@ -227,6 +234,8 @@ public machine parse_spawn_bytes(
             _ ->
                 (SpawnParseOutcome::Ok {
                     req: SpawnRequest {
+                        shift_ticks: |view|::shift_ticks(read_le64(bytes, 56u64)),
+                        redirect: |view|::redirects(read_le64(bytes, 56u64)),
                         argument: arg,
                         initial_count: init_cnt,
                         initial: init,
@@ -942,7 +951,7 @@ public machine session_task_op(
         {
             transition |sup|::supervisor_request_async(@mutable s.launches[idx].model, slot, grant, req.argument, rcpt) {
                 |sup|::SupStatus::Err { code } -> |sess|::syscall_err(code),
-                |sup|::SupStatus::Ok -> finish_spawn(s, idx, req, rcpt, |sch|::Event::Continue)
+                |sup|::SupStatus::Ok -> finish_spawn(s, slot, idx, req, rcpt, |sch|::Event::Continue)
             }
         }
         machine commit_sync(
@@ -957,11 +966,12 @@ public machine session_task_op(
         {
             transition |sup|::supervisor_request(@mutable s.launches[idx].model, slot, grant, req.argument) {
                 |sup|::SupStatus::Err { code } -> |sess|::syscall_err(code),
-                |sup|::SupStatus::Ok -> finish_spawn(s, idx, req, 0u64, |sch|::Event::Block)
+                |sup|::SupStatus::Ok -> finish_spawn(s, slot, idx, req, 0u64, |sch|::Event::Block)
             }
         }
         machine finish_spawn(
             s: @mutable |sess|::Session,
+            slot: u64,
             idx: u64,
             req: SpawnRequest,
             rcpt: u64,
@@ -970,6 +980,10 @@ public machine session_task_op(
             requires idx < |sess|::MAX_LAUNCHES
             reaches none
         {
+            let inherited: u64 = |view|::offset(s, slot);
+            let sink: |sess|::Diagnostics = |view|::child_diagnostics(s, slot, req.redirect);
+            s.launches[idx].tick_offset = inherited +% req.shift_ticks;
+            s.launches[idx].diagnostics = sink;
             s.launches[idx].initial = req.initial;
             s.launches[idx].initial_count = req.initial_count;
             s.launches[idx].delegated = req.delegated;
@@ -1135,13 +1149,14 @@ public machine session_task_op(
         reaches none
     {
         let is_until: bool = number == |user|::TASK_WAIT_UNTIL;
+        let deadline: u64 = |view|::deadline(s, slot, third);
         let clk_ok: bool = !is_until || clk_has(|clock|::clock_handle(@s.clock, slot));
         transition {
             !clk_ok -> |sess|::syscall_err(|user|::DENIED),
             !is_until && third != |user|::EXIT_BYTES -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             !writable_out -> |sess|::syscall_err(|user|::BAD_ADDRESS),
-            is_until && !|clock|::deadline_valid(now, third) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
-            _ -> try_wait(s, slot, idx, number, ticket, addr, is_until, third, now, writable_out)
+            is_until && !|clock|::deadline_valid(now, deadline) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            _ -> try_wait(s, slot, idx, number, ticket, addr, is_until, deadline, now, writable_out)
         }
         machine clk_has(
             o: |clock|::ClockHandleOutcome

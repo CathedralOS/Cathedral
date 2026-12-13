@@ -22,6 +22,7 @@ use {cathedral_core_user_tasks}/regions.omg;
 use {cathedral_core_user_tasks}/telemetry.omg as tel;
 use {cathedral_core_user_tasks}/waits.omg;
 use session.omg as sess;
+use virtualization.omg as view;
 use lifecycle.omg as life;
 use tasks.omg;
 
@@ -444,7 +445,13 @@ public machine session_receive_op(
     reaches none
 {
     transition slot < |sess|::MAX_TASKS {
-        true -> check_dl(s, slot, handle, addr, capacity, mode, has_deadline, deadline, now, writable_out),
+        true -> {
+            let physical: u64 = match has_deadline {
+                true -> |view|::deadline(s, slot, deadline),
+                false -> deadline
+            };
+            check_dl(s, slot, handle, addr, capacity, mode, has_deadline, physical, now, writable_out)
+        },
         _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
     }
     machine clk_ok(
@@ -550,7 +557,11 @@ public machine session_readiness_op(
     reaches none
 {
     transition slot < |sess|::MAX_TASKS {
-        true -> check_dl(s, slot, w, now),
+        true -> {
+            mutable physical: |sess|::ReadinessWait = $w;
+            physical.deadline = |view|::deadline(s, slot, w.deadline);
+            check_dl(s, slot, @physical, now)
+        },
         _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
     }
     machine clk_ok(
@@ -1160,11 +1171,15 @@ public machine session_notify_op(
         reaches none
     {
         let has_deadline: bool = timed == 1u64;
+        let deadline: u64 = match has_deadline {
+            true -> |view|::deadline(s, slot, until),
+            false -> until
+        };
         transition {
             timed > 1u64 || (!has_deadline && until != 0u64) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             has_deadline && !clk_ok(|clock|::clock_handle(@s.clock, slot)) -> |sess|::syscall_err(|user|::DENIED),
-            has_deadline && !|clock|::deadline_valid(now, until) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
-            _ -> execute_notification_wait(s, slot, has_sig, sig_h, wait_h, has_deadline, until, now)
+            has_deadline && !|clock|::deadline_valid(now, deadline) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            _ -> execute_notification_wait(s, slot, has_sig, sig_h, wait_h, has_deadline, deadline, now)
         }
         machine clk_ok(
             o: |clock|::ClockHandleOutcome

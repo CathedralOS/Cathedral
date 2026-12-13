@@ -3,9 +3,28 @@
 [Native gate issuance and hosted execution](../../../../wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
 governs [the three closed gate domains](kernel.omg). Installed startup passes
 the executable's syscall table to the program, as in [x86-64 entry](arch/x86_64/entry.S).
-To sandbox a native child, select the services behind its launch connector
-and restrict its grants. A hosted test can drive the same application logic
-through a [separate adapter](../../../../tools/hosted-colors/README.md).
+A parent can select synthetic providers behind the connector and virtualize
+kernel operations at launch. An isolated foreign runtime may supply the ABI
+itself. A hosted test can also drive application logic through a
+[separate adapter](../../../../tools/hosted-colors/README.md).
+
+[spawn_virtual](task/main.omg) uses the same 176-byte tree spawn and the
+same native gate as [ordinary launches](task/main.omg). Word 7 is either a
+plain loan count or a tagged descriptor. Bits 63–48 are `0x564b`, bits
+47–16 are an unsigned shift in 10 ms ticks, bits 15–9 are zero, bit 8
+selects diagnostic redirection and bits 7–0 hold the count (0 through 14). This encoding works for synchronous
+and asynchronous tree requests. An older kernel rejects the extended count.
+[Session policy](../../../kernel/core/session/virtualization.omg) composes
+the offset at spawn. The backing scheduler and wait registry always use
+physical time.
+
+For `redirect_writes`, move a send endpoint in the first startup slot.
+Each diagnostic write becomes one ordinary, nonblocking message of at
+most 64 bytes. The kernel checks that sender on every write. Oversize
+messages return `TOO_SMALL`, with no partial delivery. The parent must
+treat the data as untrusted bytes. The channel also permits ordinary IPC.
+Descendants cannot recover serial access by omitting the option. They
+need their own sink to write.
 
 Start at [main.omg](main.omg) to read and validate the process's installed endpoint names. [ipc/main.omg](ipc/main.omg) owns channel creation, bounded copied messages, receive results, and pair cleanup. [time.omg](time.omg) owns tick reads, wrapping deadlines, and deadline-only parking; its `stamp` read returns ticks, monotonic microseconds, and this account's CPU time using the caller's clock grant without exposing other accounts. Ordinary tick reads keep their 8-byte fast path. Elapsed minus CPU time includes waiting and preemption, while CPU time includes all other work by the caller—neither isolates one handler alone. [memory/main.omg](memory/main.omg) owns shared writers, accepted readers, and explicit release; [notification/main.omg](notification/main.omg) owns wake rights and typed handoff. Both separate local ownership from the peer's independent rights, so releasing a producer never revokes an accepted reader remotely.
 

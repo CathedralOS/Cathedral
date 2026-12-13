@@ -45,6 +45,37 @@ public machine spawn(
     blocks? |kernel|::Kernel::spawn_tree(gate, launch, @record)
 }
 
+// A virtual launch retains the normal entry arguments, loan rules and gate.
+// When redirecting, endpoint zero must carry the caller-supplied send right.
+public data VirtualEnvironment [copy] {
+    shift_ticks: u32;
+    redirect_writes: bool;
+}
+
+// Older kernels reject the tagged loan count before transferring anything.
+public machine spawn_virtual(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    argument: u64,
+    endpoints: @[u64; 5],
+    endpoint_count: u64,
+    loans: @[u64; 14],
+    loan_count: u64,
+    environment: VirtualEnvironment
+) -> u64
+    requires endpoint_count <= 5u64 && loan_count <= 14u64 && (!environment.redirect_writes || endpoint_count > 0u64)
+    reaches none
+    blocks?
+{
+    mutable record: [u64; 22] = spawn_record(argument, endpoints, endpoint_count, loans, loan_count);
+    let flags: u64 = match environment.redirect_writes {
+        true -> 0x100u64,
+        false -> 0u64
+    };
+    record[7] = 0x564b000000000000u64 | ((environment.shift_ticks as u64) << 16u64) | flags | loan_count;
+    blocks? |kernel|::Kernel::spawn_tree(gate, launch, @record)
+}
+
 // Submit the same startup bundle without parking the parent. Until completion,
 // keep endpoint/loan names valid or the kernel may refuse their final transfer.
 // The receipt is owner-scoped and single-use; a failed begin moves nothing.

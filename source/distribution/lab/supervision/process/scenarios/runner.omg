@@ -9,6 +9,7 @@ use helpers.omg;
 public data Scenario {
     launch: u64;
     argument: u64;
+    shift_ticks: u32;
     loans: [u64; 14];
     count: u64;
     // When nonzero, require this one-word reply before timing execution.
@@ -77,10 +78,62 @@ public machine run(
         blocks?
     {
         let empty: [u64; 5];
-        let ticket: u64 = blocks? |task|::spawn(gate, scenario.launch, scenario.argument, @empty, 0u64, @scenario.loans, scenario.count);
-        transition ticket < |kernel|::ERROR_BASE {
+        transition scenario.shift_ticks == 0u32 {
+            true -> {
+                let ticket: u64 = blocks? |task|::spawn(gate, scenario.launch, scenario.argument, @empty, 0u64, @scenario.loans, scenario.count);
+                transition ticket < |kernel|::ERROR_BASE {
+                    true -> blocks? supervise(gate, scenario, ticket, before),
+                    _ -> (Result::Failed { code: 6003u64 })
+                }
+            },
+            _ ->
+                match |ipc|::open(gate) {
+                    |ipc|::Opened::Ready { channel } -> blocks? virtual_launch(gate, scenario, before, channel),
+                    _ -> (Result::Failed { code: 6016u64 })
+                }
+        }
+    }
+    machine virtual_launch(
+        gate: @|kernel|::Gate,
+        scenario: @Scenario,
+        before: @Budget,
+        channel: |ipc|::Channel
+    ) -> Result
+        requires scenario.count <= 14u64
+        reaches none
+        blocks?
+    {
+        let ports: [u64; 5] = [channel.sender, 0u64, 0u64, 0u64, 0u64];
+        let view: |task|::VirtualEnvironment = |task|::VirtualEnvironment { shift_ticks: scenario.shift_ticks, redirect_writes: true };
+        let ticket: u64 = blocks? |task|::spawn_virtual(gate, scenario.launch, scenario.argument, @ports, 1u64, @scenario.loans, scenario.count, view);
+        transition ticket >= |kernel|::ERROR_BASE {
+            true -> {
+                let closed: u64 = |ipc|::close(gate, channel);
+                Result::Failed { code: 6017u64 }
+            },
+            _ -> blocks? observe_write(gate, scenario, ticket, before, channel.receiver)
+        }
+    }
+    machine observe_write(
+        gate: @|kernel|::Gate,
+        scenario: @Scenario,
+        ticket: u64,
+        before: @Budget,
+        receiver: u64
+    ) -> Result
+        reaches none
+        blocks?
+    {
+        let limit: |time|::Tick = |helpers|::after_checked(gate, scenario.ticks);
+        mutable reply: [u64; 8];
+        let bytes: u64 = match limit {
+            |time|::Tick::Read { value } -> blocks? |kernel|::Kernel::ipc_receive_until(gate, receiver, @mutable reply, value),
+            _ -> 0u64
+        };
+        let closed: u64 = |kernel|::Kernel::close(gate, receiver);
+        transition closed == 0u64 && bytes == 2u64 && reply[0] == 0x4b56u64 {
             true -> blocks? supervise(gate, scenario, ticket, before),
-            _ -> (Result::Failed { code: 6003u64 })
+            _ -> blocks? abort_case(gate, ticket, 6018u64)
         }
     }
     machine supervise(
