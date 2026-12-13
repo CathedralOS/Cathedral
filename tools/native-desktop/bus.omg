@@ -3,6 +3,7 @@
 // adapters. App instance tickets remain scoped to the Matrix catalogue.
 use loan.omg;
 use endpoints.omg;
+use bells.omg;
 use {session}/session.omg;
 use {session}/composition.omg;
 use {scheduler}/scheduler.omg as sch;
@@ -22,6 +23,8 @@ public data Bus {
     stores: [|endpoints|::Connection; 13];
     storing: bool;
     delegated: u64;
+    bells: [|bells|::Bell; 13];
+    wakes: u64;
     failed: bool;
 }
 // Pairs 1..9 are level-local Chooser, Colors and Notes. Pairs 10..12
@@ -69,9 +72,29 @@ terminates by i -> |nat|::Nat::IncreasingTo(13u64) {
 // During a request the client blocks until the provider sends its reply.
 public machine enter(b: @mutable Bus, pair: u64) -> bool {
     let good: bool = !b.failed && pair < PAIRS && !b.kernel.scheduler.has_current
-        && activate(b, pair *| 2, |sch|::Event::Continue);
+        && enter_client(b, pair);
     b.failed = !good;
     good
+}
+// The initial turn obtains the wait right. Every subsequent turn starts
+// with a scheduled provider signal. Only resume the app after the client
+// consumes that signal through its own kernel notification handle.
+machine enter_client(b: @mutable Bus, pair: u64) -> bool requires pair < PAIRS {
+    let client: u64 = pair * 2;
+    let provider: u64 = client + 1;
+    transition b.bells[pair].wait == 0 {
+        true -> activate(b, client, |sch|::Event::Continue),
+        false -> {
+            let signal: u64 = b.bells[pair].signal;
+            let right: u64 = b.bells[pair].wait;
+            let ready: bool = activate(b, provider, |sch|::Event::Continue)
+                && |bells|::signal(@mutable b.kernel, provider, signal, b.tick)
+                && activate(b, client, |sch|::Event::Block)
+                && |bells|::consume(@mutable b.kernel, client, right, b.tick);
+            match ready { true -> { b.wakes = b.wakes +| 1; }, false -> {} };
+            ready
+        }
+    }
 }
 public machine leave(b: @mutable Bus) {
     let client: bool = b.kernel.scheduler.current % 2 == 0;
@@ -219,34 +242,48 @@ machine receive(b: @mutable Bus, slot: u64, index: u64, words: @mutable [u64; 8]
     }
 }
 
-public machine delegate(b: @mutable Bus, words: @mutable [u64; 8], second: bool) -> bool {
+public machine delegate(b: @mutable Bus, words: @mutable [u64; 8], files: bool, second: bool) -> bool {
     let provider: u64 = b.kernel.scheduler.current;
     let pair: u64 = provider / 2;
     mutable bytes: [u8; 64];
     encode(words, @mutable bytes, 0);
     let good: bool = !b.failed && !b.storing && provider % 2 == 1 && pair < PAIRS
-        && |endpoints|::offer(@mutable b.kernel, @mutable b.stores[pair], provider, second, @bytes[..], b.tick)
+        && offer(b, pair, provider, files, second, @bytes[..])
         && activate(b, provider -| 1, |sch|::Event::Block)
-        && accept(b, words, pair, second);
+        && accept(b, words, pair, files, second);
     b.failed = !good;
     match good {
-        true -> { b.exchanges = b.exchanges +| 1; b.delegated = b.delegated +| 1; },
+        true -> {
+            b.exchanges = b.exchanges +| 1;
+            match files { true -> { b.delegated = b.delegated +| 1; }, false -> {} };
+        },
         false -> {}
     };
     good
 }
-machine accept(b: @mutable Bus, words: @mutable [u64; 8], pair: u64, second: bool) -> bool
+machine offer(b: @mutable Bus, pair: u64, provider: u64, files: bool, second: bool, bytes: @[u8]) -> bool
+requires pair < PAIRS {
+    transition files {
+        true -> |endpoints|::offer(@mutable b.kernel, @mutable b.stores[pair], provider, second, bytes, b.tick),
+        false -> |bells|::offer(@mutable b.kernel, @mutable b.bells[pair], provider, bytes, b.tick)
+    }
+}
+machine accept(b: @mutable Bus, words: @mutable [u64; 8], pair: u64, files: bool, second: bool) -> bool
 requires pair < PAIRS {
     let slot: u64 = pair * 2;
     let broker: u64 = handle(b, slot, 1);
-    let out: |session|::SyscallOutcome = |channel|::simple(@mutable b.kernel, slot, |user|::IPC_RECEIVE_CAP, broker, 0, b.tick);
+    let out: |session|::SyscallOutcome = match files {
+        true -> |channel|::simple(@mutable b.kernel, slot, |user|::IPC_RECEIVE_CAP, broker, 0, b.tick),
+        false -> |bells|::receive(@mutable b.kernel, slot, broker, b.tick)
+    };
     transition out.ok && out.value == 64 && out.copyout_len == 80 && |channel|::word(@out.copyout, 0) == 64 {
         true -> {
             decode(words, @out.copyout, 16, 0);
             let name: u64 = |channel|::word(@out.copyout, 8);
-            match second {
-                true -> { b.stores[pair].reply_receive = name; },
-                false -> { b.stores[pair].request_send = name; }
+            match {
+                !files -> { b.bells[pair].wait = name; },
+                second -> { b.stores[pair].reply_receive = name; },
+                _ -> { b.stores[pair].request_send = name; }
             };
             name != 0 && words[0] == 0 && words[1] == 1
         },
@@ -258,7 +295,8 @@ public machine retire(b: @mutable Bus, pair: u64) {
     transition pair < PAIRS {
         true -> {
             let ok: bool = |endpoints|::retire(@mutable b.kernel, @mutable b.stores[pair], pair * 2, b.tick);
-            b.failed = b.failed || !ok;
+            let released: bool = |bells|::retire(@mutable b.kernel, @mutable b.bells[pair], pair * 2, b.tick);
+            b.failed = b.failed || !ok || !released;
         },
         false -> { b.failed = true; }
     }

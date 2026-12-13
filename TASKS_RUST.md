@@ -40,6 +40,15 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [notification bridge](tools/native-desktop/bells.omg) gives each
+linked Interaction client a kernel wait right through its acquisition
+reply. Providers signal before the client consumes its wake. The host
+still chooses when to run both sides synchronously. F6 shows current
+wait rights and counts completed wakes. Linux checked transfer, wake
+and cleanup in the 26 native groups. On Wine, closed a child, signed
+out and reopened both levels of Notes. They retained distinct contents
+and the inspector advanced from 15 to 26 wakes.
+
 The [linked provider](tools/native-desktop/endpoints.omg) now creates a
 storage request channel and reply channel per client. The kernel moves
 the client endpoints through the broker. Chooser, Colors and Notes use
