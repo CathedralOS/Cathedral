@@ -5,6 +5,7 @@ use state.omg as cpu;
 use operands.omg as op;
 use arithmetic.omg as alu;
 use control.omg;
+use wide.omg;
 
 public machine run(m: @mutable |cpu|::Cpu, fuel: u64) terminates? {
     transition fuel > 0 && m.status == |cpu|::RUN {
@@ -99,6 +100,7 @@ machine decode(m: @mutable |cpu|::Cpu) {
             let count: u64 = match { code < 0xd0 -> |cpu|::take(m, 1), code < 0xd2 -> 1, _ -> m.regs[1] };
             |alu|::shift(m, p, narrow, count);
         },
+        code == 0xc4 && rex == 0 && !half -> |wide|::shift(m),
         code == 0xc3 && !half -> { let target: u64 = |op|::pop(m); m.next = target; },
         code == 0xc6 || code == 0xc7 -> {
             let p: |op|::Pair = |op|::decode(m, rex, narrow, narrow);
@@ -141,10 +143,12 @@ machine test(m: @mutable |cpu|::Cpu, dst: |op|::Operand, n: u64, v: u64) {
 }
 machine unary(m: @mutable |cpu|::Cpu, rex: u64, n: u64) {
     let p: |op|::Pair = |op|::decode(m, rex, n, n);
-    transition p.extension {
-        0 -> { let v: u64 = |op|::immediate(m, n); test(m, p.rm, n, v); },
-        2 -> { let x: u64 = |op|::get(m, p.rm, n); |op|::put(m, p.rm, n, 0xffffffffffffffff ^ x); },
-        3 -> {
+    transition {
+        p.extension == 4 && n == 8 -> |wide|::multiply(m, p, false),
+        p.extension == 6 && n == 8 -> |wide|::divide(m, p),
+        p.extension == 0 -> { let v: u64 = |op|::immediate(m, n); test(m, p.rm, n, v); },
+        p.extension == 2 -> { let x: u64 = |op|::get(m, p.rm, n); |op|::put(m, p.rm, n, 0xffffffffffffffff ^ x); },
+        p.extension == 3 -> {
             let x: u64 = |op|::get(m, p.rm, n);
             let v: u64 = |alu|::calculate(@mutable m.flags, 5, 0, x, n);
             |op|::put(m, p.rm, n, v);
@@ -173,6 +177,10 @@ machine extended(m: @mutable |cpu|::Cpu, rex: u64, n: u64) {
             let p: |op|::Pair = |op|::decode(m, rex, n, source);
             let x: u64 = |op|::get(m, p.rm, source);
             |op|::put(m, p.reg, n, x);
+        },
+        code == 0xaf && n == 8 -> {
+            let p: |op|::Pair = |op|::decode(m, rex, n, n);
+            |wide|::multiply(m, p, true);
         },
         code == 0xae -> {
             let p: |op|::Pair = |op|::decode(m, rex, 4, 4);

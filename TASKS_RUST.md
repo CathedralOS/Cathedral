@@ -40,6 +40,23 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [Windows preview](tools/native-desktop/README.md#run-an-independent-program)
+now runs a separate x86-64 Notes or Background file. Use `--preview` or
+F6, F7, F5. The interpreter supplies the owner exchange, scoped broker,
+Interaction, mapped message pages, frozen image transfers and input
+wakes. The offer excludes storage. The linked workspace and full guest
+remain available. Use trusted development files only.
+On Wine the Windows GUI rendered standalone Notes, drained multiline
+input past the original instruction limit, handled Backspace, Cancel
+and Discard, reloaded Background, refused Colors, rejected a missing
+file, preserved a linked child draft and exited on title-bar X.
+The Windows CLI under Wine passed all three samples including a 24-key
+burst, pixel comparison, Cancel and Discard.
+Linux passed all 27 desktop groups, layout and boundary. The Linux
+interpreter check covered three shipped programs through first paint
+or required-service refusal, key delivery and mapping protections.
+No physical Windows or isolation audit in this environment.
+
 The [hosted interpreter](tools/hosted-x64/README.md) runs the shipped
 x86-64 process entry inside private byte storage. The CLI supplies an
 empty environment and clock, refuses the owner and checks the actual

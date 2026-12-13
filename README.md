@@ -90,8 +90,10 @@ For quick app and UX changes on Windows, start with **Users and nested
 Matrices**. Click **New User**, then **User 1**. F10 opens Notes, F1 saves,
 F11 enters a child, F7 returns to the parent and F8 closes the current
 subtree. The title-bar X exits the Windows session. F6 opens the inspector.
-It can inspect `build/preview.elf` as data. Use **Try build/preview.elf**
-to run that program under the actual kernel.
+In the inspector F7 loads `build/preview.elf`. F5 starts an
+[interpreted preview](tools/native-desktop/README.md#run-an-independent-program)
+with Interaction and no storage. Try a standalone x86-64 Notes build.
+Use **Try build/preview.elf** for execution under the actual kernel.
 
 | Launch | What happens |
 | --- | --- |
@@ -99,6 +101,7 @@ to run that program under the actual kernel.
 | Desktop · Native Windows · Users and nested Matrices · Saved workspace | [Open the native desktop](tools/native-desktop/README.md) and retain profiles, Colors and saved Notes in `build/native-workspace.bin`. No guest image required. |
 | Desktop · Native Windows · Saved workspace · Run last build | Open the same saved workspace immediately with the last Windows build. |
 | Desktop · Native Windows · Resume last app and Matrix · Run last build | Reopen the saved user, nested level and active app. Drafts stay in the previous session. |
+| Desktop · Native Windows · Interpret build/preview.elf · Run last build | Runs one known Cathedral x86-64 file with temporary memory. F7 reloads the file. |
 | Desktop · Native Windows · Chooser, Colors and Notes · Temporary workspace | [Create users and nested workspaces](tools/native-desktop/README.md) with the linked apps. Session data expires when you close the window. Only Omega is required. |
 | Desktop · Native Windows · Run last build | Starts the previous Windows executable immediately. Use the preceding choice to include source changes. |
 | Desktop · QEMU hardware acceleration · Windows WHPX or Linux KVM · Fresh disk | Runs the interactive desktop using hardware virtualization. Requires an x86-64 host and the selected accelerator. |

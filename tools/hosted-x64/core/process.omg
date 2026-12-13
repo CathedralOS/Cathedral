@@ -1,0 +1,91 @@
+// One task with a bounded queue. The VM yields between instruction slices
+// and sleeps at the real wait syscall when the event queue is empty.
+use {contracts}/user.omg;
+use state.omg as cpu;
+use bridge.omg;
+use mail.omg;
+use execute.omg;
+
+public const EMPTY: u64 = 0;
+public const ACTIVE: u64 = 1;
+public const PARKED: u64 = 2;
+public const EXITED: u64 = 3;
+public const FAULT: u64 = 4;
+public const LIMIT: u64 = 5;
+
+public data Process {
+    machine_state: |cpu|::Cpu;
+    session: |bridge|::Session;
+    view: |mail|::View;
+    state: u64;
+    limit: u64;
+}
+
+public machine start(p: @mutable Process, width: u64, height: u64) {
+    let empty: |bridge|::Session;
+    let view: |mail|::View;
+    p.session = empty;
+    p.view = view;
+    p.view.width = width;
+    p.view.height = height;
+    p.view.epoch = 1;
+    p.session.tick = 1;
+    p.state = ACTIVE;
+    p.limit = 16000000;
+}
+
+public machine input(p: @mutable Process, kind: u64, a: u64, b: u64) -> bool {
+    let slot: u64 = (p.view.head +| p.view.count) % 256;
+    transition (p.state == ACTIVE || p.state == PARKED) && p.view.count < 256 {
+        true -> {
+            p.view.queue[slot] = |mail|::Event { kind: kind, a: a, b: b };
+            p.view.count = p.view.count +| 1;
+            p.session.wake = true;
+            p.session.tick = p.session.tick +| 1;
+            match p.state == PARKED {
+                true -> {
+                    p.state = ACTIVE;
+                    p.limit = p.machine_state.steps +| 16000000;
+                },
+                false -> {}
+            };
+            true
+        },
+        false -> (false)
+    }
+}
+
+public machine slice(p: @mutable Process, fuel: u64) terminates? {
+    let last: u64 = p.machine_state.steps +| fuel;
+    transition { _ -> run(p, last, 128) }
+    machine run(p: @mutable Process, last: u64, calls: u64) terminates? {
+        transition p.state == ACTIVE && p.machine_state.steps < last && calls != 0 {
+            true -> {
+                let stop: u64 = match last < p.limit { true -> last, false -> p.limit };
+                let left: u64 = stop -| p.machine_state.steps;
+                let queued: u64 = p.view.count;
+                |execute|::run(@mutable p.machine_state, left);
+                transition {
+                    p.machine_state.steps >= p.limit -> { p.state = LIMIT; },
+                    p.machine_state.status == |cpu|::RUN -> {},
+                    p.machine_state.status != |cpu|::TRAP -> { p.state = FAULT; },
+                    p.machine_state.regs[0] == |user|::EXIT -> { p.state = EXITED; },
+                    |bridge|::waiting(@p.machine_state, @p.session) -> { p.state = PARKED; },
+                    |bridge|::handle(@mutable p.machine_state, @mutable p.session)
+                        || |mail|::dispatch(@mutable p.machine_state, @mutable p.session, @mutable p.view)
+                        -> {
+                            // A busy editor can drain several batches before parking.
+                            // Only a consumed host event renews its instruction budget.
+                            match p.view.count < queued {
+                                true -> { p.limit = p.machine_state.steps +| 16000000; },
+                                false -> {}
+                            };
+                            transition { _ -> run(p, last, calls -| 1) }
+                        },
+                    _ -> { p.state = FAULT; }
+                }
+            },
+            false -> {}
+        }
+    }
+}
