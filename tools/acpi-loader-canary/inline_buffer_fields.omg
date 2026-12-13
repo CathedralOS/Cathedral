@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {aml}/loader.omg;
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+
+machine check() -> bool {
+    // CreateByteField(Buffer (One) {0x42}, Zero, BYTE).
+    mutable data: [u8; 1024];
+    data[0]=0x8c; data[1]=0x11; data[2]=3; data[3]=1; data[4]=0x42;
+    data[5]=0; data[6]=66; data[7]=89; data[8]=84; data[9]=69;
+    mutable defs: |model|::MethodDefinitions;
+    mutable state: |model|::LoadState = |loader|::start_state(10, 7, |namespace|::empty(), 16);
+    let first: |model|::Outcome = |loader|::load_step(@data,@mutable state,@mutable defs);
+    let valid: bool = first == |model|::Outcome::Success && state.at == 10
+        && state.space.count == 2 && state.space.object_count == 2
+        && match state.space.objects[0].value {
+            |model|::Value::Buffer {buffer_storage} -> match buffer_storage {
+                |model|::BufferStorage::Source {declared_size,buffer_initializer} -> declared_size==1
+                    && buffer_initializer.unit==7 && buffer_initializer.start==4 && buffer_initializer.end==5,
+                _ -> false
+            }, _ -> false
+        } && match state.space.objects[1].value {
+            |model|::Value::BufferField {backing_object,bit_offset,bit_length} -> backing_object==0 && bit_offset==0 && bit_length==8,
+            _ -> false
+        };
+    state.at=0; state.end=15;
+    data[6]=0x2e; data[7]=77; data[8]=73; data[9]=83; data[10]=83;
+    data[11]=66; data[12]=89; data[13]=84; data[14]=69;
+    let missing: |model|::Outcome = |loader|::load_step(@data,@mutable state,@mutable defs);
+    let restored: bool = missing == |model|::Outcome::MissingLevel && state.space.count == 2 && state.space.object_count == 2;
+    state = |loader|::start_state(10,7,|namespace|::empty(),16);
+    data[5]=1; data[6]=66; data[7]=89; data[8]=84; data[9]=69;
+    let outside: |model|::Outcome = |loader|::load_step(@data,@mutable state,@mutable defs);
+    let no_field: bool = outside == |model|::Outcome::BadEncoding && state.space.count == 1 && state.space.object_count == 0;
+    state = |loader|::start_state(10,7,|namespace|::empty(),16);
+    state.space.object_count=63; data[5]=0;
+    let full: |model|::Outcome = |loader|::load_step(@data,@mutable state,@mutable defs);
+    valid && restored && no_field && full == |model|::Outcome::Capacity
+        && state.space.object_count==63 && state.space.count==1
+}
