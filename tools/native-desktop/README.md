@@ -124,8 +124,9 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
 ## Install a Cathedral app
 
 1. Download or build a **trusted Cathedral x86-64 executable**. For a local
-   example, use `build/omega-user/distribution/applications/notes/native/program.elf`
-   from a guest build. Windows executables and ordinary Linux programs use
+   example, [package Notes](../elf-trim/README.md#build-a-cathedral-image)
+   as `build/preview.cth`. The transitional `program.elf` also works.
+   Windows executables and ordinary Linux programs use
    different ABIs. This development interpreter implements a subset of the
    Cathedral ABI and has no security audit for untrusted binaries.
 2. Enter a user or child Matrix. Open **Apps** and click **Install** to the
@@ -251,7 +252,8 @@ selection intact. Use Escape to stop a preview before opening another
 file. F8 on the desktop still closes the current subtree.
 
 **F7** in the inspector reads the selected file again. With no selection
-it opens `build/preview.elf`. Outside the inspector and preview F7 goes
+it opens `build/preview.cth`, falling back to `build/preview.elf` only
+if the Cathedral file is missing. Outside the inspector and preview F7 goes
 to the parent. Ordinary workspace startup does not read the file.
 You can rebuild in place and press F7 again without restarting the host.
 The last successful load remains visible if the new file cannot be read
@@ -260,7 +262,7 @@ or fails validation. An existing guest build supplies a sample at
 
 The [reader](preview.omg) opens one snapshot read-only, excluding writers.
 The [image loader](image.omg) uses the kernel's
-[ELF decoder](../../source/kernel/core/user_tasks/elf.omg), copies the
+[shared decoder](../../source/kernel/core/user_tasks/program.omg), copies the
 initialized bytes, zero-fills the remaining memory and reports the entry,
 stack size and access rights. The loaded image is data in the host. It is
 never entered, granted a service, persisted or installed by this action.

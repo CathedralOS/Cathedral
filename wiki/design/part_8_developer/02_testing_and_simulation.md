@@ -71,23 +71,20 @@ to test actual pixels, cold persistence, and isolation.
 
 ### Loading an independently built program
 
-The [Windows workspace](../../../tools/native-desktop/README.md) links its
-apps into one executable. Its
-[inspector](../../../tools/native-desktop/README.md#inspect-a-running-workspace-or-a-local-program)
-can decode an independent x86-64 program into private data, report its
-regions and reload it without a restart. F2 checks the program's declared
-imports against hypothetical offers using the stock Matrix resolver.
-No instructions from the file execute. The [interactive guest](../../../tools/boot-harness-rs/README.md#try-an-independently-built-app)
-has launched independently built Colors and Notes executables. Use
+[Build one Cathedral x86-64 image](../../../tools/elf-trim/README.md#build-a-cathedral-image)
+and use it in two environments. The Windows workspace links the built-in
+apps directly for fast iteration. Its [installer](../../../tools/native-desktop/README.md#install-a-cathedral-app)
+can also load a separate app without rebuilding the desktop. The inspector
+reads its regions and service requirements before execution. A separate
+launch starts the x86-64 interpreter inside the current Matrix's grants.
+
+For a full kernel run, use the same file in
+[QEMU Preview](../../../tools/boot-harness-rs/README.md#try-an-independently-built-app).
+The guest Matrix admits and starts the program. Test Colors by changing
+the background, closing the app and reopening it before exiting the
+guest. Compare the saved color with the hosted run. Use
 [Replace Preview](../../../tools/boot-harness-rs/README.md#replace-just-the-app)
 to swap the app while keeping the kernel and distribution fixed.
-The guest Matrix admits and starts the program. Each run uses a
-disposable disk overlay, so check saved state by closing and reopening
-the app before exiting the guest.
-
-The next test for an isolated foreign host is to give both environments the same Colors
-artifact without rebuilding the host. Launch it with equivalent services,
-toggle the color, reopen the app and compare the saved value.
 
 Keep [program image validation](../../spec/execution/executables.md#validated-program-image)
 independent of how the host implements syscalls. A decoder supplies the
@@ -96,7 +93,7 @@ the program, mediate its operations and supply its Matrix connection under
 the launch policy. Repeat the test with a restricted provider and verify
 that the app cannot acquire the original provider through the host.
 
-When a Cathedral encoding is available, run both versions of Colors through
+During migration run both the ELF and CTHIMG01 versions of Colors through
 the same checks. This separates a change in how code is stored from a change
 in the behavior of the virtual kernel.
 

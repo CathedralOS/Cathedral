@@ -12,6 +12,7 @@ public boundary trait File {
         disposition: u32, flags: u32, template: u64) -> i64
         requires access == 0x80000000 && security == 0 && template == 0 && sharing == 1 && disposition == 3
         reaches |fs|::FilesystemContentRead blocks?;
+    machine error() -> u32 reaches |fs|::FilesystemContentRead;
     machine read(file: i64, bytes: @mutable [u8; 4194304], count: u32, done: @mutable u32, async_ptr: u64) -> i32
         requires count <= 4194304 && async_ptr == 0 reaches |fs|::FilesystemContentRead blocks?;
 }
@@ -19,12 +20,22 @@ public boundary trait File {
 public machine reload(path: @|selection|::Path, program: @mutable |image|::Program, source: @mutable |packages|::Source) -> |image|::Result blocks? terminates? {
     source.length = 0;
     transition path.valid {
-        true -> blocks? open(@path.wide, program, source),
+        true -> blocks? open(@path.wide, program, source, !path.named),
         false -> (|image|::Result::Unavailable)
     }
 }
-machine open(path: @[u16; 32768], program: @mutable |image|::Program, source: @mutable |packages|::Source) -> |image|::Result blocks? terminates? {
-    let file: i64 = blocks? File::open(path, 0x80000000, 1, 0, 3, 0x00200080, 0);
+machine open(path: @[u16; 32768], program: @mutable |image|::Program, source: @mutable |packages|::Source, fallback: bool) -> |image|::Result blocks? terminates? {
+    let first: i64 = blocks? File::open(path, 0x80000000, 1, 0, 3, 0x00200080, 0);
+    // Only ERROR_FILE_NOT_FOUND permits the compatibility path.
+    // A damaged or inaccessible .cth must never launch stale code.
+    let file: i64 = match first == -1 && fallback && File::error() == 2 {
+        true -> {
+            mutable legacy: |selection|::Path;
+            |selection|::legacy(@mutable legacy);
+            blocks? File::open(@legacy.wide, 0x80000000, 1, 0, 3, 0x00200080, 0)
+        },
+        false -> first
+    };
     transition file != -1 {
         true -> {
             let status: |image|::Result = blocks? snapshot(file, program, source);

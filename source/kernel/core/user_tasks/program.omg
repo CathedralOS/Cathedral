@@ -1,0 +1,52 @@
+// One admission boundary for Cathedral and transitional x86-64 images.
+use {cathedral_kernel_contracts}/executable.omg;
+use elf.omg;
+use geometry.omg;
+
+public machine parse(
+    bytes: @[u8],
+    padded: bool
+) -> |geometry|::ImageOutcome
+    reaches none
+{
+    transition |executable|::recognizes(bytes) {
+        true -> cathedral(bytes, padded),
+        false -> |elf|::elf_parse(bytes, |elf|::ELF_MACHINE_X86_64)
+    }
+}
+machine cathedral(
+    bytes: @[u8],
+    padded: bool
+) -> |geometry|::ImageOutcome
+    reaches none
+{
+    mutable h: |executable|::Header;
+    transition |executable|::decode(bytes, bytes.length, padded, @mutable h) {
+        true -> regions(@h),
+        false -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Header })
+    }
+}
+machine regions(
+    h: @|executable|::Header
+) -> |geometry|::ImageOutcome
+    reaches none
+{
+    mutable segs: [|geometry|::UserSegment; 8];
+    segs[0] = |geometry|::UserSegment {
+        address: |executable|::BASE,
+        file_offset: |executable|::PAGE,
+        file_size: h.text,
+        memory_size: h.text,
+        executable: true,
+        writable: false
+    };
+    segs[1] = |geometry|::UserSegment {
+        address: |executable|::BASE +| (h.ro_offset -| |executable|::PAGE),
+        file_offset: h.ro_offset,
+        file_size: h.ro,
+        memory_size: h.ro,
+        executable: false,
+        writable: false
+    };
+    |geometry|::finalize(h.file_len, h.entry, @segs, 2, h.stack_pages)
+}

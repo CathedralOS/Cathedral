@@ -1,0 +1,242 @@
+// Geometry and preflight shared by all supported executable encodings.
+use {omega}/language/core/math/nat.omg;
+use {cathedral_kernel_contracts}/executable.omg;
+
+public const PAGE: u64 = |executable|::PAGE;
+public const USER_CODE: u64 = |executable|::BASE;
+public const USER_DATA: u64 = 0x0000008000001000u64;
+public const USER_IMAGE_END: u64 = 0x0000008000200000u64; // USER_CODE + 2 MiB
+public const USER_IMAGE_SPAN: u64 = 0x00200000u64; // 2 MiB
+public const DEFAULT_STACK_PAGES: u64 = 8u64;
+public const MAX_STACK_PAGES: u64 = |executable|::STACK_LIMIT;
+public const USER_STACK: u64 = 0x0000008000300000u64; // USER_CODE + 3 MiB
+public const USER_STACK_TOP: u64 = 0x0000008000308000u64; // USER_STACK + 8 * 4096
+public const MAX_IMAGE_PAGES: u64 = |executable|::IMAGE_PAGES;
+public const MAX_FILE: u64 = 4194304u64; // 4 MiB
+public const MAX_SEGMENTS: u64 = 8u64;
+public data UserSegment [copy] {
+    address: u64;
+    file_offset: u64;
+    file_size: u64;
+    memory_size: u64;
+    writable: bool;
+    executable: bool;
+}
+
+public data ImageError [copy] {
+    case Header;
+    case Bounds;
+    case Unsupported;
+    case Segments;
+    case Entry;
+}
+
+public data ProgramImage [copy] {
+    entry: u64;
+    file_len: u64;
+    stack_pages: u64;
+    segments: [UserSegment; 8];
+    count: u64;
+}
+
+public data ImageOutcome [copy] {
+    case Ok(image: ProgramImage);
+    case Err(err: ImageError);
+}
+
+machine div_ceil_page(
+    size: u64
+) -> u64
+    requires size <= USER_IMAGE_SPAN
+    ensures result <= 512u64
+    reaches none
+{
+    (size + 4095u64) / PAGE
+}
+
+// Geometry/permission check independent of live paging and physical allocation.
+public machine valid_segments(
+    segments: @[UserSegment]
+) -> bool
+    reaches none
+{
+    transition segments.length == 0u64 || segments.length > MAX_SEGMENTS {
+        true -> (false),
+        _ -> walk(segments, 0u64, 0u64)
+    }
+    machine walk(
+        segments: @[UserSegment],
+        i: u64,
+        pages: u64
+    ) -> bool
+        requires segments.length <= MAX_SEGMENTS && i <= segments.length && pages <= MAX_IMAGE_PAGES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(segments.length)
+    {
+        transition i < segments.length {
+            true -> check_one(segments, i, pages),
+            _ -> (true)
+        }
+    }
+    machine check_one(
+        segments: @[UserSegment],
+        i: u64,
+        pages: u64
+    ) -> bool
+        requires segments.length <= MAX_SEGMENTS && i < segments.length && pages <= MAX_IMAGE_PAGES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(segments.length)
+    {
+        let seg: UserSegment = segments[i];
+        let bad: bool = seg.memory_size == 0u64 || seg.memory_size > USER_IMAGE_SPAN || seg.file_size > seg.memory_size || (seg.file_offset % PAGE) != 0u64
+            || seg.address < USER_CODE || seg.address > USER_IMAGE_END || (seg.address % PAGE) != 0u64 || (seg.writable && seg.executable);
+        transition bad {
+            true -> (false),
+            _ -> check_range(segments, i, pages, seg.address, seg.memory_size)
+        }
+    }
+    machine check_range(
+        segments: @[UserSegment],
+        i: u64,
+        pages: u64,
+        addr: u64,
+        mem_size: u64
+    ) -> bool
+        requires segments.length <= MAX_SEGMENTS
+            && i < segments.length
+            && pages <= MAX_IMAGE_PAGES
+            && addr >= USER_CODE
+            && addr <= USER_IMAGE_END
+            && mem_size <= USER_IMAGE_SPAN
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(segments.length)
+    {
+        let seg_pages: u64 = div_ceil_page(mem_size);
+        let seg_bytes: u64 = seg_pages * PAGE;
+        let end: u64 = addr + seg_bytes;
+        transition {
+            end > USER_IMAGE_END -> (false),
+            seg_pages > MAX_IMAGE_PAGES - pages -> (false),
+            has_overlap(segments, addr, end, 0u64, i) -> (false),
+            _ -> walk(segments, i + 1u64, pages + seg_pages)
+        }
+    }
+    machine has_overlap(
+        segments: @[UserSegment],
+        addr: u64,
+        end: u64,
+        j: u64,
+        lim: u64
+    ) -> bool
+        requires segments.length <= MAX_SEGMENTS && j <= lim && lim < segments.length
+        reaches none
+        terminates by j -> |nat|::Nat::IncreasingTo(lim)
+    {
+        transition j < lim {
+            true -> check_prev(segments, addr, end, j, lim),
+            _ -> (false)
+        }
+    }
+    machine check_prev(
+        segments: @[UserSegment],
+        addr: u64,
+        end: u64,
+        j: u64,
+        lim: u64
+    ) -> bool
+        requires segments.length <= MAX_SEGMENTS && j < lim && lim < segments.length
+        reaches none
+        terminates by j -> |nat|::Nat::IncreasingTo(lim)
+    {
+        let prev: UserSegment = segments[j];
+        transition {
+            prev.memory_size <= USER_IMAGE_SPAN && prev.address <= USER_IMAGE_END -> cmp_prev(segments, addr, end, prev.address, prev.memory_size, j, lim),
+            _ -> (true)
+        }
+    }
+    machine cmp_prev(
+        segments: @[UserSegment],
+        addr: u64,
+        end: u64,
+        p_addr: u64,
+        p_size: u64,
+        j: u64,
+        lim: u64
+    ) -> bool
+        requires segments.length <= MAX_SEGMENTS && j < lim && lim < segments.length && p_size <= USER_IMAGE_SPAN && p_addr <= USER_IMAGE_END
+        reaches none
+        terminates by j -> |nat|::Nat::IncreasingTo(lim)
+    {
+        let p_end: u64 = p_addr + (div_ceil_page(p_size) * PAGE);
+        transition addr < p_end && p_addr < end {
+            true -> (true),
+            _ -> has_overlap(segments, addr, end, j + 1u64, lim)
+        }
+    }
+}
+
+// Both wire formats must pass the same checks before allocation or mapping.
+public machine finalize(
+    file_len: u64,
+    entry: u64,
+    segs: @[UserSegment; 8],
+    seg_count: u64,
+    stack_pages: u64
+) -> ImageOutcome
+    requires seg_count <= MAX_SEGMENTS
+    reaches none
+{
+    transition {
+        stack_pages == 0 || stack_pages > MAX_STACK_PAGES -> (ImageOutcome::Err { err: ImageError::Bounds }),
+        !valid_segments(@segs[0..seg_count]) -> (ImageOutcome::Err { err: ImageError::Segments }),
+        !has_valid_entry(segs, seg_count, entry, 0u64) -> (ImageOutcome::Err { err: ImageError::Entry }),
+        _ ->
+            (ImageOutcome::Ok {
+                image: ProgramImage {
+                    entry: entry,
+                    file_len: file_len,
+                    stack_pages: stack_pages,
+                    segments: copy_segs(segs),
+                    count: seg_count
+                }
+            })
+    }
+    machine has_valid_entry(
+        segs: @[UserSegment; 8],
+        count: u64,
+        entry: u64,
+        i: u64
+    ) -> bool
+        requires count <= MAX_SEGMENTS && i <= count
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        transition i < count {
+            true -> check_e(segs, count, entry, i),
+            _ -> (false)
+        }
+    }
+    machine check_e(
+        segs: @[UserSegment; 8],
+        count: u64,
+        entry: u64,
+        i: u64
+    ) -> bool
+        requires count <= MAX_SEGMENTS && i < count
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        let s: UserSegment = segs[i];
+        transition s.executable && entry >= s.address && (entry - s.address) < s.file_size {
+            true -> (true),
+            _ -> has_valid_entry(segs, count, entry, i + 1u64)
+        }
+    }
+    machine copy_segs(
+        s: @[UserSegment; 8]
+    ) -> [UserSegment; 8]
+        reaches none
+    {
+        [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]
+    }
+}

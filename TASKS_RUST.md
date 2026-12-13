@@ -533,35 +533,65 @@ and pressing Enter changed blue to amber. Linux hardware staging used
 `-cpu host -accel kvm` and omitted Preview (1,163 records). WHPX selection
 has self-test coverage only. Neither accelerator is available on this builder.
 
-### Cathedral native executable design
+### Cathedral native executable migration
 
-The [execution contract](wiki/spec/execution/executables.md) fixes the
-compatibility boundary. Keep the existing ELF producer and loader working
-while developing the Cathedral representation. Hosted work can start with
-ELF today.
+The [CTHIMG01 profile](wiki/spec/execution/executables.md#experimental-x86-64-encoding)
+covers two immutable regions, the existing x86-64 gate ABI, a mandatory
+service declaration and fixed passive icon and title slots. The
+[packager](tools/elf-trim/README.md#build-a-cathedral-image) consumes the
+Omega linker's ELF internally. The [decoder](source/kernel/core/user_tasks/program.omg)
+and [image checks](source/kernel/core/user_tasks/geometry.omg) are shared
+by CINE and kernel startup. The [declaration reader](source/platform/contracts/imports/image.omg)
+uses the same header contract for bounded reads. Keep ELF support during
+the migration. Direct compiler emission can follow qualification of the
+layout and target requirements.
 
-1. Separate [ELF decoding](source/kernel/core/user_tasks/elf.omg) from the
-   validated image consumed by startup. Preserve the existing entry, region,
-   permission and stack checks. Exercise invalid ranges, non-executable
-   entries and unsupported targets before running any application code.
-2. Use [Colors](wiki/design/part_8_developer/02_testing_and_simulation.md#loading-an-independently-built-program)
-   as the first shared artifact for the installed kernel and an isolated
-   foreign host. Compare startup, service acquisition, save and reopen.
-   Repeat under a narrower grant and check that no authority carries over.
-3. Specify the Cathedral encoding and prototype a packager alongside the
-   [Omega builder](tools/omega-user/README.md). Compare both encodings of
-   the same program against the same image and launch tests. Plan direct
-   Omega output once the representation stabilizes.
-4. Exercise migration before retiring ELF support. Install a re-encoded
+On Linux x86-64, 37 desktop checks passed, including the same install,
+launch, persistence, nested grants and removal scenarios in both encodings.
+An incompatible ABI left a running ELF and its catalogue row intact.
+Installing the corrected image alongside it preserved the old backing.
+The two instances had distinct stores and exited independently. These
+are separate installs. Atomic replacement remains future work.
+Colors, Notes and Background produced identical interpreted logs with
+the two formats. A truncated preferred file with a valid ELF beside it
+failed before the first instruction. Source layout passed after the Boot
+Matrix change (855 edges), as did source formatting and ABI boundaries.
+
+The Windows x86-64 packager under Wine and the Linux packager emitted
+identical Sky images including a custom bitmap. Their self-tests passed.
+Under Wine the Windows desktop installed Sky in a parent and Field Notes
+in a child using the picker. After typing and saving, a cold resume from
+the workspace file alone restored the nested install and the saved text.
+F7 loaded the ELF alone and then preferred a newly added CTH file. Native
+Windows testing remains open.
+
+The [disk installer](tools/storage-lab/host_store.omg) and
+[volume checker](tools/volume-cli/db_ops.omg) now recognize the new
+header using the logical size from the manifest. The volume self-test,
+fresh install and reinstall passed. A truncated app failed installation.
+
+On the Boot Matrix base at `3976ec08`, a fresh UEFI build with Omega
+`f9b26806966` passed the QEMU 8.2 TCG ring-3 syscall and fault smoke
+checks. The pinned host and userspace compiler was `a2c7dfc721a`.
+A temporary harness staged the distribution and verified 1,179 records
+with the preview. The separate boot directory used the new kernel
+(SHA-256 prefix `4f91fecd599cfba9`) and that staged bundle and disk.
+The same Sky file as on Windows (SHA-256 prefix `e859f51d28cf281e`)
+appeared on page two with custom artwork. A click and Enter changed
+blue to amber. Closing and reopening restored amber. The later service
+reconnection changes on main were outside this guest run.
+
+1. Repeat the [shared app test](wiki/design/part_8_developer/02_testing_and_simulation.md#loading-an-independently-built-program)
+   with narrower grants on both hosts and compare the refusals.
+2. Exercise migration before retiring ELF support. Install a re-encoded
    candidate alongside a running ELF instance, fail publication, then
    retry successfully. Verify the previous selection survives failure,
    new launches use the published candidate and old backing stays pinned
    through the last use. Document how to handle installed ELF versions
    and rollback before removing the decoder.
 
-The format design still needs to settle a single file versus an object
-graph, byte layout and versioning, relocations and mapping, signature and
-provenance coverage, and selection among architecture variants. Treat any
+Follow-up design includes object graphs, relocations, signatures,
+provenance coverage and selection among architecture variants. Treat any
 metadata for live migration as a separate activation design.
 
 ### Hosted session replay

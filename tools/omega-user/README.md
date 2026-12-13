@@ -1,9 +1,13 @@
 # Building an Omega process
 
-The standalone output targets the Cathedral ABI. Today the
-[kernel loader](../../source/kernel/core/user_tasks/elf.omg) accepts a
-restricted ELF64 `ET_EXEC` image. ELF is transitional under the
-[native executable contract](../../wiki/spec/execution/executables.md).
+The standalone output targets the Cathedral ABI. The
+[kernel loader](../../source/kernel/core/user_tasks/program.omg) accepts
+[CTHIMG01](../../wiki/spec/execution/executables.md#experimental-x86-64-encoding)
+and restricted ELF64 `ET_EXEC`. For an x86-64 app, [package the linked
+output](../elf-trim/README.md#build-a-cathedral-image) as a `.cth` for
+Windows or QEMU. The linker still produces the intermediate ELF and
+its receipt. Keep that receipt with the build inputs. A new file has
+a different digest and must pass its own admission.
 Keep the program's launch requirements independent of the linker layout.
 For example, [Colors](../../source/distribution/applications/colors/native/process.json)
 declares two required imports, three channels and no descendants.

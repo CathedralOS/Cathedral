@@ -1,12 +1,14 @@
 # Kernel Core User-Task Policy (`cathedral_core_user_tasks`)
 
-[ELF preflight](elf.omg) validates today's transitional program encoding.
+[Program admission](program.omg) selects the x86-64 decoder by magic.
 The [native executable contract](../../../../wiki/spec/execution/executables.md)
-defines the image requirements shared by future decoders.
+defines the image requirements shared by the kernel and foreign hosts.
 
 Allocation-free Omega ports of Cathedral's hardware-neutral kernel user-task policy modules from `source-rs/kernel/core/user_tasks/`:
 
-- `elf.omg`: ELF64 `ET_EXEC` validator (`valid_segments`, `elf_parse`, `elf_parse_with`, W^X and disjoint segments, non-executable `PT_GNU_STACK` sizing, file-backed entry check), matching `admission/elf/elf.rs` and `address_space/image.rs`.
+- [geometry.omg](geometry.omg) owns the common program, region and result types. Both decoders check disjoint mappings, writable versus executable access, stack bounds and a file-backed entry point here.
+- [CTHIMG01](../../contracts/executable.omg) supplies the fixed region layout and logical file extent to the loader and platform reader.
+- [elf.omg](elf.omg) decodes transitional ELF64 `ET_EXEC` images, including the non-executable `PT_GNU_STACK` size.
 - `devices.omg`: caller-local device register rights and single-IRQ arm/wait/interrupt/readiness/close state machine, matching `devices/devices.rs`.
 - `funding.omg`: conserved hierarchical physical-frame funding accounts, matching `resources/physical/physical.rs`.
 - `pool.omg`: process-slot pool (`Pool`) and per-task executable grants (`Executables`), matching `admission/pool/{pool,executables}.rs`.

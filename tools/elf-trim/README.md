@@ -1,9 +1,40 @@
-# ELF64 trimmer (`tools/elf-trim/`)
+# Cathedral app packager and ELF64 trimmer
 
 Pure-Omega host CLI that reduces an ELF64 executable to what the Cathedral
 kernel loads: the ELF64 header, program headers, and every `PT_LOAD` segment,
 with section-header metadata zeroed and an optional 32-byte `CTHTIT01` display
 title footer appended. A 32-byte icon can precede the title.
+
+## Build a Cathedral image
+
+For a trusted Omega app built with the x86-64 Cathedral user runtime,
+package the linker's output directly. Run from the repository root.
+
+```powershell
+omega build --target windows_x86_64 --build-dir build/tools/elf-trim tools/elf-trim/build.omg
+.\build\tools\elf-trim\omega-program.exe --cathedral --title NOTES build/omega-user/distribution/applications/notes/native/program.elf build/preview.cth
+```
+
+On Linux use `--target linux_x86_64` and `build/tools/elf-trim/omega-program`.
+Use uppercase stock titles to select built-in artwork. For custom artwork
+put `--icon-hex <48 digits>` immediately after the title, as below. Omit
+both options to preserve valid trailing display records from a trimmed
+input. Without records the slots stay empty.
+
+Choose the resulting file with **Insert** in a
+[Windows Matrix](../native-desktop/README.md#install-a-cathedral-app).
+For a quick iteration use **F6**, **F7** and **F9** to load the default
+file and try a scratch store. [QEMU Preview](../boot-harness-rs/README.md#try-an-independently-built-app)
+uses the same file. The guest needs a kernel and Matrix built with
+[CTHIMG01](../../wiki/spec/execution/executables.md#experimental-x86-64-encoding)
+support. Rebuild older templates before refreshing.
+
+`--cathedral` requires the two-region fixed-address app layout, a valid
+stack and a complete service declaration. It rejects unrepresentable
+images before opening the destination. Use a fresh output path. Publication
+and version selection are separate steps. The harness uses
+`--stage-cathedral <input.cth> <output.cth>` to validate and copy an
+existing file byte for byte, including its original title and icon.
 
 ## Build and run
 

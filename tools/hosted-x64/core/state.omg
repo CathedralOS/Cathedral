@@ -1,6 +1,7 @@
 // Only Cathedral addresses enter these routines. Backing is private data.
 // There are no native pointers, system bindings or host calls in this package.
-use {tasks}/elf.omg;
+use {tasks}/program.omg as decoder;
+use {tasks}/geometry.omg;
 use {contracts}/memory.omg;
 use {omega}/language/core/math/nat.omg;
 
@@ -12,8 +13,8 @@ public const WRITE: u64 = 4;
 public const UNSUPPORTED: u64 = 5;
 public const DIVIDE: u64 = 6;
 public const INVALID: u64 = 7;
-public const BASE: u64 = |elf|::USER_CODE;
-public const TOP: u64 = |elf|::USER_STACK_TOP;
+public const BASE: u64 = |geometry|::USER_CODE;
+public const TOP: u64 = |geometry|::USER_STACK_TOP;
 
 public data Flags [copy] {
     carry: bool;
@@ -31,7 +32,7 @@ public data Cpu {
     status: u64;
     address: u64;
     mxcsr: u64;
-    image: |elf|::ElfImage;
+    image: |geometry|::ProgramImage;
     low: u64;
     // Exclusive end of the executable interval starting at BASE, if
     // present. Never includes the next segment or any mutable mapping.
@@ -45,21 +46,21 @@ public data Cpu {
 
 public machine load(m: @mutable Cpu, file: @[u8]) -> bool terminates? {
     m.status = INVALID;
-    transition |elf|::elf_parse(file, |elf|::ELF_MACHINE_X86_64) {
-        |elf|::ElfOutcome::Ok { image } -> initialize(m, @image, file),
+    transition |decoder|::parse(file, false) {
+        |geometry|::ImageOutcome::Ok { image } -> initialize(m, @image, file),
         _ -> (false)
     }
 }
 // The desktop has already parsed and materialized these segments, replacing
 // file offsets with offsets into an immutable snapshot of the loadable bytes.
-public machine load_mapped(m: @mutable Cpu, image: @|elf|::ElfImage, bytes: @[u8]) -> bool terminates? {
+public machine load_mapped(m: @mutable Cpu, image: @|geometry|::ProgramImage, bytes: @[u8]) -> bool terminates? {
     m.status = INVALID;
     transition bytes.length == 2097152 {
         true -> initialize(m, image, bytes),
         false -> (false)
     }
 }
-machine initialize(m: @mutable Cpu, image: @|elf|::ElfImage, file: @[u8]) -> bool terminates? {
+machine initialize(m: @mutable Cpu, image: @|geometry|::ProgramImage, file: @[u8]) -> bool terminates? {
     transition image.stack_pages > 0 && image.stack_pages <= 256 && image.count > 0 && image.count <= 8 {
         true -> {
             m.block = 0;
@@ -95,7 +96,7 @@ machine clear(m: @mutable Cpu, i: u64) terminates? {
 machine install(m: @mutable Cpu, file: @[u8], i: u64) -> bool terminates? {
     transition i < m.image.count && i < 8 {
         true -> {
-            let seg: |elf|::UserSegment = m.image.segments[i];
+            let seg: |geometry|::UserSegment = m.image.segments[i];
             let offset: u64 = seg.address -| BASE;
             transition seg.address >= BASE && seg.memory_size <= 2097152 -| offset
                 && seg.file_size <= seg.memory_size && !(seg.writable && seg.executable)
@@ -174,7 +175,7 @@ public machine permits(m: @Cpu, a: u64, n: u64, access: u64) -> bool {
     terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
         transition i < m.image.count && i < 8 {
             true -> {
-                let r: |elf|::UserSegment = m.image.segments[i];
+                let r: |geometry|::UserSegment = m.image.segments[i];
                 transition a >= r.address && n <= r.memory_size -| (a -| r.address) {
                     true -> (access == READ || (access == FETCH && r.executable) || (access == WRITE && r.writable)),
                     false -> mapped(m, a, n, access, i + 1)

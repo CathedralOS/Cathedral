@@ -1,0 +1,105 @@
+// CTHIMG01. The kernel and the platform's bounded declaration reader use
+// the same arithmetic, including the distinction between a file and a
+// sealed code object whose allocation has been rounded up to whole pages.
+use {omega}/language/core/math/nat.omg;
+
+public const MAGIC: u64 = 0x3130474d49485443u64;
+public const X64_BASELINE: u64 = 1u64;
+public const ABI: u64 = 1u64;
+public const BASE: u64 = 0x0000008000000000u64;
+public const PAGE: u64 = 4096u64;
+public const STACK_LIMIT: u64 = 256u64;
+public const IMAGE_PAGES: u64 = 496u64;
+
+public data Header [copy] {
+    file_len: u64;
+    entry: u64;
+    stack_pages: u64;
+    text: u64;
+    ro: u64;
+    ro_offset: u64;
+    end: u64;
+}
+machine word(
+    bytes: @[u8],
+    at: u64
+) -> u64
+    reaches none
+{
+    transition {
+        _ -> read(bytes, at, 0u64, 0u64)
+    }
+    machine read(
+        bytes: @[u8],
+        at: u64,
+        i: u64,
+        value: u64
+    ) -> u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        let pos: u64 = at +| i;
+        transition i < 8 && pos < bytes.length {
+            true -> read(bytes, at, i + 1, value | ((bytes[pos] as u64) << (i * 8))),
+            _ -> (value)
+        }
+    }
+}
+public machine recognizes(
+    bytes: @[u8]
+) -> bool
+    reaches none
+{
+    bytes.length >= 8 && word(bytes, 0) == MAGIC
+}
+machine round_page(
+    n: u64
+) -> u64
+    reaches none
+{
+    (n +| 4095u64) & 0xfffffffffffff000u64
+}
+public machine decode(
+    bytes: @[u8],
+    length: u64,
+    padded: bool,
+    h: @mutable Header
+) -> bool
+    reaches none
+{
+    transition bytes.length >= 64 && recognizes(bytes) && word(bytes, 8) == X64_BASELINE && word(bytes, 16) == ABI {
+        true -> ranges(bytes, length, padded, h),
+        _ -> (false)
+    }
+    machine ranges(
+        bytes: @[u8],
+        length: u64,
+        padded: bool,
+        h: @mutable Header
+    ) -> bool
+        reaches none
+    {
+        h.file_len = word(bytes, 24);
+        h.entry = word(bytes, 32);
+        h.stack_pages = word(bytes, 40);
+        h.text = word(bytes, 48);
+        h.ro = word(bytes, 56);
+        // Bound each length independently before deriving any offsets.
+        transition h.text > 0 && h.text <= IMAGE_PAGES * PAGE && h.ro >= 144 && h.ro <= IMAGE_PAGES * PAGE {
+            true -> layout(length, padded, h),
+            _ -> (false)
+        }
+    }
+    machine layout(
+        length: u64,
+        padded: bool,
+        h: @mutable Header
+    ) -> bool
+        reaches none
+    {
+        h.ro_offset = PAGE +| round_page(h.text);
+        h.end = h.ro_offset +| h.ro;
+        h.end <= (IMAGE_PAGES + 1) * PAGE && h.stack_pages > 0 && h.stack_pages <= STACK_LIMIT && h.entry >= BASE && h.entry < BASE +| h.text
+            && h.file_len == h.end +| 64 && (length == h.file_len || (padded && length == round_page(h.file_len)))
+    }
+}

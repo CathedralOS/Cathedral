@@ -5,6 +5,9 @@
 //   elf-trim --check-title-hex <hex>
 //   elf-trim [--title <title> [--icon-hex <48 digits>] | --title-hex <hex>] <source> <destination>
 
+//   elf-trim --cathedral [--title <text> [--icon-hex <48 digits>]] <linked-or-trimmed.elf> <app.cth>
+//   elf-trim --stage-cathedral <app.cth> <copy.cth>
+use cathedral.omg;
 use cli.omg as cli;
 use {decisions}/catalogue/assets.omg;
 use {decisions}/catalogue/resource.omg;
@@ -552,6 +555,50 @@ terminates? {
     }
 }
 
+data Artwork {
+    present: bool;
+    title: [u8; 32];
+    icon: [u8; 32];
+}
+machine decorate(av: @|cli|::Argv, art: @mutable Artwork) -> bool terminates? {
+    let t: u64 = av.starts[2]; let n: u64 = av.lens[2];
+    let h: u64 = av.starts[4]; let m: u64 = av.lens[4];
+    transition {
+        av.argc == 3 -> (true),
+        t <= |cli|::MAX_ARG_BUF && n <= |cli|::MAX_ARG_BUF - t && |elf|::build_title_record(@av.buf[t..t + n], @mutable art.title) -> {
+            let words: [u64; 4] = match {
+                av.argc == 5 -> |assets|::stock(label(@art.title, 0, 0)),
+                h <= |cli|::MAX_ARG_BUF && m <= |cli|::MAX_ARG_BUF - h -> custom_icon(@av.buf[h..h + m]),
+                _ -> [0,0,0,0]
+            };
+            art.present = true;
+            encode(@words, @mutable art.icon, 0);
+            av.argc == 5 || words[0] == |assets|::ICON
+        },
+        _ -> (false)
+    }
+}
+machine build_image(file: @mutable [u8], count: u64, art: @Artwork) -> u64 terminates? {
+    let size: u64 = |cathedral|::pack(file, count);
+    match art.present && size >= 64 && size <= file.length {
+        true -> write_art(file, size - 64, art, 0),
+        false -> {}
+    };
+    size
+    machine write_art(file: @mutable [u8], base: u64, art: @Artwork, i: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        let a: u64 = base +| i;
+        let b: u64 = a +| 32;
+        transition i < 32 && a < file.length && b < file.length {
+            true -> {
+                file[a] = art.icon[i]; file[b] = art.title[i];
+                transition { _ -> write_art(file, base, art, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
 machine run_cli(av: @|cli|::Argv) -> i32
 blocks?
 terminates?
@@ -566,11 +613,14 @@ reaches |process_auth|::StandardOutput
         av.argc == 1 && arg_is(av, 0, "--self-test") -> run_tests(),
         av.argc == 2 && arg_is(av, 0, "--check-title") -> run_check_title(av, false),
         av.argc == 2 && arg_is(av, 0, "--check-title-hex") -> run_check_title(av, true),
+        arg_is(av, 0, "--cathedral") && (av.argc == 3 || (av.argc == 5 && arg_is(av, 1, "--title"))
+            || (av.argc == 7 && arg_is(av, 1, "--title") && arg_is(av, 3, "--icon-hex"))) -> blocks? convert(av, false),
+        av.argc == 3 && arg_is(av, 0, "--stage-cathedral") -> blocks? convert(av, true),
         av.argc == 2 -> blocks? dispatch_two(av),
         av.argc == 6 && arg_is(av, 0, "--title") && arg_is(av, 2, "--icon-hex") -> blocks? decorated(av),
         av.argc == 4 && arg_is(av, 0, "--title") -> blocks? dispatch_four(av, false),
         av.argc == 4 && arg_is(av, 0, "--title-hex") -> blocks? dispatch_four(av, true),
-        _ -> fail_with("usage: elf-trim [--title <text> [--icon-hex <48 digits>] | --title-hex <hex>] <source> <destination> | --check-title[-hex] <title> | --self-test")
+        _ -> fail_with("usage: elf-trim [--title <text> [--icon-hex <48 digits>] | --title-hex <hex>] <source> <destination> | --cathedral [--title <text> [--icon-hex <48 digits>]] <source> <destination> | --check-title[-hex] <title> | --self-test")
     }
 
     machine run_tests() -> i32
@@ -626,6 +676,74 @@ reaches |process_auth|::StandardOutput
         }
     }
 
+    machine convert(av: @|cli|::Argv, stage: bool) -> i32
+    blocks? terminates?
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition av.argc {
+            3 -> blocks? input_paths(av, stage, av.starts[1], av.lens[1], av.starts[2], av.lens[2]),
+            5 -> blocks? input_paths(av, stage, av.starts[3], av.lens[3], av.starts[4], av.lens[4]),
+            7 -> blocks? input_paths(av, stage, av.starts[5], av.lens[5], av.starts[6], av.lens[6]),
+            _ -> fail_with("invalid argument count")
+        }
+    }
+    machine input_paths(av: @|cli|::Argv, stage: bool, a: u64, n: u64, b: u64, m: u64) -> i32
+    blocks? terminates?
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable art: Artwork;
+        let ok: bool = decorate(av, @mutable art);
+        let end_a: u64 = a +| n;
+        let end_b: u64 = b +| m;
+        transition ok && a <= end_a && end_a <= 2048 && b <= end_b && end_b <= 2048 {
+            true -> blocks? package_file(@av.buf[a..end_a], @av.buf[b..end_b], stage, @art),
+            false -> fail_with("invalid path, display title or icon")
+        }
+    }
+    machine package_file(src: @[u8], dst: @[u8], stage: bool, art: @Artwork) -> i32
+    blocks? terminates?
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition src.length > 0 && dst.length > 0 && |bytes|::no_nul(src) && |bytes|::no_nul(dst) && !|cli|::slice_eq(src, dst) {
+            true -> blocks? read_image(src, dst, stage, art),
+            false -> fail_with("expected distinct, nonempty source and destination paths")
+        }
+    }
+    machine read_image(src: @[u8], dst: @[u8], stage: bool, art: @Artwork) -> i32
+    requires |bytes|::no_nul(src) && |bytes|::no_nul(dst)
+    blocks? terminates?
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable file: [u8; 4194305];
+        transition blocks? |fs|::Filesystem::read_all(src as + |paths|::Path, @mutable file[..], 4194305) {
+            |fs|::IoResult::Ok { count } -> {
+                let size: u64 = match count <= 4194304 {
+                    true -> match stage {
+                        true -> match |cathedral|::check(@file[0..count]) { true -> count, false -> 0 },
+                        false -> build_image(@mutable file[..], count, art)
+                    },
+                    false -> 0
+                };
+                transition {
+                    size == 0 || size > 4194304 -> fail_with_path(src, ": incompatible Cathedral x86-64 layout or service declaration"),
+                    blocks? ensure_parent_dir(dst) -> match blocks? |fs|::Filesystem::write_all(dst as + |paths|::Path, @file[0..size]) {
+                        |fs|::UnitResult::Ok -> { write_u64_dec(size); 0 },
+                        _ -> fail_with_path(dst, ": failed to write Cathedral image")
+                    },
+                    _ -> fail_with_path(dst, ": failed to create destination directory")
+                }
+            },
+            _ -> fail_with_path(src, ": failed to read linked application")
+        }
+    }
     machine dispatch_two(av: @|cli|::Argv) -> i32
     blocks?
     terminates?

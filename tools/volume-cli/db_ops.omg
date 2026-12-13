@@ -2,6 +2,7 @@
 // Streams payloads up to `MAX_BYTES` (2 MiB) directly from files or generators in
 // 4032-byte chunks with zero heap allocation and exact per-root quota accounting.
 
+use {kernel}/executable.omg;
 use {omega}/language/core/authority/filesystem_authority.omg as authority;
 use {system}/filesystem.omg as fs;
 use {vol}/header.omg as vol_hdr;
@@ -1186,8 +1187,14 @@ terminates? {
     }
 }
 
-// Check whether a manifest's first 4 payload bytes are `\x7fELF` (`seed::is_program`).
-public machine is_elf_program(
+// Storage only sees the first chunk and the declared file size. Full
+// declaration and mapping checks remain with the launcher and kernel.
+machine program_prefix(bytes: @[u8], length: u64) -> bool reaches none {
+    mutable h: |executable|::Header;
+    let legacy: bool = bytes.length >= 4 && bytes[0] == 127 && bytes[1] == 69 && bytes[2] == 76 && bytes[3] == 70;
+    legacy || |executable|::decode(bytes, length, false, @mutable h)
+}
+public machine is_program(
     eng: @|cow|::Engine,
     vol: @mutable |fvol|::FileVolume,
     root: u8,
@@ -1208,11 +1215,6 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     };
     ok
 
-    machine is_elf_magic(b: @[u8], off: u64) -> bool
-    requires b.length >= 4u64 && off <= b.length - 4u64 && off <= 0xfffffffffffffffbu64
-    reaches none {
-        b[off] == 0x7fu8 && b[off + 1u64] == 69u8 && b[off + 2u64] == 76u8 && b[off + 3u64] == 70u8
-    }
 
     machine check_m(
         eng: @|cow|::Engine,
@@ -1225,7 +1227,7 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     terminates?
     reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
         transition {
-            mlen >= 21u64 && mlen <= 16689u64 && mbuf[0] == 0u8 -> is_elf_magic(@mbuf[0..mlen], 17u64),
+            mlen >= 21u64 && mlen <= 16689u64 && mbuf[0] == 0u8 -> program_prefix(@mbuf[17..mlen], get_u64_le(@mbuf[..], 1)),
             mlen >= 49u64 && mlen <= 16689u64 && mbuf[0] == 1u8 -> blocks? check_first_chunk(eng, vol, root, mbuf),
             _ -> false
         }
@@ -1249,7 +1251,7 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
         mutable cbuf: [u8; 4032];
         let r: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @ckey[..], @mutable cbuf[..]);
         let ok: bool = match r {
-            |cow|::GetOutcome::Found { len } -> (len >= 4u64 && len <= 4032u64 && is_elf_magic(@cbuf[..], 0u64)),
+            |cow|::GetOutcome::Found { len } -> (len >= 4u64 && len <= 4032u64 && program_prefix(@cbuf[0..len], get_u64_le(@mbuf[..], 1))),
             _ -> false
         };
         ok
