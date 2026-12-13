@@ -50,6 +50,29 @@ Matrix configuration and checks the live request with the stock
 [layout policy](../../source/distribution/matrix/service/children/configuration/main.omg).
 The same placement controls the app's view, clipped drawing and input.
 
+## Inspect a running workspace or a local program
+
+Press **F6** or click **F6 Info**. The desktop keeps its current view
+and drafts while you inspect the user, nesting depth, IPC replies and
+kernel turns. These counters cover all linked roles since window startup.
+Press **Escape** or **F6** to return.
+
+To check a Cathedral x86-64 program, put it at `build/preview.elf` and
+press **F7** in the inspector. Only this explicit action reads the file.
+You can replace the file and press F7 again without restarting the host.
+The last successful load remains visible if the new file cannot be read
+or fails validation. An existing guest build supplies a sample at
+`build/omega-user/distribution/applications/colors/native/program.elf`.
+
+The [reader](preview.omg) opens one snapshot read-only, excluding writers.
+The [image loader](image.omg) uses the kernel's
+[ELF decoder](../../source/kernel/core/user_tasks/elf.omg), copies the
+initialized bytes, zero-fills the remaining memory and reports the entry,
+stack size and access rights. The loaded image is data in the host. It is
+never entered, granted a service, persisted or installed by this action.
+To run that file with the installed kernel and its isolation, use
+**Desktop · QEMU · Try build/preview.elf · Fresh disk** in VS Code.
+
 ## What survives a restart
 
 The [Windows storage adapter](storage.omg) exclusively opens

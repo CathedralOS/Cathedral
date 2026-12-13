@@ -5,6 +5,8 @@ use screen.omg;
 use workspace.omg;
 use controls.omg;
 use storage.omg;
+use preview.omg;
+use inspector.omg;
 
 public boundary trait Clock {
     machine sleep(milliseconds: u32) reaches |time|::ClockObservation + |time|::ExecutionDelay;
@@ -14,6 +16,7 @@ data Desktop {
     surface: |screen|::Screen;
     session: |workspace|::Session;
     store: |storage|::Store;
+    inspector: |inspector|::Inspector;
     down: bool;
     capture_depth: u64;
 }
@@ -78,7 +81,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                         true -> { _ = |win|::Messages::capture(window); },
                         false -> {}
                     };
-                    dispatch(d, kind, key, message.words[3]);
+                    blocks? host_input(d, kind, key, message.words[3]);
                     d.surface.dirty = d.surface.dirty || d.session.io.failed;
                     match kind == 514 && |win|::Messages::captured() == window {
                         true -> { _ = |win|::Messages::release(); },
@@ -100,7 +103,10 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                 true -> {
                     |controls|::draw(@mutable d.surface, d.session.user, d.session.depth, d.session.refused,
                         d.store.saved && d.session.changed, d.store.recovered, d.session.io.failed);
-                    present(window, @d.surface);
+                    match d.inspector.visible {
+                        true -> inspect(window, d),
+                        false -> present(window, @d.surface)
+                    };
                 },
                 false -> {}
             };
@@ -108,6 +114,33 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
             Clock::sleep(8);
             transition { _ -> blocks? pump(window, d) }
         }
+    }
+}
+
+machine inspect(window: u64, d: @Desktop) terminates? {
+    mutable overlay: |screen|::Screen;
+    |inspector|::draw(@mutable overlay, @d.inspector, @d.session);
+    present(window, @overlay)
+}
+
+machine host_input(d: @mutable Desktop, kind: u64, key: u64, arg: u64) blocks? terminates? {
+    let press: bool = kind == 256 && arg & 0x40000000 == 0;
+    let x: u64 = arg & 0xffff;
+    let y: u64 = (arg >> 16) & 0xffff;
+    let strip: bool = kind == 513 && y >= 600 && y < 640;
+    let info: bool = !d.inspector.visible && strip && x >= 240 && x < 352;
+    let back: bool = d.inspector.visible && ((press && key == 27) || (strip && x >= 480));
+    transition {
+        !d.down && ((press && key == 117) || info || back) -> {
+            d.inspector.visible = !d.inspector.visible;
+            d.surface.dirty = true;
+        },
+        d.inspector.visible && ((press && key == 118) || (strip && x < 320)) -> {
+            d.inspector.status = blocks? |preview|::reload(@mutable d.inspector.program);
+            d.surface.dirty = true;
+        },
+        d.inspector.visible && kind != 15 && kind != 257 -> {},
+        _ -> dispatch(d, kind, key, arg)
     }
 }
 

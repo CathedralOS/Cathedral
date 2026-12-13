@@ -73,16 +73,18 @@ the app before pressing Enter to toggle its background. Pressing Enter
 with the launcher focused can open a second instance.
 Replace the file between runs to try a different program.
 
-Only these two modes read that file. The installer trims a copy, assigns a
+Only the preview modes of the boot harness read that file. The installer trims a copy, assigns a
 display title and installs it under `Preview` in the user template. The
 guest's ordinary Matrix and ELF admission paths handle the executable
 and its declared imports. An app must support the services of the stock
 desktop. A missing or untrimmable file stops staging. A guest can still
 refuse a structurally valid executable or an unsatisfied service request.
 
-This tests an installed app in the full QEMU guest. The Windows launcher
-never maps the supplied app into its own address space. Network installation
-and replacing a live application are separate operations.
+This tests an installed app in the full QEMU guest. In the
+[native Windows inspector](../native-desktop/README.md#inspect-a-running-workspace-or-a-local-program)
+F6 then F7 loads the same file as data and reports its memory layout.
+The Windows host never executes the file. Network installation and
+replacing a live application are separate operations.
 
 ## Choosing a test
 
