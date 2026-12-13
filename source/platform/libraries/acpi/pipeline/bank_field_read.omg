@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Select the evaluated bank before every native word of its data field.
+use {aml}/operation_regions.omg as regions;
+use {execution}/field_request.omg as fields;
+use {field_access}/model.omg as geometry;
+use {field_protocol}/model.omg as protocol;
+use {field_writes}/transfer.omg as write;
+use {field_writes}/transfer_model.omg as tx;
+use {integer_helpers}/integers.omg;
+use indirect_field_request.omg as indirect;
+use normal_field_read.omg as reads;
+use normal_store_pass.omg as stores;
+
+public data Pass [copy] {
+    selector_region: |regions|::Descriptor;
+    first_selector: |tx|::WriteTransfer;
+    selector: |tx|::WriteTransfer;
+    reader: |reads|::Transfer;
+}
+public data Start [copy] {
+    case Unsupported;
+    case InvalidGeometry;
+    case SelectorOverflow;
+    case RequiresGlobalLock;
+    case Ready(pass: Pass);
+}
+public data Step [copy] {
+    case Invalid;
+    case SelectorFailed(reason: |tx|::TransferFailure);
+    case Select(datum: u64, region: |regions|::Descriptor, request: |tx|::Request);
+    case Read(region: |regions|::Descriptor, request: |reads|::WordRequest);
+    case Integer(value: u64);
+    case Buffer(length: u64, bytes: [u8; 256]);
+}
+public machine begin(
+    request: @|fields|::Request,
+    size: |integers|::IntegerSize,
+    correlation: u64
+) -> Start {
+    transition request {
+        |fields|::Request::Bank { selector, bank_value, payload, access } ->
+            match access in |fields|::Access::Read {
+                false -> Start::Unsupported,
+                true ->
+                    match |indirect|::plan(request, size) {
+                        |protocol|::ProtocolResult::SelectorOverflow -> Start::SelectorOverflow,
+                        |protocol|::ProtocolResult::Failure { .. } -> Start::InvalidGeometry,
+                        |protocol|::ProtocolResult::Ready { recipe } ->
+                            match recipe.lock == |geometry|::LockRequirement::UnmetGlobalLock {
+                                true -> Start::RequiresGlobalLock,
+                                false -> prepare(selector, recipe.bank_value, payload, size, correlation)
+                            }
+                    }
+            },
+        _ -> Start::Unsupported
+    }
+}
+machine prepare(
+    selector: |fields|::Register,
+    bank: u64,
+    payload: |fields|::Register,
+    size: |integers|::IntegerSize,
+    correlation: u64
+) -> Start {
+    let read: |fields|::Request = |fields|::Request::Normal {
+        region: payload.region,
+        field: payload.field,
+        access: |fields|::Access::Read
+    };
+    transition |stores|::register_word(selector, bank, size, correlation) {
+        |stores|::Pass::Ready { transfer as selection,.. } ->
+            match |reads|::begin(@read, size, correlation) {
+                |reads|::Admission::Ready { transfer,.. } ->
+                    Start::Ready {
+                        pass: Pass {
+                            selector_region: selector.region,
+                            first_selector: selection,
+                            selector: selection,
+                            reader: transfer
+                        }
+                    },
+                _ -> Start::InvalidGeometry
+            },
+        _ -> Start::InvalidGeometry
+    }
+}
+public machine step(
+    pass: @Pass
+) -> Step {
+    transition |reads|::step(@pass.reader) {
+        |reads|::Step::Integer { value } -> Step::Integer { value: value },
+        |reads|::Step::Buffer { length, bytes } -> Step::Buffer { length: length, bytes: bytes },
+        |reads|::Step::Pending { request as pending } ->
+            match |write|::progress(@pass.selector) {
+                |tx|::TransferProgress::Finished { .. } -> Step::Read { region: pass.reader.region, request: pending },
+                |tx|::TransferProgress::Failure { reason,.. } -> Step::SelectorFailed { reason: reason },
+                |tx|::TransferProgress::Pending { request } -> Step::Select {
+                        datum: pending.index,
+                        region: pass.selector_region,
+                        request: request
+                    }
+            },
+        _ -> Step::Invalid
+    }
+}
+public machine complete_selector(
+    pass: @mutable Pass,
+    datum: u64,
+    reply: |tx|::Completion
+) -> |tx|::Acceptance {
+    transition step(pass) {
+        Step::Select { datum as active,.. } ->
+            match active == datum {
+                true -> |write|::complete(@mutable pass.selector, reply),
+                false -> |tx|::Acceptance::Rejected
+            },
+        _ -> |tx|::Acceptance::Rejected
+    }
+}
+public machine supply_word(
+    pass: @mutable Pass,
+    request: |reads|::WordRequest,
+    value: u64
+) -> bool {
+    transition pass.selector.state == |tx|::TransferState::Finished {
+        false -> (false),
+        true ->
+            match |reads|::accept(@mutable pass.reader, request, value) {
+                false -> false,
+                true -> {
+                    pass.selector = pass.first_selector;
+                    true
+                }
+            }
+    }
+}
