@@ -40,6 +40,19 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+**F7 Up** switches to the parent without closing its child. **F11 Back**
+resumes the same instance. F8 still retires the foreground subtree and
+F12 still returns to the picker. The close survey covers parked drafts.
+The host reapplies local and inherited restrictions on every switch. F7
+inside the inspector retains its separate load action.
+Linux verified live tickets, grandchild draft protection, parent changes
+while parked and subtree retirement. Layout and boundary checks passed.
+Wine switched up via the strip and F7, blocked F12 for an unsaved
+grandchild, cancelled title-bar close and resumed through F11 Back and
+the running Nested entry. F1 followed by returning to the parent and
+closing the subtree retained the saved text on a fresh nested launch.
+The title-bar X exited cleanly afterward.
+
 Colors and Notes now send [scoped document requests](tools/native-desktop/binding.omg)
 through kernel IPC using the installed clients' storage encoders, runtime
 bindings and reply decoders. The stock Matrix classifies each request.
@@ -104,8 +117,10 @@ the current distribution on the earlier kernel below under QEMU TCG,
 one login timed out under load. A retry reached the dirty note resize
 step before the guest reported loss of the root Matrix and displayed
 the restart screen. Omega `f9b268069666c` built the current UEFI kernel
-(SHA-256 prefix `72caf0ccb1edc1d5`). The temporary harness is rechecking
-Settings with that kernel and pinned-compiler userspace.
+(SHA-256 prefix `72caf0ccb1edc1d5`). With the temporary harness and
+pinned-compiler userspace this passed the resize and second boot, then
+timed out loading the third launcher under compiler load. Rechecking
+with the compilers idle.
 
 The linked window now routes a single seat through the picker and each
 level's Cathedral World. The Linux regression covers local coordinates,
