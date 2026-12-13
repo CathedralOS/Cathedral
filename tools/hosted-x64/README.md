@@ -38,9 +38,22 @@ legitimately have a different startup sequence.
 * [Execution](core/execute.omg) decodes a subset of the instructions
   emitted for these programs. The checker compares 32- and 64-bit register
   operations against the general decoder with the fast path disabled.
-  Each instruction or REP element consumes one
-  step. A slice can yield with RUN, stop at INT 80 with TRAP, or fault.
-  Only an explicit reply resumes a trap. Discard the machine on fault.
+  Each instruction or REP element consumes one step. A slice can yield
+  with RUN, stop at INT 80 with TRAP, or fault. Only an explicit reply
+  resumes a trap. Discard the machine on fault.
+* [Integer switches](core/ladder.omg) can execute consecutive comparisons
+  of a register with increasing signed bytes, each followed by a near JE,
+  in one pass. A 16-entry cache holds only start addresses and pair
+  counts (256 bytes per process). A scan stays inside the immutable
+  executable segment and covers at most 128 pairs. Every load clears
+  the cache. A run stops on a match, a slice limit or the last pair,
+  preserving the final compare's flags even if a slice ends before JE.
+* [REP MOVS and STOS](core/control.omg) process chunks of up to 4096
+  elements within the remaining slice when both memory ranges pass their
+  permission checks. STOS needs only the destination check.
+  Copies run forward in element order, including on overlap. If a range
+  check fails, single-element execution preserves partial progress and
+  reports the first actual fault.
 * [Process](core/process.omg) budgets instructions and traps, parks at
   the real wait request and resumes on queued input. The desktop advances
   one slice between message checks. Idle programs consume no guest turns.
@@ -67,6 +80,9 @@ legitimately have a different startup sequence.
   clean up and exit with DENIED, then exercise rejected writes, fetch
   protection at both edges of the code range, a partial-copy attempt,
   instruction length and step limits, and arithmetic.
+  [Execution tests](block_checks.omg) compare switch results against
+  ordinary decoding at every slice boundary and check a truncated branch,
+  overlapping copies, partial faults, large repeats and zero-count completion.
   [Mapping tests](limits.omg) cover guard pages, out-of-order publication,
   freeze, stale handles and zeroing on reuse. Each sample starts again
   under the virtual supervisor. Background must paint and sleep, Notes
@@ -79,4 +95,6 @@ legitimately have a different startup sequence.
 This is a development tool for known Cathedral builds. It implements
 neither a complete processor nor a reviewed security boundary. It does
 not simulate privileged execution, devices, interrupts or kernel boot.
-Use the guest desktop for those checks. The ELF container is provisional.
+Use the guest desktop for those checks. [CXE](../../wiki/spec/execution/executables.md)
+is the default program format. The ELF loader remains available during
+migration.

@@ -23,6 +23,12 @@ public data Flags [copy] {
     overflow: bool;
     parity: bool;
 }
+// The only cached decode information is the extent of a sequence
+// of comparisons in the immutable first text segment.
+public data Ladder [copy] {
+    pc: u64;
+    count: u64;
+}
 public data Cpu {
     regs: [u64; 16];
     flags: Flags;
@@ -37,6 +43,7 @@ public data Cpu {
     // Exclusive end of the executable interval starting at BASE, if
     // present. Never includes the next segment or any mutable mapping.
     text_end: u64;
+    ladders: [Ladder; 16];
     // Separate backing for owner and broker, one 16-page staging area,
     // storage writer and reader pages and the read-only object grant.
     active: u64;
@@ -67,6 +74,8 @@ machine initialize(m: @mutable Cpu, image: @|geometry|::ProgramImage, file: @[u8
             m.active = 0;
             m.image = $image;
             m.text_end = BASE;
+            mutable empty: [Ladder; 16];
+            m.ladders = empty;
             m.low = TOP -| (image.stack_pages *| 4096);
             m.pc = image.entry;
             m.next = m.pc;
@@ -238,16 +247,16 @@ machine gather(m: @Cpu, base: u64, n: u64, i: u64, value: u64) -> u64
 
 public machine write(m: @mutable Cpu, a: u64, n: u64, value: u64) {
     transition m.status == RUN && n <= 8 && permits(m, a, n, WRITE) {
-        true -> {
-            let base: u64 = index_of(a);
-            transition {
-                n == 1 && base < 3276800 -> { m.ram[base] = (value & 255) as u8; },
-                n == 4 && base <= 3276796 -> store32(m, base, value),
-                n == 8 && base <= 3276792 -> { store32(m, base, value); store32(m, base + 4, value >> 32); },
-                _ -> scatter(m, base, n, 0, value)
-            }
-        },
+        true -> store(m, index_of(a), n, value),
         false -> stop(m, WRITE, a)
+    }
+}
+machine store(m: @mutable Cpu, base: u64, n: u64, value: u64) {
+    transition {
+        n == 1 && base < 3276800 -> { m.ram[base] = (value & 255) as u8; },
+        n == 4 && base <= 3276796 -> store32(m, base, value),
+        n == 8 && base <= 3276792 -> { store32(m, base, value); store32(m, base + 4, value >> 32); },
+        _ -> scatter(m, base, n, 0, value)
     }
 }
 machine store32(m: @mutable Cpu, at: u64, value: u64) requires at <= 3276796 {
@@ -268,22 +277,54 @@ machine scatter(m: @mutable Cpu, base: u64, n: u64, i: u64, value: u64)
         }
     }
 
+// A REP span is all-or-nothing at this level. Validate both complete
+// ranges before touching RAM. The caller will retry one element at a
+// time on refusal, preserving the first fault and the preceding writes.
+public machine repeat(m: @mutable Cpu, move: bool, width: u64, count: u64) -> bool {
+    let length: u64 = width *| count;
+    let src: u64 = m.regs[6];
+    let dst: u64 = m.regs[7];
+    let value: u64 = m.regs[0];
+    transition m.status == RUN && count > 1 && count <= 4096 && (width == 1 || width == 4 || width == 8)
+        && (!move || permits(m, src, length, READ)) && permits(m, dst, length, WRITE) {
+        true -> {
+            transfer(m, move, index_of(src), index_of(dst), width, value, count);
+            true
+        },
+        false -> (false)
+    }
+
+    // MOVS observes preceding writes when ranges overlap. Always read
+    // an entire element before writing it, in forward address order.
+    machine transfer(m: @mutable Cpu, move: bool, from: u64, to: u64, width: u64, value: u64, left: u64)
+    terminates by left {
+        transition left != 0 {
+            true -> {
+                let v: u64 = match move { true -> scalar(m, from, width), false -> value };
+                store(m, to, width, v);
+                transition { _ -> transfer(m, move, from +| width, to +| width, width, value, left - 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
 public machine word(m: @Cpu, slot: u64, i: u64) -> u64 {
     transition (slot < 4 || slot == 6 || slot == 7 || slot == 9) && i < 512 {
-        true -> gather(m, page_start(slot) +| (i * 8), 8, 0, 0),
+        true -> scalar(m, page_start(slot) +| (i * 8), 8),
         false -> (0)
     }
 }
 public machine publish(m: @mutable Cpu, slot: u64, i: u64, v: u64) {
     transition (slot < 4 || slot == 6 || slot == 7 || slot == 9) && i < 512 && (slot & 1) == 1 {
-        true -> scatter(m, page_start(slot) +| (i * 8), 8, 0, v),
+        true -> store(m, page_start(slot) +| (i * 8), 8, v),
         false -> {}
     }
 }
 
 public machine input(m: @Cpu, a: u64, n: u64) -> u64 {
     transition n <= 8 && permits(m, a, n, READ) {
-        true -> gather(m, index_of(a), n, 0, 0),
+        true -> scalar(m, index_of(a), n),
         false -> (0xffffffffffffffff)
     }
 }
@@ -300,14 +341,14 @@ public machine reset_buffer(m: @mutable Cpu) {
 }
 public machine pixel(m: @Cpu, i: u64) -> u32 {
     transition i < 11520 {
-        true -> ((gather(m, 3194880 +| (i * 4), 4, 0, 0) & 0xffffff) as u32),
+        true -> ((scalar(m, 3194880 +| (i * 4), 4) & 0xffffff) as u32),
         false -> (0u32)
     }
 }
 
 public machine frozen_word(m: @Cpu, i: u64, left: u64) -> u64 {
     transition i < 31 && left > 0 {
-        true -> gather(m, 3194880 +| (i * 8), match left < 8 { true -> left, false -> 8 }, 0, 0),
+        true -> scalar(m, 3194880 +| (i * 8), match left < 8 { true -> left, false -> 8 }),
         false -> (0)
     }
 }
