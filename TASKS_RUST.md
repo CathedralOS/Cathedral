@@ -232,6 +232,28 @@ isolation, syscall mediation and the other startup services.
 
 ### Virtual launches and desktop preview
 
+[Replace Preview](tools/boot-harness-rs/README.md#replace-just-the-app)
+uses the last successful preview build for the selected accelerator.
+It needs QEMU and firmware but skips the compiler. Each run trims the
+new ELF and installs it with the cached desktop on `preview-refresh.raw`.
+The full launch invalidates its previous plan before changing EFI files.
+Rebuild after any change to the OS, migration labels, profile or tools.
+
+The Linux and Windows harness self-tests passed. With the current UEFI
+image supplied at the kernel step, full Linux staging reproduced the
+desktop, plan and Colors disk. In a relocated tree with spaces in its
+path, the unmodified harness replaced Colors with Notes. It refused a
+missing plan, malformed input and the saved disk mode. The original
+guest, saved disk sentinel, installer arguments, programs and EFI tree
+kept their checksums. The replacement took 3.7 seconds on a repeat
+Linux run before boot. Windows x64 under Wine took 81 seconds under
+compiler load. Both verified 1,171 records and emitted identical disks
+(SHA-256 prefix `b2936ababe33`). In QEMU TCG, created User 1 and opened
+Preview from page two. F1 saved PREVIEW 2 and reopening after the inner
+X restored the text. Snapshot mode preserved the input disk. Layout
+and boundary checks passed. The second Windows run staged WHPX with
+the same disk in 63 seconds. Neither accelerator was available to boot.
+
 [Accelerated Preview](tools/boot-harness-rs/README.md#try-an-independently-built-app)
 combines the independent program with WHPX or KVM on a fresh disk.
 The harness self-test checks both accelerated launch modes, both TCG

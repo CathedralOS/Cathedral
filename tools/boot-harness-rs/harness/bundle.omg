@@ -62,6 +62,7 @@ data EntryPlan {
 }
 
 data ToolPaths {
+    reuse: bool;
     bundle_v2: |u|::PathBuf;
     qemu_runner: |u|::PathBuf;
     res_budgets: |u|::PathBuf;
@@ -515,6 +516,7 @@ blocks? terminates?
 reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
       + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    tp.reuse = false;
     let ok_lib: bool = match lib_root.length > 0 && !|u|::bytes_eq(lib_root, "-") {
         true -> |u|::p_set(@mutable tp.lib_dir, lib_root),
         false -> |u|::p_join(repo, "../Omega/source/library", @mutable tp.lib_dir)
@@ -720,7 +722,7 @@ reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |pro
     mutable src: |u|::PathBuf;
     let ready: bool = |u|::p_join(repo, "build/preview.elf", @mutable src)
         && (blocks? |u|::is_regular_file(|u|::pslice(@src)))
-        && |u|::p_join(out_dir, "programs/preview.elf", dest);
+        && |u|::p_join(out_dir, match tp.reuse { true -> "programs/preview-refresh.elf", false -> "programs/preview.elf" }, dest);
     transition ready && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(dest), "PREVIEW", tp)) {
         true -> true,
         false -> {
@@ -735,6 +737,51 @@ machine append_preview(args: @mutable |u|::OutBuf, path: @[u8], install: bool) -
         && |u|::o_append(args, match install { true -> "\n-\n", false -> "\n" }))
 }
 
+// A full build owns the plan, EFI files and numbered desktop programs.
+// Rebuild the installer arguments from relative entries so the template
+// can move between directories. Never reuse an old absolute disk path.
+public machine refresh_preview(
+    repo: @[u8], target: @[u8], mode: @[u8], out_dir: @[u8],
+    qr_bin: @mutable |u|::PathBuf, res: @mutable StageResult
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable tp: ToolPaths;
+    tp.reuse = true;
+    res.has_disk = false;
+    res.has_verify = false;
+    res.disk_path.len = 0;
+    res.verify_args_path.len = 0;
+    mutable raw: |u|::OutBuf;
+    mutable path: |u|::PathBuf;
+    mutable plan: EntryPlan;
+    let ready: bool = preview_mode(mode)
+        && |u|::p_join(out_dir, "preview-plan.tsv", @mutable path)
+        && (blocks? |u|::read_file_out(|u|::pslice(@path), @mutable raw)) && raw.len < |u|::OUT_CAP
+        && parse_entries_tsv(|u|::oslice(@raw), 0, @mutable plan)
+        && plan.has_disk && plan.prog_count > 0 && plan.realm_count > 0 && plan.realm_count < MAX_REALM
+        && |u|::p_join(out_dir, "esp/EFI/BOOT/BOOTX64.EFI", @mutable path)
+        && (blocks? |u|::is_regular_file(|u|::pslice(@path)))
+        && |u|::p_join(out_dir, "esp/EFI/CATHEDRAL/BUNDLE.BIN", @mutable path)
+        && (blocks? |u|::is_regular_file(|u|::pslice(@path)))
+        && (blocks? existing(repo, target, "elf-trim", @mutable tp.elf_trim))
+        && (blocks? existing(repo, target, "volume-cli", @mutable tp.volume_cli))
+        && (blocks? existing(repo, target, "storage-lab", @mutable tp.storage_lab))
+        && (blocks? existing(repo, target, "qemu-runner", @mutable tp.qemu_runner))
+        && |u|::p_set(qr_bin, |u|::pslice(@tp.qemu_runner));
+    res.ok = ready && (blocks? stage_disk_volume(repo, out_dir, mode, @plan, @tp, false, false, res));
+    res.ok && res.has_disk
+
+    machine existing(repo: @[u8], target: @[u8], name: @[u8], dst: @mutable |u|::PathBuf) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        |u|::p_join4(repo, "build/tools", name, |reg|::binary_name_for_target(target), dst)
+            && (blocks? |u|::is_regular_file(|u|::pslice(dst)))
+    }
+}
+
 machine stage_disk_volume(
     repo: @[u8], out_dir: @[u8], mode: @[u8], plan: @EntryPlan, tp: @ToolPaths,
     persistent_disk: bool, write_verify: bool, res: @mutable StageResult
@@ -746,7 +793,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     mutable disk_p: |u|::PathBuf;
     let ok_dp: bool = match persistent_disk {
         true -> |u|::p_join(repo, "build/boot-harness-rs/cathedral-storage.raw", @mutable disk_p),
-        false -> |u|::p_join(out_dir, "guest.raw", @mutable disk_p)
+        false -> |u|::p_join(out_dir, match tp.reuse { true -> "preview-refresh.raw", false -> "guest.raw" }, @mutable disk_p)
     };
     transition ok_dp {
         true -> blocks? prepare_disk(repo, out_dir, mode, |u|::pslice(@disk_p), plan, tp, persistent_disk, write_verify, res),
@@ -846,8 +893,8 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             && (blocks? |u|::ensure_dir(|u|::pslice(@prog_dir)));
         let np: u64 = |u|::clamp_u64(plan.prog_count, MAX_PROG);
         let nr: u64 = |u|::clamp_u64(plan.realm_count, MAX_REALM);
-        let ok_tp: bool = ok_pd && (blocks? trim_progs(repo, out_dir, mode, plan, tp, 0, np));
-        let ok_tr: bool = ok_tp && (blocks? trim_realms(repo, out_dir, plan, tp, 0, nr));
+        let ok_tp: bool = ok_pd && (tp.reuse || (blocks? trim_progs(repo, out_dir, mode, plan, tp, 0, np)));
+        let ok_tr: bool = ok_tp && (tp.reuse || (blocks? trim_realms(repo, out_dir, plan, tp, 0, nr)));
         mutable preview: |u|::PathBuf;
         let extra: bool = !preview_mode(mode) || (plan.realm_count < MAX_REALM && (blocks? stage_preview(repo, out_dir, tp, @mutable preview)));
         transition ok_tr && extra {
@@ -1001,7 +1048,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         mutable at_arg: |u|::PathBuf;
         let ok_w: bool = build_install_args(repo, out_dir, disk_p, plan, @mutable args_buf)
             && append_preview(@mutable args_buf, preview, true)
-            && |u|::p_join(out_dir, "install.args", @mutable args_path)
+            && |u|::p_join(out_dir, match tp.reuse { true -> "preview-refresh.args", false -> "install.args" }, @mutable args_path)
             && (blocks? |u|::write_file(|u|::pslice(@args_path), |u|::oslice(@args_buf)))
             && |u|::p_set(@mutable at_arg, "@")
             && |u|::p_append(@mutable at_arg, |u|::pslice(@args_path));
@@ -1091,7 +1138,12 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 };
                 let ok_parse: bool = parse_entries_tsv(|u|::oslice(@entries_raw), ov, @mutable plan);
                 transition ok_parse {
-                    true -> blocks? build_pack_and_disk(repo, compiler, out_dir, mode, persistent_disk, @plan, tp, @mutable startup_env, res),
+                    true -> {
+                        mutable marker: |u|::PathBuf;
+                        (blocks? build_pack_and_disk(repo, compiler, out_dir, mode, persistent_disk, @plan, tp, @mutable startup_env, res))
+                            && (!preview_mode(mode) || (res.has_disk && |u|::p_join(out_dir, "preview-plan.tsv", @mutable marker)
+                                && (blocks? |u|::write_file(|u|::pslice(@marker), |u|::oslice(@entries_raw)))))
+                    },
                     false -> { _ = |u|::fail("bundle: failed to parse profile entries"); false }
                 }
             },
