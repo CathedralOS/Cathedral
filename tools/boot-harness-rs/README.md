@@ -71,7 +71,12 @@ Acceleration requires Windows Hypervisor Platform on x86-64 Windows
 
 ## Try an independently built app
 
-Put a trusted, prebuilt Cathedral x86-64 app at `build/preview.elf`.
+[Package a trusted Cathedral x86-64 app](../elf-trim/README.md#build-a-cathedral-image)
+at `build/preview.cth`. The harness checks the app and stages the complete
+file with its original title and icon. Use a fresh full build the first
+time so the kernel and Matrix both understand the new format.
+
+If `build/preview.cth` is absent the harness reads `build/preview.elf`.
 For a local example use the `program.elf` produced by the
 [Colors native package](../../source/distribution/applications/colors/native/build.omg)
 under `build/omega-user/distribution/applications/colors/native/` after a
@@ -85,14 +90,14 @@ build/tools/harness/omega-program.exe --boot "$PWD" (Get-Command omega.exe).Sour
 
 Create a user and enter that workspace. Use the arrow at
 the right edge of the last app tile to page through the catalogue. Open
-**Preview** on the second page, next to Tone. For Colors, click inside
+the app's title on the second page, next to Tone. An ELF is labeled **Preview**. For Colors, click inside
 the app before pressing Enter to toggle its background. Pressing Enter
 with the launcher focused can open a second instance.
 Replace the file between runs to try a different program.
 
 ### Replace just the app
 
-After a full preview run, close QEMU. Put a new app in `build/preview.elf`
+After a full preview run, close QEMU. Replace `build/preview.cth` or the fallback `build/preview.elf`
 and run the same mode with `reuse-preview` in the compiler position as
 shown below. This skips Omega and LLVM. For example, try
 `build/omega-user/distribution/applications/notes/native/program.elf`

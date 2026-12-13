@@ -691,14 +691,15 @@ reaches |launch_auth|::ProgramLaunch {
         let av: [@'a [u8]; 2] = [src, dst];
         blocks? |u|::spawn_inherit(exe, @av[..], repo, @env[..])
     }
-    machine run_size_check<'a>(repo: @[u8], exe: @[u8], dst: @'a [u8]) -> bool
-    blocks? terminates?
-    reaches |launch_auth|::ProgramLaunch {
-        let env: [@'a [u8]; 0] = [];
-        let av: [@'a [u8]; 2] = ["--check-program-size", dst];
-        mutable cap: |u|::OutBuf;
-        blocks? |u|::spawn_capture(exe, @av[..], repo, @env[..], @mutable cap) == 0
-    }
+}
+
+machine run_size_check<'a>(repo: @[u8], exe: @[u8], dst: @'a [u8]) -> bool
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let env: [@'a [u8]; 0] = [];
+    let av: [@'a [u8]; 2] = ["--check-program-size", dst];
+    mutable cap: |u|::OutBuf;
+    blocks? |u|::spawn_capture(exe, @av[..], repo, @env[..], @mutable cap) == 0
 }
 
 machine trimmed_item_path(out_dir: @[u8], prefix: @[u8], idx: u64, dst: @mutable |u|::PathBuf) -> bool
@@ -726,15 +727,31 @@ machine stage_preview(repo: @[u8], out_dir: @[u8], tp: @ToolPaths, dest: @mutabl
 blocks? terminates?
 reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardError {
     mutable src: |u|::PathBuf;
-    let ready: bool = |u|::p_join(repo, "build/preview.elf", @mutable src)
-        && (blocks? |u|::is_regular_file(|u|::pslice(@src)))
-        && |u|::p_join(out_dir, match tp.reuse { true -> "programs/preview-refresh.elf", false -> "programs/preview.elf" }, dest);
-    transition ready && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(dest), "PREVIEW", tp)) {
+    let native: bool = |u|::p_join(repo, "build/preview.cth", @mutable src)
+        && (blocks? |u|::is_regular_file(|u|::pslice(@src)));
+    // Do not fall back to a stale ELF if an explicit Cathedral image fails.
+    let ready: bool = match native {
+        true -> |u|::p_join(out_dir, match tp.reuse { true -> "programs/preview-refresh.cth", false -> "programs/preview.cth" }, dest)
+            && (blocks? stage_native(repo, |u|::pslice(@src), |u|::pslice(dest), tp)),
+        false -> |u|::p_join(repo, "build/preview.elf", @mutable src)
+            && (blocks? |u|::is_regular_file(|u|::pslice(@src)))
+            && |u|::p_join(out_dir, match tp.reuse { true -> "programs/preview-refresh.elf", false -> "programs/preview.elf" }, dest)
+            && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(dest), "PREVIEW", tp))
+    };
+    transition ready {
         true -> true,
         false -> {
-            |stderr|::ErrorConsole::write_line("Preview requires a Cathedral x86-64 executable at build/preview.elf");
+            |stderr|::ErrorConsole::write_line("Preview needs a valid build/preview.cth or, if absent, build/preview.elf");
             false
         }
+    }
+    machine stage_native<'a>(repo: @[u8], src: @'a [u8], dst: @'a [u8], tp: @ToolPaths) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 3] = ["--stage-cathedral", src, dst];
+        (blocks? |u|::spawn_inherit(|u|::pslice(@tp.elf_trim), @av[..], repo, @env[..])) == 0
+            && (blocks? run_size_check(repo, |u|::pslice(@tp.qemu_runner), dst))
     }
 }
 
