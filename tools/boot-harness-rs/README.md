@@ -23,39 +23,25 @@ For a user-installed LLVM toolchain, append its binary directory after the Omega
 
 ## VS Code launches
 
-Choose a [launch](../../.vscode/launch.json) in Run and Debug before pressing
-F5. **Native Windows** opens the [interactive workspace](../native-desktop/README.md)
-with the user picker, up to three visible Matrices and linked apps. After
-building once, use **Resume last app and Matrix** to return directly to
-your saved work. Click the Nested icon to open a child with its own bar.
-The parent bar remains clickable below it. F7 moves to the parent and
-F11 resumes a running child.
-In the F6 inspector, F7 instead loads a local image for inspection.
-The QEMU choices below use the full distribution and AC'97 audio.
+Select **QEMU** or **Windows** in [Run and Debug](../../.vscode/launch.json).
+Press **F5** and choose **Fresh install** (the default) or **Saved install**.
 Close the previous window before starting another run.
 
-| Desktop | Windows | Linux and macOS | Data disk under `build/boot-harness-rs/` |
+**Windows** opens the [native workspace](../native-desktop/README.md).
+Fresh sessions live in memory. Saved sessions use `build/native-workspace.bin`.
+
+**QEMU** runs the full distribution with AC'97 audio. Windows starts QEMU
+from the harness. On Linux and macOS the terminal launches the staged
+`qemu.args` with the host's graphics and audio settings.
+
+| QEMU choice | Windows mode | Linux and macOS mode | Disk under `build/boot-harness-rs/` |
 | --- | --- | --- | --- |
-| Fresh disk every run | `interactive-fresh` | `interactive-fresh-stage` | Replaces only `<mode>/guest.raw` on each launch. |
-| Hardware acceleration | `interactive-hardware` | `interactive-hardware-stage` on Linux x86-64 only | Replaces only `<mode>/guest.raw` on each launch. |
-| Try build/preview.elf | `interactive-app` | `interactive-app-stage` | Adds Preview to a fresh `<mode>/guest.raw`. |
-| Hardware acceleration with build/preview.elf | `interactive-app-hardware` | `interactive-app-hardware-stage` on Linux x86-64 only | Adds Preview to a fresh `<mode>/guest.raw`. |
-| Replace Preview · Run last build | Same preview mode as its full build | Same preview mode as its full build | A temporary overlay on `<mode>/preview-refresh.raw`. |
-| Keep changes on saved disk | `interactive` | `interactive-stage` | Creates or updates `cathedral-storage.raw`. Guest writes persist. |
+| Fresh install | `interactive-fresh` | `interactive-fresh-stage` | Replaces only `<mode>/guest.raw` on each run. |
+| Saved install | `interactive` | `interactive-stage` | Creates or updates `cathedral-storage.raw`. |
 
-Hardware acceleration runs the full guest kernel and independently built
-Cathedral executables. QEMU supplies the virtual machine and opens the window.
-On Windows x86-64 enable Windows Hypervisor Platform and check that
-`qemu-system-x86_64 -accel help` lists `whpx`. On Linux x86-64 the user
-needs access to `/dev/kvm`. A missing accelerator fails the launch. For a
-software reference run on any supported host, choose **Fresh disk every run**.
-
-The staged modes write `qemu.args` so the terminal can start QEMU with the
-host's graphics and audio settings. Windows starts QEMU from the harness.
-The kernel smoke check has no data disk. The guest test picker uses each
-workload's own directory, including any disk it reopens during that test.
-The hosted picker runs a native suite with simulated services and reports
-results in the terminal. It creates no guest image and opens no window.
+Use the [command line](#choosing-a-test) for automated tests and hosted
+checks. The kernel smoke test has no data disk. Guest tests use their own
+directories. Hosted checks run in the terminal with simulated services.
 
 Use an up-to-date Omega compiler with a matching `../Omega/source/library`
 or set `OMEGA_LIBRARY_ROOT` to the absolute path of that library. The Windows
@@ -66,20 +52,36 @@ from the Omega repository. Other installs can use `omega` on PATH.
 For guests, install QEMU x86-64, OVMF and LLVM. Windows also searches
 `%ProgramFiles%\qemu`. Use `OVMF` and `LLVM_BIN` to override discovery.
 
+### Optional QEMU modes
+
+For hardware acceleration or a custom app, use the harness from the
+terminal. Substitute one of these modes in the [fresh Linux command](../../README.md#run-cathedral)
+in both the `--boot` arguments and the directory containing `qemu.args`.
+On Windows, use the example below. All three modes use disposable disks.
+
+| Purpose | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| Accelerated desktop | `interactive-hardware` | `interactive-hardware-stage` | Unavailable |
+| Preview an app | `interactive-app` | `interactive-app-stage` | `interactive-app-stage` |
+| Accelerated preview | `interactive-app-hardware` | `interactive-app-hardware-stage` | Unavailable |
+
+Acceleration requires Windows Hypervisor Platform on x86-64 Windows
+(`qemu-system-x86_64 -accel help` should list `whpx`) or access to
+`/dev/kvm` on x86-64 Linux. If unavailable, use the software modes.
+
 ## Try an independently built app
 
 Put a trusted, prebuilt Cathedral x86-64 app at `build/preview.elf`.
 For a local example use the `program.elf` produced by the
 [Colors native package](../../source/distribution/applications/colors/native/build.omg)
 under `build/omega-user/distribution/applications/colors/native/` after a
-desktop build. Choose a launch and press **F5**.
+desktop build. Use one of the [preview modes](#optional-qemu-modes).
+For example, on Windows with Omega and QEMU on PATH, run
 
-* **Desktop · QEMU hardware acceleration · Try build/preview.elf · Fresh disk**
-  uses WHPX on Windows x86-64 or KVM on Linux x86-64. Check the
-  [accelerator requirements](#vs-code-launches) first.
-* **Desktop · QEMU · Try build/preview.elf · Fresh disk** runs the
-  same installation with software CPU emulation. Choose this if the
-  hardware accelerator is unavailable or to compare behavior.
+```powershell
+omega --target windows_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+build/tools/harness/omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 interactive-app 120000 256 (Get-Command qemu-system-x86_64.exe).Source -
+```
 
 Create a user and enter that workspace. Use the arrow at
 the right edge of the last app tile to page through the catalogue. Open
@@ -90,9 +92,9 @@ Replace the file between runs to try a different program.
 
 ### Replace just the app
 
-Once **Try build/preview.elf** has succeeded, close QEMU. Put a new app
-in `build/preview.elf` and select **Replace Preview · Run last build** with
-the same acceleration choice. This skips Omega and LLVM. For example, try
+After a full preview run, close QEMU. Put a new app in `build/preview.elf`
+and run the same mode with `reuse-preview` in the compiler position as
+shown below. This skips Omega and LLVM. For example, try
 `build/omega-user/distribution/applications/notes/native/program.elf`
 after Colors. Focus Preview, type a note, press F1, close just the app
 and reopen it. The note lasts until the end of that guest session.
@@ -182,7 +184,7 @@ Give `--hosted` the absolute repository and compiler paths, a suite, and
 `psi`, `native`, `cached` or `both`. The optional last two arguments are
 the library root (`-` for the sibling checkout) and host target. The target
 defaults to `linux_x86_64`. Use `- windows_x86_64` or `- macos_arm64` on
-those hosts. The VS Code picker selects the target and uses `cached`.
+those hosts.
 
 | Suite | Coverage |
 | --- | --- |
@@ -351,7 +353,7 @@ The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`,
 
 Full-image replacement is offline maintenance, not a power-loss-atomic commit. Errors attempt rollback; an interruption mid-copy requires restoring the content-named backup. Standalone migration commands keep their older per-stage backups. Extent and root caps remain lab limits, and maintenance errors abort without formatting.
 
-If installation rejects an older saved disk, choose **Fresh disk every run**
+If installation rejects an older saved disk, choose **Fresh install**
 to boot independently while keeping the saved image for recovery.
 
 ## Desktop and recovery suites
