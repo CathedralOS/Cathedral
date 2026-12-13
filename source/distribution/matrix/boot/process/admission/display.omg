@@ -5,6 +5,7 @@ use {display}/pointer.omg as disp_ptr;
 use {matrix}/matrix.omg;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/ipc/main.omg as ipc;
+use {runtime}/ipc/handoff.omg;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use {runtime}/time.omg;
@@ -115,8 +116,11 @@ public machine display_start(
         let output_ep: u64 = ch2.sender;
         let recv: u64 = ch2.receiver;
         |attempt|::track_pair(attempt, output_ep, recv);
-        let moved: [u64; 5] = [input_ep, output_ep, 0u64, 0u64, 0u64];
-        let s: u64 = blocks? |attempt|::attempt_spawn(gate, attempt, |protocol|::STAGE_DISPLAY, launch0, probe, argument, @moved, 2u64);
+        let route: u64 = |handoff|::open(gate, @mutable attempt.display_route);
+        let owner: u64 = attempt.display_route;
+        |attempt|::track_pair(attempt, owner, route);
+        let moved: [u64; 5] = [input_ep, output_ep, route, 0u64, 0u64];
+        let s: u64 = blocks? |attempt|::attempt_spawn(gate, attempt, |protocol|::STAGE_DISPLAY, launch0, probe, argument, @moved, 3u64);
         transition s == 0u64 {
             true -> blocks? connect_display(gate, clock, attempt, probe, launch0, send, recv),
             _ -> (DisplayStart::Failed { code: s })
@@ -504,7 +508,8 @@ public machine restart_display(
         blocks?
         terminates?
     {
-        let moved: [u64; 5] = [input_ep, output_ep, 0u64, 0u64, 0u64];
+        let route: u64 = |handoff|::open(gate, @mutable admitted.display_route);
+        let moved: [u64; 5] = [input_ep, output_ep, route, 0u64, 0u64];
         let empty_loans: [u64; 14] = [
             0u64,
             0u64,
@@ -521,12 +526,14 @@ public machine restart_display(
             0u64,
             0u64
         ];
-        let child: u64 = blocks? |task|::spawn(gate, launch0, 0u64, @moved, 2u64, @empty_loans, 0u64);
+        let child: u64 = blocks? |task|::spawn(gate, launch0, 0u64, @moved, 3u64, @empty_loans, 0u64);
         transition child < |kernel|::ERROR_BASE {
             true -> blocks? connect_disp(gate, clock, admitted, launch0, child),
             false -> {
-                let i1: u64 = |kernel|::Kernel::close(gate, input_ep);
-                let i2: u64 = |kernel|::Kernel::close(gate, output_ep);
+                _ = |kernel|::Kernel::close(gate, route);
+                |handoff|::close(gate, @mutable admitted.display_route);
+                _ = |kernel|::Kernel::close(gate, input_ep);
+                _ = |kernel|::Kernel::close(gate, output_ep);
                 child
             }
         }

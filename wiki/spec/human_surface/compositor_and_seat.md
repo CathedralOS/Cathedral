@@ -46,9 +46,15 @@ own view. A nested Matrix can make its own choices within the view it receives.
 
 If the session service exits unexpectedly, its owned subtree ends with it.
 The Boot Matrix collects the failed session and replaces it once per boot.
-Rebuild session connections and return to sign-in with a warning that unsaved
-work may have been lost. Never restore a selection, unlocked state or grants
-from the failed session. Durable data remains available through normal sign-in.
+Healthy display, input, storage and audio services keep their device access
+and process lifetimes. The Boot Matrix alone can supply replacement session
+connections. Each provider must discard the old client's state before serving
+the next one. This includes displayed content, held input and audio streams.
+Discarding a session does not require resetting the hardware.
+
+Return to sign-in with a warning that unsaved work may have been lost. Never
+restore a selection, unlocked state or grants from the failed session. Durable
+data remains available through normal sign-in.
 
 If the replacement also fails, stop retrying and show a protected restart
 screen when display is available. This policy covers loss of the session

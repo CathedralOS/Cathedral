@@ -1,6 +1,7 @@
 // Matrix physical input source driver matching source-rs/platform/services/input/matrix.rs.
 use {cathedral_matrix_contracts}/matrix.omg as wire;
 use {decoder}/matrix_source.omg as logic;
+use {runtime}/ipc/handoff.omg;
 use {runtime}/kernel.omg;
 use {runtime}/main.omg as runtime_main;
 use {runtime}/connection/main.omg as conn;
@@ -98,8 +99,12 @@ machine run_mode(
         blocks?
         terminates?
     {
-        transition env.count == 2u64 {
-            true -> blocks? open_conn(gate, clock, width, height, env.endpoints[0u64], env.endpoints[1u64], display_wait_probe),
+        let route: u64 = match env.count == 3u64 {
+            true -> (env.endpoints[2]),
+            _ -> (0u64)
+        };
+        transition env.count == 2u64 || env.count == 3u64 {
+            true -> blocks? open_conn(gate, clock, width, height, env.endpoints[0u64], env.endpoints[1u64], route, display_wait_probe),
             _ -> (1u64)
         }
     }
@@ -111,6 +116,7 @@ machine run_mode(
         height: u64,
         sender: u64,
         receiver: u64,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         requires width >= 1u64 && width <= |wire|::MAX_EXTENT && height >= 1u64 && height <= |wire|::MAX_EXTENT
@@ -120,7 +126,8 @@ machine run_mode(
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? connect_peer(gate, clock, width, height, sender, receiver, |time|::after(value, 300u64), display_wait_probe),
+            |time|::Tick::Read { value } ->
+                blocks? connect_peer(gate, clock, width, height, sender, receiver, |time|::after(value, 300u64), route, display_wait_probe),
             |time|::Tick::Failed { code } -> (1u64)
         }
     }
@@ -133,6 +140,7 @@ machine run_mode(
         sender: u64,
         receiver: u64,
         deadline: u64,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         requires width >= 1u64 && width <= |wire|::MAX_EXTENT && height >= 1u64 && height <= |wire|::MAX_EXTENT
@@ -143,7 +151,7 @@ machine run_mode(
         mutable peer: |conn|::Peer;
         let status: u64 = blocks? |conn|::connect(gate, @mutable peer, sender, receiver, deadline);
         transition status == 0u64 {
-            true -> blocks? check_attenuation(gate, clock, width, height, @mutable peer, display_wait_probe),
+            true -> blocks? check_attenuation(gate, clock, width, height, @mutable peer, route, display_wait_probe),
             _ -> (1u64)
         }
     }
@@ -154,6 +162,7 @@ machine run_mode(
         width: u64,
         height: u64,
         peer: @mutable |conn|::Peer,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         requires width >= 1u64 && width <= |wire|::MAX_EXTENT && height >= 1u64 && height <= |wire|::MAX_EXTENT
@@ -164,7 +173,7 @@ machine run_mode(
         let probes: [[u64; 8]; 3] = |logic|::matrix_source_attenuation_probes();
         let p0: u64 = blocks? expect_denied(gate, clock, peer, @probes[0u64]);
         transition p0 == 0u64 {
-            true -> blocks? check_p1(gate, clock, width, height, peer, @probes, display_wait_probe),
+            true -> blocks? check_p1(gate, clock, width, height, peer, @probes, route, display_wait_probe),
             _ -> blocks? abort(gate, peer)
         }
     }
@@ -176,6 +185,7 @@ machine run_mode(
         height: u64,
         peer: @mutable |conn|::Peer,
         probes: @[[u64; 8]; 3],
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         requires width >= 1u64 && width <= |wire|::MAX_EXTENT && height >= 1u64 && height <= |wire|::MAX_EXTENT
@@ -185,7 +195,7 @@ machine run_mode(
     {
         let p1: u64 = blocks? expect_denied(gate, clock, peer, @probes[1u64]);
         transition p1 == 0u64 {
-            true -> blocks? check_p2(gate, clock, width, height, peer, probes, display_wait_probe),
+            true -> blocks? check_p2(gate, clock, width, height, peer, probes, route, display_wait_probe),
             _ -> blocks? abort(gate, peer)
         }
     }
@@ -197,6 +207,7 @@ machine run_mode(
         height: u64,
         peer: @mutable |conn|::Peer,
         probes: @[[u64; 8]; 3],
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         requires width >= 1u64 && width <= |wire|::MAX_EXTENT && height >= 1u64 && height <= |wire|::MAX_EXTENT
@@ -206,7 +217,7 @@ machine run_mode(
     {
         let p2: u64 = blocks? expect_denied(gate, clock, peer, @probes[2u64]);
         transition p2 == 0u64 {
-            true -> blocks? init_devices(gate, clock, width, height, peer, display_wait_probe),
+            true -> blocks? init_devices(gate, clock, width, height, peer, route, display_wait_probe),
             _ -> blocks? abort(gate, peer)
         }
     }
@@ -217,6 +228,7 @@ machine run_mode(
         width: u64,
         height: u64,
         peer: @mutable |conn|::Peer,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         requires width >= 1u64 && width <= |wire|::MAX_EXTENT && height >= 1u64 && height <= |wire|::MAX_EXTENT
@@ -228,7 +240,7 @@ machine run_mode(
         let i0: u64 = |log|::write_line(gate, @msg[..]);
         let init_status: u64 = blocks? |controller|::initialize_mouse(gate, clock);
         transition init_status == 0u64 {
-            true -> blocks? start_source(gate, clock, width, height, peer, display_wait_probe),
+            true -> blocks? start_source(gate, clock, width, height, peer, route, display_wait_probe),
             _ -> blocks? abort(gate, peer)
         }
     }
@@ -239,6 +251,7 @@ machine run_mode(
         width: u64,
         height: u64,
         peer: @mutable |conn|::Peer,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         requires width >= 1u64 && width <= |wire|::MAX_EXTENT && height >= 1u64 && height <= |wire|::MAX_EXTENT
@@ -247,8 +260,10 @@ machine run_mode(
         terminates?
     {
         transition |absolute|::open(gate) {
-            |absolute|::OpenOutcome::Ready { max_x, max_y } -> blocks? publish_initial(gate, clock, width, height, peer, true, max_x, max_y, display_wait_probe),
-            |absolute|::OpenOutcome::Unavailable -> blocks? publish_initial(gate, clock, width, height, peer, false, 32767u32, 32767u32, display_wait_probe)
+            |absolute|::OpenOutcome::Ready { max_x, max_y } ->
+                blocks? publish_initial(gate, clock, width, height, peer, true, max_x, max_y, route, display_wait_probe),
+            |absolute|::OpenOutcome::Unavailable ->
+                blocks? publish_initial(gate, clock, width, height, peer, false, 32767u32, 32767u32, route, display_wait_probe)
         }
     }
 
@@ -261,6 +276,7 @@ machine run_mode(
         abs_enabled: bool,
         max_x: u32,
         max_y: u32,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         requires width >= 1u64 && width <= |wire|::MAX_EXTENT && height >= 1u64 && height <= |wire|::MAX_EXTENT
@@ -273,7 +289,7 @@ machine run_mode(
         let initial: [u64; 8] = |logic|::matrix_source_initial_packet(@src);
         let pub_status: u64 = blocks? publish(gate, clock, peer, @initial, display_wait_probe);
         transition pub_status == 0u64 {
-            true -> blocks? ready_and_serve(gate, clock, peer, @mutable src, display_wait_probe),
+            true -> blocks? ready_and_serve(gate, clock, peer, @mutable src, route, display_wait_probe),
             _ -> blocks? abort(gate, peer)
         }
     }
@@ -283,6 +299,7 @@ machine run_mode(
         clock: u64,
         peer: @mutable |conn|::Peer,
         src: @mutable |logic|::MatrixSource,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         reaches none
@@ -293,7 +310,7 @@ machine run_mode(
         let i0: u64 = |log|::write_line(gate, @msg[..]);
         let r_status: u64 = blocks? |readiness|::serve(gate, clock);
         transition r_status == 0u64 {
-            true -> blocks? event_loop(gate, clock, peer, src, display_wait_probe),
+            true -> blocks? event_loop(gate, clock, peer, src, route, display_wait_probe),
             _ -> blocks? abort(gate, peer)
         }
     }
@@ -303,6 +320,29 @@ machine run_mode(
         clock: u64,
         peer: @mutable |conn|::Peer,
         src: @mutable |logic|::MatrixSource,
+        route: u64,
+        display_wait_probe: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let next: u64 = match route != 0u64 {
+            true -> |handoff|::poll(gate, route),
+            false -> (|kernel|::WOULD_BLOCK)
+        };
+        transition next == |kernel|::WOULD_BLOCK {
+            true -> blocks? harvest(gate, clock, peer, src, route, display_wait_probe),
+            false -> blocks? replace_client(gate, clock, peer, src, route, next, display_wait_probe)
+        }
+    }
+
+    machine harvest(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        peer: @mutable |conn|::Peer,
+        src: @mutable |logic|::MatrixSource,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         reaches none
@@ -311,8 +351,99 @@ machine run_mode(
     {
         let abs_status: u64 = blocks? drain_absolute(gate, clock, peer, src, 0u64, display_wait_probe);
         transition abs_status == 0u64 {
-            true -> blocks? poll_keyboard(gate, clock, peer, src, display_wait_probe),
-            _ -> blocks? abort(gate, peer)
+            true -> blocks? poll_keyboard(gate, clock, peer, src, route, display_wait_probe),
+            _ -> blocks? disconnected(gate, clock, peer, src, route, display_wait_probe)
+        }
+    }
+
+    machine disconnected(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        peer: @mutable |conn|::Peer,
+        src: @mutable |logic|::MatrixSource,
+        route: u64,
+        display_wait_probe: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition route != 0u64 {
+            true -> {
+                let next: u64 = blocks? |handoff|::take(gate, route, 0u64);
+                blocks? replace_client(gate, clock, peer, src, route, next, display_wait_probe)
+            },
+            false -> blocks? abort(gate, peer)
+        }
+    }
+
+    machine replace_client(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        peer: @mutable |conn|::Peer,
+        src: @mutable |logic|::MatrixSource,
+        route: u64,
+        sender: u64,
+        display_wait_probe: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        _ = blocks? |conn|::close(gate, peer);
+        transition sender != 0u64 && src.width >= 1u64 && src.width <= |wire|::MAX_EXTENT && src.height >= 1u64 && src.height <= |wire|::MAX_EXTENT {
+            false -> (0u64),
+            true -> {
+                let receiver: u64 = blocks? |handoff|::take(gate, route, 1u64);
+                mutable fresh: |logic|::MatrixSource = |logic|::matrix_source_new(src.width, src.height, src.absolute_enabled);
+                |logic|::matrix_source_set_absolute_range(@mutable fresh, src.abs_max_x, src.abs_max_y);
+                blocks? discard_pending(gate, src.absolute_enabled, 0u64);
+                let client: |conn|::Peer;
+                $peer = client;
+                $src = fresh;
+                let connected: u64 = match |time|::read(gate, clock) {
+                    |time|::Tick::Read { value } -> blocks? |conn|::connect(gate, peer, sender, receiver, |time|::after(value, 300u64)),
+                    _ -> (1u64)
+                };
+                let initial: [u64; 8] = |logic|::matrix_source_initial_packet(@fresh);
+                let status: u64 = match connected == 0u64 {
+                    true -> blocks? publish(gate, clock, peer, @initial, display_wait_probe),
+                    false -> (connected)
+                };
+                transition status == 0u64 {
+                    true -> {
+                        let msg: [u8; 29] = "Cathedral input: reconnected\n";
+                        _ = |log|::write_line(gate, @msg[..]);
+                        blocks? event_loop(gate, clock, peer, src, route, display_wait_probe)
+                    },
+                    false -> blocks? abort(gate, peer)
+                }
+            }
+        }
+    }
+
+    machine discard_pending(
+        gate: @|kernel|::Gate,
+        absolute_enabled: bool,
+        step: u64
+    )
+        requires step <= 256u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let word: u64 = blocks? |kernel|::Kernel::keyboard_read(gate, 0u64);
+        let sample: bool = match absolute_enabled {
+            true ->
+                match |absolute|::poll(gate) {
+                    |absolute|::VirtualRead::Sample { raw_x, raw_y, buttons } -> true,
+                    _ -> false
+                },
+            false -> false
+        };
+        transition step < 256u64 && (sample || word < |kernel|::ERROR_BASE) {
+            true -> blocks? discard_pending(gate, absolute_enabled, step + 1u64),
+            false -> done()
         }
     }
 
@@ -422,6 +553,7 @@ machine run_mode(
         clock: u64,
         peer: @mutable |conn|::Peer,
         src: @mutable |logic|::MatrixSource,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         reaches none
@@ -434,7 +566,7 @@ machine run_mode(
             _ -> (10u64)
         };
         transition tick {
-            |time|::Tick::Read { value } -> blocks? read_key(gate, clock, peer, src, |time|::after(value, wait_ticks), display_wait_probe),
+            |time|::Tick::Read { value } -> blocks? read_key(gate, clock, peer, src, |time|::after(value, wait_ticks), route, display_wait_probe),
             |time|::Tick::Failed { code } -> blocks? abort(gate, peer)
         }
     }
@@ -445,6 +577,7 @@ machine run_mode(
         peer: @mutable |conn|::Peer,
         src: @mutable |logic|::MatrixSource,
         deadline: u64,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         reaches none
@@ -453,9 +586,9 @@ machine run_mode(
     {
         let word: u64 = blocks? |kernel|::Kernel::keyboard_read_until(gate, deadline);
         transition {
-            word == |kernel|::TIMED_OUT -> blocks? event_loop(gate, clock, peer, src, display_wait_probe),
+            word == |kernel|::TIMED_OUT -> blocks? event_loop(gate, clock, peer, src, route, display_wait_probe),
             word >= |kernel|::ERROR_BASE -> blocks? abort(gate, peer),
-            _ -> blocks? handle_raw(gate, clock, peer, src, word, display_wait_probe)
+            _ -> blocks? handle_raw(gate, clock, peer, src, word, route, display_wait_probe)
         }
     }
 
@@ -465,6 +598,7 @@ machine run_mode(
         peer: @mutable |conn|::Peer,
         src: @mutable |logic|::MatrixSource,
         word: u64,
+        route: u64,
         display_wait_probe: bool
     ) -> u64
         reaches none
@@ -474,8 +608,8 @@ machine run_mode(
         let source_step: |logic|::MatrixStep = |logic|::matrix_source_feed_raw(src, word);
         let emission_status: u64 = blocks? emit_step(gate, clock, peer, source_step, display_wait_probe);
         transition emission_status == 0u64 {
-            true -> blocks? event_loop(gate, clock, peer, src, display_wait_probe),
-            _ -> blocks? abort(gate, peer)
+            true -> blocks? event_loop(gate, clock, peer, src, route, display_wait_probe),
+            _ -> blocks? disconnected(gate, clock, peer, src, route, display_wait_probe)
         }
     }
 

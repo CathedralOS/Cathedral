@@ -10,6 +10,7 @@ use {engine}/scene.omg;
 use {engine}/router.omg;
 use {engine}/focus.omg;
 use {engine}/compositor.omg as comp_engine;
+use {runtime}/ipc/handoff.omg;
 use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/time.omg;
@@ -28,6 +29,9 @@ data PendingWait [copy] {
 }
 
 data RuntimeState {
+    route: u64;
+    owner_background: u32;
+    owner_pointer: bool;
     surface: |fb|::HardwareSurface;
     comp: |comp_engine|::CompositorState;
     scratch: |scene|::Scene;
@@ -213,8 +217,12 @@ public machine run(
         st.pending_waits[2u64] = empty_wait();
         st.clock = clock;
         let env_count: u64 = env_buf[0u64];
+        st.route = match env_count == 3u64 {
+            true -> (env_buf[3]),
+            _ -> (0u64)
+        };
         transition {
-            env_count == 2u64 -> blocks? setup_desktop(gate, @mutable st, env_buf[1u64], env_buf[2u64], now),
+            env_count == 2u64 || env_count == 3u64 -> blocks? setup_desktop(gate, @mutable st, env_buf[1u64], env_buf[2u64], now),
             env_count == 0u64 -> blocks? setup_lab(gate, @mutable st, now),
             _ -> (1u64)
         }
@@ -384,9 +392,55 @@ public machine run(
         blocks? |delay_probe|::release_held_object(gate, @mutable st.delay);
         blocks? release_all_images(gate, @mutable st.comp);
         blocks? |transport|::close_all(gate, @mutable st.net);
-        transition code == |kernel|::PEER_CLOSED {
-            true -> (0u64),
+        transition {
+            st.route != 0u64 && st.surface.width >= 1u64 && st.surface.height >= 1u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM && st.surface.stride <= |fb|::MAX_DIM ->
+                blocks? replace_client(gate, st),
+            code == |kernel|::PEER_CLOSED -> (0u64),
             _ -> (1u64)
+        }
+    }
+
+    // Hardware and owner configuration outlive a client.
+    machine replace_client(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState
+    ) -> u64
+        requires st.surface.width >= 1u64
+            && st.surface.height >= 1u64
+            && st.surface.width <= |fb|::MAX_DIM
+            && st.surface.height <= |fb|::MAX_DIM
+            && st.surface.stride <= |fb|::MAX_DIM
+        reaches none
+        blocks?
+        terminates?
+    {
+        |fb|::fill_raw_rect(gate, @st.surface, 0u64, 0u64, st.surface.width, st.surface.height, 0u32);
+        st.comp = |comp_engine|::compositor_new(st.surface.width, st.surface.height);
+        st.comp.background = st.owner_background;
+        |router|::router_enable(@mutable st.comp.pointers, st.owner_pointer, @st.comp.clients);
+        st.scratch = |scene|::scene_empty();
+        st.delay = |delay_probe|::gate_new(false);
+        st.pending_waits[0] = empty_wait();
+        st.pending_waits[1] = empty_wait();
+        st.pending_waits[2] = empty_wait();
+        let receiver: u64 = blocks? |handoff|::take(gate, st.route, 0u64);
+        let sender: u64 = match receiver != 0u64 {
+            true -> blocks? |handoff|::take(gate, st.route, 1u64),
+            false -> (0u64)
+        };
+        transition sender != 0u64 {
+            false -> (0u64),
+            true ->
+                match |time|::read(gate, st.clock) {
+                    |time|::Tick::Read { value } -> {
+                        |transport|::init(@mutable st.net, 6u64);
+                        |transport|::set_control(@mutable st.net, sender, receiver, value, true);
+                        let msg: [u8; 31] = "Cathedral display: reconnected\n";
+                        _ = |log|::write_line(gate, @msg[..]);
+                        blocks? enter_event_loop(gate, st)
+                    },
+                    _ -> (1u64)
+                }
         }
     }
 
@@ -1276,6 +1330,15 @@ public machine run(
             @req_bytes[0u64..safe_len],
             px
         );
+        // Only the owner's bootstrap connection can set replacement defaults.
+        match !is_control && has_client && client == |comp_engine|::BOOTSTRAP_SLOT {
+            true -> {
+                st.owner_background = st.comp.background;
+                st.owner_pointer = st.comp.pointers.enabled;
+            },
+            false -> {
+            }
+        };
         blocks? |scanout|::redraw_list(gate, @st.surface, @mutable st.comp, @reply.damage, @mutable st.draw_buf);
         blocks? release_replaced_tokens(gate, @old_tokens, @st.comp.image_tokens, 0u64);
         blocks? maybe_release_replaced(gate, old_cursor != 0u64 && old_cursor != st.comp.cursor_asset_handle, old_cursor);

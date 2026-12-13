@@ -2,6 +2,7 @@
 use admission/admission.omg;
 use admission/attempt.omg;
 use admission/recovery.omg;
+use admission/reconnect.omg;
 use signin/picker.omg;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
@@ -76,10 +77,17 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let ok: bool = blocks? |admission|::interactive(gate, clock, @mutable session.admitted, @session.probe);
+        let ok: bool = match replacement {
+            true -> blocks? |reconnect|::attach(gate, clock, @mutable session.admitted, session.playback.route, @session.probe),
+            false -> blocks? |admission|::interactive(gate, clock, @mutable session.admitted, @session.probe)
+        };
         transition ok {
             true -> blocks? run_admitted(gate, clock, session, with_audio, replacement),
-            false -> (1u64)
+            false ->
+                match replacement {
+                    true -> blocks? end_session(gate, clock, session),
+                    false -> (1u64)
+                }
         }
     }
 
@@ -94,7 +102,7 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        match with_audio {
+        match with_audio && !replacement {
             true -> {
                 session.playback.next_check = 0u64;
                 let started: bool = blocks? |audio|::start(gate, @mutable session.playback, @mutable session.admitted.audio_setup);
@@ -111,10 +119,12 @@ public machine run_with_probe(
             true -> blocks? resume_signin(gate, clock, session),
             false -> blocks? begin_storage(gate, clock, session)
         };
-        blocks? |audio|::stop(gate, @mutable session.playback);
         transition session.lost || session.admitted.session_peer.fault != 0u64 {
             true -> blocks? recover(gate, clock, session, with_audio, replacement),
-            false -> (result)
+            false -> {
+                blocks? |audio|::stop(gate, @mutable session.playback);
+                result
+            }
         }
     }
 
@@ -130,18 +140,30 @@ public machine run_with_probe(
         terminates?
     {
         |diagnostic|::write_line(gate, "Cathedral boot: user session lost\n");
-        blocks? |attempt|::stop_admitted(gate, @mutable session.admitted);
         transition replacement {
-            true -> {
-                blocks? |provider|::retire(gate, @mutable session.storage);
-                blocks? |recovery|::show_session_ended(gate, clock);
-                1u64
-            },
+            true -> blocks? end_session(gate, clock, session),
             false -> {
+                blocks? |attempt|::stop_session(gate, @mutable session.admitted);
                 |lifetime|::clear_user(session);
                 blocks? supervise(gate, clock, session, with_audio, true)
             }
         }
+    }
+
+    machine end_session(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable |lifetime|::Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? |audio|::stop(gate, @mutable session.playback);
+        blocks? |attempt|::stop_admitted(gate, @mutable session.admitted);
+        blocks? |provider|::retire(gate, @mutable session.storage);
+        blocks? |recovery|::show_session_ended(gate, clock);
+        1u64
     }
 
     // Storage has its own lifetime and restart allowance. A pending

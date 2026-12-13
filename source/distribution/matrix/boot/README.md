@@ -11,6 +11,13 @@ and the [supervision loop](process/session.omg).
   Only the driver receives the device grant.
 - [Display](process/supervision/display.omg) and [input](process/supervision/input.omg)
   reconnect failed providers to the existing session when possible.
+- [Session replacement](process/admission/reconnect.omg) handles the other
+  direction. Boot Matrix keeps private [endpoint senders](../../../platform/libraries/user-runtime/ipc/handoff.omg)
+  to the [compositor](../../../platform/services/display/process/compositor.omg),
+  [input source](../../../platform/services/input/process/matrix.omg) and
+  [mixer](../../../platform/services/audio/process/server.omg). Only Boot Matrix
+  can give them new session endpoints. The session receives its normal launch
+  arguments and has no access to the replacement channels.
 - [Storage](process/storage/turn.omg) checks readiness before user selection
   and health afterwards. The [watchdog](process/storage/persistence.omg)
   retains its budget across sessions.
