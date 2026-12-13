@@ -100,7 +100,8 @@ Press **Escape** or **F6** to return.
 **Current services** shows what the running clients at this level
 actually acquired. Each client with storage receives two endpoints.
 **Endpoints sent** counts all such transfers since startup, including
-those for apps that have since closed. Compare **Chooser** and
+those for apps that have since closed. **Wakes** counts successful
+notification waits when linked clients resume. Compare **Chooser** and
 **Background**. Only the launcher of these two gets storage. Open Notes,
 then compare its storage row with a temporary child using the steps below.
 Turning off writes leaves the existing endpoints in place. After loading
@@ -230,8 +231,14 @@ the reply and eventually parks when the application waits for input.
 
 - [Startup](acquisition.omg) sends ACQUIRE frames through each pair.
   The provider uses the [service selector](../../source/platform/contracts/reference/services.omg)
-  to check the version, grant and requested part. Interaction uses the
-  original connection. The host supplies wake events.
+  to check the version, grant and requested part.
+- Interaction uses the original connection. The provider creates a
+  [kernel notification](bells.omg), sends the wait right through that
+  connection and drops its own wait handle. The client receives only
+  the wait right. On subsequent turns the host schedules the provider
+  to signal before the client consumes the notification. The host still
+  decides when to wake each role. This exercises immediate waits, with
+  no independent client threads or timer-driven background polling.
 - A storage provider [creates two kernel channels](endpoints.omg).
   It moves one end of each through IPC_SEND_CAP. The client takes
   the new names with IPC_RECEIVE_CAP and uses them for storage,

@@ -1,0 +1,78 @@
+// A linked client holds just the kernel wait right. Its paired provider
+// keeps signal and control. Releasing the provider's original wait name
+// leaves the client with the copy received through the broker channel.
+use {contracts}/user.omg;
+use {scheduler}/scheduler.omg;
+use {session}/session.omg;
+use {session}/ipc_ops.omg as ops;
+use {hosted}/channel.omg;
+
+public data Bell {
+    wait: u64;
+    signal: u64;
+    control: u64;
+}
+
+machine invoke(k: @mutable |session|::Session, slot: u64, number: u64, name: u64,
+    tick: u64) -> |session|::SyscallOutcome {
+    let empty: [u8; 0] = [];
+    |ops|::session_notify_op(k, slot, number, name, 0, 0, [0, 0, 0, 0], @empty[..], 0, true, tick)
+}
+
+public machine offer(k: @mutable |session|::Session, bell: @mutable Bell, provider: u64,
+    bytes: @[u8], tick: u64) -> bool {
+    let reply: |session|::SyscallOutcome = |channel|::simple(k, provider, |user|::IPC_HANDLE, 1, 0, tick);
+    transition reply.ok && bell.wait == 0 && bell.signal == 0 && bell.control == 0 {
+        true -> {
+            let created: |session|::SyscallOutcome = invoke(k, provider, |user|::NOTIFY_CREATE, 0, tick);
+            transition created.ok && created.copyout_len == 24 {
+                true -> {
+                    let right: u64 = |channel|::word(@created.copyout, 0);
+                    bell.signal = |channel|::word(@created.copyout, 8);
+                    bell.control = |channel|::word(@created.copyout, 16);
+                    let sent: |session|::SyscallOutcome = |ops|::session_notify_op(k, provider,
+                        |user|::NOTIFY_SEND, reply.value, 0, 0, [0, 0, 0, 0], bytes, right, true, tick);
+                    let closed: bool = drop(k, provider, right, tick);
+                    sent.ok && sent.value == bytes.length && closed
+                },
+                false -> (false)
+            }
+        },
+        false -> (false)
+    }
+}
+
+public machine receive(k: @mutable |session|::Session, slot: u64, broker: u64,
+    tick: u64) -> |session|::SyscallOutcome {
+    invoke(k, slot, |user|::NOTIFY_RECEIVE, broker, tick)
+}
+
+public machine signal(k: @mutable |session|::Session, slot: u64, name: u64, tick: u64) -> bool {
+    let out: |session|::SyscallOutcome = invoke(k, slot, |user|::NOTIFY_SIGNAL, name, tick);
+    out.ok
+}
+
+public machine consume(k: @mutable |session|::Session, slot: u64, name: u64, tick: u64) -> bool {
+    let out: |session|::SyscallOutcome = invoke(k, slot, |user|::NOTIFY_WAIT, name, tick);
+    out.ok && out.value == |user|::NOTIFY_SIGNALED && out.event in |scheduler|::Event::Continue
+}
+
+machine drop(k: @mutable |session|::Session, slot: u64, name: u64, tick: u64) -> bool {
+    transition name != 0 {
+        true -> {
+            let out: |session|::SyscallOutcome = invoke(k, slot, |user|::NOTIFY_DROP, name, tick);
+            out.ok
+        },
+        false -> (true)
+    }
+}
+
+public machine retire(k: @mutable |session|::Session, bell: @mutable Bell, client: u64, tick: u64) -> bool {
+    let a: bool = drop(k, client, bell.wait, tick);
+    let b: bool = drop(k, client +| 1, bell.signal, tick);
+    let c: bool = drop(k, client +| 1, bell.control, tick);
+    bell.wait = 0;
+    bell.signal = 0;
+    bell.control = 0;
+    a && b && c
+}
