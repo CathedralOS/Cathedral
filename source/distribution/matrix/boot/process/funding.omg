@@ -1,5 +1,5 @@
 // Owner conserved-resource funding, reset, and leak-detection snapshots for the
-// root matrix launch.
+// user session launch.
 use {omega}/language/core/math/nat.omg;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
@@ -15,142 +15,142 @@ public data SnapshotResult [copy] {
     case Failed(code: u64);
 }
 
-machine root_channels(
+machine seat_channels(
     gate: @|kernel|::Gate
 ) -> u64
     reaches none
 {
     match |audio|::configured(gate) {
-        true -> |protocol|::ROOT_CHANNELS + |protocol|::AUDIO_CHANNELS,
-        false -> |protocol|::ROOT_CHANNELS
+        true -> |protocol|::SESSION_CHANNELS + |protocol|::AUDIO_CHANNELS,
+        false -> |protocol|::SESSION_CHANNELS
     }
 }
 
-// Subdivide the owner's conserved resource budget into the root matrix launch
+// Subdivide the owner's conserved resource budget into the user session launch
 // and allow the boot-bundled recovery executable (index 0).
 public machine assign(
     gate: @|kernel|::Gate,
-    root_launch: u64
+    seat_launch: u64
 ) -> u64
     reaches none
 {
     let capacity: u64 = |kernel|::Kernel::pool_available(gate);
     let expected: u64 = match |audio|::configured(gate) {
-        true -> |protocol|::ROOT_CAPACITY_WITH_AUDIO,
-        false -> |protocol|::ROOT_CAPACITY
+        true -> |protocol|::SESSION_CAPACITY_WITH_AUDIO,
+        false -> |protocol|::SESSION_CAPACITY
     };
     transition {
         capacity >= |kernel|::ERROR_BASE -> (capacity),
-        capacity != expected || capacity > |protocol|::ROOT_CAPACITY -> (|kernel|::IO_ERROR),
-        _ -> assign_limits(gate, root_launch, capacity)
+        capacity != expected || capacity > |protocol|::SESSION_CAPACITY -> (|kernel|::IO_ERROR),
+        _ -> assign_limits(gate, seat_launch, capacity)
     }
 
     machine assign_limits(
         gate: @|kernel|::Gate,
-        root_launch: u64,
+        seat_launch: u64,
         capacity: u64
     ) -> u64
-        requires capacity <= |protocol|::ROOT_CAPACITY
+        requires capacity <= |protocol|::SESSION_CAPACITY
         reaches none
     {
-        let s1: u64 = |task|::assign_limits(gate, root_launch, |protocol|::ROOT_PRIVATE_PAGES, |protocol|::ROOT_READER_PAGES, root_channels(gate));
+        let s1: u64 = |task|::assign_limits(gate, seat_launch, |protocol|::SESSION_PRIVATE_PAGES, |protocol|::SESSION_READER_PAGES, seat_channels(gate));
         transition s1 == 0u64 {
-            true -> assign_slots(gate, root_launch, capacity),
+            true -> assign_slots(gate, seat_launch, capacity),
             _ -> (s1)
         }
     }
 
     machine assign_slots(
         gate: @|kernel|::Gate,
-        root_launch: u64,
+        seat_launch: u64,
         capacity: u64
     ) -> u64
-        requires capacity <= |protocol|::ROOT_CAPACITY
+        requires capacity <= |protocol|::SESSION_CAPACITY
         reaches none
     {
-        let s2: u64 = |task|::assign_slots(gate, root_launch, capacity);
+        let s2: u64 = |task|::assign_slots(gate, seat_launch, capacity);
         transition s2 == 0u64 {
-            true -> assign_memory(gate, root_launch, capacity),
+            true -> assign_memory(gate, seat_launch, capacity),
             _ -> (s2)
         }
     }
 
     machine assign_memory(
         gate: @|kernel|::Gate,
-        root_launch: u64,
+        seat_launch: u64,
         capacity: u64
     ) -> u64
-        requires capacity <= |protocol|::ROOT_CAPACITY
+        requires capacity <= |protocol|::SESSION_CAPACITY
         reaches none
     {
-        let frames: u64 = (capacity + 1u64) * |kernel|::ADMISSION_ALLOWANCE_FRAMES + |protocol|::ROOT_PRIVATE_PAGES;
-        let s3: u64 = |task|::assign_frames(gate, root_launch, frames);
+        let frames: u64 = (capacity + 1u64) * |kernel|::ADMISSION_ALLOWANCE_FRAMES + |protocol|::SESSION_PRIVATE_PAGES;
+        let s3: u64 = |task|::assign_frames(gate, seat_launch, frames);
         transition s3 == 0u64 {
-            true -> allow_recovery_image(gate, root_launch),
+            true -> allow_recovery_image(gate, seat_launch),
             _ -> (s3)
         }
     }
 
     machine allow_recovery_image(
         gate: @|kernel|::Gate,
-        root_launch: u64
+        seat_launch: u64
     ) -> u64
         reaches none
     {
         let image: u64 = |task|::image_at(gate, 0u64);
         transition image < |kernel|::ERROR_BASE {
-            true -> (|task|::allow_image(gate, root_launch, image)),
+            true -> (|task|::allow_image(gate, seat_launch, image)),
             _ -> (image)
         }
     }
 }
 
-// Return dynamic slots and physical frames from an idle root launch and restore
+// Return dynamic slots and physical frames from an idle seat launch and restore
 // its fixed limits before snapshotting baseline conservation.
 public machine reset(
     gate: @|kernel|::Gate
 ) -> u64
     reaches none
 {
-    let root: u64 = |task|::launch(gate, |protocol|::STAGE_ROOT);
-    transition root < |kernel|::ERROR_BASE {
-        true -> zero_slots(gate, root),
-        _ -> (root)
+    let seat: u64 = |task|::launch(gate, |protocol|::STAGE_SESSION);
+    transition seat < |kernel|::ERROR_BASE {
+        true -> zero_slots(gate, seat),
+        _ -> (seat)
     }
 
     machine zero_slots(
         gate: @|kernel|::Gate,
-        root: u64
+        seat: u64
     ) -> u64
         reaches none
     {
-        let s1: u64 = |task|::assign_slots(gate, root, 0u64);
+        let s1: u64 = |task|::assign_slots(gate, seat, 0u64);
         transition s1 == 0u64 {
-            true -> zero_frames(gate, root),
+            true -> zero_frames(gate, seat),
             _ -> (s1)
         }
     }
 
     machine zero_frames(
         gate: @|kernel|::Gate,
-        root: u64
+        seat: u64
     ) -> u64
         reaches none
     {
-        let s2: u64 = |task|::assign_frames(gate, root, 0u64);
+        let s2: u64 = |task|::assign_frames(gate, seat, 0u64);
         transition s2 == 0u64 {
-            true -> restore_limits(gate, root),
+            true -> restore_limits(gate, seat),
             _ -> (s2)
         }
     }
 
     machine restore_limits(
         gate: @|kernel|::Gate,
-        root: u64
+        seat: u64
     ) -> u64
         reaches none
     {
-        |task|::assign_limits(gate, root, |protocol|::ROOT_PRIVATE_PAGES, |protocol|::ROOT_READER_PAGES, root_channels(gate))
+        |task|::assign_limits(gate, seat, |protocol|::SESSION_PRIVATE_PAGES, |protocol|::SESSION_READER_PAGES, seat_channels(gate))
     }
 }
 

@@ -11,6 +11,28 @@ supplies a missing mechanism needed by that migration.
 
 Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host tooling.** Every shipping layer of Cathedral — the UEFI x86-64 93-syscall multi-task kernel (`source/kernel/`), all platform services/drivers/libraries (`source/platform/`), the complete desktop distribution (`source/distribution/`: shell, stock and independent matrices, installed apps, probes, and kernel labs), and all host tooling (`tools/boot-harness/harness-cli/`, `tools/boot-harness-rs/harness/`, `tools/omega-user/builder/`, and all 28 pure-Omega tools) — now builds and runs in pure Omega with zero Rust, zero Python, zero shell, and zero PowerShell scripts remaining anywhere in the repository. The entire `source-rs/` workspace, `tools/ports/`, `tools/source-layout/format-rust/`, and all legacy Python/shell host scripts have been deleted. Earlier migration entries below are historical milestones.
 
+### 2026-12-13 — Boot Matrix and user session
+
+[Boot Matrix](source/distribution/matrix/boot/README.md) is the initial
+program and owns supervision. [User session](source/distribution/desktop/session/README.md)
+is a separate child using the Matrix event loop with a fixed two-slot policy.
+The selected user's installed Matrix still owns desktop layout. See the
+[decision](wiki/spec/human_surface/compositor_and_seat.md#boot-matrix-and-session-failure).
+
+A session crash tears down its subtree. Boot Matrix keeps storage, rebuilds
+display/input/audio connections and starts a fresh session at sign-in once.
+The picker warns about possible draft loss. A second crash shows the protected
+restart screen. The current one-use endpoints require readmitting the attached
+services. Independent reconnection and initial-program failure remain separate
+work. The test account picker provides no credential authentication.
+
+Verified on Windows x86-64 with the local Omega compiler. All 27 host tool
+self-tests, source format check, staged source layout (854 package edges),
+boundary checks and the five QEMU desktop-live-recovery boots passed. The
+latter covers input/display recovery with saved drafts after cold boot, plus
+the session warning, re-entry, clean Notes and the second-failure screen.
+Kernel smoke passed during bring-up. The wider desktop variants are pending.
+
 ### VS Code launch choices
 
 [Run and Debug](.vscode/launch.json) offers QEMU and Windows. F5 prompts

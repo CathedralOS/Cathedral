@@ -1,32 +1,38 @@
-// Top-level interactive desktop session loop: admits display/root/input,
-// starts storage behind the waiting screen, coordinates sign-in and user
-// matrix handoff, and supervises storage health and recovery.
+// Boot Matrix. Own service lifetimes here, independently of the signed-in user.
+use admission/admission.omg;
+use admission/attempt.omg;
+use admission/display.omg;
+use admission/input.omg;
+use admission/recovery.omg;
+use signin/picker.omg;
+use signin/handoff.omg;
+use signin/realm.omg;
+use signin/lock.omg;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use {runtime}/time.omg;
-use admission.omg;
 use audio.omg;
 use control.omg;
 use diagnostic.omg;
-use persistence.omg;
+use storage/persistence.omg;
 use probes.omg;
 use protocol.omg;
-use provider.omg;
-use shell.omg;
+use storage/provider.omg;
 
 data Session {
-    admitted: |admission|::Admitted;
+    admitted: |attempt|::Admitted;
     playback: |audio|::Children;
     storage: |provider|::Provider;
     watch: |persistence|::Watchdog;
     user: u64;
+    lost: bool;
     locked: bool;
     lock_suspended: bool;
     input_restarts: u64;
     input_offline: bool;
     display_restarts: u64;
     display_offline: bool;
-    login: |shell|::LoginState;
+    login: |picker|::LoginState;
     probe: |probes|::ProbeConfig;
     probe_state: |probes|::ProbeState;
 }
@@ -71,26 +77,152 @@ public machine run_with_probe(
     {
         mutable session: Session;
         session.probe = probe;
+        blocks? supervise(gate, clock, @mutable session, with_audio, false)
+    }
+
+    // A live session may be replaced once per boot. The failed turn fully
+    // unwinds before we collect its tasks and create fresh endpoints.
+    machine supervise(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session,
+        with_audio: bool,
+        replacement: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ok: bool = blocks? |admission|::interactive(gate, clock, @mutable session.admitted, @session.probe);
         transition ok {
+            true -> blocks? run_admitted(gate, clock, session, with_audio, replacement),
+            false -> (1u64)
+        }
+    }
+
+    machine run_admitted(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session,
+        with_audio: bool,
+        replacement: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        match with_audio {
             true -> {
-                match with_audio {
-                    true -> {
-                        let started: bool = blocks? |audio|::start(gate, @mutable session.playback, @mutable session.admitted.audio_setup);
-                        match !started {
-                            true -> |diagnostic|::write_line(gate, "Cathedral desktop: audio unavailable\n"),
-                            _ -> {
-                            }
-                        }
-                    },
+                session.playback.next_check = 0u64;
+                let started: bool = blocks? |audio|::start(gate, @mutable session.playback, @mutable session.admitted.audio_setup);
+                match !started {
+                    true -> |diagnostic|::write_line(gate, "Cathedral desktop: audio unavailable\n"),
                     _ -> {
                     }
-                };
-                let result: u64 = blocks? begin_storage(gate, clock, @mutable session);
-                blocks? |audio|::stop(gate, @mutable session.playback);
-                result
+                }
             },
-            _ -> (1u64)
+            _ -> {
+            }
+        };
+        let result: u64 = match replacement {
+            true -> blocks? resume_signin(gate, clock, session),
+            false -> blocks? begin_storage(gate, clock, session)
+        };
+        blocks? |audio|::stop(gate, @mutable session.playback);
+        transition session.lost || session.admitted.session_peer.fault != 0u64 {
+            true -> blocks? recover(gate, clock, session, with_audio, replacement),
+            false -> (result)
+        }
+    }
+
+    machine recover(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session,
+        with_audio: bool,
+        replacement: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        |diagnostic|::write_line(gate, "Cathedral boot: user session lost\n");
+        blocks? |attempt|::stop_admitted(gate, @mutable session.admitted);
+        transition replacement {
+            true -> {
+                blocks? |provider|::retire(gate, @mutable session.storage);
+                blocks? |recovery|::show_session_ended(gate, clock);
+                1u64
+            },
+            false -> {
+                session.user = 0u64;
+                session.locked = false;
+                session.lock_suspended = false;
+                session.login.mode = |picker|::LOGIN_STOPPED;
+                session.login.interrupted = true;
+                session.lost = false;
+                session.display_offline = false;
+                session.input_offline = false;
+                session.probe_state.live_service_triggered = false;
+                blocks? supervise(gate, clock, session, with_audio, true)
+            }
+        }
+    }
+
+    // Storage has its own lifetime and restart allowance. A pending
+    // replacement now completes as a startup with no user grants to replay.
+    machine resume_signin(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        session.watch.replacing = false;
+        let status: u64 = match {
+            session.watch.offline || !session.storage.active ->
+                blocks? |picker|::login_recover(
+                    gate,
+                    @mutable session.admitted.session_peer,
+                    clock,
+                    @mutable session.login,
+                    session.admitted.width,
+                    session.admitted.height,
+                    |kernel|::IO_ERROR
+                ),
+            session.storage.starting ->
+                blocks? |picker|::login_waiting(
+                    gate,
+                    @mutable session.admitted.session_peer,
+                    clock,
+                    @mutable session.login,
+                    session.admitted.width,
+                    session.admitted.height
+                ),
+            _ ->
+                blocks? |picker|::login_start(
+                    gate,
+                    @mutable session.admitted.session_peer,
+                    clock,
+                    @mutable session.login,
+                    session.admitted.width,
+                    session.admitted.height,
+                    false,
+                    @session.probe,
+                    @mutable session.probe_state
+                )
+        };
+        transition status == 0u64 {
+            true -> {
+                |diagnostic|::write_line(gate, "Cathedral boot: session replaced; sign in again\n");
+                blocks? tick_loop(gate, clock, session)
+            },
+            false -> {
+                session.lost = true;
+                1u64
+            }
         }
     }
 
@@ -106,7 +238,7 @@ public machine run_with_probe(
         let s: u64 = blocks? |persistence|::startup_begin(
             gate,
             clock,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             @mutable session.storage,
             @mutable session.watch,
             @mutable session.login,
@@ -159,13 +291,13 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        transition session.admitted.root_task != 0u64 {
-            true -> blocks? poll_root_task(gate, clock, session),
-            false -> blocks? handle_live_root_loss(gate, clock, session)
+        transition session.admitted.session_task != 0u64 {
+            true -> blocks? poll_session_task(gate, clock, session),
+            false -> session_lost(session)
         }
     }
 
-    machine poll_root_task(
+    machine poll_session_task(
         gate: @|kernel|::Gate,
         clock: u64,
         session: @mutable Session
@@ -174,12 +306,12 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let waited: |task|::Completion = |task|::try_wait(gate, session.admitted.root_task);
+        let waited: |task|::Completion = |task|::try_wait(gate, session.admitted.session_task);
         transition waited {
             |task|::Completion::Pending -> blocks? check_display_task(gate, clock, session),
             _ -> {
-                session.admitted.root_task = 0u64;
-                blocks? handle_live_root_loss(gate, clock, session)
+                session.admitted.session_task = 0u64;
+                session_lost(session)
             }
         }
     }
@@ -237,7 +369,7 @@ public machine run_with_probe(
                 session.display_offline = true;
                 |diagnostic|::write_line(gate, "Cathedral desktop: live display offline; restart budget exhausted\n");
                 blocks? |provider|::retire(gate, @mutable session.storage);
-                blocks? |admission|::stop_admitted(gate, @mutable session.admitted);
+                blocks? |attempt|::stop_admitted(gate, @mutable session.admitted);
                 1u64
             }
         }
@@ -262,10 +394,10 @@ public machine run_with_probe(
             0u64,
             0u64
         ];
-        let ep0_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.root_peer, clock, @step0);
+        let ep0_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.session_peer, clock, @step0);
         transition ep0_res {
             |control|::EndpointResult::Ok { words, endpoint } -> blocks? display_step1(gate, clock, session, endpoint),
-            |control|::EndpointResult::Failed { code } -> blocks? check_root_after_rebind_fail(gate, clock, session)
+            |control|::EndpointResult::Failed { code } -> blocks? check_seat_after_rebind_fail(gate, clock, session)
         }
     }
 
@@ -289,12 +421,12 @@ public machine run_with_probe(
             0u64,
             0u64
         ];
-        let ep1_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.root_peer, clock, @step1);
+        let ep1_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.session_peer, clock, @step1);
         transition ep1_res {
             |control|::EndpointResult::Ok { words, endpoint } -> blocks? display_spawn_and_connect(gate, clock, session, ep0, endpoint),
             |control|::EndpointResult::Failed { code } -> {
                 let ignored: u64 = |kernel|::Kernel::close(gate, ep0);
-                blocks? check_root_after_rebind_fail(gate, clock, session)
+                blocks? check_seat_after_rebind_fail(gate, clock, session)
             }
         }
     }
@@ -310,7 +442,7 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let started: u64 = blocks? |admission|::restart_display(gate, clock, @mutable session.admitted, ep0, ep1);
+        let started: u64 = blocks? |display|::restart_display(gate, clock, @mutable session.admitted, ep0, ep1);
         transition started == 0u64 {
             true -> blocks? display_step2(gate, clock, session),
             false -> blocks? handle_live_display_loss(gate, clock, session)
@@ -336,10 +468,10 @@ public machine run_with_probe(
             0u64,
             0u64
         ];
-        let reply: |control|::PacketResult = blocks? |control|::request(gate, @mutable session.admitted.root_peer, clock, @step2);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, @mutable session.admitted.session_peer, clock, @step2);
         transition reply {
             |control|::PacketResult::Ok { words } -> blocks? display_rebound(gate, clock, session, words[0]),
-            |control|::PacketResult::Failed { code } -> blocks? check_root_after_rebind_fail(gate, clock, session)
+            |control|::PacketResult::Failed { code } -> blocks? check_seat_after_rebind_fail(gate, clock, session)
         }
     }
 
@@ -438,10 +570,10 @@ public machine run_with_probe(
             0u64,
             0u64
         ];
-        let ep0_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.root_peer, clock, @step0);
+        let ep0_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.session_peer, clock, @step0);
         transition ep0_res {
             |control|::EndpointResult::Ok { words, endpoint } -> blocks? input_step1(gate, clock, session, endpoint),
-            |control|::EndpointResult::Failed { code } -> blocks? check_root_after_rebind_fail(gate, clock, session)
+            |control|::EndpointResult::Failed { code } -> blocks? check_seat_after_rebind_fail(gate, clock, session)
         }
     }
 
@@ -465,12 +597,12 @@ public machine run_with_probe(
             0u64,
             0u64
         ];
-        let ep1_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.root_peer, clock, @step1);
+        let ep1_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.session_peer, clock, @step1);
         transition ep1_res {
             |control|::EndpointResult::Ok { words, endpoint } -> blocks? input_respawn(gate, clock, session, source_send, endpoint),
             |control|::EndpointResult::Failed { code } -> {
                 let ignored: u64 = |kernel|::Kernel::close(gate, source_send);
-                blocks? check_root_after_rebind_fail(gate, clock, session)
+                blocks? check_seat_after_rebind_fail(gate, clock, session)
             }
         }
     }
@@ -486,7 +618,7 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let started: u64 = blocks? |admission|::restart_input(gate, clock, @mutable session.admitted, source_send, source_recv);
+        let started: u64 = blocks? |input|::restart_input(gate, clock, @mutable session.admitted, source_send, source_recv);
         transition started == 0u64 {
             true -> {
                 |diagnostic|::write_line(gate, "Cathedral desktop: live input recovered\n");
@@ -496,7 +628,7 @@ public machine run_with_probe(
         }
     }
 
-    machine check_root_after_rebind_fail(
+    machine check_seat_after_rebind_fail(
         gate: @|kernel|::Gate,
         clock: u64,
         session: @mutable Session
@@ -505,26 +637,16 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        transition session.admitted.root_peer.fault != 0u64 {
-            true -> blocks? handle_live_root_loss(gate, clock, session),
+        transition session.admitted.session_peer.fault != 0u64 {
+            true -> session_lost(session),
             false -> (1u64)
         }
     }
 
-    machine handle_live_root_loss(
-        gate: @|kernel|::Gate,
-        clock: u64,
+    machine session_lost(
         session: @mutable Session
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        |diagnostic|::write_line(gate, "Cathedral desktop: live root matrix lost\n");
-        blocks? |audio|::stop(gate, @mutable session.playback);
-        blocks? |provider|::retire(gate, @mutable session.storage);
-        blocks? |admission|::stop_admitted(gate, @mutable session.admitted);
-        blocks? |admission|::show_session_ended(gate, clock);
+    ) -> u64 {
+        session.lost = true;
         1u64
     }
 
@@ -537,7 +659,7 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let s: u64 = blocks? |probes|::run_display_wait_tick(gate, clock, @mutable session.admitted.root_peer);
+        let s: u64 = blocks? |probes|::run_display_wait_tick(gate, clock, @mutable session.admitted.session_peer);
         transition s == 0u64 {
             true -> blocks? tick_loop(gate, clock, session),
             _ -> (1u64)
@@ -556,7 +678,7 @@ public machine run_with_probe(
         let s1: u64 = blocks? |persistence|::startup_progress(
             gate,
             clock,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             @mutable session.storage,
             @mutable session.watch,
             @mutable session.login,
@@ -567,7 +689,7 @@ public machine run_with_probe(
         );
         transition s1 == 0u64 {
             true -> blocks? check_user_realm(gate, clock, session),
-            _ -> blocks? check_root_after_rebind_fail(gate, clock, session)
+            _ -> blocks? check_seat_after_rebind_fail(gate, clock, session)
         }
     }
 
@@ -580,10 +702,10 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let observed: |shell|::RealmResult = blocks? |shell|::realm_of(gate, @mutable session.admitted.root_peer, clock, session.user);
+        let observed: |realm|::RealmResult = blocks? |realm|::realm_of(gate, @mutable session.admitted.session_peer, clock, session.user);
         transition observed {
-            |shell|::RealmResult::Ok { realm } -> blocks? apply_realm(gate, clock, session, realm),
-            |shell|::RealmResult::Fatal { code } -> blocks? check_root_after_rebind_fail(gate, clock, session)
+            |realm|::RealmResult::Ok { realm } -> blocks? apply_realm(gate, clock, session, realm),
+            |realm|::RealmResult::Fatal { code } -> blocks? check_seat_after_rebind_fail(gate, clock, session)
         }
     }
 
@@ -629,10 +751,10 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        session.login.mode = |shell|::LOGIN_STOPPED;
+        session.login.mode = |picker|::LOGIN_STOPPED;
         session.locked = false;
         session.lock_suspended = false;
-        let status: u64 = blocks? |shell|::enter_user(gate, @mutable session.admitted.root_peer, clock);
+        let status: u64 = blocks? |handoff|::enter_user(gate, @mutable session.admitted.session_peer, clock);
         transition status == 0u64 {
             true -> blocks? user_furnished(gate, clock, session),
             _ -> blocks? user_refused(gate, clock, session, status)
@@ -665,7 +787,7 @@ public machine run_with_probe(
     {
         let label: [u8; 18] = "user-start-refused";
         |diagnostic|::sample_1(gate, @label[..], code);
-        let stopped: u64 = blocks? |shell|::stop_slot(gate, @mutable session.admitted.root_peer, clock, 1u64);
+        let stopped: u64 = blocks? |picker|::stop_slot(gate, @mutable session.admitted.session_peer, clock, 1u64);
         transition stopped == 0u64 {
             true -> blocks? restart_picker_after_refusal(gate, clock, session),
             _ -> (1u64)
@@ -684,9 +806,9 @@ public machine run_with_probe(
         session.user = 0u64;
         session.locked = false;
         session.lock_suspended = false;
-        let s: u64 = blocks? |shell|::login_start(
+        let s: u64 = blocks? |picker|::login_start(
             gate,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             clock,
             @mutable session.login,
             session.admitted.width,
@@ -712,9 +834,9 @@ public machine run_with_probe(
     {
         session.locked = false;
         session.lock_suspended = false;
-        let s: u64 = blocks? |shell|::login_start(
+        let s: u64 = blocks? |picker|::login_start(
             gate,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             clock,
             @mutable session.login,
             session.admitted.width,
@@ -782,7 +904,7 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let mode: u64 = blocks? |shell|::lock_request_poll(gate, @mutable session.admitted.root_peer, clock);
+        let mode: u64 = blocks? |lock|::lock_request_poll(gate, @mutable session.admitted.session_peer, clock);
         transition mode == 1u64 || mode == 2u64 {
             true -> blocks? enter_lock(gate, clock, session, mode == 2u64),
             false -> blocks? supervise_storage(gate, clock, session)
@@ -799,9 +921,9 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let s: u64 = blocks? |shell|::lock_session(
+        let s: u64 = blocks? |lock|::lock_session(
             gate,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             clock,
             @mutable session.login,
             session.admitted.width,
@@ -827,12 +949,12 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let polled: |shell|::LockPollResult = blocks? |shell|::lock_screen_poll(gate, @mutable session.admitted.root_peer, clock);
+        let polled: |lock|::LockPollResult = blocks? |lock|::lock_screen_poll(gate, @mutable session.admitted.session_peer, clock);
         transition polled {
-            |shell|::LockPollResult::Idle -> blocks? supervise_storage(gate, clock, session),
-            |shell|::LockPollResult::Unlock { keys } -> blocks? leave_lock(gate, clock, session, keys),
-            |shell|::LockPollResult::Closed -> blocks? recover_lock_screen(gate, clock, session),
-            |shell|::LockPollResult::Fatal { code } -> (1u64)
+            |lock|::LockPollResult::Idle -> blocks? supervise_storage(gate, clock, session),
+            |lock|::LockPollResult::Unlock { keys } -> blocks? leave_lock(gate, clock, session, keys),
+            |lock|::LockPollResult::Closed -> blocks? recover_lock_screen(gate, clock, session),
+            |lock|::LockPollResult::Fatal { code } -> (1u64)
         }
     }
 
@@ -847,7 +969,7 @@ public machine run_with_probe(
         terminates?
     {
         let suspended: bool = session.lock_suspended;
-        let s: u64 = blocks? |shell|::unlock_session(gate, @mutable session.admitted.root_peer, clock, @mutable session.login, suspended, keys_seen);
+        let s: u64 = blocks? |lock|::unlock_session(gate, @mutable session.admitted.session_peer, clock, @mutable session.login, suspended, keys_seen);
         transition s == 0u64 {
             true -> {
                 session.locked = false;
@@ -867,9 +989,9 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let s: u64 = blocks? |shell|::show_lock_screen(
+        let s: u64 = blocks? |lock|::show_lock_screen(
             gate,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             clock,
             @mutable session.login,
             session.admitted.width,
@@ -890,18 +1012,18 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let polled: |shell|::PollResult = blocks? |shell|::login_poll(
+        let polled: |picker|::PollResult = blocks? |picker|::login_poll(
             gate,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             clock,
             @mutable session.login,
             session.admitted.width,
             session.admitted.height
         );
         transition polled {
-            |shell|::PollResult::Retry -> blocks? handle_retry(gate, clock, session),
-            |shell|::PollResult::Idle -> blocks? supervise_storage(gate, clock, session),
-            |shell|::PollResult::Fatal { code } -> (1u64)
+            |picker|::PollResult::Retry -> blocks? handle_retry(gate, clock, session),
+            |picker|::PollResult::Idle -> blocks? supervise_storage(gate, clock, session),
+            |picker|::PollResult::Fatal { code } -> (1u64)
         }
     }
 
@@ -932,7 +1054,7 @@ public machine run_with_probe(
         let s: u64 = blocks? |persistence|::startup_begin(
             gate,
             clock,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             @mutable session.storage,
             @mutable session.watch,
             @mutable session.login,
@@ -956,9 +1078,9 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let s: u64 = blocks? |shell|::login_start(
+        let s: u64 = blocks? |picker|::login_start(
             gate,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             clock,
             @mutable session.login,
             session.admitted.width,
@@ -985,7 +1107,7 @@ public machine run_with_probe(
         let s: u64 = blocks? |persistence|::supervise(
             gate,
             clock,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             @mutable session.storage,
             @mutable session.watch,
             session.user,
@@ -1010,7 +1132,7 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        transition session.user == 0u64 && session.watch.offline && session.login.mode == |shell|::LOGIN_PICKER {
+        transition session.user == 0u64 && session.watch.offline && session.login.mode == |picker|::LOGIN_PICKER {
             true -> blocks? recover_offline_picker(gate, clock, session),
             _ -> blocks? run_session_probes(gate, clock, session)
         }
@@ -1025,9 +1147,9 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let s: u64 = blocks? |shell|::login_recover(
+        let s: u64 = blocks? |picker|::login_recover(
             gate,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             clock,
             @mutable session.login,
             session.admitted.width,
@@ -1064,7 +1186,7 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let s: u64 = blocks? |probes|::apply_owner_probe(gate, clock, @mutable session.admitted.root_peer, @session.probe, @mutable session.probe_state);
+        let s: u64 = blocks? |probes|::apply_owner_probe(gate, clock, @mutable session.admitted.session_peer, @session.probe, @mutable session.probe_state);
         transition s == 0u64 {
             true -> blocks? run_read_probe(gate, clock, session),
             _ -> (1u64)
@@ -1083,14 +1205,14 @@ public machine run_with_probe(
         let s: u64 = blocks? |probes|::apply_read_probe(
             gate,
             clock,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             session.admitted.height,
             @session.probe,
             @mutable session.probe_state
         );
         transition s == 0u64 {
             true -> blocks? run_live_service_probe(gate, clock, session),
-            _ -> blocks? check_root_after_rebind_fail(gate, clock, session)
+            _ -> blocks? check_seat_after_rebind_fail(gate, clock, session)
         }
     }
 
@@ -1107,10 +1229,10 @@ public machine run_with_probe(
         let s: u64 = blocks? |probes|::observe_live_service(
             gate,
             clock,
-            @mutable session.admitted.root_peer,
+            @mutable session.admitted.session_peer,
             session.admitted.input_task,
             session.admitted.display_task,
-            session.admitted.root_task,
+            session.admitted.session_task,
             session.user,
             @session.probe,
             @mutable session.probe_state
@@ -1118,7 +1240,7 @@ public machine run_with_probe(
         let just_injected: bool = !was_triggered && session.probe_state.live_service_triggered;
         transition s == 0u64 {
             true -> blocks? maybe_supervise_immediately(gate, clock, session, just_injected),
-            _ -> blocks? check_root_after_rebind_fail(gate, clock, session)
+            _ -> blocks? check_seat_after_rebind_fail(gate, clock, session)
         }
     }
 
@@ -1172,10 +1294,10 @@ public machine run_with_probe(
         blocks?
         terminates?
     {
-        let status: u64 = blocks? |control|::idle(gate, @session.admitted.root_peer, deadline);
+        let status: u64 = blocks? |control|::idle(gate, @session.admitted.session_peer, deadline);
         transition status == |kernel|::TIMED_OUT {
             true -> blocks? tick_loop(gate, clock, session),
-            _ -> blocks? handle_live_root_loss(gate, clock, session)
+            _ -> session_lost(session)
         }
     }
 }

@@ -1,0 +1,709 @@
+// Connect the compositor and check the view the session can use.
+use {display}/composition.omg as disp_comp;
+use {display}/display.omg as disp;
+use {display}/pointer.omg as disp_ptr;
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+use control.omg;
+use diagnostic.omg;
+use probes.omg;
+use protocol.omg;
+use admission/attempt.omg;
+
+public data DisplayStart [copy] {
+    case Ok(send: u64, recv: u64, width: u64, height: u64);
+    case Failed(code: u64);
+}
+
+public machine display_start(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    attempt: @mutable |attempt|::Attempt,
+    probe: @|probes|::ProbeConfig,
+    argument: u64
+) -> DisplayStart
+    reaches none
+    blocks?
+    terminates?
+{
+    let launch0: u64 = |task|::launch(gate, |protocol|::STAGE_DISPLAY);
+    transition launch0 < |kernel|::ERROR_BASE {
+        true -> blocks? check_no_exec(gate, clock, attempt, probe, argument, launch0),
+        _ -> (DisplayStart::Failed { code: launch0 })
+    }
+
+    machine check_no_exec(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        launch0: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ex: u64 = |kernel|::Kernel::task_executable(gate, launch0);
+        transition ex == |kernel|::DENIED {
+            true -> blocks? open_first_channel(gate, clock, attempt, probe, argument, launch0),
+            _ -> (DisplayStart::Failed { code: |kernel|::IO_ERROR })
+        }
+    }
+
+    machine open_first_channel(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        launch0: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ch1: |ipc|::Opened = |ipc|::open(gate);
+        transition ch1 {
+            |ipc|::Opened::Ready { channel } -> blocks? track_first(gate, clock, attempt, probe, argument, launch0, channel),
+            |ipc|::Opened::Failed { code } -> (DisplayStart::Failed { code: code })
+        }
+    }
+
+    machine track_first(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        launch0: u64,
+        ch1: |ipc|::Channel
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let send: u64 = ch1.sender;
+        let input_ep: u64 = ch1.receiver;
+        |attempt|::track_pair(attempt, send, input_ep);
+        let ch2: |ipc|::Opened = |ipc|::open(gate);
+        transition ch2 {
+            |ipc|::Opened::Ready { channel } -> blocks? spawn_display(gate, clock, attempt, probe, argument, launch0, send, input_ep, channel),
+            |ipc|::Opened::Failed { code } -> (DisplayStart::Failed { code: code })
+        }
+    }
+
+    machine spawn_display(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        launch0: u64,
+        send: u64,
+        input_ep: u64,
+        ch2: |ipc|::Channel
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let output_ep: u64 = ch2.sender;
+        let recv: u64 = ch2.receiver;
+        |attempt|::track_pair(attempt, output_ep, recv);
+        let moved: [u64; 5] = [input_ep, output_ep, 0u64, 0u64, 0u64];
+        let s: u64 = blocks? |attempt|::attempt_spawn(gate, attempt, |protocol|::STAGE_DISPLAY, launch0, probe, argument, @moved, 2u64);
+        transition s == 0u64 {
+            true -> blocks? connect_display(gate, clock, attempt, probe, launch0, send, recv),
+            _ -> (DisplayStart::Failed { code: s })
+        }
+    }
+
+    machine connect_display(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        launch0: u64,
+        send: u64,
+        recv: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? open_port(gate, clock, attempt, probe, launch0, send, recv, |time|::after(value, |protocol|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> (DisplayStart::Failed { code: code })
+        }
+    }
+
+    machine open_port(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        launch0: u64,
+        send: u64,
+        recv: u64,
+        deadline: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let port: |task|::Control = |task|::control(gate, launch0);
+        transition port {
+            |task|::Control::Ready { channel } -> blocks? handshake_display(gate, clock, attempt, probe, send, recv, channel, deadline),
+            |task|::Control::Failed { code } -> (DisplayStart::Failed { code: code })
+        }
+    }
+
+    machine handshake_display(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        send: u64,
+        recv: u64,
+        channel: |ipc|::Channel,
+        deadline: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        |control|::reset_peer(@mutable attempt.display_control);
+        let status: u64 = blocks? |conn|::connect(gate, @mutable attempt.display_control, channel.sender, channel.receiver, deadline);
+        transition status == 0u64 {
+            true -> blocks? query_info(gate, clock, attempt, probe, send, recv, deadline),
+            _ -> (DisplayStart::Failed { code: status })
+        }
+    }
+
+    machine query_info(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        send: u64,
+        recv: u64,
+        deadline: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        attempt.has_display_control = true;
+        let request_words: [u64; 8] = [|disp|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::CallResult = blocks? |control|::call_until(
+            gate,
+            @mutable attempt.display_control,
+            clock,
+            @request_words,
+            |disp|::REQUEST_BYTES,
+            deadline
+        );
+        transition reply {
+            |control|::CallResult::Ok { frame } -> blocks? validate_info(gate, clock, attempt, probe, send, recv, frame),
+            |control|::CallResult::Failed { code } -> (DisplayStart::Failed { code: code })
+        }
+    }
+
+    machine validate_info(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        send: u64,
+        recv: u64,
+        frame: |conn|::Frame
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let w: u64 = frame.payload[1];
+        let h: u64 = frame.payload[2];
+        transition {
+            frame.bytes != |disp|::REQUEST_BYTES -> (DisplayStart::Failed { code: |kernel|::IO_ERROR }),
+            frame.payload[0] != 0u64 -> (DisplayStart::Failed { code: frame.payload[0] }),
+            w < 1u64 || w > |matrix|::MAX_EXTENT || h < 1u64 || h > |matrix|::MAX_EXTENT -> (DisplayStart::Failed { code: |kernel|::IO_ERROR }),
+            _ -> blocks? configure_display(gate, clock, attempt, probe, send, recv, w, h)
+        }
+    }
+
+    machine configure_display(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        send: u64,
+        recv: u64,
+        w: u64,
+        h: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let bg: [u64; 8] = [
+            |disp_comp|::BACKGROUND,
+            |protocol|::BACKGROUND,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s1: u64 = blocks? display_request(gate, clock, @mutable attempt.display_control, @bg);
+        transition s1 == 0u64 {
+            true -> blocks? enable_pointer(gate, clock, attempt, probe, send, recv, w, h),
+            _ -> (DisplayStart::Failed { code: s1 })
+        }
+    }
+
+    machine enable_pointer(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        send: u64,
+        recv: u64,
+        w: u64,
+        h: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ptr: [u64; 8] = [|disp_ptr|::ENABLE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s2: u64 = blocks? display_request(gate, clock, @mutable attempt.display_control, @ptr);
+        transition s2 == 0u64 {
+            true -> blocks? maybe_check_denied(gate, clock, attempt, probe, send, recv, w, h),
+            _ -> (DisplayStart::Failed { code: s2 })
+        }
+    }
+
+    machine maybe_check_denied(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        probe: @|probes|::ProbeConfig,
+        send: u64,
+        recv: u64,
+        w: u64,
+        h: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition probe.bootstrap_enabled {
+            true -> blocks? check_denied_matrix(gate, clock, attempt, send, recv, w, h),
+            _ -> announce_display(gate, send, recv, w, h)
+        }
+    }
+
+    machine check_denied_matrix(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        send: u64,
+        recv: u64,
+        w: u64,
+        h: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let request_words: [u64; 8] = [
+            |disp_comp|::MATRIX_BEGIN,
+            1u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s: u64 = blocks? display_expect_denied(gate, clock, @mutable attempt.display_control, @request_words);
+        transition s == 0u64 {
+            true -> blocks? check_denied_device(gate, clock, attempt, send, recv, w, h),
+            _ -> (DisplayStart::Failed { code: s })
+        }
+    }
+
+    machine check_denied_device(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        send: u64,
+        recv: u64,
+        w: u64,
+        h: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let request_words: [u64; 8] = [|disp_ptr|::DEVICE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s: u64 = blocks? display_expect_denied(gate, clock, @mutable attempt.display_control, @request_words);
+        transition s == 0u64 {
+            true -> announce_display(gate, send, recv, w, h),
+            _ -> (DisplayStart::Failed { code: s })
+        }
+    }
+
+    machine announce_display(
+        gate: @|kernel|::Gate,
+        send: u64,
+        recv: u64,
+        w: u64,
+        h: u64
+    ) -> DisplayStart
+        reaches none
+    {
+        let msg: [u8; 50] = "Cathedral desktop: shared bootstrap display ready\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        DisplayStart::Ok { send: send, recv: recv, width: w, height: h }
+    }
+}
+
+machine display_expect_denied(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    peer: @mutable |conn|::Peer,
+    words: @[u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? call_denied(gate, clock, peer, words, |time|::after(value, |protocol|::READY_TICKS)),
+        |time|::Tick::Failed { code } -> (code)
+    }
+
+    machine call_denied(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        peer: @mutable |conn|::Peer,
+        words: @[u64; 8],
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply: |control|::CallResult = blocks? |control|::call_until(gate, peer, clock, words, |disp|::REQUEST_BYTES, deadline);
+        transition reply {
+            |control|::CallResult::Ok { frame } -> check_denied_reply(frame),
+            |control|::CallResult::Failed { code } -> (code)
+        }
+    }
+
+    machine check_denied_reply(
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+    {
+        transition frame.bytes == |disp|::REQUEST_BYTES && frame.payload[0] == |kernel|::DENIED {
+            true -> (0u64),
+            _ -> (|kernel|::IO_ERROR)
+        }
+    }
+}
+
+public machine display_request(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    peer: @mutable |conn|::Peer,
+    words: @[u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? call_req(gate, clock, peer, words, |time|::after(value, |protocol|::READY_TICKS)),
+        |time|::Tick::Failed { code } -> (code)
+    }
+
+    machine call_req(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        peer: @mutable |conn|::Peer,
+        words: @[u64; 8],
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply: |control|::CallResult = blocks? |control|::call_until(gate, peer, clock, words, |disp|::REQUEST_BYTES, deadline);
+        transition reply {
+            |control|::CallResult::Ok { frame } -> check_reply(frame),
+            |control|::CallResult::Failed { code } -> (code)
+        }
+    }
+
+    machine check_reply(
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+    {
+        transition frame.bytes == |disp|::REQUEST_BYTES {
+            true -> (frame.payload[0]),
+            _ -> (|kernel|::IO_ERROR)
+        }
+    }
+}
+
+// Restart the display compositor live using fresh presentation endpoints minted
+// by user session via REBIND_SCENE. Always consumes input_ep and output_ep.
+public machine restart_display(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    admitted: @mutable |attempt|::Admitted,
+    input_ep: u64,
+    output_ep: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let launch0: u64 = |task|::launch(gate, |protocol|::STAGE_DISPLAY);
+    transition launch0 < |kernel|::ERROR_BASE {
+        true -> blocks? spawn_disp(gate, clock, admitted, launch0, input_ep, output_ep),
+        false -> {
+            let i1: u64 = |kernel|::Kernel::close(gate, input_ep);
+            let i2: u64 = |kernel|::Kernel::close(gate, output_ep);
+            launch0
+        }
+    }
+
+    machine spawn_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable |attempt|::Admitted,
+        launch0: u64,
+        input_ep: u64,
+        output_ep: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let moved: [u64; 5] = [input_ep, output_ep, 0u64, 0u64, 0u64];
+        let empty_loans: [u64; 14] = [
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let child: u64 = blocks? |task|::spawn(gate, launch0, 0u64, @moved, 2u64, @empty_loans, 0u64);
+        transition child < |kernel|::ERROR_BASE {
+            true -> blocks? connect_disp(gate, clock, admitted, launch0, child),
+            false -> {
+                let i1: u64 = |kernel|::Kernel::close(gate, input_ep);
+                let i2: u64 = |kernel|::Kernel::close(gate, output_ep);
+                child
+            }
+        }
+    }
+
+    machine connect_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable |attempt|::Admitted,
+        launch0: u64,
+        child: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? open_port(gate, clock, admitted, launch0, child, |time|::after(value, |protocol|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> blocks? fail_child(gate, child, code)
+        }
+    }
+
+    machine open_port(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable |attempt|::Admitted,
+        launch0: u64,
+        child: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let port: |task|::Control = |task|::control(gate, launch0);
+        transition port {
+            |task|::Control::Ready { channel } -> blocks? handshake_disp(gate, clock, admitted, child, channel, deadline),
+            |task|::Control::Failed { code } -> blocks? fail_child(gate, child, code)
+        }
+    }
+
+    machine handshake_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable |attempt|::Admitted,
+        child: u64,
+        channel: |ipc|::Channel,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable disp_ctrl: |conn|::Peer;
+        let status: u64 = blocks? |conn|::connect(gate, @mutable disp_ctrl, channel.sender, channel.receiver, deadline);
+        transition status == 0u64 {
+            true -> blocks? query_info(gate, clock, admitted, child, @mutable disp_ctrl, deadline),
+            false -> blocks? fail_child(gate, child, status)
+        }
+    }
+
+    machine query_info(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable |attempt|::Admitted,
+        child: u64,
+        disp_ctrl: @mutable |conn|::Peer,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let request_words: [u64; 8] = [|disp|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::CallResult = blocks? |control|::call_until(gate, disp_ctrl, clock, @request_words, |disp|::REQUEST_BYTES, deadline);
+        transition reply {
+            |control|::CallResult::Ok { frame } -> blocks? check_info(gate, clock, admitted, child, disp_ctrl, frame),
+            |control|::CallResult::Failed { code } -> blocks? fail_peer_child(gate, disp_ctrl, child, code)
+        }
+    }
+
+    machine check_info(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable |attempt|::Admitted,
+        child: u64,
+        disp_ctrl: @mutable |conn|::Peer,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ok: bool = frame.bytes == |disp|::REQUEST_BYTES && frame.payload[0] == 0u64 && frame.payload[1] == admitted.width && frame.payload[2] == admitted.height;
+        transition ok {
+            true -> blocks? configure_bg(gate, clock, admitted, child, disp_ctrl),
+            false -> blocks? fail_peer_child(gate, disp_ctrl, child, |kernel|::IO_ERROR)
+        }
+    }
+
+    machine configure_bg(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable |attempt|::Admitted,
+        child: u64,
+        disp_ctrl: @mutable |conn|::Peer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let bg: [u64; 8] = [
+            |disp_comp|::BACKGROUND,
+            |protocol|::BACKGROUND,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s1: u64 = blocks? display_request(gate, clock, disp_ctrl, @bg);
+        transition s1 == 0u64 {
+            true -> blocks? enable_ptr(gate, clock, admitted, child, disp_ctrl),
+            false -> blocks? fail_peer_child(gate, disp_ctrl, child, s1)
+        }
+    }
+
+    machine enable_ptr(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable |attempt|::Admitted,
+        child: u64,
+        disp_ctrl: @mutable |conn|::Peer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ptr: [u64; 8] = [|disp_ptr|::ENABLE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s2: u64 = blocks? display_request(gate, clock, disp_ctrl, @ptr);
+        let ignored: u64 = blocks? |conn|::close(gate, disp_ctrl);
+        transition s2 == 0u64 {
+            true -> {
+                admitted.display_task = child;
+                0u64
+            },
+            false -> blocks? fail_child(gate, child, s2)
+        }
+    }
+
+    machine fail_peer_child(
+        gate: @|kernel|::Gate,
+        disp_ctrl: @mutable |conn|::Peer,
+        child: u64,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |conn|::close(gate, disp_ctrl);
+        blocks? fail_child(gate, child, code)
+    }
+
+    machine fail_child(
+        gate: @|kernel|::Gate,
+        child: u64,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let label: [u8; 27] = "live-display-restart-failed";
+        |diagnostic|::sample_2(gate, @label[..], code, child);
+        blocks? |attempt|::retire_task(gate, child);
+        code
+    }
+}

@@ -1,8 +1,10 @@
-# Stock matrix process
+# Matrix process
 
-Start at [program/main.omg](program/main.omg): the stock matrix as a standalone Omega process built on the [process runtime](../../../platform/libraries/user-runtime/README.md) and [World](../../../platform/libraries/matrix/world/README.md). It replaces the [Rust host](../../../../source-rs/distribution/matrix/CHARTER.md) one slice at a time, linking the [stock policy](../service/README.md) and [import contracts](../../../platform/contracts/imports/README.md) directly. F5 keeps the Rust host until this process reaches parity, then swaps and drops the [bridge](../bridge/policy/main.omg). The [native consumer](../native/main.omg) links it like any installed app and declares a 128-page stack in [native/link.json](../native/link.json).
-
-Today it runs both as the display/storage root (funding its own children) and nested under a parent matrix. The F5 desktop supervisor starts the root with the same login and user-entry commands used for the Rust host; the root launches a user's matrix from a realm object like any other program, and that matrix configures its own workspace from the saved realm record. Each instance serves its owner, either the display or a parent matrix, physical input or parent snapshots, provider links or upstream storage, and up to five children with interaction and storage connections.
+Start at [program/main.omg](program/main.omg). The [session build](../../desktop/session/README.md)
+hosts sign-in and one selected user. The [ordinary build](../native/main.omg)
+hosts installed user and nested matrices. Each uses the same [process runtime](../../../platform/libraries/user-runtime/README.md),
+[World](../../../platform/libraries/matrix/world/README.md) and [stock policy](../service/README.md).
+The [Boot Matrix](../boot/README.md) supervises the session from outside this process.
 
 Five packages split the process by responsibility, each depending only on those below it: `program`, `connections`, `children`, `realm`, and `shared`. The native binary links `program`.
 
@@ -58,7 +60,8 @@ Shared state and console log lines.
 - [state.omg](shared/state.omg): the single `State` struct holding slot admissions, policies, funding, batches, storage, workspace instances, and realm setup progress.
 - [report.omg](shared/report.omg): prints startup markers expected by the boot harness (matching Rust host wording where they overlap), retired child slots/exits, failed launch stages/codes, funding requests, child refusals, retired storage links, post-launch page/channel use, and post-reclaim charged pages, frames, and free launch slots in hex.
 
-Verify with `python tools/boot-harness-rs/omega_desktop_test.py`, which runs this process as the root matrix and user template (object three of the stock realm) under the ordinary `shell` supervisor. The test checks startup markers, creates and enters a user through the picker, watches the user matrix configure itself and paint bottom launcher tiles, clicks Colors to launch it into the workspace, checks Colors's view, healthy indicator, and checker image through both matrices, moves the cursor via QMP, clicks Colors to focus, and presses Enter to save through both storage relays and repaint in the saved color.
+Run the [desktop and live recovery workloads](../../../../tools/boot-harness-rs/README.md)
+to test the boot session, user handoff, presentation and failure policy.
 
 Forwarded images and presentation batches resume across turns via [transfers/transfer.omg](connections/transfers/transfer.omg). Images hold one sealed backing; [transaction.omg](connections/transfers/transaction.omg) steps BEGIN, translated updates, and COMMIT (or ABORT on refusal). On commit, local scene state updates without kernel calls and replaced backings move to [retirement.omg](connections/transfers/retirement.omg), releasing at most one handle per step while keeping the ticket and scene barrier held. Compact or stale rejections use the same cleanup, and shutdown drains any leftover backings. Individual memory-release syscalls and some release paths still block. Child ticket, child view, parent epoch, and transaction revision persist across waits. Input polling, service acquisition, storage, and owner HEALTH stay independent; scene mutations and child retirement wait behind publication, and failed handshakes keep their cleanup request. Layout, selection, retirement fallback, and child/owner launches all run as retained continuations; setup/shutdown and some final releases still wait. See TASKS_RUST.md for verified scope.
 

@@ -1,7 +1,7 @@
 // Pure-Omega port of `tools/boot-harness-rs/desktop_composition.py` and
 // `tools/boot-harness-rs/test_desktop_composition.py`.
 //
-// Transforms a stock desktop profile JSON so that the root launch, user template
+// Transforms a stock desktop profile JSON so that the session launch, user template
 // (`programs[2]`), and every nested `cathedral-stock-matrix` entry in
 // `realm_programs` select `distribution/matrix/native/main.omg` without `features`,
 // preserving all other providers, grants, and structure.
@@ -22,7 +22,7 @@ public data ComposeResult [copy] {
 // Error codes:
 //   0 = ok
 //   1 = invalid JSON syntax or missing required structure
-//   2 = the stock composition must launch one root matrix
+//   2 = the stock composition must launch one user session
 //   3 = object three must be the stock user template
 //   4 = output buffer overflow
 //   5 = stock profile does not default to Omega matrix
@@ -681,7 +681,17 @@ reaches none terminates? {
     }
 }
 
-// Emit rewritten root launch object at indent 6 (inside startup.launches[]).
+machine obj_pkg_is_session(s: @[u8], start: u64, end_pos: u64) -> bool
+requires start <= end_pos && end_pos <= s.length
+reaches none terminates? {
+    let v: Span = obj_lookup(s, start, end_pos, "package");
+    transition v.ok {
+        true -> range_eq(s, v.start, v.end_pos, "\"cathedral-user-session\""),
+        false -> false
+    }
+}
+
+// Emit rewritten session launch object at indent 6 (inside startup.launches[]).
 machine emit_omega_launch(s: @[u8], start: u64, end_pos: u64, out: @mutable OutBuf) -> bool
 requires start <= end_pos && end_pos <= s.length
 reaches none terminates? {
@@ -709,11 +719,11 @@ reaches none terminates? {
         && v_priv.start <= v_priv.end_pos && v_priv.end_pos <= s.length
         && v_sh.start <= v_sh.end_pos && v_sh.end_pos <= s.length
     terminates? {
-        out_slice(out, "{\n        \"package\": \"cathedral-stock-matrix\",\n        \"target\": ");
+        out_slice(out, "{\n        \"package\": \"cathedral-user-session\",\n        \"target\": ");
         out_slice(out, @s[v_target.start..v_target.end_pos]);
         out_slice(out, ",\n        \"clock\": true,\n        \"argument\": ");
         emit_arg(s, v_arg, out);
-        out_slice(out, ",\n        \"entry\": \"distribution/matrix/native/main.omg\",\n        \"ipc_channels\": ");
+        out_slice(out, ",\n        \"entry\": \"distribution/desktop/session/native/main.omg\",\n        \"ipc_channels\": ");
         out_slice(out, @s[v_ipc.start..v_ipc.end_pos]);
         out_slice(out, ",\n        \"private_pages\": ");
         out_slice(out, @s[v_priv.start..v_priv.end_pos]);
@@ -983,7 +993,7 @@ reaches none terminates? {
     machine do_launch(s: @[u8], el: Span, arr_end: u64, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
     requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
     terminates? {
-        transition obj_pkg_is_stock_matrix(s, el.start, el.end_pos) {
+        transition obj_pkg_is_session(s, el.start, el.end_pos) {
             true -> emit_l(s, el, arr_end, idx, replaced, out),
             false -> copy_el(s, el, arr_end, 0, idx, replaced, out)
         }
@@ -1564,7 +1574,10 @@ public machine verify_stock_defaults(s: @[u8]) -> bool reaches none terminates? 
     machine check_el(s: @[u8], el: Span, a_e: u64, require_one: bool, found: u64) -> bool
     requires el.start <= el.end_pos && el.end_pos <= a_e && el.next <= a_e && a_e <= s.length
     terminates? {
-        let is_m: bool = obj_pkg_is_stock_matrix(s, el.start, el.end_pos);
+        let is_m: bool = match require_one {
+            true -> obj_pkg_is_session(s, el.start, el.end_pos),
+            false -> obj_pkg_is_stock_matrix(s, el.start, el.end_pos)
+        };
         let ok: bool = match is_m {
             true -> check_matrix_entry(s, el.start, el.end_pos, require_one),
             false -> true
@@ -1582,7 +1595,7 @@ public machine verify_stock_defaults(s: @[u8]) -> bool reaches none terminates? 
         let feat: Span = obj_lookup(s, start, end_pos, "features");
         let ent_ok: bool = ent.ok && range_eq(s, ent.start, ent.end_pos, "\"distribution/matrix/native/main.omg\"");
         transition is_launch {
-            true -> ent_ok,
+            true -> (ent.ok && range_eq(s, ent.start, ent.end_pos, "\"distribution/desktop/session/native/main.omg\"")),
             false -> (ent_ok && !feat.ok)
         }
     }
@@ -2182,7 +2195,7 @@ public machine run_self_tests() -> bool reaches none terminates? {
     t1 && t2 && t3 && t4 && t5 && t6 && t7
 
     machine test_transform_and_preserve(out: @mutable OutBuf) -> bool terminates? {
-        let stock: @[u8] = "{\n  \"name\": \"Cathedral desktop\",\n  \"startup\": {\n    \"initial\": {\"package\": \"cathedral-desktop\"},\n    \"links\": [[3, 4]],\n    \"launches\": [\n      {\"package\": \"cathedral-display-service\", \"target\": \"x86_64-unknown-none\"},\n      {\"package\": \"cathedral-stock-matrix\", \"target\": \"x86_64-unknown-none\", \"clock\": true, \"features\": [\"rust-old\"], \"ipc_channels\": 224, \"private_pages\": 1024, \"shared_pages\": 16384}\n    ],\n    \"programs\": [\n      {\"package\": \"cathedral-chooser\"},\n      {\"folder\": true},\n      {\"package\": \"cathedral-stock-matrix\", \"target\": \"x86_64-unknown-none\", \"inside\": 1, \"features\": [\"rust-old\"], \"display_title\": \"USER TEMPLATE\"}\n    ],\n    \"realm_programs\": [\n      {\"path\": \"Nested\", \"package\": \"cathedral-stock-matrix\", \"features\": [\"legacy\"], \"target\": \"x86_64-unknown-none\", \"display_title\": \"NESTED\"},\n      {\"path\": \"Notes\", \"package\": \"cathedral-notes\", \"entry\": \"distribution/applications/notes/native/main.omg\"}\n    ]\n  }\n}";
+        let stock: @[u8] = "{\n  \"name\": \"Cathedral desktop\",\n  \"startup\": {\n    \"initial\": {\"package\": \"cathedral-desktop\"},\n    \"links\": [[3, 4]],\n    \"launches\": [\n      {\"package\": \"cathedral-display-service\", \"target\": \"x86_64-unknown-none\"},\n      {\"package\": \"cathedral-user-session\", \"target\": \"x86_64-unknown-none\", \"clock\": true, \"features\": [\"rust-old\"], \"ipc_channels\": 224, \"private_pages\": 1024, \"shared_pages\": 16384}\n    ],\n    \"programs\": [\n      {\"package\": \"cathedral-chooser\"},\n      {\"folder\": true},\n      {\"package\": \"cathedral-stock-matrix\", \"target\": \"x86_64-unknown-none\", \"inside\": 1, \"features\": [\"rust-old\"], \"display_title\": \"USER TEMPLATE\"}\n    ],\n    \"realm_programs\": [\n      {\"path\": \"Nested\", \"package\": \"cathedral-stock-matrix\", \"features\": [\"legacy\"], \"target\": \"x86_64-unknown-none\", \"display_title\": \"NESTED\"},\n      {\"path\": \"Notes\", \"package\": \"cathedral-notes\", \"entry\": \"distribution/applications/notes/native/main.omg\"}\n    ]\n  }\n}";
         let r: ComposeResult = omega_matrix_json(stock, out);
         let n: u64 = clamp_u64(out.len, BUF_CAP);
         let res_s: @[u8] = @out.bytes[0..n];
@@ -2208,13 +2221,13 @@ public machine run_self_tests() -> bool reaches none terminates? {
         let lv: Span = obj_lookup(s, a, b, "links");
         iv.ok && lv.ok && range_eq(s, iv.start, iv.end_pos, "{\"package\": \"cathedral-desktop\"}") && range_eq(s, lv.start, lv.end_pos, "[[3, 4]]")
     }
-    // Negative: two root cathedral-stock-matrix launches rejected (err_code 2)
+    // Negative: two cathedral-user-session launches rejected (err_code 2)
     machine test_ambiguous_root_rejected(out: @mutable OutBuf) -> bool terminates? {
-        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 1, \"display_title\": \"U\"}], \"realm_programs\": []}}";
+        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-user-session\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}, {\"package\": \"cathedral-user-session\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 1, \"display_title\": \"U\"}], \"realm_programs\": []}}";
         let r: ComposeResult = omega_matrix_json(bad, out);
         !r.ok && r.err_code == 2
     }
-    // Negative: zero root cathedral-stock-matrix launches rejected (err_code 2)
+    // Negative: zero cathedral-user-session launches rejected (err_code 2)
     machine test_missing_root_rejected(out: @mutable OutBuf) -> bool terminates? {
         let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-display-service\"}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 1, \"display_title\": \"U\"}], \"realm_programs\": []}}";
         let r: ComposeResult = omega_matrix_json(bad, out);
@@ -2222,14 +2235,14 @@ public machine run_self_tests() -> bool reaches none terminates? {
     }
     // Negative: moved user template (programs[2].inside == 0) rejected (err_code 3)
     machine test_moved_template_rejected(out: @mutable OutBuf) -> bool terminates? {
-        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 0, \"display_title\": \"U\"}], \"realm_programs\": []}}";
+        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-user-session\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 0, \"display_title\": \"U\"}], \"realm_programs\": []}}";
         let r: ComposeResult = omega_matrix_json(bad, out);
         !r.ok && r.err_code == 3
     }
     // Positive & negative verify_stock_defaults
     machine test_stock_defaults_check(out: @mutable OutBuf) -> bool terminates? {
-        let bad_feat: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"programs\": [], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\", \"features\": [\"old\"]}]}}";
-        let good: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}]}}";
+        let bad_feat: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-user-session\", \"entry\": \"distribution/desktop/session/native/main.omg\"}], \"programs\": [], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\", \"features\": [\"old\"]}]}}";
+        let good: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-user-session\", \"entry\": \"distribution/desktop/session/native/main.omg\"}], \"programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}]}}";
         !verify_stock_defaults(bad_feat) && verify_stock_defaults(good)
     }
     // Matrix-desktop pressure: sets dynamic_tasks=4 and appends spinner executable

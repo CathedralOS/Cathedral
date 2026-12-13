@@ -2,8 +2,8 @@
 
 **Adopted 2026-10-09.** Cathedral is one monorepo containing its kernel, shared
 platform, and one built-in distribution. [ADR 0002](../decisions/0002-kernel-platform-distribution.md)
-supersedes ADR 0001's flat grouping. `source/` contains Omega target code;
-`source-rs/` mirrors the same boundaries for the executable Rust lab.
+supersedes ADR 0001's flat grouping. The shipping OS and host tools are written
+in Omega.
 
 ## The tree
 
@@ -11,147 +11,56 @@ supersedes ADR 0001's flat grouping. `source/` contains Omega target code;
 Cathedral/
   source/                  Omega implementation: everything that ships
     kernel/
-      contracts/           Public kernel ABI (implemented in Rust lab)
+      contracts/           Public kernel ABI
       boot/                Firmware entry and handoff
       core/                Scheduling, memory, capabilities, IPC, admission
       arch/                CPU mechanisms and privileged board adapters
     platform/
-      contracts/           Public service protocols (implemented in Rust lab)
-      services/            Shared system services (planned)
+      contracts/           Public service protocols
+      services/            Display, input, storage and audio
       drivers/             Device programs and pure hardware facts
       libraries/           Reusable algorithms, protocol clients and ports
     contracts/             Legacy Omega external UEFI declarations
-    foundation/            Kernel-safe shared primitives (planned)
     distribution/          Cathedral's one built-in distribution
       profile.json         Boot composition consumed by the host harness
-      shell/               Desktop experience (planned)
-      settings/            User-facing configuration (planned)
-      applications/        Bundled apps; Colors, Notes and chooser run in Rust OS
+      matrix/              Boot Matrix, installed Matrix and shared policy
+      desktop/             User session, recovery UI and desktop probes
+      applications/        Chooser, Notes, Colors and other installed programs
+      lab/                 Test compositions
       libraries/           Distribution UI components, native backend and fonts
-  source-rs/               Rust lab with the same ownership boundaries
   tools/                   Host builds, image assembly, checks and simulators
   wiki/                    Contracts, architecture, rationale and decisions
 ```
 
-Directories only appear once they hold real code. `distribution/` exists today
-because the boot harness reads its profile; we do not create empty placeholder
-desktop packages. Both implementations keep shared kernel policy in
-`kernel/core`, CPU mechanisms in `kernel/arch/isa`, and privileged board
-adapters in `kernel/arch/board`. Omega's pure hardware facts live in
-`platform/drivers/facts`, and the architecture package imports them.
+## Follow a desktop boot
 
-There is one `distribution/`, with no multi-distro registry or plugin framework.
-A fork replaces it while keeping the kernel and platform contracts. Defaults,
-bundled apps, and workflows belong there. Host tools pack those choices into
-images; the choices themselves live with target source.
+1. [The boot profile](../../source/distribution/profile.json) names the initial
+   program and the images, links and grants available to it. The
+   [kernel](../../source/kernel/boot/uefi/README.md) handles firmware handoff,
+   address spaces, task lifetime, grants and IPC. Only the distribution knows
+   why a particular task is a session.
+2. The [Boot Matrix](../../source/distribution/matrix/boot/README.md) starts
+   and supervises the platform services and the user session. Hardware access
+   follows the profile's explicit grants. Boot Matrix can use a display for
+   protected recovery even when the session service has failed.
+3. The [user session](../../source/distribution/desktop/session/README.md)
+   hosts the picker and the selected user's Matrix. Sign-in, lock and recovery
+   are distribution choices. A different distribution can replace this entire
+   composition or boot without a desktop.
+4. The [installed Matrix](../../source/distribution/matrix/README.md) arranges
+   chrome, background and apps in the view it receives. It can host another
+   Matrix. Layout, launch decisions and per-child service offers belong to
+   the owner at each level.
 
 ## Responsibilities
 
-`kernel/` owns privileged code, including the firmware handoff. `kernel/core`
-stays firmware-neutral, `kernel/boot` adapts firmware, and `kernel/arch` owns
-CPU mechanisms and board adapters. In the Rust lab, `arch/board` owns concrete
-controllers and fixed board addresses; `arch/isa` owns CPU translation and
-context switching; `core/user_tasks/address_space` owns process memory layout,
-frame lifetimes, and checked copies, while CPU backends encode page tables and
-saved contexts. Moving files does not split the binary: the Rust UEFI executable
-still wires entry and post-firmware startup through a small `main.rs`.
-
-The kernel can boot without the shared platform. In the Rust lab, normal boot
-can admit a host-supplied initial program with bounded launch rights.
-`distribution/desktop` decides when to start and call platform providers. The
-profile picks executables; the kernel enforces their grants. Full bring-up labs
-live under `kernel/boot/uefi/lab` and compile only in smoke builds. The bounded
-launcher allows up to seven approved child slots and can lend those launch
-grants recursively when admitting children; it is not yet a general service
-graph or admission protocol. The built-in distribution starts display, input,
-storage, and apps; separate lab profiles test other graphs.
-
-`platform/` is the shared OS base outside the kernel: display and capture,
-normalized input, audio, clipboard, accessibility, storage, networking, and
-service lifecycle. Most of these services are still unbuilt. Stable interfaces,
-shared implementations, and conformance tests belong here so a desktop profile
-can rely on common interfaces regardless of shell.
-
-`distribution/` owns look and feel, interaction design, defaults, and bundled
-apps. `libraries/omega-ui/` holds the checked-in Omega UI source and native
-backend; the Rust mirror holds the reusable app-facing adapter. UI builds use
-this source directly rather than a sibling repo or a platform-to-distribution
-edge. UI development, font generation, and capture scripts live in
-`tools/omega-ui/`, with build outputs in the gitignored `build/omega-ui/`.
-
-Chooser, Background, Colors, and Notes live in
-`source/distribution/applications/` as standalone Omega processes. Each entry
-picks its own coordinator; the common Omega runtime handles IPC and attachment
-management, while the app owns behavior, storage schemas, and rendering. Their
-Rust hosts remain as comparison and mechanism-test fixtures. The chooser's
-separate pure policy export stays only for decision tests and Rust fault probes;
-ordinary F5 runs it directly in Omega. See the
-[chooser boundary](../../source/distribution/applications/chooser/README.md).
-
-The Rust stock matrix is also a distribution program. `distribution/matrix/`
-owns its launcher and app roles, saved desktop configuration, child control
-router, and recovery rules. Its pieces are moving to Omega one by one:
-- Saved config validation and placement run the shared
-  [Omega configuration](../../source/distribution/matrix/service/children/configuration/README.md),
-  which the chooser also calls.
-- Close/loss aggregation and wait/refuse/stop choices run
-  [Omega lifecycle policy](../../source/distribution/matrix/service/children/control/README.md).
-- Bounded launcher retries and the ticketed read/wait/admit flow run
-  [Omega recovery policy](../../source/distribution/matrix/service/children/recovery/README.md).
-- Picker and background retry budgets run
-  [Omega startup policy](../../source/distribution/matrix/service/children/startup/README.md).
-- Stored-program launch order and rollback run
-  [Omega launch workflow](../../source/distribution/matrix/service/children/launch/README.md).
-- Instance lists, selection, fallback, switching, cancellation, and restore run
-  [Omega workspace workflow](../../source/distribution/matrix/service/children/workspace/README.md).
-- Read and binding calls yield so a newly admitted child can wait for
-  publication while siblings keep using their scoped services.
-- [Realm setup](../../source/distribution/matrix/service/children/startup/realm/README.md)
-  runs Omega discovery, config, picker, and background setup over host
-  resources.
-- [Stock resource offers and profile ceilings](../../source/distribution/matrix/service/children/launch/resources/README.md),
-  live-layout plans, and stock service offers run in Omega while the host
-  allocates disjoint ranges and reserves kernel grants. The shared
-  [image scanner, record decoder and service matcher](../../source/platform/contracts/imports/README.md)
-  live in platform contracts with no distribution dependency.
-
-Authenticated IPC, stale reply draining, mapped-byte access, live-grant
-checks, and task reclamation stay in Rust for now. The Rust data model also
-stays for installer tools and independent conformance checks. Its extension
-contract lives in `distribution/matrix/contracts/`; other distributions do not
-need to implement it. Meanwhile, `platform/libraries/matrix/` provides reusable
-local authority, input, geometry, surface, storage-scope, and task state with
-caller-chosen child limits, without imposing a launcher, desktop strip, or
-saved config.
-
-The stock program's [Omega session](../../source/distribution/matrix/service/README.md)
-orders progress, work priority, and event dispatch through a Rust resource host.
-Its [Omega request router](../../source/distribution/matrix/service/requests/README.md)
-picks operations from authenticated connections and defines owner updates.
-Omega also chooses child-control actions, launch targets, and launch roles,
-while the Rust host holds live capabilities, pending replies, and world state.
-The [standalone Omega stock matrix](../../source/distribution/matrix/process/README.md)
-is taking over that host piece by piece; the desktop supervisor already admits
-it at the display root, and F5 keeps the Rust host until it reaches parity.
-
-The shared Omega [process runtime](../../source/platform/libraries/user-runtime/README.md)
-provides independent service connections, async accept, sealed request backing,
-exact reply tickets, and multiplexed parking. Providers pick their own client
-limits and dispatch rules; the runtime imports no stock matrix code. The
-standalone [Omega matrix program](../../source/distribution/lab/matrix-composition/README.md)
-uses this runtime and [World](../../source/platform/libraries/matrix/world/README.md)
-under `platform/libraries/matrix/world/` to run three local peers without stock
-distribution imports. The Omega proof also accepts a parent broker and narrows
-its view and input to three peers (its synchronous upstream refresh tests the
-boundary, not the desktop loop). Child connection setup, spawn, and rollback
-are shared via `platform/libraries/user-runtime/matrix/admission/` in Rust and
-`admission/` and `task/` in the Omega runtime; each program keeps its own code,
-budget, placement, and recovery policy. The Omega server can also return an
-endpoint or wait right in a reply to keep offers intact. Surfaces, producers,
-and the input directory are not ported to Omega yet, so the stock matrix still
-uses its Rust host. Scoped service acquisition lives in platform contracts and
-runtime; the stock owner resolves declarations and picks per-child offers, while
-the kernel passes endpoints without knowing service names.
+The kernel owns privileged operations. Shared mechanisms live in `kernel/core`,
+CPU mechanisms in `kernel/arch/isa` and board adapters in `kernel/arch/board`.
+Platform supplies services, drivers, public protocols and reusable libraries.
+The [user runtime](../../source/platform/libraries/user-runtime/README.md)
+handles common transport. The [display service](../../source/platform/services/display/)
+composes authorized content. It has no concept of the chooser, a taskbar,
+or the rule for replacing a failed session.
 
 Capture pickers, settings screens, and desktop controls call platform contracts.
 Trusted platform owners still enforce authority, protected surfaces, visibility,
@@ -190,7 +99,7 @@ foundation         -> no implementation packages
   distribution extensions. The layout checker enforces this for the stock
   matrix.
 - Profiles name the kernel entry as build data, not a userspace import.
-- The Rust profile also names a separately compiled distribution ELF. Host
+- The desktop profile names a separately compiled distribution ELF. Host
   tools pass its bytes to boot, and the kernel loader maps them through the
   user boundary without importing distro code.
 - Pure hardware facts are an explicit kernel dependency on
@@ -199,44 +108,33 @@ foundation         -> no implementation packages
   packages. Boot owns the firmware session and physical reads. The parser
   receives a copy of the DSDT and returns a GSI for an enumerated PCI pin.
   [UEFI adapter](../../source/kernel/boot/uefi/firmware/acpi/q35_irq.omg)
-- Rust boot links the platform UART for early diagnostics. The layout checker
-  allows this exact exception. The UART does not depend on the kernel — boot
-  passes in port read/write hooks — though it stays privileged until driver
-  isolation arrives.
 - Omega's boot-to-core extent-provider edge is a boot wiring dependency, not
   license for userspace to import core.
 
 Run `omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /` to check source roots, boot profiles,
-Omega package paths, and Rust workspace edges. Passing it checks dependencies,
+and Omega package paths. Passing it checks dependencies,
 not runtime isolation or capability safety.
 
 ## Trust, ownership and provenance
 
 Folders show who maintains code, not what privilege it has. Some platform
 services mint authority and belong to the [enumerated TCB](tcb.md); moving them
-out of the kernel does not remove them from the audit surface. The Rust lab now
-runs probes and a separately compiled distribution binary in private ring-3
-address spaces, while boot, core, and the bootstrap UART stay privileged. A
-folder boundary by itself provides no isolation.
+out of the kernel does not remove them from the audit surface. The initial
+program, services and applications run in separate user address spaces.
 
-Cross-component contracts live with the subsystem that defines them. In Rust,
+Cross-component contracts live with the subsystem that defines them.
+
 `kernel/contracts` owns the syscall ABI, page capabilities, and framebuffer
 record. `platform/contracts` owns display, compositor, input, matrix, and
 catalog protocols independently of their servers. Distribution coordination stays
 in `distribution/`. Marking a package as a contract names a boundary; it does
 not freeze an experimental ABI.
 
-Internal structs and library traits do not belong in public OS protocols. The
-boot memory inventory belongs in `kernel/core/memory/inventory.rs` (firmware
-fills it, core validates it). The synchronous block `Device` trait belongs in
-`platform/libraries/block-device`, shared by drivers and storage adapters.
-Neither needs a universal contracts crate.
-
-Rust's old top-level contracts crate is retired. Omega's `source/contracts/uefi`
-stays where it is to preserve port history; do not treat it as a pattern for
+Internal data structures stay with their implementation. The firmware
+declarations under `source/contracts/uefi`
+remain for port history. Avoid
 collecting new kernel or platform protocols in one root. Private protocols,
-manifests, proofs, migrations, and tests stay with their owners. `foundation/`
-holds small kernel-safe primitives with no ambient authority. Entry files follow
+manifests, proofs, migrations, and tests stay with their owners. Entry files follow
 [discoverability architecture](discoverability.md): show real sequencing at
 one level, with clear paths into the next owners.
 
@@ -251,6 +149,6 @@ recorded digests with new hashes. Original path comments in unchanged Omega
 files stay as history.
 
 Unit tests live next to their code; host canaries and boot scripts live in
-`tools/`. The Rust smoke boot tests memory reclamation, preemption, user-fault
+`tools/`. The smoke boot tests memory reclamation, preemption, user-fault
 isolation, and restricted ELF loading. The Omega harness picks its entry from
 `source/distribution/profile.json`.

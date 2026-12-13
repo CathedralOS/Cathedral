@@ -1,0 +1,845 @@
+// Resolve Login and Users and drive the picker and its recovery UI.
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use control.omg;
+use diagnostic.omg;
+use probes.omg;
+use protocol.omg;
+use signin/realm.omg;
+
+public const LOGIN_STOPPED: u64 = 0u64;
+public const LOGIN_STARTING: u64 = 1u64;
+public const LOGIN_PICKER: u64 = 2u64;
+public const LOGIN_RECOVERY: u64 = 3u64;
+public const LOGIN_LOCKED: u64 = 4u64;
+
+public data LoginState [copy] {
+    mode: u64;
+    interrupted: bool;
+}
+
+public data ResolveResult [copy] {
+    case Ok(object: u64);
+    case Failed(code: u64);
+}
+
+public data PollResult [copy] {
+    case Retry;
+    case Idle;
+    case Fatal(code: u64);
+}
+
+public machine request_status(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    req_words: @[u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, req_words);
+    transition reply {
+        |control|::PacketResult::Ok { words } -> (words[0]),
+        |control|::PacketResult::Failed { code } -> (code)
+    }
+}
+
+public machine owner_zero(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    req_words: @[u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, req_words);
+    transition reply {
+        |control|::PacketResult::Ok { words } -> check_zero(@words),
+        |control|::PacketResult::Failed { code } -> (code)
+    }
+
+    machine check_zero(
+        words: @[u64; 8]
+    ) -> u64
+        reaches none
+    {
+        transition |protocol|::words_all_zero(words) {
+            true -> (0u64),
+            _ -> (nonzero_or_io(words[0]))
+        }
+    }
+
+    machine nonzero_or_io(
+        code: u64
+    ) -> u64
+        reaches none
+    {
+        transition code == 0u64 {
+            true -> (|kernel|::IO_ERROR),
+            _ -> (code)
+        }
+    }
+}
+
+public machine select_user(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    width: u64,
+    height: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let limit: [u64; 8] = [
+        |matrix|::SURFACE_LIMIT,
+        0u64,
+        6u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let apply_limits_status: u64 = blocks? request_status(gate, session_peer, clock, @limit);
+    transition apply_limits_status == 0u64 {
+        true -> blocks? place_slot(gate, session_peer, clock, width, height),
+        _ -> (apply_limits_status)
+    }
+
+    machine place_slot(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        width: u64,
+        height: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let place: [u64; 8] = [
+            |matrix|::PLACE,
+            0u64,
+            0u64,
+            0u64,
+            width,
+            height,
+            |matrix|::KEY_MASK,
+            0u64
+        ];
+        blocks? request_status(gate, session_peer, clock, @place)
+    }
+}
+
+public machine stop_slot(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    slot: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let stop: [u64; 8] = [|matrix|::STOP, slot, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let code: u64 = blocks? request_status(gate, session_peer, clock, @stop);
+    transition code == 0u64 || code == |kernel|::PEER_CLOSED {
+        true -> (0u64),
+        _ -> (code)
+    }
+}
+
+public machine resolve_path(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    path_word: u64
+) -> ResolveResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let request_words: [u64; 8] = [
+        |matrix|::RESOLVE_PATH,
+        path_word,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @request_words);
+    transition reply {
+        |control|::PacketResult::Ok { words } -> decode(@words),
+        |control|::PacketResult::Failed { code } -> (ResolveResult::Failed { code: code })
+    }
+
+    machine decode(
+        words: @[u64; 8]
+    ) -> ResolveResult
+        reaches none
+    {
+        transition words[0] == 0u64 {
+            true -> (ResolveResult::Ok { object: words[1] }),
+            _ -> (ResolveResult::Failed { code: words[0] })
+        }
+    }
+}
+
+machine start_chooser(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    login: @mutable LoginState,
+    width: u64,
+    height: u64,
+    failed: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let login_obj: ResolveResult = blocks? resolve_path(gate, session_peer, clock, |protocol|::PATH_LOGIN);
+    transition login_obj {
+        ResolveResult::Ok { object } -> blocks? resolve_users(gate, session_peer, clock, login, width, height, failed, object),
+        ResolveResult::Failed { code } -> (code)
+    }
+
+    machine resolve_users(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        failed: bool,
+        chooser_obj: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let users_obj: ResolveResult = blocks? resolve_path(gate, session_peer, clock, |protocol|::PATH_USERS);
+        transition users_obj {
+            ResolveResult::Ok { object } -> blocks? launch_picker(gate, session_peer, clock, login, width, height, failed, chooser_obj, object),
+            ResolveResult::Failed { code } -> (code)
+        }
+    }
+
+    machine launch_picker(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        failed: bool,
+        chooser_obj: u64,
+        users_obj: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let stop_slot_status: u64 = blocks? stop_slot(gate, session_peer, clock, 0u64);
+        transition stop_slot_status == 0u64 {
+            true -> blocks? configure_pages(gate, session_peer, clock, login, width, height, failed, chooser_obj, users_obj),
+            _ -> (stop_slot_status)
+        }
+    }
+
+    machine configure_pages(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        failed: bool,
+        chooser_obj: u64,
+        users_obj: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        login.mode = LOGIN_STOPPED;
+        let pages: [u64; 8] = [
+            |matrix|::RUN_PAGES,
+            0u64,
+            |protocol|::CHOOSER_PAGES,
+            |protocol|::CHOOSER_READERS,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let allocate_pages_status: u64 = blocks? request_status(gate, session_peer, clock, @pages);
+        transition allocate_pages_status == 0u64 {
+            true -> blocks? run_picker(gate, session_peer, clock, width, height, failed, login.interrupted, chooser_obj, users_obj),
+            _ -> (allocate_pages_status)
+        }
+    }
+
+    machine run_picker(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        width: u64,
+        height: u64,
+        failed: bool,
+        interrupted: bool,
+        chooser_obj: u64,
+        users_obj: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let role: u64 = match interrupted {
+            true -> 3u64,
+            false -> picker_role(failed)
+        };
+        let arg: u64 = |protocol|::launch_argument(role, chooser_obj);
+        let run: [u64; 8] = [
+            |matrix|::RUN_OBJECT,
+            0u64,
+            chooser_obj,
+            users_obj,
+            arg,
+            3u64,
+            0u64,
+            0u64
+        ];
+        let launch_application_status: u64 = blocks? request_status(gate, session_peer, clock, @run);
+        transition launch_application_status == 0u64 {
+            true -> blocks? select_user(gate, session_peer, clock, width, height),
+            _ -> (launch_application_status)
+        }
+    }
+
+    machine picker_role(
+        failed: bool
+    ) -> u64
+        reaches none
+    {
+        transition failed {
+            true -> (2u64),
+            _ -> (1u64)
+        }
+    }
+}
+
+public machine login_health(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64
+) -> |control|::PacketResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let request_words: [u64; 8] = |protocol|::route([|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64);
+    blocks? |control|::request(gate, session_peer, clock, @request_words)
+}
+
+machine show_screen(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    login: @mutable LoginState,
+    width: u64,
+    height: u64,
+    failed: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let target: u64 = target_state(failed);
+    let mode: u64 = target_mode(failed);
+    let current: u64 = login.mode;
+    transition current == LOGIN_RECOVERY || current == LOGIN_STARTING {
+        true -> blocks? try_reuse(gate, session_peer, clock, login, width, height, current, target, mode),
+        _ -> blocks? admit_fresh(gate, session_peer, clock, login, width, height, target, mode)
+    }
+
+    machine target_state(
+        failed: bool
+    ) -> u64
+        reaches none
+    {
+        transition failed {
+            true -> (LOGIN_RECOVERY),
+            _ -> (LOGIN_STARTING)
+        }
+    }
+
+    machine target_mode(
+        failed: bool
+    ) -> u64
+        reaches none
+    {
+        transition failed {
+            true -> (|protocol|::RECOVERY_FAILED),
+            _ -> (|protocol|::RECOVERY_STARTING)
+        }
+    }
+
+    machine try_reuse(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        current: u64,
+        target: u64,
+        mode: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply: |control|::PacketResult = blocks? login_health(gate, session_peer, clock);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> blocks? check_alive(gate, session_peer, clock, login, width, height, current, target, mode, words[0]),
+            |control|::PacketResult::Failed { code } -> (code)
+        }
+    }
+
+    machine check_alive(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        current: u64,
+        target: u64,
+        mode: u64,
+        status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition status != |kernel|::PEER_CLOSED {
+            true -> blocks? switch_mode(gate, session_peer, clock, login, width, height, current, target, mode),
+            _ -> blocks? admit_fresh(gate, session_peer, clock, login, width, height, target, mode)
+        }
+    }
+
+    machine switch_mode(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        current: u64,
+        target: u64,
+        mode: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition current != target {
+            true -> blocks? send_status(gate, session_peer, clock, login, width, height, target, mode),
+            _ -> keep_state(login, target)
+        }
+    }
+
+    machine send_status(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        target: u64,
+        mode: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let revoke: [u64; 8] = [|matrix|::REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let revoke_user_status: u64 = blocks? request_status(gate, session_peer, clock, @revoke);
+        transition revoke_user_status == 0u64 {
+            true -> blocks? send_mode(gate, session_peer, clock, login, width, height, target, mode),
+            _ -> (revoke_user_status)
+        }
+    }
+
+    machine send_mode(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        target: u64,
+        mode: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let request_words: [u64; 8] = |protocol|::route([|protocol|::RECOVERY_STATUS, mode, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64);
+        let recovery_mode_status: u64 = blocks? request_status(gate, session_peer, clock, @request_words);
+        transition recovery_mode_status == 0u64 {
+            true -> blocks? replace_select(gate, session_peer, clock, login, width, height, target),
+            _ -> (recovery_mode_status)
+        }
+    }
+
+    machine replace_select(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        target: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let select_user_status: u64 = blocks? select_user(gate, session_peer, clock, width, height);
+        transition select_user_status == 0u64 {
+            true -> keep_state(login, target),
+            _ -> (select_user_status)
+        }
+    }
+
+    machine admit_fresh(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        target: u64,
+        mode: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let stop_slot_status: u64 = blocks? stop_slot(gate, session_peer, clock, 0u64);
+        transition stop_slot_status == 0u64 {
+            true -> blocks? run_recovery(gate, session_peer, clock, login, width, height, target, mode),
+            _ -> (stop_slot_status)
+        }
+    }
+
+    machine run_recovery(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        target: u64,
+        mode: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let run: [u64; 8] = [|protocol|::SEAT_RECOVERY, mode, 0, 0, 0, 0, 0, 0];
+        let launch_application_status: u64 = blocks? request_status(gate, session_peer, clock, @run);
+        transition launch_application_status == 0u64 {
+            true -> blocks? replace_select(gate, session_peer, clock, login, width, height, target),
+            _ -> (launch_application_status)
+        }
+    }
+
+    machine keep_state(
+        login: @mutable LoginState,
+        target: u64
+    ) -> u64
+        reaches none
+    {
+        login.mode = target;
+        0u64
+    }
+}
+
+public machine login_start(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    login: @mutable LoginState,
+    width: u64,
+    height: u64,
+    failed: bool,
+    probe: @|probes|::ProbeConfig,
+    probe_state: @mutable |probes|::ProbeState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition probe.login_recovery_once && !probe_state.login_recovery_used {
+        true -> blocks? inject_login_failure(gate, session_peer, clock, login, width, height, probe_state),
+        _ -> blocks? try_start_chooser(gate, session_peer, clock, login, width, height, failed)
+    }
+
+    machine inject_login_failure(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        probe_state: @mutable |probes|::ProbeState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        probe_state.login_recovery_used = true;
+        let legacy: [u64; 8] = [109, 0, 0, 1, 2, 0, 0, 0];
+        let image_arg: [u64; 8] = [
+            |protocol|::SEAT_RECOVERY,
+            |protocol|::RECOVERY_FAILED,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0
+        ];
+        let launcher: [u64; 8] = [
+            |protocol|::SEAT_RECOVERY,
+            |protocol|::RECOVERY_LAUNCHER,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+        ];
+        let old_status: u64 = blocks? request_status(gate, session_peer, clock, @legacy);
+        let image_status: u64 = blocks? request_status(gate, session_peer, clock, @image_arg);
+        let mode_status: u64 = blocks? request_status(gate, session_peer, clock, @launcher);
+        transition old_status == |kernel|::DENIED && image_status == |kernel|::DENIED && mode_status == |kernel|::DENIED {
+            true -> blocks? login_recover(gate, session_peer, clock, login, width, height, |kernel|::IO_ERROR),
+            false -> (|kernel|::IO_ERROR)
+        }
+    }
+
+    machine try_start_chooser(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        failed: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? start_chooser(gate, session_peer, clock, login, width, height, failed);
+        transition status == 0u64 {
+            true -> mark_picker(login),
+            _ -> blocks? login_recover(gate, session_peer, clock, login, width, height, status)
+        }
+    }
+
+    machine mark_picker(
+        login: @mutable LoginState
+    ) -> u64
+        reaches none
+    {
+        login.mode = LOGIN_PICKER;
+        login.interrupted = false;
+        0u64
+    }
+}
+
+public machine login_recover(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    login: @mutable LoginState,
+    width: u64,
+    height: u64,
+    code: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let label: [u8; 19] = "login-start-refused";
+    |diagnostic|::sample_1(gate, @label[..], code);
+    blocks? show_screen(gate, session_peer, clock, login, width, height, true)
+}
+
+public machine login_waiting(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    login: @mutable LoginState,
+    width: u64,
+    height: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? show_screen(gate, session_peer, clock, login, width, height, false)
+}
+
+public machine login_poll(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    login: @mutable LoginState,
+    width: u64,
+    height: u64
+) -> PollResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let current: u64 = login.mode;
+    transition current == LOGIN_STOPPED || current == LOGIN_STARTING {
+        true -> (PollResult::Idle),
+        _ -> blocks? check_health(gate, session_peer, clock, login, width, height, current)
+    }
+
+    machine check_health(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        current: u64
+    ) -> PollResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply: |control|::PacketResult = blocks? login_health(gate, session_peer, clock);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> blocks? interpret(gate, session_peer, clock, login, width, height, current, @words),
+            |control|::PacketResult::Failed { code } -> (PollResult::Fatal { code: code })
+        }
+    }
+
+    machine interpret(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        current: u64,
+        words: @[u64; 8]
+    ) -> PollResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            current == LOGIN_PICKER && words[0] == |kernel|::PEER_CLOSED -> blocks? picker_closed(gate, session_peer, clock, login, width, height, words[0]),
+            current == LOGIN_RECOVERY && words[0] == 0u64 && words[1] == 1u64 -> announce_retry(gate),
+            _ -> (PollResult::Idle)
+        }
+    }
+
+    machine picker_closed(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        closed_code: u64
+    ) -> PollResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let user_realm: |realm|::RealmResult = blocks? |realm|::realm_of(gate, session_peer, clock, 0u64);
+        transition user_realm {
+            |realm|::RealmResult::Ok { realm } -> blocks? handle_realm(gate, session_peer, clock, login, width, height, realm, closed_code),
+            |realm|::RealmResult::Fatal { code } -> (PollResult::Fatal { code: code })
+        }
+    }
+
+    machine handle_realm(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        realm: u64,
+        code: u64
+    ) -> PollResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition realm != 0u64 {
+            true -> mark_stopped(login),
+            _ -> blocks? recover_dead_picker(gate, session_peer, clock, login, width, height, code)
+        }
+    }
+
+    machine mark_stopped(
+        login: @mutable LoginState
+    ) -> PollResult
+        reaches none
+    {
+        login.mode = LOGIN_STOPPED;
+        PollResult::Idle
+    }
+
+    machine recover_dead_picker(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        code: u64
+    ) -> PollResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? login_recover(gate, session_peer, clock, login, width, height, code);
+        transition status == 0u64 {
+            true -> (PollResult::Idle),
+            _ -> (PollResult::Fatal { code: status })
+        }
+    }
+
+    machine announce_retry(
+        gate: @|kernel|::Gate
+    ) -> PollResult
+        reaches none
+    {
+        let msg: [u8; 43] = "Cathedral desktop: sign-in retry requested\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        PollResult::Retry
+    }
+}

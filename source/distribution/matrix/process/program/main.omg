@@ -1,22 +1,9 @@
 use {runtime}/connection/main.omg as connection_main;
 use {runtime}/server/main.omg;
-// The stock matrix as a standalone Omega process. At the display root it owns
-// the owner-control connection the desktop supervises it through, the display
-// connection it presents on, the source connection physical input arrives on,
-// the provider links its storage comes over, the children it funds and admits,
-// and the World that attenuates them. Under a parent matrix it owns the same
-// owner control, the parent's broker connection it polls for its view and
-// input and presents through, and the upstream storage connection its realm
-// comes over. One turn takes the parent's snapshot when one is due, serves the
-// owner, relays routed owner words to the children they name, serves the
-// source and each child's interaction and storage connections, wakes the
-// children the World has hints for, flushes owed erasures, then parks on
-// every live interest. A nested instance also discovers its realm under the
-// stock startup policy once the parent has placed it, configuring a workspace
-// from the realm's saved record or starting a scoped picker, and the owner's
-// CONFIGURE runs that configuration directly. In a workspace the chrome lists
-// and selects the app instances; this standalone program is the default F5
-// stock matrix across root, user, and nested desktops.
+// The desktop session and installed Matrix share the same event loop.
+// The native build selects the provider. Only the session provider uses
+// the two-slot policy in seat.omg and requires the boot service links.
+// The installed Matrix discovers its realm and manages its own workspace.
 use {runtime}/entry.omg;
 use {runtime}/kernel.omg;
 use {runtime}/time.omg;
@@ -67,6 +54,19 @@ public ProgramProvider satisfies |entry|::Program {
         blocks? start(gate, 0u64, 0u64)
     }
 }
+public UserSessionProvider satisfies |entry|::Program {
+    machine run(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? start_session(gate, 0u64)
+    }
+}
 public BootstrapProbeProvider satisfies |entry|::Program {
     machine run(
         gate: @|kernel|::Gate,
@@ -80,7 +80,7 @@ public BootstrapProbeProvider satisfies |entry|::Program {
         let outcome: |startup_probe|::ProbeOutcome = blocks? |startup_probe|::run(gate, second);
         transition outcome {
             |startup_probe|::ProbeOutcome::Exit { code } -> (code),
-            |startup_probe|::ProbeOutcome::Continue -> blocks? start(gate, 0u64, 0u64)
+            |startup_probe|::ProbeOutcome::Continue -> blocks? start_session(gate, 0u64)
         }
     }
 }
@@ -109,7 +109,34 @@ public machine start_probed(
     blocks?
     terminates?
 {
+    blocks? run_instance(gate, construction_ticks, handoff_ticks, probe_flags, false)
+}
+
+public machine start_session(
+    gate: @|kernel|::Gate,
+    probe_flags: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? run_instance(gate, 0u64, 0u64, probe_flags, true)
+}
+
+machine run_instance(
+    gate: @|kernel|::Gate,
+    construction_ticks: u64,
+    handoff_ticks: u64,
+    probe_flags: u64,
+    user_session: bool
+) -> u64
+    reaches none
+    requires construction_ticks <= 100u64 && handoff_ticks <= 100u64
+    blocks?
+    terminates?
+{
     mutable context: |shared_state|::State;
+    context.user_session = user_session;
     context.construction_window = construction_ticks as + |bounds|::WindowTicks;
     context.handoff_window = handoff_ticks as + |bounds|::WindowTicks;
     context.probe.flags = probe_flags;

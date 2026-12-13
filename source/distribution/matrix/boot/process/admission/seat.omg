@@ -1,0 +1,357 @@
+// Give the user session its display and input connections and bind its view.
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+use audio.omg;
+use control.omg;
+use funding.omg;
+use probes.omg;
+use protocol.omg;
+use admission/attempt.omg;
+
+public data SeatStart [copy] {
+    case Ok(source_send: u64, source_recv: u64);
+    case Failed(code: u64);
+}
+
+public machine seat_start(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    attempt: @mutable |attempt|::Attempt,
+    display_send: u64,
+    display_recv: u64,
+    session_peer: @mutable |conn|::Peer,
+    probe: @|probes|::ProbeConfig,
+    argument: u64
+) -> SeatStart
+    reaches none
+    blocks?
+    terminates?
+{
+    let ch1: |ipc|::Opened = |ipc|::open(gate);
+    transition ch1 {
+        |ipc|::Opened::Ready { channel } -> blocks? open_second(gate, clock, attempt, display_send, display_recv, session_peer, probe, argument, channel),
+        |ipc|::Opened::Failed { code } -> (SeatStart::Failed { code: code })
+    }
+
+    machine open_second(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        display_send: u64,
+        display_recv: u64,
+        session_peer: @mutable |conn|::Peer,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        ch1: |ipc|::Channel
+    ) -> SeatStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let source_send: u64 = ch1.sender;
+        let source_input: u64 = ch1.receiver;
+        |attempt|::track_pair(attempt, source_send, source_input);
+        let ch2: |ipc|::Opened = |ipc|::open(gate);
+        transition ch2 {
+            |ipc|::Opened::Ready { channel } ->
+                blocks? fund_and_spawn(gate, clock, attempt, display_send, display_recv, session_peer, probe, argument, source_send, source_input, channel),
+            |ipc|::Opened::Failed { code } -> (SeatStart::Failed { code: code })
+        }
+    }
+
+    machine fund_and_spawn(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        display_send: u64,
+        display_recv: u64,
+        session_peer: @mutable |conn|::Peer,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        source_send: u64,
+        source_input: u64,
+        ch2: |ipc|::Channel
+    ) -> SeatStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let source_output: u64 = ch2.sender;
+        let source_recv: u64 = ch2.receiver;
+        |attempt|::track_pair(attempt, source_output, source_recv);
+        let launch2: u64 = |task|::launch(gate, |protocol|::STAGE_SESSION);
+        transition launch2 < |kernel|::ERROR_BASE {
+            true ->
+                blocks? assign_and_spawn(
+                    gate,
+                    clock,
+                    attempt,
+                    launch2,
+                    display_send,
+                    display_recv,
+                    session_peer,
+                    probe,
+                    argument,
+                    source_send,
+                    source_input,
+                    source_output,
+                    source_recv
+                ),
+            _ -> (SeatStart::Failed { code: launch2 })
+        }
+    }
+
+    machine assign_and_spawn(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        launch2: u64,
+        display_send: u64,
+        display_recv: u64,
+        session_peer: @mutable |conn|::Peer,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        source_send: u64,
+        source_input: u64,
+        source_output: u64,
+        source_recv: u64
+    ) -> SeatStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let fstatus: u64 = |funding|::assign(gate, launch2);
+        transition fstatus == 0u64 {
+            true ->
+                blocks? spawn_seat(
+                    gate,
+                    clock,
+                    attempt,
+                    launch2,
+                    display_send,
+                    display_recv,
+                    session_peer,
+                    probe,
+                    argument,
+                    source_send,
+                    source_input,
+                    source_output,
+                    source_recv
+                ),
+            _ -> (SeatStart::Failed { code: fstatus })
+        }
+    }
+
+    machine spawn_seat(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable |attempt|::Attempt,
+        launch2: u64,
+        display_send: u64,
+        display_recv: u64,
+        session_peer: @mutable |conn|::Peer,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        source_send: u64,
+        source_input: u64,
+        source_output: u64,
+        source_recv: u64
+    ) -> SeatStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let setup: u64 = prepare_audio(gate, attempt);
+        let moved: [u64; 5] = [display_send, display_recv, source_input, source_output, setup];
+        let count: u64 = match setup != 0u64 {
+            true -> 5u64,
+            false -> 4u64
+        };
+        let s: u64 = blocks? |attempt|::attempt_spawn(gate, attempt, |protocol|::STAGE_SESSION, launch2, probe, argument, @moved, count);
+        transition s == 0u64 {
+            true -> blocks? connect_seat(gate, clock, launch2, session_peer, source_send, source_recv),
+            _ -> (SeatStart::Failed { code: s })
+        }
+    }
+
+    // Allocate a fresh setup route on each seat admission attempt. Existing
+    // rollback tracks both halves until the seat actually takes its sender.
+    machine prepare_audio(
+        gate: @|kernel|::Gate,
+        attempt: @mutable |attempt|::Attempt
+    ) -> u64
+        reaches none
+    {
+        transition |audio|::configured(gate) {
+            true ->
+                match |ipc|::open(gate) {
+                    |ipc|::Opened::Ready { channel } -> {
+                        |attempt|::track_pair(attempt, channel.sender, channel.receiver);
+                        attempt.audio_setup = channel.receiver;
+                        channel.sender
+                    },
+                    _ -> (0u64)
+                },
+            _ -> (0u64)
+        }
+    }
+
+    machine connect_seat(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        launch2: u64,
+        session_peer: @mutable |conn|::Peer,
+        source_send: u64,
+        source_recv: u64
+    ) -> SeatStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } ->
+                blocks? open_seat_port(gate, clock, launch2, session_peer, source_send, source_recv, |time|::after(value, |protocol|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> (SeatStart::Failed { code: code })
+        }
+    }
+
+    machine open_seat_port(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        launch2: u64,
+        session_peer: @mutable |conn|::Peer,
+        source_send: u64,
+        source_recv: u64,
+        deadline: u64
+    ) -> SeatStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let port: |task|::Control = |task|::control(gate, launch2);
+        transition port {
+            |task|::Control::Ready { channel } -> blocks? finish_seat(gate, clock, session_peer, channel, source_send, source_recv, deadline),
+            |task|::Control::Failed { code } -> (SeatStart::Failed { code: code })
+        }
+    }
+
+    machine finish_seat(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session_peer: @mutable |conn|::Peer,
+        channel: |ipc|::Channel,
+        source_send: u64,
+        source_recv: u64,
+        deadline: u64
+    ) -> SeatStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s: u64 = blocks? |control|::open_seat(gate, session_peer, clock, channel.sender, channel.receiver, deadline);
+        transition s == 0u64 {
+            true -> check_slots_zero(gate, source_send, source_recv),
+            _ -> (SeatStart::Failed { code: s })
+        }
+    }
+
+    machine check_slots_zero(
+        gate: @|kernel|::Gate,
+        source_send: u64,
+        source_recv: u64
+    ) -> SeatStart
+        reaches none
+    {
+        let avail: u64 = |kernel|::Kernel::pool_available(gate);
+        transition avail == 0u64 {
+            true -> (SeatStart::Ok { source_send: source_send, source_recv: source_recv }),
+            _ -> (SeatStart::Failed { code: |kernel|::IO_ERROR })
+        }
+    }
+}
+
+public machine seat_configure(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session_peer: @mutable |conn|::Peer,
+    width: u64,
+    height: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let bind: [u64; 8] = [
+        |matrix|::BIND,
+        width,
+        height,
+        |matrix|::VALID_KEY_MASK,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    blocks? seat_ok(gate, clock, session_peer, @bind)
+
+    machine seat_ok(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session_peer: @mutable |conn|::Peer,
+        words: @[u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_exchange(gate, clock, session_peer, words, |time|::after(value, |protocol|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+
+    machine do_exchange(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session_peer: @mutable |conn|::Peer,
+        req_words: @[u64; 8],
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply: |control|::PacketResult = blocks? |control|::exchange(gate, session_peer, clock, req_words, deadline);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> check_zero(@words),
+            |control|::PacketResult::Failed { code } -> (code)
+        }
+    }
+
+    machine check_zero(
+        words: @[u64; 8]
+    ) -> u64
+        reaches none
+    {
+        transition |protocol|::words_all_zero(words) {
+            true -> (0u64),
+            _ -> (nonzero_or_io(words[0]))
+        }
+    }
+
+    machine nonzero_or_io(
+        code: u64
+    ) -> u64
+        reaches none
+    {
+        transition code == 0u64 {
+            true -> (|kernel|::IO_ERROR),
+            _ -> (code)
+        }
+    }
+}

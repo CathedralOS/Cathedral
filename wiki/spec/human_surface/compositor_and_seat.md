@@ -29,10 +29,30 @@ shows the recovery chrome and routes its input independently of the broken
 replacement. Required ownership, execution resources and display/input access
 must stay available when that replacement or its matrix hangs or crashes.
 
-This recovers from a failed replaceable desktop, not from kernel failure or
-failure of every underlying input/display provider. Press duration, recovery
-controls, restart policy and protected presentation mechanisms remain open. This
-contract requires availability, not a specific process-residency model.
+The gesture assumes working underlying input and display services. Its duration,
+controls and protected presentation mechanism remain implementation choices.
+
+## Boot Matrix and session failure
+
+The shipped distribution starts the Boot Matrix as its initial program. It
+starts and supervises the programs with hardware authority and the user session
+service. Supervision belongs in the Boot Matrix itself. The kernel supplies
+ordinary process ownership, resource limits, termination and collection.
+
+The session service presents sign-in and hosts the selected user's Matrix.
+Only one of the picker, an authorized lock or recovery screen, and the user's
+desktop is interactive at a time. The user Matrix decides how to compose its
+own view. A nested Matrix can make its own choices within the view it receives.
+
+If the session service exits unexpectedly, its owned subtree ends with it.
+The Boot Matrix collects the failed session and replaces it once per boot.
+Rebuild session connections and return to sign-in with a warning that unsaved
+work may have been lost. Never restore a selection, unlocked state or grants
+from the failed session. Durable data remains available through normal sign-in.
+
+If the replacement also fails, stop retrying and show a protected restart
+screen when display is available. This policy covers loss of the session
+service. Failure of the initial program itself is a distinct boot failure.
 
 ## Session locking
 

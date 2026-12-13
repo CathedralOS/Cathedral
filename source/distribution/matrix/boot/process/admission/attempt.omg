@@ -1,0 +1,538 @@
+// Track temporary handles and task tickets until admission commits or unwinds.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use diagnostic.omg;
+use probes.omg;
+
+public data Admitted {
+    session_peer: |conn|::Peer;
+    width: u64;
+    height: u64;
+    audio_setup: u64;
+    source_send: u64;
+    source_recv: u64;
+    display_task: u64;
+    session_task: u64;
+    input_task: u64;
+}
+
+public data Attempt {
+    tasks: [u64; 3];
+    display_control: |conn|::Peer;
+    has_display_control: bool;
+    audio_setup: u64;
+    handles: [u64; 10];
+}
+
+public machine stop_admitted(
+    gate: @|kernel|::Gate,
+    admitted: @mutable Admitted
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? maybe_retire(gate, admitted.input_task);
+    blocks? maybe_retire(gate, admitted.session_task);
+    blocks? maybe_retire(gate, admitted.display_task);
+    admitted.input_task = 0u64;
+    admitted.session_task = 0u64;
+    admitted.display_task = 0u64;
+    close_if_set(gate, admitted.audio_setup);
+    admitted.audio_setup = 0u64;
+    close_if_set(gate, admitted.source_send);
+    close_if_set(gate, admitted.source_recv);
+    admitted.source_send = 0u64;
+    admitted.source_recv = 0u64;
+    let ignored: u64 = blocks? |conn|::close(gate, @mutable admitted.session_peer);
+    release_dynamic_launches(gate, 0u64, 0u64);
+
+    machine maybe_retire(
+        gate: @|kernel|::Gate,
+        child: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition child != 0u64 {
+            true -> blocks? retire_task(gate, child),
+            _ -> done()
+        }
+    }
+
+    machine close_if_set(
+        gate: @|kernel|::Gate,
+        handle: u64
+    )
+        reaches none
+    {
+        transition handle != 0u64 {
+            true -> do_close(gate, handle),
+            _ -> done()
+        }
+    }
+
+    machine do_close(
+        gate: @|kernel|::Gate,
+        handle: u64
+    )
+        reaches none
+    {
+        let ignored: u64 = |kernel|::Kernel::close(gate, handle);
+    }
+
+    machine release_dynamic_launches(
+        gate: @|kernel|::Gate,
+        index: u64,
+        steps: u64
+    )
+        requires steps <= 64u64 && index <= steps
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition steps < 64u64 {
+            true -> try_release(gate, index, steps),
+            _ -> done()
+        }
+    }
+
+    machine try_release(
+        gate: @|kernel|::Gate,
+        index: u64,
+        steps: u64
+    )
+        requires steps < 64u64 && index <= steps
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        let launch: u64 = |task|::launch(gate, index);
+        transition launch < |kernel|::ERROR_BASE {
+            true -> release_one(gate, index, steps, launch),
+            _ -> done()
+        }
+    }
+
+    machine release_one(
+        gate: @|kernel|::Gate,
+        index: u64,
+        steps: u64,
+        launch: u64
+    )
+        requires steps < 64u64 && index <= steps
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        let status: u64 = |task|::release(gate, launch);
+        transition {
+            status == 0u64 -> release_dynamic_launches(gate, index, steps + 1u64),
+            status == |kernel|::DENIED || status == |kernel|::BUSY -> release_dynamic_launches(gate, index + 1u64, steps + 1u64),
+            _ -> done()
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine track_pair(
+    attempt: @mutable Attempt,
+    first: u64,
+    second: u64
+)
+    reaches none
+{
+    track_handle(attempt, first, 0u64);
+    track_handle(attempt, second, 0u64);
+
+    machine track_handle(
+        attempt: @mutable Attempt,
+        handle: u64,
+        idx: u64
+    )
+        requires idx <= 10u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(10u64)
+    {
+        transition idx < 10u64 {
+            true -> check_slot(attempt, handle, idx),
+            _ -> done()
+        }
+    }
+
+    machine check_slot(
+        attempt: @mutable Attempt,
+        handle: u64,
+        idx: u64
+    )
+        requires idx < 10u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(10u64)
+    {
+        transition attempt.handles[idx] == 0u64 {
+            true -> store(attempt, handle, idx),
+            _ -> track_handle(attempt, handle, idx + 1u64)
+        }
+    }
+
+    machine store(
+        attempt: @mutable Attempt,
+        handle: u64,
+        idx: u64
+    )
+        requires idx < 10u64
+        reaches none
+    {
+        attempt.handles[idx] = handle;
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine untrack_moved(
+    attempt: @mutable Attempt,
+    moved: @[u64; 5],
+    count: u64
+)
+    requires count <= 5u64
+    reaches none
+{
+    clear_moved(attempt, moved, count, 0u64);
+
+    machine clear_moved(
+        attempt: @mutable Attempt,
+        moved: @[u64; 5],
+        count: u64,
+        i: u64
+    )
+        requires count <= 5u64 && i <= 5u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        transition i < count {
+            true -> clear_one(attempt, moved, count, i),
+            _ -> done()
+        }
+    }
+
+    machine clear_one(
+        attempt: @mutable Attempt,
+        moved: @[u64; 5],
+        count: u64,
+        i: u64
+    )
+        requires count <= 5u64 && i < count
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        remove_handle(attempt, moved[i], 0u64);
+        clear_moved(attempt, moved, count, i + 1u64)
+    }
+
+    machine remove_handle(
+        attempt: @mutable Attempt,
+        target: u64,
+        idx: u64
+    )
+        requires idx <= 10u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(10u64)
+    {
+        transition idx < 10u64 {
+            true -> check_entry(attempt, target, idx),
+            _ -> done()
+        }
+    }
+
+    machine check_entry(
+        attempt: @mutable Attempt,
+        target: u64,
+        idx: u64
+    )
+        requires idx < 10u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(10u64)
+    {
+        transition attempt.handles[idx] == target {
+            true -> zero_slot(attempt, idx),
+            _ -> remove_handle(attempt, target, idx + 1u64)
+        }
+    }
+
+    machine zero_slot(
+        attempt: @mutable Attempt,
+        idx: u64
+    )
+        requires idx < 10u64
+        reaches none
+    {
+        attempt.handles[idx] = 0u64;
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine attempt_spawn(
+    gate: @|kernel|::Gate,
+    attempt: @mutable Attempt,
+    stage: u64,
+    launch: u64,
+    probe: @|probes|::ProbeConfig,
+    argument: u64,
+    moved: @[u64; 5],
+    count: u64
+) -> u64
+    requires stage < 3u64 && count <= 5u64
+    reaches none
+    blocks?
+{
+    transition |probes|::bootstrap_refused(probe, argument) {
+        true -> (|kernel|::NO_MEMORY),
+        _ -> blocks? do_spawn(gate, attempt, stage, launch, argument, moved, count)
+    }
+
+    machine do_spawn(
+        gate: @|kernel|::Gate,
+        attempt: @mutable Attempt,
+        stage: u64,
+        launch: u64,
+        argument: u64,
+        moved: @[u64; 5],
+        count: u64
+    ) -> u64
+        requires stage < 3u64 && count <= 5u64
+        reaches none
+        blocks?
+    {
+        let empty_loans: [u64; 14] = [
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let child: u64 = blocks? |task|::spawn(gate, launch, argument, moved, count, @empty_loans, 0u64);
+        transition child < |kernel|::ERROR_BASE {
+            true -> record_child(attempt, stage, child, moved, count),
+            _ -> (child)
+        }
+    }
+
+    machine record_child(
+        attempt: @mutable Attempt,
+        stage: u64,
+        child: u64,
+        moved: @[u64; 5],
+        count: u64
+    ) -> u64
+        requires stage < 3u64 && count <= 5u64
+        reaches none
+    {
+        attempt.tasks[stage] = child;
+        untrack_moved(attempt, moved, count);
+        0u64
+    }
+}
+
+public machine retire_attempt(
+    gate: @|kernel|::Gate,
+    attempt: @mutable Attempt
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? maybe_retire(gate, attempt.tasks[1]);
+    blocks? maybe_retire(gate, attempt.tasks[2]);
+    blocks? maybe_retire(gate, attempt.tasks[0]);
+    attempt.tasks[0] = 0u64;
+    attempt.tasks[1] = 0u64;
+    attempt.tasks[2] = 0u64;
+    blocks? close_disp_if_open(gate, attempt);
+    close_all(gate, attempt, 0u64);
+
+    machine close_disp_if_open(
+        gate: @|kernel|::Gate,
+        attempt: @mutable Attempt
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition attempt.has_display_control {
+            true -> blocks? close_disp(gate, attempt),
+            _ -> done()
+        }
+    }
+
+    machine maybe_retire(
+        gate: @|kernel|::Gate,
+        child: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition child != 0u64 {
+            true -> blocks? retire_task(gate, child),
+            _ -> done()
+        }
+    }
+
+    machine close_disp(
+        gate: @|kernel|::Gate,
+        attempt: @mutable Attempt
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        attempt.has_display_control = false;
+        let ignored: u64 = blocks? |conn|::close(gate, @mutable attempt.display_control);
+    }
+
+    machine close_all(
+        gate: @|kernel|::Gate,
+        attempt: @mutable Attempt,
+        idx: u64
+    )
+        requires idx <= 10u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(10u64)
+    {
+        transition idx < 10u64 {
+            true -> close_one(gate, attempt, idx),
+            _ -> done()
+        }
+    }
+
+    machine close_one(
+        gate: @|kernel|::Gate,
+        attempt: @mutable Attempt,
+        idx: u64
+    )
+        requires idx < 10u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(10u64)
+    {
+        let h: u64 = attempt.handles[idx];
+        attempt.handles[idx] = 0u64;
+        close_if_nonzero(gate, h);
+        close_all(gate, attempt, idx + 1u64)
+    }
+
+    machine close_if_nonzero(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+    {
+        transition h != 0u64 {
+            true -> do_close(gate, h),
+            _ -> done()
+        }
+    }
+
+    machine do_close(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+    {
+        let ignored: u64 = |kernel|::Kernel::close(gate, h);
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine retire_task(
+    gate: @|kernel|::Gate,
+    child: u64
+)
+    reaches none
+    blocks?
+{
+    let waited: |task|::Completion = |task|::try_wait(gate, child);
+    transition waited {
+        |task|::Completion::Ready { outcome } -> report_outcome(gate, child, outcome),
+        |task|::Completion::Failed { code } -> done(),
+        |task|::Completion::Pending -> blocks? cancel_and_collect(gate, child)
+    }
+
+    machine cancel_and_collect(
+        gate: @|kernel|::Gate,
+        child: u64
+    )
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |task|::cancel(gate, child);
+        let outcome: |task|::Exit = blocks? |task|::wait(gate, child);
+        report_outcome(gate, child, outcome);
+    }
+
+    machine report_outcome(
+        gate: @|kernel|::Gate,
+        child: u64,
+        outcome: |task|::Exit
+    )
+        reaches none
+    {
+        transition outcome {
+            |task|::Exit::Fault { vector, error, address, instruction } -> log_fault(gate, child, vector, error, address, instruction),
+            |task|::Exit::Returned { status } -> log_returned(gate, child, status),
+            |task|::Exit::Cancelled -> done(),
+            |task|::Exit::Failed { code } -> done()
+        }
+    }
+
+    machine log_fault(
+        gate: @|kernel|::Gate,
+        child: u64,
+        vector: u64,
+        error: u64,
+        address: u64,
+        instruction: u64
+    )
+        reaches none
+    {
+        let label: [u8; 21] = "bootstrap-child-fault";
+        |diagnostic|::sample_5(gate, @label[..], child, vector, error, address, instruction);
+    }
+
+    machine log_returned(
+        gate: @|kernel|::Gate,
+        child: u64,
+        status: u64
+    )
+        reaches none
+    {
+        let label: [u8; 24] = "bootstrap-child-returned";
+        |diagnostic|::sample_2(gate, @label[..], child, status);
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}

@@ -1,0 +1,88 @@
+// Identify the current user without treating a storage outage as logout.
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as conn;
+use {matrix}/matrix.omg;
+use control.omg;
+use protocol.omg;
+
+public data RealmResult [copy] {
+    case Ok(realm: u64);
+    case Fatal(code: u64);
+}
+
+// Observe only the direct user matrix in slot 1. Keep the remembered realm if
+// storage is offline while the user matrix's control link is still open.
+public machine realm_of(
+    gate: @|kernel|::Gate,
+    session_peer: @mutable |conn|::Peer,
+    clock: u64,
+    previous: u64
+) -> RealmResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let binding: [u64; 8] = [
+        |matrix|::STORAGE_BINDING,
+        1u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @binding);
+    transition reply {
+        |control|::PacketResult::Ok { words } -> blocks? check_binding(gate, session_peer, clock, previous, @words),
+        |control|::PacketResult::Failed { code } -> (RealmResult::Fatal { code: code })
+    }
+
+    machine check_binding(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        previous: u64,
+        words: @[u64; 8]
+    ) -> RealmResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            words[0] == 0u64 -> (RealmResult::Ok { realm: words[2] }),
+            previous != 0u64 -> blocks? check_user_alive(gate, session_peer, clock, previous),
+            _ -> (RealmResult::Ok { realm: 0u64 })
+        }
+    }
+
+    machine check_user_alive(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        previous: u64
+    ) -> RealmResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let health: [u64; 8] = |protocol|::route([|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 1u64);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @health);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> select_alive(previous, words[0]),
+            |control|::PacketResult::Failed { code } -> (RealmResult::Fatal { code: code })
+        }
+    }
+
+    machine select_alive(
+        previous: u64,
+        status: u64
+    ) -> RealmResult
+        reaches none
+    {
+        transition status != |kernel|::PEER_CLOSED {
+            true -> (RealmResult::Ok { realm: previous }),
+            _ -> (RealmResult::Ok { realm: 0u64 })
+        }
+    }
+}

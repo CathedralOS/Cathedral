@@ -1,4 +1,4 @@
-// Exercise live-session recovery for input, display, and root matrix loss on
+// Exercise live-session recovery for input, display, and session loss on
 // the ordinary F5 desktop:
 // - input-live / input-cold: live input crash during unsaved Notes draft,
 //   automatic REBIND_SOURCE + input restart without app restart or draft loss,
@@ -7,9 +7,8 @@
 //   Notes draft, automatic REBIND_SCENE + display restart + full retained tile
 //   replay without app restart or draft loss, post-recovery edit + save, and
 //   cold-reboot persistence.
-// - root-live: live root Matrix crash during active session, clean teardown of
-//   admitted services, and display-only static "SESSION ENDED" / "PLEASE RESTART"
-//   screen verified pixel-exact via QMP screendump.
+// - session-live: lose the session, verify fresh sign-in and clean Notes,
+//   then exhaust the single replacement and verify protected fallback.
 use qmp.omg as qmp;
 use qmp_suites.omg as qs;
 use qmp_omega_desktop.omg as desktop;
@@ -51,8 +50,8 @@ reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead
                             true -> blocks? display_live(flow, qb, serial, ppm, font, sbuf),
                             false -> match |qmp|::bytes_eq(phase, "display-cold") {
                                 true -> blocks? cold_check(flow, qb, serial, ppm, font, sbuf, "note:18,28,1,disp ok", "display-cold"),
-                                false -> match |qmp|::bytes_eq(phase, "root-live") {
-                                    true -> blocks? root_live(flow, qb, serial, ppm, font, sbuf),
+                                false -> match |qmp|::bytes_eq(phase, "session-live") {
+                                    true -> blocks? session_live(flow, qb, serial, ppm, font, sbuf),
                                     false -> {
                                         |stderr|::ErrorConsole::write_line("desktop-live-recovery: unknown phase");
                                         false
@@ -192,7 +191,7 @@ reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead
     }
 }
 
-machine root_live(
+machine session_live(
     flow: @|net|::ConnectedFlow,
     qb: @mutable |qs|::QmpConnBuf,
     serial: @[u8],
@@ -205,19 +204,26 @@ reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead
     + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
     let ok: bool = blocks? |desktop|::phase_picker_and_launcher(flow, qb, serial, ppm, font, sbuf)
         && blocks? |desktop|::qmp_abs_click(flow, qb, 368, 720)
-        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "", "Notes open clean before root loss")
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "", "Notes open clean before session loss")
         && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
         && blocks? |input|::tap_key(flow, qb, "r", 80)
-        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: live root matrix lost", 30000, sbuf)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral boot: session replaced; sign in again", 30000, sbuf)
+        && blocks? check2(flow, qb, serial, ppm, font, "text:400,412,ffffff,USER 1", "text:422,472,ffffff,UNSAVED WORK", "Fresh sign-in with the existing account and draft warning")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 436, 384)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:368,700,88ccff", "px:4,4,101827", "Signed back in")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 368, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "", "Notes reopened without the lost draft")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? |input|::tap_key(flow, qb, "r", 80)
         && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: restart screen visible", 30000, sbuf)
         && blocks? check2(
             flow, qb, serial, ppm, font,
             "text:434,360,ffffff,SESSION ENDED",
             "text:428,396,ffffff,PLEASE RESTART",
-            "Live root loss shows static SESSION ENDED / PLEASE RESTART screen"
+            "Repeated session loss shows static SESSION ENDED / PLEASE RESTART screen"
         );
     match ok {
-        true -> { |console|::Console::write_line("PASS: desktop-live-recovery root-live (live root matrix loss tore down cleanly and painted SESSION ENDED / PLEASE RESTART)"); true },
+        true -> { |console|::Console::write_line("PASS: desktop-live-recovery session (fresh sign-in, clean reopen, bounded retry)"); true },
         false -> false
     }
 }

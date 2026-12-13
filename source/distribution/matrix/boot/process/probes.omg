@@ -9,7 +9,7 @@ use {runtime}/time.omg;
 use control.omg;
 use diagnostic.omg;
 use protocol.omg;
-use provider.omg;
+use storage/provider.omg;
 
 public data ProbeConfig [copy] {
     bootstrap_enabled: bool;
@@ -319,7 +319,7 @@ public machine storage_startup_argument(
 public machine observe_live_storage(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     prov: @mutable |provider|::Provider,
     watch_has_pending: bool,
     user: u64,
@@ -337,13 +337,13 @@ public machine observe_live_storage(
         !prov.active || prov.starting -> (0u64),
         state.storage_live_armed_child == prov.child -> (0u64),
         state.storage_live_armed_child != 0u64 && !probe.storage_live_repeat -> (0u64),
-        _ -> blocks? sample_pixel(gate, clock, root_peer, prov, probe, state)
+        _ -> blocks? sample_pixel(gate, clock, session_peer, prov, probe, state)
     }
 
     machine sample_pixel(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         probe: @ProbeConfig,
         state: @mutable ProbeState
@@ -362,7 +362,7 @@ public machine observe_live_storage(
             0u64,
             0u64
         ];
-        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @request_words);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @request_words);
         transition reply {
             |control|::PacketResult::Ok { words } -> blocks? check_dirty(gate, clock, prov, probe, state, @words),
             |control|::PacketResult::Failed { code } -> (code)
@@ -419,28 +419,28 @@ public machine observe_live_storage(
     }
 }
 
-// Display-wait probe tick: once a user session is active, keep the root control
+// Display-wait probe tick: once a user session is active, keep the seat control
 // link clear for HEALTH polling and emit STORAGE_TRACE root-health.
 public machine run_display_wait_tick(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer
+    session_peer: @mutable |conn|::Peer
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
     let request_words: [u64; 8] = [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @request_words);
+    let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @request_words);
     transition reply {
-        |control|::PacketResult::Ok { words } -> blocks? check_health(gate, clock, root_peer, @words),
+        |control|::PacketResult::Ok { words } -> blocks? check_health(gate, clock, session_peer, @words),
         |control|::PacketResult::Failed { code } -> (code)
     }
 
     machine check_health(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         words: @[u64; 8]
     ) -> u64
         reaches none
@@ -448,7 +448,7 @@ public machine run_display_wait_tick(
         terminates?
     {
         transition |protocol|::words_all_zero(words) {
-            true -> blocks? emit_and_idle(gate, clock, root_peer),
+            true -> blocks? emit_and_idle(gate, clock, session_peer),
             _ -> (|kernel|::IO_ERROR)
         }
     }
@@ -456,7 +456,7 @@ public machine run_display_wait_tick(
     machine emit_and_idle(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer
+        session_peer: @mutable |conn|::Peer
     ) -> u64
         reaches none
         blocks?
@@ -467,20 +467,20 @@ public machine run_display_wait_tick(
         |diagnostic|::storage_sample(gate, @label[..], @zeros, 0u64);
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? idle_once(gate, root_peer, |time|::after(value, |protocol|::IDLE_TICKS)),
+            |time|::Tick::Read { value } -> blocks? idle_once(gate, session_peer, |time|::after(value, |protocol|::IDLE_TICKS)),
             |time|::Tick::Failed { code } -> (code)
         }
     }
 
     machine idle_once(
         gate: @|kernel|::Gate,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         deadline: u64
     ) -> u64
         reaches none
         blocks?
     {
-        let ignored: u64 = blocks? |control|::idle(gate, root_peer, deadline);
+        let ignored: u64 = blocks? |control|::idle(gate, session_peer, deadline);
         0u64
     }
 }
@@ -490,7 +490,7 @@ public machine run_display_wait_tick(
 public machine apply_owner_probe(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     probe: @ProbeConfig,
     state: @mutable ProbeState
 ) -> u64
@@ -500,13 +500,13 @@ public machine apply_owner_probe(
 {
     transition probe.owner_probe_op == 0u64 || state.owner_probed {
         true -> (0u64),
-        _ -> blocks? check_pixel(gate, clock, root_peer, probe, state)
+        _ -> blocks? check_pixel(gate, clock, session_peer, probe, state)
     }
 
     machine check_pixel(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState
     ) -> u64
@@ -524,9 +524,9 @@ public machine apply_owner_probe(
             0u64,
             0u64
         ];
-        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @request_words);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @request_words);
         transition reply {
-            |control|::PacketResult::Ok { words } -> blocks? maybe_apply(gate, clock, root_peer, probe, state, @words),
+            |control|::PacketResult::Ok { words } -> blocks? maybe_apply(gate, clock, session_peer, probe, state, @words),
             |control|::PacketResult::Failed { code } -> (code)
         }
     }
@@ -534,7 +534,7 @@ public machine apply_owner_probe(
     machine maybe_apply(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
         words: @[u64; 8]
@@ -544,7 +544,7 @@ public machine apply_owner_probe(
         terminates?
     {
         transition words[0] == 0u64 && words[1] == 0x9b7028u64 {
-            true -> blocks? send_owner_op(gate, clock, root_peer, probe, state),
+            true -> blocks? send_owner_op(gate, clock, session_peer, probe, state),
             _ -> (0u64)
         }
     }
@@ -552,7 +552,7 @@ public machine apply_owner_probe(
     machine send_owner_op(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState
     ) -> u64
@@ -561,7 +561,7 @@ public machine apply_owner_probe(
         terminates?
     {
         let routed: [u64; 8] = |protocol|::route([probe.owner_probe_op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 1u64);
-        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @routed);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @routed);
         transition reply {
             |control|::PacketResult::Ok { words } -> verify_applied(gate, state, @words),
             |control|::PacketResult::Failed { code } -> (code)
@@ -600,7 +600,7 @@ public machine apply_owner_probe(
 public machine apply_read_probe(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     height: u64,
     probe: @ProbeConfig,
     state: @mutable ProbeState
@@ -611,13 +611,13 @@ public machine apply_read_probe(
 {
     transition !probe.read_probe_enabled || state.read_done {
         true -> (0u64),
-        _ -> blocks? read_now(gate, clock, root_peer, height, probe, state)
+        _ -> blocks? read_now(gate, clock, session_peer, height, probe, state)
     }
 
     machine read_now(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         height: u64,
         probe: @ProbeConfig,
         state: @mutable ProbeState
@@ -628,7 +628,7 @@ public machine apply_read_probe(
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? step_at(gate, clock, root_peer, height, probe, state, value),
+            |time|::Tick::Read { value } -> blocks? step_at(gate, clock, session_peer, height, probe, state, value),
             |time|::Tick::Failed { code } -> (code)
         }
     }
@@ -636,7 +636,7 @@ public machine apply_read_probe(
     machine step_at(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         height: u64,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
@@ -647,15 +647,15 @@ public machine apply_read_probe(
         terminates?
     {
         transition !state.read_observed_set {
-            true -> blocks? observe_draft(gate, clock, root_peer, height, probe, state, now),
-            _ -> blocks? maybe_fire(gate, clock, root_peer, probe, state, now)
+            true -> blocks? observe_draft(gate, clock, session_peer, height, probe, state, now),
+            _ -> blocks? maybe_fire(gate, clock, session_peer, probe, state, now)
         }
     }
 
     machine observe_draft(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         height: u64,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
@@ -675,10 +675,10 @@ public machine apply_read_probe(
             0u64,
             0u64
         ];
-        let rep1: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @req1);
+        let rep1: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @req1);
         transition rep1 {
             |control|::PacketResult::Ok { words } ->
-                blocks? observe_bar(gate, clock, root_peer, height, probe, state, now, words[0] == 0u64 && words[1] == 0x9b7028u64),
+                blocks? observe_bar(gate, clock, session_peer, height, probe, state, now, words[0] == 0u64 && words[1] == 0x9b7028u64),
             |control|::PacketResult::Failed { code } -> (code)
         }
     }
@@ -686,7 +686,7 @@ public machine apply_read_probe(
     machine observe_bar(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         height: u64,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
@@ -708,7 +708,7 @@ public machine apply_read_probe(
             0u64,
             0u64
         ];
-        let rep2: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @req2);
+        let rep2: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @req2);
         transition rep2 {
             |control|::PacketResult::Ok { words } -> maybe_record_observed(probe, state, now, draft_ok, words[0] == 0u64 && words[1] == 0x101827u64),
             |control|::PacketResult::Failed { code } -> (code)
@@ -744,7 +744,7 @@ public machine apply_read_probe(
     machine maybe_fire(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
         now: u64
@@ -754,8 +754,8 @@ public machine apply_read_probe(
         terminates?
     {
         transition probe.read_probe_pending_loss && !state.read_scene_committed {
-            true -> blocks? check_scene_committed(gate, clock, root_peer, probe, state, now),
-            _ -> blocks? check_deadline(gate, clock, root_peer, probe, state, now)
+            true -> blocks? check_scene_committed(gate, clock, session_peer, probe, state, now),
+            _ -> blocks? check_deadline(gate, clock, session_peer, probe, state, now)
         }
     }
 
@@ -766,7 +766,7 @@ public machine apply_read_probe(
     machine check_scene_committed(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
         now: u64
@@ -785,10 +785,10 @@ public machine apply_read_probe(
             0u64,
             0u64
         ];
-        let pixel_reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @request_words);
+        let pixel_reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @request_words);
         transition pixel_reply {
             |control|::PacketResult::Ok { words } ->
-                blocks? handle_scene_pixel(gate, clock, root_peer, probe, state, now, words[0] == 0u64 && words[1] != 0x9b7028u64),
+                blocks? handle_scene_pixel(gate, clock, session_peer, probe, state, now, words[0] == 0u64 && words[1] != 0x9b7028u64),
             |control|::PacketResult::Failed { code } -> (code)
         }
     }
@@ -796,7 +796,7 @@ public machine apply_read_probe(
     machine handle_scene_pixel(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
         now: u64,
@@ -808,7 +808,7 @@ public machine apply_read_probe(
     {
         transition committed {
             true -> anchor_scene_committed(state, now),
-            _ -> blocks? check_deadline(gate, clock, root_peer, probe, state, now)
+            _ -> blocks? check_deadline(gate, clock, session_peer, probe, state, now)
         }
     }
 
@@ -826,7 +826,7 @@ public machine apply_read_probe(
     machine check_deadline(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
         now: u64
@@ -837,7 +837,7 @@ public machine apply_read_probe(
     {
         let delay: u64 = fire_delay(probe, state.read_scene_committed);
         transition |time|::reached(now, |time|::after(state.read_observed_tick, delay)) {
-            true -> blocks? maybe_check_loss(gate, clock, root_peer, probe, state),
+            true -> blocks? maybe_check_loss(gate, clock, session_peer, probe, state),
             _ -> (0u64)
         }
     }
@@ -861,7 +861,7 @@ public machine apply_read_probe(
     machine maybe_check_loss(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState
     ) -> u64
@@ -870,15 +870,15 @@ public machine apply_read_probe(
         terminates?
     {
         transition probe.read_probe_pending_loss {
-            true -> blocks? send_loss_busy(gate, clock, root_peer, probe, state),
-            _ -> blocks? send_cancel(gate, clock, root_peer, probe, state)
+            true -> blocks? send_loss_busy(gate, clock, session_peer, probe, state),
+            _ -> blocks? send_cancel(gate, clock, session_peer, probe, state)
         }
     }
 
     machine send_loss_busy(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState
     ) -> u64
@@ -887,9 +887,9 @@ public machine apply_read_probe(
         terminates?
     {
         let loss: [u64; 8] = route3([|matrix|::LOSS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @loss);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @loss);
         transition reply {
-            |control|::PacketResult::Ok { words } -> blocks? check_loss_reply(gate, clock, root_peer, probe, state, @words),
+            |control|::PacketResult::Ok { words } -> blocks? check_loss_reply(gate, clock, session_peer, probe, state, @words),
             |control|::PacketResult::Failed { code } -> (code)
         }
     }
@@ -897,7 +897,7 @@ public machine apply_read_probe(
     machine check_loss_reply(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
         words: @[u64; 8]
@@ -907,7 +907,7 @@ public machine apply_read_probe(
         terminates?
     {
         transition packet_matches_status(words, |kernel|::BUSY) {
-            true -> blocks? log_loss_and_cancel(gate, clock, root_peer, probe, state),
+            true -> blocks? log_loss_and_cancel(gate, clock, session_peer, probe, state),
             _ -> (|kernel|::IO_ERROR)
         }
     }
@@ -915,7 +915,7 @@ public machine apply_read_probe(
     machine log_loss_and_cancel(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState
     ) -> u64
@@ -925,13 +925,13 @@ public machine apply_read_probe(
     {
         let msg: [u8; 44] = "Cathedral desktop: pending launch loss busy\n";
         |diagnostic|::write_line(gate, @msg[..]);
-        blocks? send_cancel(gate, clock, root_peer, probe, state)
+        blocks? send_cancel(gate, clock, session_peer, probe, state)
     }
 
     machine send_cancel(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         probe: @ProbeConfig,
         state: @mutable ProbeState
     ) -> u64
@@ -942,7 +942,7 @@ public machine apply_read_probe(
         let request_words: [u64; 8] = route3([probe.read_probe_op, probe.read_probe_target, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let req_msg: [u8; 47] = "Cathedral desktop: read cancellation requested\n";
         |diagnostic|::write_line(gate, @req_msg[..]);
-        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @request_words);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @request_words);
         transition reply {
             |control|::PacketResult::Ok { words } -> verify_cancel_reply(gate, probe, state, @words),
             |control|::PacketResult::Failed { code } -> log_cancel_fail(gate, code)
@@ -1061,7 +1061,7 @@ public machine live_display_loss(
     cfg
 }
 
-public machine live_root_loss(
+public machine live_session_loss(
 ) -> ProbeConfig
     reaches none
 {
@@ -1072,15 +1072,15 @@ public machine live_root_loss(
 
 // Live platform/session service fault probe: once the user signs in and Notes
 // shows a dirty draft status pixel (0x9b7028) at (13, 18), cancel the selected
-// service task (1 input, 2 display, 3 root) without reaping it so the ordinary
+// service task (1 input, 2 display, 3 seat) without reaping it so the ordinary
 // session supervision loop observes and recovers the loss.
 public machine observe_live_service(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     input_task: u64,
     display_task: u64,
-    root_task: u64,
+    session_task: u64,
     user: u64,
     probe: @ProbeConfig,
     state: @mutable ProbeState
@@ -1091,16 +1091,16 @@ public machine observe_live_service(
 {
     transition probe.live_service_stage == 0u64 || state.live_service_triggered || user == 0u64 {
         true -> (0u64),
-        false -> blocks? sample_dirty(gate, clock, root_peer, input_task, display_task, root_task, probe, state)
+        false -> blocks? sample_dirty(gate, clock, session_peer, input_task, display_task, session_task, probe, state)
     }
 
     machine sample_dirty(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         input_task: u64,
         display_task: u64,
-        root_task: u64,
+        session_task: u64,
         probe: @ProbeConfig,
         state: @mutable ProbeState
     ) -> u64
@@ -1118,9 +1118,9 @@ public machine observe_live_service(
             0u64,
             0u64
         ];
-        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @req);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @req);
         transition reply {
-            |control|::PacketResult::Ok { words } -> blocks? maybe_inject(gate, input_task, display_task, root_task, probe, state, @words),
+            |control|::PacketResult::Ok { words } -> blocks? maybe_inject(gate, input_task, display_task, session_task, probe, state, @words),
             |control|::PacketResult::Failed { code } -> (code)
         }
     }
@@ -1129,7 +1129,7 @@ public machine observe_live_service(
         gate: @|kernel|::Gate,
         input_task: u64,
         display_task: u64,
-        root_task: u64,
+        session_task: u64,
         probe: @ProbeConfig,
         state: @mutable ProbeState,
         words: @[u64; 8]
@@ -1138,7 +1138,7 @@ public machine observe_live_service(
         blocks?
     {
         transition words[0] == 0u64 && words[1] == 0x9b7028u64 {
-            true -> blocks? inject(gate, input_task, display_task, root_task, probe, state),
+            true -> blocks? inject(gate, input_task, display_task, session_task, probe, state),
             false -> (0u64)
         }
     }
@@ -1147,7 +1147,7 @@ public machine observe_live_service(
         gate: @|kernel|::Gate,
         input_task: u64,
         display_task: u64,
-        root_task: u64,
+        session_task: u64,
         probe: @ProbeConfig,
         state: @mutable ProbeState
     ) -> u64
@@ -1158,7 +1158,7 @@ public machine observe_live_service(
         let target: u64 = match probe.live_service_stage {
             1u64 -> input_task,
             2u64 -> display_task,
-            _ -> root_task
+            _ -> session_task
         };
         match target != 0u64 {
             true -> {

@@ -1,5 +1,7 @@
 // Session-bounded storage startup, supervision, replacement, and explicit
 // launcher save-retry polling. Healthy intervals never replenish restart budget.
+use signin/picker.omg;
+use signin/handoff.omg;
 use {omega}/language/core/math/nat.omg;
 use {matrix}/matrix.omg;
 use {runtime}/connection/main.omg as conn;
@@ -10,8 +12,7 @@ use control.omg;
 use diagnostic.omg;
 use probes.omg;
 use protocol.omg;
-use provider.omg;
-use shell.omg;
+use storage/provider.omg;
 
 public data Watchdog [copy] {
     replacing: bool;
@@ -77,10 +78,10 @@ public machine mark_healthy(
 public machine startup_begin(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     prov: @mutable |provider|::Provider,
     watch: @mutable Watchdog,
-    login: @mutable |shell|::LoginState,
+    login: @mutable |picker|::LoginState,
     width: u64,
     height: u64,
     probe: @|probes|::ProbeConfig,
@@ -90,19 +91,19 @@ public machine startup_begin(
     blocks?
     terminates?
 {
-    let s1: u64 = blocks? |shell|::login_waiting(gate, root_peer, clock, login, width, height);
+    let s1: u64 = blocks? |picker|::login_waiting(gate, session_peer, clock, login, width, height);
     transition s1 == 0u64 {
-        true -> blocks? launch_storage(gate, clock, root_peer, prov, watch, login, width, height, probe, probe_state),
+        true -> blocks? launch_storage(gate, clock, session_peer, prov, watch, login, width, height, probe, probe_state),
         _ -> (s1)
     }
 
     machine launch_storage(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
-        login: @mutable |shell|::LoginState,
+        login: @mutable |picker|::LoginState,
         width: u64,
         height: u64,
         probe: @|probes|::ProbeConfig,
@@ -119,7 +120,7 @@ public machine startup_begin(
         let status: u64 = blocks? |provider|::begin(gate, clock, prov, arg);
         transition status == 0u64 {
             true -> (0u64),
-            _ -> blocks? startup_failed(gate, clock, root_peer, prov, watch, login, width, height, status)
+            _ -> blocks? startup_failed(gate, clock, session_peer, prov, watch, login, width, height, status)
         }
     }
 }
@@ -127,10 +128,10 @@ public machine startup_begin(
 public machine startup_progress(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     prov: @mutable |provider|::Provider,
     watch: @mutable Watchdog,
-    login: @mutable |shell|::LoginState,
+    login: @mutable |picker|::LoginState,
     width: u64,
     height: u64,
     probe: @|probes|::ProbeConfig,
@@ -142,16 +143,16 @@ public machine startup_progress(
 {
     transition watch.replacing || !prov.active || !prov.starting {
         true -> (0u64),
-        _ -> blocks? poll_startup(gate, clock, root_peer, prov, watch, login, width, height, probe, probe_state)
+        _ -> blocks? poll_startup(gate, clock, session_peer, prov, watch, login, width, height, probe, probe_state)
     }
 
     machine poll_startup(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
-        login: @mutable |shell|::LoginState,
+        login: @mutable |picker|::LoginState,
         width: u64,
         height: u64,
         probe: @|probes|::ProbeConfig,
@@ -164,18 +165,18 @@ public machine startup_progress(
         let ready: |provider|::ReadyPoll = blocks? |provider|::poll_ready(gate, clock, prov);
         transition ready {
             |provider|::ReadyPoll::Pending -> (0u64),
-            |provider|::ReadyPoll::Ready -> blocks? maybe_arm_notes(gate, clock, root_peer, prov, watch, login, width, height, probe, probe_state),
-            |provider|::ReadyPoll::Failed { code } -> blocks? startup_failed(gate, clock, root_peer, prov, watch, login, width, height, code)
+            |provider|::ReadyPoll::Ready -> blocks? maybe_arm_notes(gate, clock, session_peer, prov, watch, login, width, height, probe, probe_state),
+            |provider|::ReadyPoll::Failed { code } -> blocks? startup_failed(gate, clock, session_peer, prov, watch, login, width, height, code)
         }
     }
 
     machine maybe_arm_notes(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
-        login: @mutable |shell|::LoginState,
+        login: @mutable |picker|::LoginState,
         width: u64,
         height: u64,
         probe: @|probes|::ProbeConfig,
@@ -186,18 +187,18 @@ public machine startup_progress(
         terminates?
     {
         transition probe.notes_arm {
-            true -> blocks? do_arm_notes(gate, clock, root_peer, prov, watch, login, width, height, probe, probe_state),
-            _ -> blocks? startup_accepted(gate, clock, root_peer, watch, login, width, height, probe, probe_state)
+            true -> blocks? do_arm_notes(gate, clock, session_peer, prov, watch, login, width, height, probe, probe_state),
+            _ -> blocks? startup_accepted(gate, clock, session_peer, watch, login, width, height, probe, probe_state)
         }
     }
 
     machine do_arm_notes(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
-        login: @mutable |shell|::LoginState,
+        login: @mutable |picker|::LoginState,
         width: u64,
         height: u64,
         probe: @|probes|::ProbeConfig,
@@ -209,7 +210,7 @@ public machine startup_progress(
     {
         let arm_publish_status: u64 = blocks? |provider|::arm_publish(gate, clock, prov, 2u64);
         transition arm_publish_status == 0u64 {
-            true -> blocks? startup_accepted(gate, clock, root_peer, watch, login, width, height, probe, probe_state),
+            true -> blocks? startup_accepted(gate, clock, session_peer, watch, login, width, height, probe, probe_state),
             _ -> (arm_publish_status)
         }
     }
@@ -217,9 +218,9 @@ public machine startup_progress(
     machine startup_accepted(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         watch: @mutable Watchdog,
-        login: @mutable |shell|::LoginState,
+        login: @mutable |picker|::LoginState,
         width: u64,
         height: u64,
         probe: @|probes|::ProbeConfig,
@@ -231,7 +232,7 @@ public machine startup_progress(
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? finish_startup(gate, clock, root_peer, watch, login, width, height, probe, probe_state, value),
+            |time|::Tick::Read { value } -> blocks? finish_startup(gate, clock, session_peer, watch, login, width, height, probe, probe_state, value),
             |time|::Tick::Failed { code } -> (code)
         }
     }
@@ -239,9 +240,9 @@ public machine startup_progress(
     machine finish_startup(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         watch: @mutable Watchdog,
-        login: @mutable |shell|::LoginState,
+        login: @mutable |picker|::LoginState,
         width: u64,
         height: u64,
         probe: @|probes|::ProbeConfig,
@@ -255,7 +256,7 @@ public machine startup_progress(
         mark_healthy(watch, now);
         let accepted_msg: [u8; 44] = "Cathedral desktop: storage startup accepted\n";
         |diagnostic|::write_line(gate, @accepted_msg[..]);
-        let s1: u64 = blocks? |shell|::login_start(gate, root_peer, clock, login, width, height, false, probe, probe_state);
+        let s1: u64 = blocks? |picker|::login_start(gate, session_peer, clock, login, width, height, false, probe, probe_state);
         transition s1 == 0u64 {
             true -> announce_ready(gate),
             _ -> (s1)
@@ -276,10 +277,10 @@ public machine startup_progress(
 machine startup_failed(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     prov: @mutable |provider|::Provider,
     watch: @mutable Watchdog,
-    login: @mutable |shell|::LoginState,
+    login: @mutable |picker|::LoginState,
     width: u64,
     height: u64,
     code: u64
@@ -292,7 +293,7 @@ machine startup_failed(
     watch.offline = true;
     let label: [u8; 22] = "storage-startup-failed";
     |diagnostic|::sample_1(gate, @label[..], code);
-    blocks? |shell|::login_recover(gate, root_peer, clock, login, width, height, code)
+    blocks? |picker|::login_recover(gate, session_peer, clock, login, width, height, code)
 
     machine retire_if_active(
         gate: @|kernel|::Gate,
@@ -315,15 +316,15 @@ machine startup_failed(
 }
 
 // Periodically supervise the active storage provider without blocking normal
-// session work. Revoke root grants and start nonblocking replacement on failure.
+// session work. Revoke seat grants and start nonblocking replacement on failure.
 public machine supervise(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     prov: @mutable |provider|::Provider,
     watch: @mutable Watchdog,
     user: u64,
-    login: @mutable |shell|::LoginState,
+    login: @mutable |picker|::LoginState,
     width: u64,
     height: u64,
     probe: @|probes|::ProbeConfig,
@@ -333,20 +334,20 @@ public machine supervise(
     blocks?
     terminates?
 {
-    let explicit_poll_status: u64 = blocks? explicit_poll(gate, clock, root_peer, prov, watch, user, probe, probe_state);
+    let explicit_poll_status: u64 = blocks? explicit_poll(gate, clock, session_peer, prov, watch, user, probe, probe_state);
     transition explicit_poll_status == 0u64 {
-        true -> blocks? check_state(gate, clock, root_peer, prov, watch, user, login, width, height, probe, probe_state),
+        true -> blocks? check_state(gate, clock, session_peer, prov, watch, user, login, width, height, probe, probe_state),
         _ -> (explicit_poll_status)
     }
 
     machine check_state(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         user: u64,
-        login: @mutable |shell|::LoginState,
+        login: @mutable |picker|::LoginState,
         width: u64,
         height: u64,
         probe: @|probes|::ProbeConfig,
@@ -358,15 +359,15 @@ public machine supervise(
     {
         transition {
             watch.offline -> (0u64),
-            watch.replacing -> blocks? replacement_progress(gate, clock, root_peer, prov, watch, user, login, width, height),
-            _ -> blocks? observe_and_check(gate, clock, root_peer, prov, watch, user, probe, probe_state)
+            watch.replacing -> blocks? replacement_progress(gate, clock, session_peer, prov, watch, user, login, width, height),
+            _ -> blocks? observe_and_check(gate, clock, session_peer, prov, watch, user, probe, probe_state)
         }
     }
 
     machine observe_and_check(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         user: u64,
@@ -377,18 +378,27 @@ public machine supervise(
         blocks?
         terminates?
     {
-        let storage_observation_status: u64 = blocks? |probes|::observe_live_storage(gate, clock, root_peer, prov, watch.has_pending, user, probe, probe_state);
+        let storage_observation_status: u64 = blocks? |probes|::observe_live_storage(
+            gate,
+            clock,
+            session_peer,
+            prov,
+            watch.has_pending,
+            user,
+            probe,
+            probe_state
+        );
         transition {
             storage_observation_status != 0u64 -> (storage_observation_status),
             !prov.active || prov.starting -> (0u64),
-            _ -> blocks? check_provider(gate, clock, root_peer, prov, watch, probe)
+            _ -> blocks? check_provider(gate, clock, session_peer, prov, watch, probe)
         }
     }
 
     machine check_provider(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig
@@ -399,7 +409,7 @@ public machine supervise(
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? check_child(gate, clock, root_peer, prov, watch, probe, value),
+            |time|::Tick::Read { value } -> blocks? check_child(gate, clock, session_peer, prov, watch, probe, value),
             |time|::Tick::Failed { code } -> (code)
         }
     }
@@ -407,7 +417,7 @@ public machine supervise(
     machine check_child(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
@@ -419,8 +429,8 @@ public machine supervise(
     {
         let completion: |task|::Completion = |task|::try_wait(gate, prov.child);
         transition completion {
-            |task|::Completion::Ready { outcome } -> blocks? handle_failure(gate, clock, root_peer, prov, watch, probe, true),
-            |task|::Completion::Pending -> blocks? check_matrix_status(gate, clock, root_peer, prov, watch, probe, now),
+            |task|::Completion::Ready { outcome } -> blocks? handle_failure(gate, clock, session_peer, prov, watch, probe, true),
+            |task|::Completion::Pending -> blocks? check_matrix_status(gate, clock, session_peer, prov, watch, probe, now),
             |task|::Completion::Failed { code } -> (code)
         }
     }
@@ -428,7 +438,7 @@ public machine supervise(
     machine check_matrix_status(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
@@ -448,9 +458,9 @@ public machine supervise(
             0u64,
             0u64
         ];
-        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @request_words);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @request_words);
         transition reply {
-            |control|::PacketResult::Ok { words } -> blocks? inspect_status(gate, clock, root_peer, prov, watch, probe, now, @words),
+            |control|::PacketResult::Ok { words } -> blocks? inspect_status(gate, clock, session_peer, prov, watch, probe, now, @words),
             |control|::PacketResult::Failed { code } -> (code)
         }
     }
@@ -458,7 +468,7 @@ public machine supervise(
     machine inspect_status(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
@@ -471,15 +481,15 @@ public machine supervise(
     {
         transition {
             words[0] != 0u64 -> (words[0]),
-            words[1] != 0u64 -> blocks? handle_failure(gate, clock, root_peer, prov, watch, probe, false),
-            _ -> blocks? check_probe(gate, clock, root_peer, prov, watch, probe, now)
+            words[1] != 0u64 -> blocks? handle_failure(gate, clock, session_peer, prov, watch, probe, false),
+            _ -> blocks? check_probe(gate, clock, session_peer, prov, watch, probe, now)
         }
     }
 
     machine check_probe(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
@@ -490,8 +500,8 @@ public machine supervise(
         terminates?
     {
         transition {
-            watch.has_pending -> blocks? poll_pending_probe(gate, clock, root_peer, prov, watch, probe, now),
-            |time|::reached(now, watch.next_probe) -> blocks? start_probe(gate, clock, root_peer, prov, watch, probe, now),
+            watch.has_pending -> blocks? poll_pending_probe(gate, clock, session_peer, prov, watch, probe, now),
+            |time|::reached(now, watch.next_probe) -> blocks? start_probe(gate, clock, session_peer, prov, watch, probe, now),
             _ -> (0u64)
         }
     }
@@ -499,7 +509,7 @@ public machine supervise(
     machine poll_pending_probe(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
@@ -512,8 +522,8 @@ public machine supervise(
         let polled: |provider|::ReadyPoll = blocks? |provider|::poll_health(gate, clock, prov);
         transition polled {
             |provider|::ReadyPoll::Ready -> record_healthy(watch, now),
-            |provider|::ReadyPoll::Pending -> blocks? check_probe_timeout(gate, clock, root_peer, prov, watch, probe, now),
-            |provider|::ReadyPoll::Failed { code } -> blocks? handle_failure(gate, clock, root_peer, prov, watch, probe, false)
+            |provider|::ReadyPoll::Pending -> blocks? check_probe_timeout(gate, clock, session_peer, prov, watch, probe, now),
+            |provider|::ReadyPoll::Failed { code } -> blocks? handle_failure(gate, clock, session_peer, prov, watch, probe, false)
         }
     }
 
@@ -530,7 +540,7 @@ public machine supervise(
     machine check_probe_timeout(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
@@ -541,7 +551,7 @@ public machine supervise(
         terminates?
     {
         transition |time|::reached(now, watch.pending_deadline) {
-            true -> blocks? handle_failure(gate, clock, root_peer, prov, watch, probe, false),
+            true -> blocks? handle_failure(gate, clock, session_peer, prov, watch, probe, false),
             _ -> (0u64)
         }
     }
@@ -549,7 +559,7 @@ public machine supervise(
     machine start_probe(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
@@ -564,14 +574,14 @@ public machine supervise(
         watch.pending_deadline = |time|::after(now, |protocol|::PROBE_TIMEOUT);
         transition status == 0u64 {
             true -> (0u64),
-            _ -> blocks? handle_failure(gate, clock, root_peer, prov, watch, probe, false)
+            _ -> blocks? handle_failure(gate, clock, session_peer, prov, watch, probe, false)
         }
     }
 
     machine handle_failure(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
@@ -583,7 +593,7 @@ public machine supervise(
     {
         blocks? |provider|::retire(gate, prov);
         log_stalled_if_alive(gate, dead);
-        let rev: u64 = blocks? revoke_both(gate, clock, root_peer);
+        let rev: u64 = blocks? revoke_both(gate, clock, session_peer);
         transition rev == 0u64 {
             true -> blocks? maybe_replace(gate, clock, prov, watch, probe),
             _ -> (rev)
@@ -693,7 +703,7 @@ public machine supervise(
 machine revoke_both(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer
+    session_peer: @mutable |conn|::Peer
 ) -> u64
     reaches none
     blocks?
@@ -709,16 +719,16 @@ machine revoke_both(
         0u64,
         0u64
     ];
-    let s0: u64 = blocks? |shell|::owner_zero(gate, root_peer, clock, @r0);
+    let s0: u64 = blocks? |picker|::owner_zero(gate, session_peer, clock, @r0);
     transition s0 == 0u64 {
-        true -> blocks? revoke_one(gate, clock, root_peer),
+        true -> blocks? revoke_one(gate, clock, session_peer),
         _ -> (s0)
     }
 
     machine revoke_one(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer
+        session_peer: @mutable |conn|::Peer
     ) -> u64
         reaches none
         blocks?
@@ -734,14 +744,14 @@ machine revoke_both(
             0u64,
             0u64
         ];
-        blocks? |shell|::owner_zero(gate, root_peer, clock, @r1)
+        blocks? |picker|::owner_zero(gate, session_peer, clock, @r1)
     }
 }
 
 machine explicit_poll(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     prov: @mutable |provider|::Provider,
     watch: @mutable Watchdog,
     user: u64,
@@ -754,13 +764,13 @@ machine explicit_poll(
 {
     transition user == 0u64 {
         true -> (0u64),
-        _ -> blocks? poll_save_retry(gate, clock, root_peer, prov, watch, probe, probe_state)
+        _ -> blocks? poll_save_retry(gate, clock, session_peer, prov, watch, probe, probe_state)
     }
 
     machine poll_save_retry(
         gate: @|kernel|::Gate,
         clock: u64,
-        root_peer: @mutable |conn|::Peer,
+        session_peer: @mutable |conn|::Peer,
         prov: @mutable |provider|::Provider,
         watch: @mutable Watchdog,
         probe: @|probes|::ProbeConfig,
@@ -781,7 +791,7 @@ machine explicit_poll(
             0u64,
             0u64
         ];
-        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @request_words);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @request_words);
         transition reply {
             |control|::PacketResult::Ok { words } -> blocks? maybe_retry(gate, clock, prov, watch, probe, probe_state, save_state, @words),
             |control|::PacketResult::Failed { code } -> (code)
@@ -898,11 +908,11 @@ machine replacement_begin(
 machine replacement_progress(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     prov: @mutable |provider|::Provider,
     watch: @mutable Watchdog,
     user: u64,
-    login: @mutable |shell|::LoginState,
+    login: @mutable |picker|::LoginState,
     width: u64,
     height: u64
 ) -> u64
@@ -913,7 +923,7 @@ machine replacement_progress(
     let ready: |provider|::ReadyPoll = blocks? |provider|::poll_ready(gate, clock, prov);
     transition ready {
         |provider|::ReadyPoll::Pending -> (0u64),
-        |provider|::ReadyPoll::Ready -> blocks? replacement_accepted(gate, clock, root_peer, prov, watch, user, login, width, height),
+        |provider|::ReadyPoll::Ready -> blocks? replacement_accepted(gate, clock, session_peer, prov, watch, user, login, width, height),
         |provider|::ReadyPoll::Failed { code } -> blocks? replacement_failed(gate, prov, watch, code)
     }
 }
@@ -921,11 +931,11 @@ machine replacement_progress(
 machine replacement_accepted(
     gate: @|kernel|::Gate,
     clock: u64,
-    root_peer: @mutable |conn|::Peer,
+    session_peer: @mutable |conn|::Peer,
     prov: @mutable |provider|::Provider,
     watch: @mutable Watchdog,
     user: u64,
-    login: @mutable |shell|::LoginState,
+    login: @mutable |picker|::LoginState,
     width: u64,
     height: u64
 ) -> u64
@@ -934,7 +944,7 @@ machine replacement_accepted(
     terminates?
 {
     watch.replacing = false;
-    let status: u64 = blocks? |shell|::regrant(gate, root_peer, clock, user, login, width, height);
+    let status: u64 = blocks? |handoff|::regrant(gate, session_peer, clock, user, login, width, height);
     transition status == 0u64 {
         true -> announce_restored(gate, clock, watch),
         _ -> blocks? replacement_failed(gate, prov, watch, status)
