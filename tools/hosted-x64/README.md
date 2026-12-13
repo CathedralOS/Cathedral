@@ -24,7 +24,11 @@ legitimately have a different startup sequence.
 * [Loader and memory](core/state.omg) use the kernel ELF parser and
   per-image stack geometry. Reset clears the whole backing. Every memory
   operation checks its full extent and permission, including instruction
-  fetch. The cache in the last 2 KiB is established by the guest startup.
+  fetch. For one-byte instruction reads the loader records the end of
+  the immutable executable segment starting at the code base. That
+  bound is reset on every load. Other fetches go through the segment
+  walk. Scalar reads assemble exactly the requested little-endian bytes.
+  The cache in the last 2 KiB is established by the guest startup.
 * [Execution](core/execute.omg) decodes a subset of the instructions
   emitted for these programs. Each instruction or REP element consumes one
   step. A slice can yield with RUN, stop at INT 80 with TRAP, or fault.
@@ -53,7 +57,8 @@ legitimately have a different startup sequence.
   its own connection. Loading another file never reuses the volume.
 * [Checks](checks.omg) withhold the owner, observe the actual program
   clean up and exit with DENIED, then exercise rejected writes, fetch
-  protection, a partial-copy attempt, instruction limits and arithmetic.
+  protection at both edges of the code range, a partial-copy attempt,
+  instruction length and step limits, and arithmetic.
   [Mapping tests](limits.omg) cover guard pages, out-of-order publication,
   freeze, stale handles and zeroing on reuse. Each sample starts again
   under the virtual supervisor. Background must paint and sleep, Notes

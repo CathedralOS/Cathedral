@@ -13,6 +13,7 @@ public machine verify(m: @mutable |cpu|::Cpu) -> bool terminates? {
     let ready: bool = |execute|::reply(m, 0) && !|execute|::reply(m, 0);
     |cpu|::write(m, entry, 1, 255);
     let code: bool = m.status == |cpu|::WRITE && m.ram[0] as u64 == word;
+    let fast: bool = fetch_range(m);
     m.status = |cpu|::RUN;
     |cpu|::write(m, last, 8, 0xffffffffffffffff);
     |cpu|::write(m, top -| 4, 8, 1);
@@ -43,8 +44,38 @@ public machine verify(m: @mutable |cpu|::Cpu) -> bool terminates? {
     m.ram[0] = 0x0f;
     m.ram[1] = 0x0b;
     |execute|::run(m, 10);
-    ready && code && refused && replied && whole && stack && bounds && looping && limited
+    ready && code && fast && refused && replied && whole && stack && bounds && looping && limited
         && m.status == |cpu|::UNSUPPORTED && m.steps == 27 && arithmetic()
+}
+// Each fixture starts with a nonempty RX segment at BASE followed by
+// padding or read-only data. Exercise both sides of the byte fetch bound.
+machine fetch_range(m: @mutable |cpu|::Cpu) -> bool {
+    let end: u64 = m.text_end;
+    let base: u64 = |cpu|::BASE;
+    let bytes: u64 = end -| base;
+    transition bytes > 0 && bytes <= 2097152 {
+        true -> {
+            m.status = |cpu|::RUN;
+            m.pc = end -| 1;
+            m.next = m.pc;
+            let a: u64 = |cpu|::take(m, 1);
+            let tail: u64 = bytes -| 1;
+            let ok: bool = m.status == |cpu|::RUN && tail < 2097152 && a == (m.ram[tail] as u64);
+            _ = |cpu|::take(m, 1);
+            let beyond: bool = m.status == |cpu|::FETCH && m.address == end;
+            m.status = |cpu|::RUN;
+            m.pc = base -| 1;
+            m.next = m.pc;
+            _ = |cpu|::take(m, 1);
+            let below: bool = m.status == |cpu|::FETCH && m.address == m.pc;
+            m.status = |cpu|::RUN;
+            m.pc = base;
+            m.next = base +| 15;
+            _ = |cpu|::take(m, 1);
+            ok && beyond && below && m.status == |cpu|::UNSUPPORTED
+        },
+        false -> (false)
+    }
 }
 machine arithmetic() -> bool {
     mutable f: |cpu|::Flags;

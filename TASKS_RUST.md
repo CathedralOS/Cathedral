@@ -40,53 +40,44 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
-Select a local Cathedral program with F6 then **F8 Open**, or
-supply a quoted path after `--scratch` or `--preview`. F7 follows
-the selected file. The Windows x64 GUI under Wine opened Colors
-using a path with spaces, accented and Greek characters. Cancel kept
-the selected image. Opening Notes with the mouse, F9, removing the
-file, refusing F5 and F9, restoring it, F7 then F5 and title-bar close
-passed. Reacquiring focus after overlap also repainted the full view.
-Linux passed all 27 desktop groups at the previous checkpoint. Layout
-and boundary passed here. Native Windows is still unverified.
+Use the [linked Windows desktop](tools/native-desktop/README.md)
+for the fast app loop. The Windows x64 build under Wine created a
+profile, saved a note at Matrix 3, paused inside that editor to run
+a standalone Colors file, and returned to the same note. Closing the
+parent subtree, reopening both levels and restarting the host with
+`--resume` restored the saved note. Title-bar X ended the application.
 
-The standalone preview now offers disposable memory storage with
-`--scratch` or inspector F9. F5 reboots the current bytes with just
-the records retained. Reloading, leaving and selecting a different
-image drop them. No preview receives the linked desktop's disk.
-Under Wine the Windows GUI kept saved Notes text and a changed Colors
-palette through F5, cleared both on F7, refused Colors without storage,
-started it again from F9 and exited via title-bar X. Linux and Windows
-CLI checks passed with all three shipped images including identical
-pixels and no extra write on restart. Windows CLI also passed the
-volume rejection checks. Source layout and boundary passed.
-No physical Windows run or audit of untrusted programs here.
+To [run a separate x86-64 file](tools/native-desktop/README.md#run-an-independent-program),
+press F6 then **F8 Open**. F2 shows services. F5 runs the snapshot
+without storage. F9 offers a private volume in memory to programs
+that declare Storage. While running, F5 starts a fresh instance of the
+same image with the records retained. F7 reopens the selected path
+and discards the volume. Escape stops the preview. From a terminal use
+`--preview` or `--scratch` and an optional quoted path. The host keeps
+the workspace paused. A preview has no access to its data or handles.
+Wine checks covered Unicode and spaces, pointer selection, cancellation,
+missing file refusal, refocus repaint, storage denial, saving, replacing
+the image and leaving a draft untouched in a linked child.
 
-The [Windows preview](tools/native-desktop/README.md#run-an-independent-program)
-now runs a separate x86-64 Notes or Background file. Use `--preview` or
-F6, F7, F5. The interpreter supplies the owner exchange, scoped broker,
-Interaction, mapped message pages, frozen image transfers and input
-wakes. The default offer excludes storage. The linked workspace and full guest
-remain available. Use trusted development files only.
-On Wine the Windows GUI rendered standalone Notes, drained multiline
-input past the original instruction limit, handled Backspace, Cancel
-and Discard, reloaded Background, refused Colors, rejected a missing
-file, preserved a linked child draft and exited on title-bar X.
-The Windows CLI under Wine passed all three samples including a 24-key
-burst, pixel comparison, Cancel and Discard.
-Linux passed all 27 desktop groups, layout and boundary. The Linux
-interpreter check covered three shipped programs through first paint
-or required-service refusal, key delivery and mapping protections.
-No physical Windows or isolation audit in this environment.
+The [interpreter](tools/hosted-x64/README.md) runs the shipped program
+entry in private data memory with a virtual owner, broker, mapped
+message pages, frozen objects, input and wake delivery. Single-byte
+instruction reads use the immutable executable range established at
+load. Tests check both boundaries and the instruction length limit.
+In two interleaved Linux runs per build, the full standalone Notes
+sequence took 7.25 and 6.98 s before this change and 4.79 and 4.50 s
+afterwards. Four Windows runs per build on Wine ranged from 6.83
+to 16.33 s before and 4.20 to 5.28 s after. Step counts and output
+matched across both builds and platforms. These shared-host timings
+cover the entire CLI regression and can vary with load.
 
-The [hosted interpreter](tools/hosted-x64/README.md) runs the shipped
-x86-64 process entry inside private byte storage. The CLI supplies an
-empty environment and clock, refuses the owner and checks the actual
-program returns DENIED. Colors, Notes and Background passed on Linux
-and on the Windows x64 build under Wine, including bounded execution,
-copyout, stack fetch and code-write checks. Layout and boundary passed.
-This is a limited instruction subset for known builds. No success-path
-broker, GUI integration or independent isolation certification yet.
+Linux and the Windows CLI under Wine passed Colors, Background and Notes,
+including refused startup, preemption, faults, cleanup, a 24-key burst,
+Cancel and Discard, revision rejection and identical pixels on restart
+without another write. The Linux desktop suite passed 27 groups. Layout
+and boundary passed. Use known development inputs only. The instruction
+and service subsets are incomplete. Physical Windows, WHPX and an
+independent security review remain outstanding.
 
 The [Chooser catalogue](tools/native-desktop/catalogue.omg) now uses
 the installed storage binding and request scope. New profile names,
