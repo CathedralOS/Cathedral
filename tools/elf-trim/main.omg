@@ -3,9 +3,12 @@
 //   elf-trim --self-test
 //   elf-trim --check-title <title>
 //   elf-trim --check-title-hex <hex>
-//   elf-trim [--title <title> | --title-hex <hex>] <source> <destination>
+//   elf-trim [--title <title> [--icon-hex <48 digits>] | --title-hex <hex>] <source> <destination>
 
 use cli.omg as cli;
+use {decisions}/catalogue/assets.omg;
+use {decisions}/catalogue/resource.omg;
+use {omega}/language/core/math/nat.omg;
 use elf.omg as elf;
 use self_test.omg as self_test;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
@@ -255,7 +258,7 @@ machine trim_file(
     source_path: @[u8],
     dest_path: @[u8],
     has_title: bool,
-    title: @[u8]
+    title: @[u8], custom: [u64; 4]
 ) -> i32
 blocks?
 terminates?
@@ -267,11 +270,11 @@ reaches |process_auth|::StandardOutput
       + |authority|::FilesystemMetadataQuery
       + |authority|::FilesystemNamespaceMutation {
     transition |bytes|::no_nul(source_path) && |bytes|::no_nul(dest_path) {
-        true -> blocks? open_source(source_path, dest_path, has_title, title),
+        true -> blocks? open_source(source_path, dest_path, has_title, title, custom),
         _ -> fail_with("invalid path containing NUL byte")
     }
 
-    machine open_source(source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8]) -> i32
+    machine open_source(source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8], custom: [u64; 4]) -> i32
     requires |bytes|::no_nul(source_path) && |bytes|::no_nul(dest_path)
     blocks?
     terminates?
@@ -284,12 +287,12 @@ reaches |process_auth|::StandardOutput
           + |authority|::FilesystemNamespaceMutation {
         let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(source_path as + |paths|::Path);
         transition opened {
-            |fs|::OpenResult::Ok { file } -> blocks? read_meta(file, source_path, dest_path, has_title, title),
+            |fs|::OpenResult::Ok { file } -> blocks? read_meta(file, source_path, dest_path, has_title, title, custom),
             _ -> fail_with_path(source_path, ": failed to open source ELF")
         }
     }
 
-    machine read_meta(src: |fs|::File, source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8]) -> i32
+    machine read_meta(src: |fs|::File, source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8], custom: [u64; 4]) -> i32
     requires |bytes|::no_nul(dest_path)
     blocks?
     terminates?
@@ -302,12 +305,12 @@ reaches |process_auth|::StandardOutput
           + |authority|::FilesystemNamespaceMutation {
         let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata(src);
         transition mr {
-            |fs|::MetadataResult::Ok { meta } -> blocks? check_meta(src, meta.length, source_path, dest_path, has_title, title),
+            |fs|::MetadataResult::Ok { meta } -> blocks? check_meta(src, meta.length, source_path, dest_path, has_title, title, custom),
             _ -> blocks? close_and_fail(src, source_path, ": failed to read source metadata")
         }
     }
 
-    machine check_meta(src: |fs|::File, file_len_i: i64, source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8]) -> i32
+    machine check_meta(src: |fs|::File, file_len_i: i64, source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8], custom: [u64; 4]) -> i32
     requires |bytes|::no_nul(dest_path)
     blocks?
     terminates?
@@ -319,12 +322,12 @@ reaches |process_auth|::StandardOutput
           + |authority|::FilesystemMetadataQuery
           + |authority|::FilesystemNamespaceMutation {
         transition file_len_i >= 0 {
-            true -> blocks? read_first_page(src, file_len_i as u64, source_path, dest_path, has_title, title),
+            true -> blocks? read_first_page(src, file_len_i as u64, source_path, dest_path, has_title, title, custom),
             _ -> blocks? close_and_fail(src, source_path, ": negative file length")
         }
     }
 
-    machine read_first_page(src: |fs|::File, file_len: u64, source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8]) -> i32
+    machine read_first_page(src: |fs|::File, file_len: u64, source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8], custom: [u64; 4]) -> i32
     requires |bytes|::no_nul(dest_path)
     blocks?
     terminates?
@@ -339,7 +342,7 @@ reaches |process_auth|::StandardOutput
         let want: u64 = match file_len > 4096 { true -> 4096, _ -> file_len };
         let rr: ReadChunkResult = blocks? read_up_to(src, @mutable page[..], want);
         transition rr.ok && rr.count <= 4096 {
-            true -> blocks? parse_and_write(src, @mutable page, rr.count, file_len, source_path, dest_path, has_title, title),
+            true -> blocks? parse_and_write(src, @mutable page, rr.count, file_len, source_path, dest_path, has_title, title, custom),
             _ -> blocks? close_and_fail(src, source_path, ": failed to read ELF header")
         }
     }
@@ -352,7 +355,7 @@ reaches |process_auth|::StandardOutput
         source_path: @[u8],
         dest_path: @[u8],
         has_title: bool,
-        title: @[u8]
+        title: @[u8], custom: [u64; 4]
     ) -> i32
     requires page_len <= 4096 && |bytes|::no_nul(dest_path)
     blocks?
@@ -366,7 +369,7 @@ reaches |process_auth|::StandardOutput
           + |authority|::FilesystemNamespaceMutation {
         let parsed: |elf|::ParseResult = |elf|::parse_elf64_loadable_end(@page[..], page_len, file_len);
         transition parsed {
-            |elf|::ParseResult::Ok { end_offset } -> blocks? check_title_and_emit(src, page, page_len, end_offset, dest_path, has_title, title),
+            |elf|::ParseResult::Ok { end_offset } -> blocks? check_title_and_emit(src, page, page_len, end_offset, dest_path, has_title, title, custom),
             |elf|::ParseResult::Error { kind } -> blocks? report_parse_error(src, source_path, kind)
         }
     }
@@ -389,7 +392,7 @@ reaches |process_auth|::StandardOutput
         end_offset: u64,
         dest_path: @[u8],
         has_title: bool,
-        title: @[u8]
+        title: @[u8], custom: [u64; 4]
     ) -> i32
     requires page_len <= 4096 && |bytes|::no_nul(dest_path)
     blocks?
@@ -407,7 +410,7 @@ reaches |process_auth|::StandardOutput
             _ -> true
         };
         transition title_ok {
-            true -> blocks? emit_output(src, page, page_len, end_offset, dest_path, has_title, @title_rec),
+            true -> blocks? emit_output(src, page, page_len, end_offset, dest_path, has_title, @title_rec, custom),
             _ -> blocks? close_and_fail_plain(src, "display_title must be 1..13 printable ASCII characters without outer spaces")
         }
     }
@@ -419,7 +422,7 @@ reaches |process_auth|::StandardOutput
         end_offset: u64,
         dest_path: @[u8],
         has_title: bool,
-        title_rec: @[u8; 32]
+        title_rec: @[u8; 32], custom: [u64; 4]
     ) -> i32
     requires page_len <= 4096 && |bytes|::no_nul(dest_path)
     blocks?
@@ -434,7 +437,7 @@ reaches |process_auth|::StandardOutput
         |elf|::zero_section_headers(@mutable page[..]);
         let parent_ok: bool = blocks? ensure_parent_dir(dest_path);
         transition parent_ok {
-            true -> blocks? create_dest(src, page, page_len, end_offset, dest_path, has_title, title_rec),
+            true -> blocks? create_dest(src, page, page_len, end_offset, dest_path, has_title, title_rec, custom),
             _ -> blocks? close_and_fail(src, dest_path, ": failed to create destination directory")
         }
     }
@@ -446,7 +449,7 @@ reaches |process_auth|::StandardOutput
         end_offset: u64,
         dest_path: @[u8],
         has_title: bool,
-        title_rec: @[u8; 32]
+        title_rec: @[u8; 32], custom: [u64; 4]
     ) -> i32
     requires page_len <= 4096 && |bytes|::no_nul(dest_path)
     blocks?
@@ -460,7 +463,7 @@ reaches |process_auth|::StandardOutput
           + |authority|::FilesystemNamespaceMutation {
         let created: |fs|::OpenResult = blocks? |fs|::Filesystem::create(dest_path as + |paths|::Path);
         transition created {
-            |fs|::OpenResult::Ok { file } -> blocks? write_all_parts(src, file, page, page_len, end_offset, dest_path, has_title, title_rec),
+            |fs|::OpenResult::Ok { file } -> blocks? write_all_parts(src, file, page, page_len, end_offset, dest_path, has_title, title_rec, custom),
             _ -> blocks? close_and_fail(src, dest_path, ": failed to create destination file")
         }
     }
@@ -473,7 +476,7 @@ reaches |process_auth|::StandardOutput
         end_offset: u64,
         dest_path: @[u8],
         has_title: bool,
-        title_rec: @[u8; 32]
+        title_rec: @[u8; 32], custom: [u64; 4]
     ) -> i32
     requires page_len <= 4096
     blocks?
@@ -489,14 +492,27 @@ reaches |process_auth|::StandardOutput
             true -> blocks? stream_remaining(src, dst, rem),
             _ -> false
         };
-        let tail_ok: bool = match body_ok && has_title {
+        let words: [u64; 4] = match custom[0] == |assets|::ICON {
+            true -> custom,
+            false -> |assets|::stock(label(title_rec, 0, 0))
+        };
+        let has_icon: bool = has_title && words[0] != 0;
+        mutable art: [u8; 32];
+        let icon_ok: bool = match body_ok && has_icon {
+            true -> {
+                encode(@words, @mutable art, 0);
+                blocks? write_all_handle(dst, @art[..])
+            },
+            false -> body_ok
+        };
+        let tail_ok: bool = match icon_ok && has_title {
             true -> blocks? write_all_handle(dst, @title_rec[..]),
-            _ -> body_ok
+            _ -> icon_ok
         };
         let _cs: |fs|::UnitResult = blocks? |fs|::Filesystem::close(src);
         let _cd: |fs|::UnitResult = blocks? |fs|::Filesystem::close(dst);
         transition tail_ok {
-            true -> report_ok(end_offset, has_title),
+            true -> report_ok(end_offset +| (has_icon as u64 * 32), has_title),
             _ -> fail_with_path(dest_path, ": failed while writing trimmed ELF")
         }
     }
@@ -551,15 +567,19 @@ reaches |process_auth|::StandardOutput
         av.argc == 2 && arg_is(av, 0, "--check-title") -> run_check_title(av, false),
         av.argc == 2 && arg_is(av, 0, "--check-title-hex") -> run_check_title(av, true),
         av.argc == 2 -> blocks? dispatch_two(av),
+        av.argc == 6 && arg_is(av, 0, "--title") && arg_is(av, 2, "--icon-hex") -> blocks? decorated(av),
         av.argc == 4 && arg_is(av, 0, "--title") -> blocks? dispatch_four(av, false),
         av.argc == 4 && arg_is(av, 0, "--title-hex") -> blocks? dispatch_four(av, true),
-        _ -> fail_with("usage: elf-trim [--title <text> | --title-hex <hex>] <source> <destination> | --check-title[-hex] <title> | --self-test")
+        _ -> fail_with("usage: elf-trim [--title <text> [--icon-hex <48 digits>] | --title-hex <hex>] <source> <destination> | --check-title[-hex] <title> | --self-test")
     }
 
     machine run_tests() -> i32
     reaches |process_auth|::StandardOutput + |process_auth|::StandardError
     terminates? {
-        transition |self_test|::run_all() {
+        let valid: [u64; 4] = custom_icon("ff00ff1f0000000000000000000000000000000000000000");
+        let outside: [u64; 4] = custom_icon("ffffff1f0000000000000000000000000000000000000000");
+        let short: [u64; 4] = custom_icon("0040");
+        transition |self_test|::run_all() && valid[0] == |assets|::ICON && valid[1] == 0x1fff00ff && outside[0] == 0 && short[0] == 0 {
             true -> pass_tests(),
             _ -> fail_with("FAIL: elf-trim self-tests")
         }
@@ -622,11 +642,35 @@ reaches |process_auth|::StandardOutput
         let l1: u64 = av.lens[1];
         transition s0 <= |cli|::MAX_ARG_BUF && l0 <= |cli|::MAX_ARG_BUF - s0
             && s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1 {
-            true -> blocks? trim_file(@av.buf[s0..s0 + l0], @av.buf[s1..s1 + l1], false, ""),
+            true -> blocks? trim_file(@av.buf[s0..s0 + l0], @av.buf[s1..s1 + l1], false, "", [0,0,0,0]),
             _ -> fail_with("invalid argument slice")
         }
     }
 
+    machine decorated(av: @|cli|::Argv) -> i32
+    blocks? terminates?
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let t: u64 = av.starts[1]; let nt: u64 = av.lens[1];
+        let h: u64 = av.starts[3]; let n: u64 = av.lens[3];
+        let src: u64 = av.starts[4]; let ns: u64 = av.lens[4];
+        let dst: u64 = av.starts[5]; let nd: u64 = av.lens[5];
+        transition t <= |cli|::MAX_ARG_BUF && nt <= |cli|::MAX_ARG_BUF - t
+            && h <= |cli|::MAX_ARG_BUF && n <= |cli|::MAX_ARG_BUF - h
+            && src <= |cli|::MAX_ARG_BUF && ns <= |cli|::MAX_ARG_BUF - src
+            && dst <= |cli|::MAX_ARG_BUF && nd <= |cli|::MAX_ARG_BUF - dst {
+            true -> {
+                let icon: [u64; 4] = custom_icon(@av.buf[h..h + n]);
+                transition icon[0] == |assets|::ICON {
+                    true -> blocks? trim_file(@av.buf[src..src + ns], @av.buf[dst..dst + nd], true, @av.buf[t..t + nt], icon),
+                    false -> fail_with("invalid icon record")
+                }
+            },
+            false -> fail_with("invalid argument slice")
+        }
+    }
     machine dispatch_four(av: @|cli|::Argv, hex_mode: bool) -> i32
     blocks?
     terminates?
@@ -664,7 +708,7 @@ reaches |process_auth|::StandardOutput
         mutable dec: [u8; 64];
         transition hex_mode {
             true -> blocks? with_hex(raw_title, src, dst, @mutable dec),
-            _ -> blocks? trim_file(src, dst, true, raw_title)
+            _ -> blocks? trim_file(src, dst, true, raw_title, [0,0,0,0])
         }
         machine with_hex(h: @[u8], src: @[u8], dst: @[u8], dec: @mutable [u8; 64]) -> i32
         blocks?
@@ -678,7 +722,7 @@ reaches |process_auth|::StandardOutput
               + |authority|::FilesystemNamespaceMutation {
             let hr: |cli|::HexDecodeResult = |cli|::decode_hex(h, @mutable dec[..]);
             transition hr.ok && hr.len <= 64 {
-                true -> blocks? trim_file(src, dst, true, @dec[0..hr.len]),
+                true -> blocks? trim_file(src, dst, true, @dec[0..hr.len], [0,0,0,0]),
                 _ -> fail_with("display_title must be 1..13 printable ASCII characters without outer spaces")
             }
         }
@@ -701,4 +745,52 @@ reaches |process_auth|::ProcessArguments
     |cli|::read_os_argv(@mutable av);
     let code: i32 = blocks? run_cli(@av);
     |process|::ProcessExit::exit_process(code);
+}
+
+// Keep CTHTIT01 last for existing readers and migrations. Unknown titles
+// receive only that record. No art lookup occurs in the launcher.
+machine label(record: @[u8; 32], i: u64, value: u64) -> u64
+terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+    transition {
+        record[16] != 0 -> (0),
+        i < 8 -> label(record, i + 1, value | ((record[8 + i] as u64) << (i * 8))),
+        _ -> (value)
+    }
+}
+
+machine encode(words: @[u64; 4], out: @mutable [u8; 32], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+    transition i < 32 {
+        true -> {
+            out[i] = ((words[i / 8] >> ((i % 8) * 8)) & 255) as u8;
+            transition { _ -> encode(words, out, i + 1) }
+        },
+        false -> {}
+    }
+}
+
+// Share the rendering policy's decoder. Reject malformed input before
+// opening the destination so a failed invocation preserves an existing image.
+machine custom_icon(hex: @[u8]) -> [u64; 4] terminates? {
+    mutable raw: [u8; 24];
+    let result: |cli|::HexDecodeResult = |cli|::decode_hex(hex, @mutable raw[..]);
+    mutable reply: [u64; 8];
+    reply[4] = |assets|::ICON;
+    pack(@raw, @mutable reply, 0);
+    let art: [u64; 3] = |resource|::icon(@reply);
+    transition result.ok && result.len == 24 && art[0] != 0 {
+        true -> ([|assets|::ICON, art[0], art[1], art[2]]),
+        false -> ([0,0,0,0])
+    }
+}
+machine pack(bytes: @[u8; 24], reply: @mutable [u64; 8], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(24u64) {
+    transition i < 24 {
+        true -> {
+            let at: u64 = 5 + i / 8;
+            reply[at] = reply[at] | ((bytes[i] as u64) << ((i % 8) * 8));
+            transition { _ -> pack(bytes, reply, i + 1) }
+        },
+        false -> {}
+    }
 }

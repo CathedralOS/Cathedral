@@ -1,0 +1,61 @@
+// Read only the displayed page. Failure is local to the decoration. The
+// launch object always comes from the original scoped executable row.
+use {protocol}/storage/operations.omg as store;
+use {decisions}/catalogue/resource.omg;
+use transport.omg;
+use operations.omg;
+use state.omg as local_state;
+use session/session.omg;
+
+public machine next(
+    s: @mutable |local_state|::State,
+    p: @mutable |operations|::Exchange
+) -> |operations|::Command {
+    let i: u64 = s.resource_index +| 1;
+    transition i < s.entries.count && i < 6 {
+        true -> {
+            s.resource_index = i;
+            s.icons[i] = [0, 0, 0];
+            let id: u64 = s.entries.ids[i];
+            |transport|::storage(s, p, |local_state|::Phase::ResourceHead, |store|::HEAD, id, 0, 0, 0)
+        },
+        false -> |session|::cycle(s, p)
+    }
+}
+
+public machine reply(
+    s: @mutable |local_state|::State,
+    p: @mutable |operations|::Exchange
+) -> |operations|::Command {
+    let i: u64 = s.resource_index;
+    transition i > 0 && i < 6 && i < s.entries.count && !s.picker {
+        true -> {
+            let id: u64 = s.entries.ids[i];
+            let size: u64 = p.frame[3];
+            let rev: u64 = p.frame[2];
+            transition {
+                |transport|::failed(p) || p.frame[1] != id || rev == 0 || size < 32 -> next(s, p),
+                s.phase in |local_state|::Phase::ResourceHead -> {
+                    s.resource_revision = rev;
+                    s.resource_size = size;
+                    |transport|::storage(s, p, |local_state|::Phase::ResourceTitle, |store|::READ, id, rev, size -| 32, 32)
+                },
+                rev != s.resource_revision || size != s.resource_size -> next(s, p),
+                s.phase in |local_state|::Phase::ResourceTitle -> {
+                    let ok: bool = |resource|::title(@p.frame, @mutable s.names[i]);
+                    transition ok && size >= 64 {
+                        true -> |transport|::storage(s, p, |local_state|::Phase::ResourceIcon, |store|::READ, id, rev, size -| 64, 32),
+                        false -> next(s, p)
+                    }
+                },
+                _ -> {
+                    s.icons[i] = |resource|::icon(@p.frame);
+                    transition {
+                        _ -> next(s, p)
+                    }
+                }
+            }
+        },
+        false -> |session|::cycle(s, p)
+    }
+}

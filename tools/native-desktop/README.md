@@ -77,18 +77,19 @@ at the picker regardless of the last destination.
 1. Click **New User** in Chooser, then select **User 1**. Create up to
    three local profiles. These are development workspaces with separate
    data. They have no passwords or Windows account integration.
-2. In Colors press Enter to toggle the background. Click Notes or press
+2. The new desktop shows Dusk and a centered island. Click Colors or press
+   F9, then press Enter to toggle its background. Click Notes or press
    F10. Type letters, digits, spaces and Enter. Backspace edits, F1 saves,
    F2 reloads, F3 copies and F4 cycles through notes. Each level has eight
    note slots. Switch to Colors with F9.
-3. Click **Nested**, the third icon with a purple rectangle, or press
+3. Click **Nested**, the blue frame with a purple inset, or press
    **F11**. The child opens inside the app area. Its own Chooser bar
    appears just above the parent's. Click **Nested on the new bar** to
    enter the third level. All three bars remain visible.
 4. Click Notes on a lower bar to work in that Matrix. Click its Nested
    icon again to return to the same subtree. Drafts, Settings and
    restrictions stay in memory. **F7** moves up one level. **F11**
-   reopens the child. The X on a Nested task closes its subtree if
+   reopens the child. The X on the Nested icon closes its subtree if
    every affected level can close safely.
 5. **F8 Close** retires the current level and all its children. Reopen the
    same child to check that its saved note survived. **F12 Users** returns
@@ -102,6 +103,26 @@ at the picker regardless of the last destination.
 7. Restart the saved workspace. Select the same user, open Nested and press
    F10. The saved child note is available again. A temporary launch starts
    with an empty picker and leaves the saved file alone.
+
+## Choose a program
+
+Each Chooser receives just its local directory. The linked provider exposes
+read-only [presentation records](../../source/distribution/applications/chooser/RESOURCES.md)
+for the programs it offers. F9, F10 and F11 hit the same displayed cells as
+the mouse. Starting an idle desktop acquires no Colors or Notes endpoints.
+
+A light line marks a live task. Select its icon to bring it forward or its
+X to request ordinary close. **Apps** refreshes the directory and widens
+the cells. Choosing there asks the owner for a launch. The linked owner
+keeps one instance per program. The installed owner can admit several.
+Click **Apps** again to return to task switching.
+
+The linked presentation adapter samples [Dusk](../../source/distribution/applications/background/app/dusk.omg)
+inside the empty app pane after Background's paint succeeds. The installed
+Background uses its existing solid paint. Both use the distribution's Chooser.
+The linked provider has no way to install or run arbitrary programs through
+an icon. The separately loaded program in the inspector retains its own
+image checks, execution path and service offers.
 
 ## Adjust a workspace
 

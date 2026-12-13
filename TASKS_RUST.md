@@ -38,6 +38,29 @@ Fresh staging also produced a separate disk and QEMU argument file. The
 saved disk was deliberately left unopened. Linux and macOS launches have
 not been run in this Windows session.
 
+### Chooser island and app resources
+
+The [launcher](source/distribution/applications/chooser/README.md) now
+centers a compact strip in each granted bar. Apps reopens the scoped list.
+The owner decides whether to start another instance. Select and ordinary
+close use the ticket drawn on the bar. [Presentation records](source/distribution/applications/chooser/RESOURCES.md)
+are optional and bounded. The packager can add a small bitmap or shapes
+before the existing title. Chooser never runs the target to obtain these.
+
+Fresh linked Windows workspaces start on the Dusk landscape. Apps acquire
+their endpoints on demand. Resume can restore an empty workspace. The
+linked program list still consists of Colors, Notes and Nested when
+offered. Standalone execution remains a separate path. The guest keeps
+the Background solid paint and loads programs from the installed volume.
+
+The Linux native desktop checks passed, including three bars, resize,
+protected drafts, profile separation, inherited restrictions and service
+retirement. Under Wine the Windows build opened Apps and Notes, switched
+to Colors and back, nested twice by pointer and refused parent close with
+a dirty descendant. Native policy and elf-trim tests passed. A bad custom
+icon was refused before modifying the output. Source layout and executable
+boundary checks passed. Guest boot and updated QMP checks remain pending.
+
 ### Interactive Windows workspace
 
 The [native desktop](tools/native-desktop/README.md#resize-the-desktop)

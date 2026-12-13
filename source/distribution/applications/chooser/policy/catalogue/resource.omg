@@ -1,0 +1,89 @@
+// Passive metadata. No external references, provider names, code, or handles.
+// Decode into scratch and publish only a complete, canonical record.
+use {omega}/language/core/math/nat.omg;
+use catalogue/assets.omg;
+
+public machine title(
+    frame: @[u64; 8],
+    name: @mutable [u8; 13]
+) -> bool {
+    mutable bytes: [u8; 13];
+    transition frame[4] == |assets|::TITLE && frame[7] == 0 && frame[6] >> 40 == 0 && parse(frame, @mutable bytes, 0, false) {
+        true -> {
+            $name = bytes;
+            true
+        },
+        false -> (false)
+    }
+}
+machine parse(
+    f: @[u64; 8],
+    out: @mutable [u8; 13],
+    i: u64,
+    ended: bool
+) -> bool
+    terminates by i -> |nat|::Nat::IncreasingTo(13u64)
+{
+    transition i < 13 {
+        true -> {
+            let ch: u64 = (f[5 + i / 8] >>(i % 8 * 8)) & 255;
+            let previous: u64 = i -| 1;
+            let trailing: bool = out[previous] == 32;
+            out[i] = match ch >= 97 && ch <= 122 {
+                true -> (ch -| 32) as u8,
+                false -> ch as u8
+            };
+            transition {
+                ch == 0 && (i == 0 || trailing) -> (false),
+                ch != 0 && (ended || ch < 32 || ch > 126 || (ch == 32 && i == 0)) -> (false),
+                _ -> parse(f, out, i + 1, ch == 0)
+            }
+        },
+        false -> (out[12] != 32)
+    }
+}
+
+public machine icon(
+    frame: @[u64; 8]
+) -> [u64; 3] {
+    let art: [u64; 3] = [frame[5], frame[6], frame[7]];
+    // A bitmap has a single foreground colour and sixteen rows of eight bits.
+    let mask: bool = art[0] >> 12 == 4;
+    transition frame[4] == |assets|::ICON && (mask || (art[0] & 0xffffffff != 0 && shapes(@art, 0, false))) {
+        true -> (art),
+        false -> ([0, 0, 0])
+    }
+}
+
+public machine command(
+    art: @[u64; 3],
+    i: u64
+) -> u64
+    requires i < 6
+{
+    (art[i / 2] >>((i % 2) * 32)) & 0xffffffff
+}
+
+machine shapes(
+    art: @[u64; 3],
+    i: u64,
+    ended: bool
+) -> bool
+    terminates by i -> |nat|::Nat::IncreasingTo(6u64)
+{
+    transition i < 6 {
+        true -> {
+            let c: u64 = command(art, i);
+            let op: u64 = c >> 28;
+            let x: u64 = (c >> 12) & 15;
+            let y: u64 = (c >> 8) & 15;
+            let w: u64 = (c >> 4) & 15;
+            let h: u64 = c & 15;
+            transition c != 0 && (ended || op == 0 || op > 3 || x + w > 15 || y + h > 15 || (op == 3 && w != h)) {
+                true -> (false),
+                false -> shapes(art, i + 1, c == 0)
+            }
+        },
+        false -> (true)
+    }
+}
