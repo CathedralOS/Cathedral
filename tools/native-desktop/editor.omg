@@ -23,6 +23,8 @@ public data Task {
     files: |documents|::Files;
     epoch: u64;
     waiting: bool;
+    background: u64;
+    text_image: |op|::Image;
     close_image: |op|::Image;
     tabs: |op|::Image;
     tab_kind: u64;
@@ -75,6 +77,7 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
         |op|::Command::CreateSurface { epoch, rank } -> decode(cmd, |presentation|::create(b, t.epoch, epoch, rank)),
         |op|::Command::Paint { epoch, surface, width, height, color } -> {
             let words: [u64; 8] = |presentation|::paint(b, s, t.epoch, epoch, surface, width, height, color);
+            match words[0] == 0 { true -> { t.background = color; }, false -> {} };
             // Repainting the base must preserve unchanged higher surfaces.
             match words[0] == 0 && t.close_image.epoch == epoch {
                 true -> { _ = draw(@t.app, s, t.close_image, 0, 0); }, false -> {}
@@ -86,7 +89,10 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
         },
         // The native display reads the app's raster on publication.
         |op|::Command::StageText { offset, words } -> (|op|::Reply::Complete),
-        |op|::Command::PublishText { image } -> draw(@t.app, s, image, 3, 0),
+        |op|::Command::PublishText { image } -> {
+            t.text_image = image;
+            transition { _ -> draw(@t.app, s, image, 3, 0) }
+        },
         |op|::Command::Decorate { image, decoration } -> {
             let kind: u64 = match decoration {
                 |op|::Decoration::Close -> 0, |op|::Decoration::Temporary -> 1, |op|::Decoration::Tabs -> 2
@@ -125,4 +131,15 @@ machine decode(cmd: |op|::Command, words: [u64; 8]) -> |op|::Reply {
     mutable result: |application|::Work;
     |replies|::decoded(@mutable result, @request, words);
     result.event.reply
+}
+
+// Repaint from committed surfaces without waking a background task or
+// replaying input when an overlapping window moves.
+public machine repaint(t: @Task, s: @mutable |screen|::Screen) terminates? {
+    let w: u64 = s.area.width;
+    let h: u64 = s.area.height;
+    |screen|::fill(s, 0, 0, w, h, t.background);
+    _ = draw(@t.app, s, t.close_image, 0, 0);
+    _ = draw(@t.app, s, t.tabs, t.tab_kind, 0);
+    _ = draw(@t.app, s, t.text_image, 3, 0);
 }

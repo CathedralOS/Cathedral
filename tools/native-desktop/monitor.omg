@@ -1,0 +1,156 @@
+// Local Matrix diagnostics. No host counters or other Matrix instances.
+// Task rows are resolved anew for every event, with no persistent handles.
+use launcher.omg;
+use tasks.omg;
+use screen.omg;
+use documents.omg;
+use ink.omg;
+use utility_ui.omg as ui;
+use {protocol}/main.omg as protocol;
+
+machine id(bar: @|launcher|::Launcher, slot: u64) -> u64 {
+    let row: [u64; 8] = |tasks|::row(@bar.owner, slot);
+    match row[1] != 0 && row[2] >= 2 && row[2] <= 6 { true -> row[2], false -> 0 }
+}
+
+machine count(bar: @|launcher|::Launcher) -> u64 {
+    ((id(bar, 0) != 0) as u64) +| ((id(bar, 1) != 0) as u64) +| ((id(bar, 2) != 0) as u64)
+}
+
+machine task(bar: @|launcher|::Launcher, position: u64) -> u64 {
+    let a: u64 = id(bar, 0);
+    let b: u64 = id(bar, 1);
+    let c: u64 = id(bar, 2);
+    let used: u64 = (a != 0) as u64;
+    match {
+        a != 0 && position == 0 -> a,
+        b != 0 && position == used -> b,
+        position == used +| ((b != 0) as u64) -> c,
+        _ -> 0
+    }
+}
+
+machine pitch(h: u64) -> u64 ensures result > 0 { match h >= 300 { true -> 58, false -> 43 } }
+
+public machine input(s: @|screen|::Screen, at: @mutable u64, bar: @|launcher|::Launcher,
+    e: |screen|::Event, stats: bool) -> u64 {
+    let w: u64 = s.area.width;
+    let h: u64 = s.area.height;
+    let key: u64 = |ui|::key(e);
+    let n: u64 = count(bar);
+    let step: u64 = pitch(h);
+    let index: u64 = (e.b -| 42) / step;
+    match $at >= n { true -> { $at = 0; }, false -> {} };
+    transition {
+        |ui|::hit(e, 16, h -| 44, 116, 30) -> match stats { true -> 9, false -> 10 },
+        stats && key == |protocol|::ENTER -> (9),
+        stats || n == 0 -> (0),
+        key == |protocol|::UP -> { $at = $at -| 1; 0 },
+        key == |protocol|::DOWN && $at +| 1 < n -> { $at = $at +| 1; 0 },
+        key == |protocol|::ENTER || |ui|::hit(e, w -| 132, h -| 44, 116, 30) -> task(bar, $at),
+        |ui|::hit(e, 16, 42, w -| 32, n *| step) && index < n && (e.b -| 42) % step < step -| 5 -> {
+            $at = index;
+            task(bar, index)
+        },
+        _ -> (0)
+    }
+}
+
+public machine list(s: @mutable |screen|::Screen, at: u64, bar: @|launcher|::Launcher) terminates? {
+    let w: u64 = s.area.width;
+    let h: u64 = s.area.height;
+    let n: u64 = count(bar);
+    let selected: u64 = match at < n { true -> at, false -> 0 };
+    |ink|::text(s, 20, 14, "Running apps", |ui|::TEXT);
+    |ui|::number(s, w -| 116, 14, n, |ui|::MINT);
+    |ink|::text(s, w -| 98, 14, "of 3 slots", |ui|::DIM);
+    match n == 0 {
+        true -> {
+            |ink|::text(s, 22, 74, "No running apps", |ui|::TEXT);
+            |ink|::text(s, 22, 100, "Launch one from the bar.", |ui|::DIM);
+        },
+        false -> rows(s, bar, selected, n, 0)
+    };
+    |ui|::button(s, 16, h -| 44, 116, "Monitor", false, true);
+    |ui|::button(s, w -| 132, h -| 44, 116, "Switch to", true, n != 0)
+}
+
+machine rows(s: @mutable |screen|::Screen, bar: @|launcher|::Launcher,
+    at: u64, n: u64, index: u64) terminates? {
+    transition index < n && index < 3 {
+        true -> {
+            let step: u64 = pitch(s.area.height);
+            let top: u64 = 42 +| index *| step;
+            let y: u64 = top +| step / 2 -| 10;
+            let w: u64 = s.area.width;
+            let program: u64 = task(bar, index);
+            let ticket: u64 = |tasks|::ticket(@bar.owner, program);
+            let active: bool = program == |tasks|::active(@bar.owner);
+            let held: bool = match program {
+                3 -> bar.owner.protected_notes,
+                4 -> bar.owner.protected_child,
+                5 -> bar.owner.uncertain[0],
+                6 -> bar.owner.uncertain[1],
+                _ -> false
+            };
+            let bg: u64 = match index == at { true -> |ui|::SELECT, false -> |ui|::CARD };
+            |ink|::round(s, 16, top, w -| 32, step -| 5, 8, bg);
+            |ui|::app(s, bar, program, 25, y, bg);
+            match w >= 550 {
+                true -> {
+                    |ink|::text(s, 184, y, "Task", |ui|::DIM);
+                    |ui|::number(s, 230, y, ticket, |ui|::DIM);
+                },
+                false -> {}
+            };
+            let status: @[u8] = match { held -> "Check on close", active -> "Selected", _ -> "Running" };
+            let fg: u64 = match { held -> 0xffce87, active -> |ui|::MINT, _ -> |ui|::DIM };
+            |ink|::text(s, w -| 142, y, status, fg);
+            transition { _ -> rows(s, bar, at, n, index + 1) }
+        },
+        false -> {}
+    }
+}
+
+public machine stats(s: @mutable |screen|::Screen, bar: @|launcher|::Launcher,
+    docs: @|documents|::Files, steps: u64, frames: u64) terminates? {
+    let w: u64 = s.area.width;
+    let h: u64 = s.area.height;
+    let height: u64 = match h >= 310 { true -> 74, false -> 54 };
+    let storage: bool = !bar.owner.no_app_storage;
+    |ink|::text(s, 20, 14, "This workspace", |ui|::TEXT);
+    |ink|::text(s, w -| 146, 14, "Current totals", |ui|::MINT);
+    metric(s, 42, height, "Guest steps", steps, |ui|::MINT);
+    metric(s, 48 +| height, height, "Guest frames", frames, |ui|::BLUE);
+    match h >= 310 {
+        true -> {
+            let n: u64 = count(bar);
+            |ink|::text(s, 20, 214, "App slots", |ui|::DIM);
+            |ui|::number(s, 108, 214, n, |ui|::TEXT);
+            |ink|::text(s, 124, 214, "/ 3", |ui|::DIM);
+            match storage && docs.count <= 8 {
+                true -> {
+                    |ink|::text(s, 180, 214, "Notes", |ui|::DIM);
+                    |ui|::number(s, 234, 214, docs.count, |ui|::TEXT);
+                    |ink|::text(s, 250, 214, "/ 8", |ui|::DIM);
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+    |ui|::button(s, 16, h -| 44, 116, "Tasks", false, true);
+    let label: @[u8] = match {
+        !storage -> "Storage unavailable", bar.directory.read_only -> "Read-only storage", _ -> "Writable storage"
+    };
+    |ink|::text(s, w -| 184, h -| 37, label, |ui|::DIM)
+}
+
+machine metric(s: @mutable |screen|::Screen, y: u64, h: u64, label: @[u8], value: u64, tint: u64) terminates? {
+    let w: u64 = s.area.width;
+    let top: u64 = y +| h / 2 -| 8;
+    |ink|::round(s, 16, y, w -| 32, h, 10, |ui|::CARD);
+    |ink|::round(s, 28, top -| 1, 4, 18, 2, tint);
+    |ink|::text(s, 41, top, label, |ui|::DIM);
+    |ui|::number(s, w -| 190, top, value, |ui|::TEXT)
+}

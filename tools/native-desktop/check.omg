@@ -2,6 +2,14 @@
 // the Win32 event pump. Keep native window dispatch covered separately.
 use {system}/console.omg;
 use workspace.omg;
+use action_checks.omg;
+use panes.omg;
+use desk.omg;
+use {matrix}/children/configuration/placement.omg as rect;
+use stock.omg;
+use ink_checks.omg;
+use utility_checks.omg;
+use stock_checks.omg;
 use resume.omg;
 use screen.omg;
 use viewport.omg;
@@ -42,7 +50,7 @@ use {hosted}/channel.omg;
 use {session}/session.omg;
 use {contracts}/user.omg;
 
-machine entry() crashes? Trap terminates? {
+machine entry() blocks? crashes? Trap terminates? {
     scale();
     geometry();
     images();
@@ -53,8 +61,23 @@ machine entry() crashes? Trap terminates? {
     independent(false);
     independent(true);
     coexistence();
+    windows();
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
+    check(|ink_checks|::verify(@mutable s));
+    check(|utility_checks|::verify());
+    check(|action_checks|::verify());
+    check(|stock_checks|::verify());
+    check(blocks? |stock|::mount(@mutable w.library));
+    match w.library.ready {
+        true -> {
+            check(|stock_checks|::exercise(@w.library));
+            w.library.ready = false;
+            |console|::Console::write_line("PASS: launched and saved both stock CXEs, verified isolation and relaunch");
+        },
+        false -> {}
+    };
+    |console|::Console::write_line("PASS: desktop text, clipping, utility actions and stock backing");
     |workspace|::start(@mutable w, @mutable s);
     check(!w.io.failed && w.io.exchanges > 0 && !w.io.kernel.scheduler.has_current);
     check(w.io.kernel.tasks[0].report.ipc_sent == w.io.exchanges);
@@ -728,7 +751,9 @@ machine independent(native_image: bool) crashes? Trap terminates? {
     verify(w.levels[0].guests[0].session.storage.enabled && (|resume|::position(@w) >> 19) == 1, "FAIL: private offer and idle resume");
     verify(|install|::change(@mutable w, @mutable s, @file, 5) in |packages|::Result::Running, "FAIL: running removal");
     |workspace|::shortcut(@mutable w, @mutable s, 0);
-    verify(|tasks|::active(@w.levels[0].bar.owner) == 2 && !|workspace|::pulse(@mutable w, @mutable s), "FAIL: background pause");
+    verify(|tasks|::active(@w.levels[0].bar.owner) == 2 && |workspace|::pulse(@mutable w, @mutable s)
+        && w.levels[0].guests[0].state == |runner|::EMPTY && w.levels[0].windows.focus == 2
+        && |tasks|::active(@w.levels[0].bar.owner) == 2, "FAIL: background exit disturbed foreground");
     |workspace|::shortcut(@mutable w, @mutable s, 3);
     verify(|workspace|::pulse(@mutable w, @mutable s), "FAIL: foreground slice");
     verify(w.levels[0].guests[0].state == |runner|::EMPTY && |tasks|::active(@w.levels[0].bar.owner) == 2, "FAIL: exit and linked fallback");
@@ -741,6 +766,8 @@ machine independent(native_image: bool) crashes? Trap terminates? {
     |workspace|::shortcut(@mutable w, @mutable s, 3);
     verify(w.levels[1].guests[0].state == |runner|::ACTIVE && !w.levels[1].guests[0].session.storage.enabled, "FAIL: no implicit grant");
     |workspace|::up(@mutable w, @mutable s);
+    verify(!|workspace|::pulse(@mutable w, @mutable s) && w.levels[1].guests[0].state == |runner|::ACTIVE,
+        "FAIL: a parked Matrix kept running");
     verify(|install|::change(@mutable w, @mutable s, @file, 5) in |packages|::Result::Removed, "FAIL: remove closed item");
     verify(w.shelves[0].items[0].length == 0 && w.shelves[1].items[0].length == 8400, "FAIL: realm isolation");
     |console|::Console::write_line("PASS: private installs, metadata, actual x64 exit, slot reuse and nested import policy");
@@ -852,9 +879,10 @@ machine coexistence() crashes? Trap terminates? {
     verify(|tasks|::active(@w.levels[0].bar.owner) == 6 && w.levels[0].guests[0].state == |runner|::ACTIVE
         && w.levels[0].guests[1].state == |runner|::ACTIVE, "FAIL: simultaneous installs");
     verify(|workspace|::pulse(@mutable w, @mutable s) && w.levels[0].guests[1].state == |runner|::EMPTY
-        && w.levels[0].guests[0].state == |runner|::ACTIVE, "FAIL: CTH exit disturbed ELF");
+        && w.levels[0].guests[0].state == |runner|::EMPTY
+        && |tasks|::active(@w.levels[0].bar.owner) == 0, "FAIL: simultaneous CXE and ELF exits");
     |workspace|::shortcut(@mutable w, @mutable s, 3);
-    verify(|workspace|::pulse(@mutable w, @mutable s) && w.levels[0].guests[0].state == |runner|::EMPTY, "FAIL: ELF resume");
+    verify(|workspace|::pulse(@mutable w, @mutable s) && w.levels[0].guests[0].state == |runner|::EMPTY, "FAIL: independent ELF relaunch");
     |console|::Console::write_line("PASS: failed CTH admission, retry beside a live ELF, distinct stores and independent exits");
 }
 machine candidate(file: @mutable |packages|::Source) {
@@ -894,4 +922,86 @@ machine candidate(file: @mutable |packages|::Source) {
     file.bytes[8264] = 1;
     file.bytes[8336] = 67; file.bytes[8337] = 84; file.bytes[8338] = 72; file.bytes[8339] = 73; file.bytes[8340] = 67; file.bytes[8341] = 79; file.bytes[8342] = 48; file.bytes[8343] = 49; file.bytes[8344] = 255; file.bytes[8345] = 79;
     file.bytes[8368] = 67; file.bytes[8369] = 84; file.bytes[8370] = 72; file.bytes[8371] = 84; file.bytes[8372] = 73; file.bytes[8373] = 84; file.bytes[8374] = 48; file.bytes[8375] = 49; file.bytes[8376] = 84; file.bytes[8377] = 69; file.bytes[8378] = 83; file.bytes[8379] = 84;
+}
+
+
+// Feed the same absolute coordinates as the Windows adapter, including
+// drag releases outside the original window. Reuse a single workspace.
+machine windows() crashes? Trap terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    |workspace|::start(@mutable w, @mutable s);
+    click(@mutable w, @mutable s, 400, 300);
+    key(@mutable w, @mutable s, 5);
+    |workspace|::shortcut(@mutable w, @mutable s, 1);
+    key(@mutable w, @mutable s, 15);
+    let ticket: u64 = |tasks|::ticket(@w.levels[0].bar.owner, 3);
+    let a: |rect|::Rectangle = |desk|::area(@w.levels[0]);
+    let notes: |rect|::Rectangle = |panes|::local(|panes|::frame(w.levels[0].windows.items[3], a), a);
+    verify(w.levels[0].windows.focus == 3 && ticket != 0 && notes.width < a.width, "FAIL: missing Notes frame");
+    |workspace|::hotkey(@mutable w, @mutable s, 7);
+    let files: |rect|::Rectangle = |panes|::local(|panes|::frame(w.levels[0].windows.items[7], a), a);
+    let work: u64 = w.io.exchanges;
+    |workspace|::compose(@mutable w, @mutable s);
+    |workspace|::compose(@mutable w, @mutable s);
+    verify(w.io.exchanges == work && w.levels[0].windows.focus == 7, "FAIL: repaint woke an editor");
+    click(@mutable w, @mutable s, notes.x +| notes.width -| 53, notes.y +| 18);
+    verify(w.levels[0].windows.items[3].mode == 1 && w.levels[0].windows.focus == 3, "FAIL: raise and maximize");
+    click(@mutable w, @mutable s, a.x +| a.width -| 53, a.y +| 18);
+    verify(w.levels[0].windows.items[3].mode == 0, "FAIL: restore");
+    click(@mutable w, @mutable s, notes.x +| notes.width -| 87, notes.y +| 18);
+    verify(w.levels[0].windows.items[3].hidden && w.levels[0].windows.focus == 7, "FAIL: minimize");
+    drag(@mutable w, @mutable s, files.x +| 50, files.y +| 15, a.x, a.y +| 80);
+    verify(w.levels[0].windows.items[7].mode == 2, "FAIL: left snap");
+    let split: u64 = a.x +| a.width / 2;
+    drag(@mutable w, @mutable s, split -| 5, a.y +| a.height -| 5, split +| 65, a.y +| a.height -| 15);
+    verify(w.levels[0].windows.items[7].normal.width == a.width / 2 +| 70, "FAIL: captured resize");
+    |workspace|::shortcut(@mutable w, @mutable s, 1);
+    verify(!w.levels[0].windows.items[3].hidden && w.levels[0].windows.focus == 3
+        && |tasks|::ticket(@w.levels[0].bar.owner, 3) == ticket, "FAIL: restore replaced the editor");
+    click(@mutable w, @mutable s, notes.x +| notes.width -| 18, notes.y +| 18);
+    verify(|workspace|::pending_close(@w), "FAIL: title X discarded draft");
+    |workspace|::confirm(@mutable w, @mutable s, false);
+    check(w.levels[0].notes.app.draft[0] == 97);
+    key(@mutable w, @mutable s, 6);
+    click(@mutable w, @mutable s, notes.x +| notes.width -| 18, notes.y +| 18);
+    verify(w.levels[0].windows.focus == 7 && w.levels[0].windows.items[3].ticket == 0, "FAIL: close did not return to Files");
+    |console|::Console::write_line("PASS: overlapping windows, redraw without wakes, focus, snap, resize, restore and protected close");
+    panels(@mutable w, @mutable s);
+    machine drag(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, x: u64, y: u64, end_x: u64, end_y: u64) terminates? {
+        |workspace|::input(w, s, |screen|::Event { kind: 257, a: x, b: y });
+        |workspace|::motion(w, s, end_x, end_y);
+        transition { _ -> |workspace|::input(w, s, |screen|::Event { kind: 1, a: end_x, b: end_y }) }
+    }
+    machine panels(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
+        |workspace|::hotkey(w, s, 12);
+        |workspace|::wheel(w, s, false);
+        check(w.levels[0].prompt.cursor == 1);
+        |workspace|::wheel(w, s, true);
+        check(w.levels[0].prompt.cursor == 0);
+        key(w, s, 30);
+        key(w, s, 33);
+        key(w, s, 5);
+        verify(|workspace|::modal(w) && w.levels[0].prompt.broker.pending != 0 && w.levels[0].windows.focus == 7,
+            "FAIL: ps must ask before showing Tasks");
+        key(w, s, 5);
+        verify(!|workspace|::modal(w) && w.levels[0].windows.focus == 9, "FAIL: confirmed ps");
+        |workspace|::hotkey(w, s, 8);
+        let margin: u64 = w.levels[0].bar.directory.config.margin;
+        key(w, s, 4);
+        verify(w.realms[0].config.margin == margin +| 16 && w.levels[0].windows.focus == 8, "FAIL: preferences commit");
+        |workspace|::toggle(w, false);
+        key(w, s, 3);
+        check(w.realms[0].config.margin == margin +| 16);
+        |workspace|::toggle(w, true);
+        |workspace|::hotkey(w, s, 11);
+        check(!|workspace|::modal(w));
+        |workspace|::shortcut(w, s, 2);
+        verify(w.depth == 2 && w.levels[1].windows.focus == 0 && w.levels[1].windows.serial == 0, "FAIL: child inherited parent panels");
+        |workspace|::hotkey(w, s, 10);
+        check(w.levels[1].windows.focus == 0);
+        |workspace|::up(w, s);
+        verify(w.levels[0].windows.focus == 8 && !w.io.failed, "FAIL: lost parent windows");
+        |console|::Console::write_line("PASS: scoped command approval, settings publication, read-only and per-Matrix panel focus");
+    }
 }

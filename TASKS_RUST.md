@@ -546,7 +546,64 @@ artwork to a CXE or convert a transitional ELF. The [decoder](source/kernel/core
 and [image checks](source/kernel/core/user_tasks/geometry.omg) are shared
 by CINE and kernel startup. The [declaration reader](source/platform/contracts/imports/image.omg)
 uses the same header contract for bounded reads. Keep ELF support during
-the migration. The existing distribution build still uses `build-user`.
+the migration. The interactive profile now packages nine application
+sources as CXE. Startup roles, noninteractive profiles and older Preview
+templates retain their existing encodings. Existing saved guest disks
+are not reformatted.
+
+#### Interactive desktop and shared applications
+
+The [Windows desktop](tools/native-desktop/README.md#work-with-several-windows)
+keeps a window stack per Matrix. The owner resolves decorations and
+utility panels, then delegates the focused application's local rectangle
+through World. [Files, Settings, Tasks and Monitor](tools/native-desktop/UTILITIES.md)
+are owner tools. [Ask and Terminal](tools/native-desktop/OPERATIONS.md)
+use local commands, a one-use approval bound to the current offer and
+focus, and an in-memory decision history. They have no external planner
+or shell. Do not count these panels as independent guest executables.
+
+Use [stock staging](tools/native-desktop/STOCK.md) to run the same
+Notes and Colors executables in CINE and on a fresh interactive guest
+disk. Direct launches without pins use linked adapters. Chooser and
+Background remain linked in Windows. The next parity work is a broker
+for the owner's catalogue and placement requests and a measured path
+for background rendering. Preserve the distinction between a stock
+storage binding and an install's private data, including when a
+third-party title matches a stock app.
+
+The [interpreter](tools/hosted-x64/README.md) now batches bounded REP
+operations and recognizes repeated compare/branch sequences. Five
+interleaved runs per build on one Linux CPU with Omega `a2c7dfc721a`
+reduced median user CPU for the standalone Notes test from 3.372 s to
+1.446 s, with identical logs. Wall time varied with compiler load.
+The Windows runner under Wine and the Linux runner matched baseline
+output for Notes, Colors and Background. The [portable runtime
+experiment](wiki/drafts/portable_app_execution.md) records a freestanding
+WebAssembly check of the driver and the missing native entry provider.
+No additional runtime or execution format has been selected.
+
+The fresh interactive staging test reused the compatibility UEFI kernel
+(`4f91fecd`) and startup executables. It verified 1,169 records. The
+Preview template verified 1,177. Both root and nested Notes and Colors
+matched the Windows stages byte for byte. QEMU 8.2 TCG booted both disks.
+Fresh login, Notes input and F1 commit passed. The Preview test also
+reopened the text and launched Colors. Reinstalling a saved volume can
+still compact unchanged realm data, including with the old ELF template.
+The Linux harness passed its self-test, single-app build, stock staging
+and missing-LLVM checks. The Windows harness self-test ran under Wine.
+
+The Linux workspace ran 40 checks without staged programs and 41 with
+both pins, including simultaneous exits, parked levels, draft protection,
+stacking, snapping, resize, settings and command approval. The Windows
+desktop under Wine opened both a parent and two nested bars. A saved
+Notes record appeared in Files and survived a cold resume. Side snapping,
+command review, return through a parent control and cancelling a dirty
+close worked. A separate Field Notes install ran beside stock Notes
+with independent text. The grandchild ran Colors and Monitor. Windows
+F5 argument flow ran in PowerShell with Linux host tools substituted.
+Native Windows and a cold build of the current kernel remain unverified.
+
+#### Earlier linker and compatibility checks
 
 The harness built Colors from the single-app command on Linux x86-64
 with Omega `a2c7dfc721a` and LLVM 19. Direct images matched the converted

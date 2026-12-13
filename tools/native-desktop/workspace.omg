@@ -2,6 +2,13 @@
 // catalogue and drafts while a child occupies the view. Backing survives
 // retirement and is keyed by profile and the nested program's path.
 use screen.omg;
+use desk.omg;
+use stock.omg;
+use command.omg;
+use interaction.omg as ui;
+use chrome.omg;
+use panes.omg;
+use utilities.omg;
 use packages.omg;
 use guest.omg;
 use {engine}/process.omg as runner;
@@ -25,17 +32,8 @@ public data Realm [copy] {
     color: [u8; 6];
     revision: u64;
 }
-public data Level {
-    guests: [|runner|::Process; 2];
-    background: |backdrop|::Task;
-    omit_child_storage: bool;
-    no_keys: bool;
-    no_writes: bool;
-    bar: |launcher|::Launcher;
-    colors: |swatches|::Task;
-    notes: |editor|::Task;
-}
 public data Session {
+    library: |stock|::Library;
     io: |bus|::Bus;
     seat: |routing|::Seat;
     picker: |launcher|::Launcher;
@@ -45,7 +43,7 @@ public data Session {
     depth: u64;
     live: u64;
     read_only_at: u64;
-    levels: [Level; 3];
+    levels: [|desk|::Level; 3];
     shelves: [|packages|::Shelf; 9];
     realms: [Realm; 9];
     changed: bool;
@@ -59,10 +57,12 @@ public machine toggle(w: @mutable Session, keyboard: bool) {
     transition {
         w.depth == 0 || i >= 3 -> {},
         keyboard && (w.seat.withheld_at == 0 || w.seat.withheld_at == w.depth) -> {
+            |command|::cancel(@mutable w.levels[i].prompt);
             w.levels[i].no_keys = !w.levels[i].no_keys;
             grants(w);
         },
         !keyboard && (w.read_only_at == 0 || w.read_only_at == w.depth) -> {
+            |command|::cancel(@mutable w.levels[i].prompt);
             w.levels[i].no_writes = !w.levels[i].no_writes;
             grants(w);
         },
@@ -157,14 +157,162 @@ machine ticket(w: @Session) -> u64 {
         false -> (0)
     }
 }
-public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|::Event) terminates? {
-    let selected: u64 = ticket(w);
+public machine modal(w: @Session) -> bool {
     let i: u64 = w.depth -| 1;
-    match w.depth > 0 && i < 3 {
+    w.depth > 0 && i < 3 && w.levels[i].prompt.visible
+}
+public machine hotkey(w: @mutable Session, s: @mutable |screen|::Screen, id: u64) terminates? {
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 3 && id >= 7 && id <= 12 && w.seat.withheld_at == 0 && !w.io.failed
+        && !w.levels[i].prompt.visible && !w.levels[i].bar.app.editing && !w.levels[i].bar.app.expanded {
+        true -> select(w, s, i, id),
+        false -> {}
+    }
+}
+// Wheel events scroll the focused owner's list only. They never become
+// synthetic key presses at a guest endpoint.
+public machine wheel(w: @mutable Session, s: @mutable |screen|::Screen, up: bool) terminates? {
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 3 && !w.io.failed && w.seat.withheld_at == 0
+        && !w.levels[i].bar.app.editing && !w.levels[i].bar.app.expanded
+        && (w.levels[i].prompt.visible || w.levels[i].windows.focus >= 7) {
+        true -> input(w, s, |screen|::Event { kind: 2, a: match up { true -> 1, false -> 2 }, b: 1 }),
+        false -> {}
+    }
+}
+public machine motion(w: @mutable Session, s: @mutable |screen|::Screen, x: u64, y: u64) {
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 3 && w.levels[i].windows.drag != 0 {
+        true -> {
+            let a: |placement|::Rectangle = |desk|::area(@w.levels[i]);
+            |panes|::drag(@mutable w.levels[i].windows, a, x -| a.x, y -| a.y, false);
+            s.dirty = true;
+        },
+        false -> {}
+    }
+}
+public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|::Event) terminates? {
+    // An ancestor still owns its own bar. Selecting one of its tools
+    // parks the child path with the same rules as F7.
+    match raw.kind & 0x7ff == 257 && w.depth > 1 && !modal(w) && !w.io.failed {
+        true -> {
+            let outer: bool = tool_hit(@w.levels[0], raw);
+            let middle: bool = w.depth == 3 && tool_hit(@w.levels[1], raw);
+            match w.depth == 3 && outer { true -> up(w, s), false -> {} };
+            match outer || middle { true -> up(w, s), false -> {} };
+        },
+        false -> {}
+    };
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 3 && !w.io.failed {
+        true -> {
+            let overlay: bool = w.levels[i].prompt.visible;
+            let keys: bool = w.seat.withheld_at == 0;
+            let r: |ui|::Request = |ui|::resolve(@mutable w.levels[i], s, raw, keys);
+            match overlay && !w.levels[i].prompt.visible {
+                true -> refresh(@mutable w.io, @mutable w.levels[i], s),
+                false -> {}
+            };
+            s.dirty = s.dirty || r.action != |ui|::FORWARD;
+            transition r.action {
+                |ui|::FORWARD -> forward(w, s, raw),
+                |ui|::SELECT -> select(w, s, i, r.target),
+                |ui|::PREFERENCE -> preference(w, s, i, r.target),
+                |ui|::CONSUME -> {},
+                _ -> {
+                    let active: u64 = |tasks|::active(@w.levels[i].bar.owner);
+                    match r.target < 7 && (active != r.target || w.levels[i].windows.focus != r.target) {
+                        true -> select(w, s, i, r.target),
+                        false -> {}
+                    };
+                    transition {
+                        r.action == |ui|::CLIENT && w.levels[i].windows.focus == r.target -> forward(w, s, raw),
+                        r.action == |ui|::HIDE || r.action == |ui|::CLOSE -> dismiss(w, s, i, r.target, r.action == |ui|::HIDE),
+                        r.action == |ui|::RELAYOUT && r.target < 7 -> resume(@mutable w.io, @mutable w.levels[i], s, idle(), true),
+                        _ -> {}
+                    }
+                }
+            }
+        },
+        false -> forward(w, s, raw)
+    }
+}
+machine tool_hit(l: @|desk|::Level, e: |screen|::Event) -> bool {
+    let bar: |placement|::Rectangle = |settings|::absolute(l.bar.view, l.bar.view.bar);
+    |panes|::inside(bar, e.a, e.b) && |chrome|::hit(@l.bar, e.a -| bar.x, e.b -| bar.y) != 0
+}
+machine refresh(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen) terminates? {
+    l.bar.epoch = l.bar.epoch +| 1;
+    l.bar.refresh = true;
+    transition { _ -> |launcher|::run(b, @mutable l.bar, s, idle()) }
+}
+machine select(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u64) requires i < 3 terminates? {
+    s.dirty = true;
+    w.refused = false;
+    transition {
+        id == 11 || id == 12 -> |command|::open(@mutable w.levels[i].prompt, id == 12),
+        id >= 7 && id <= 10 -> raise(@mutable w.levels[i], id),
+        id >= 2 && id <= 6 && |tasks|::open(@mutable w.levels[i].bar.owner, id) != 0 -> {
+            refresh(@mutable w.io, @mutable w.levels[i], s);
+            transition id == 4 {
+                true -> enter(w, s),
+                false -> {
+                    let drag: u64 = w.levels[i].windows.drag;
+                    raise(@mutable w.levels[i], id);
+                    w.levels[i].windows.drag = drag;
+                    launch(w, s, i);
+                    transition { _ -> resume(@mutable w.io, @mutable w.levels[i], s, idle(), true) }
+                }
+            }
+        },
+        _ -> {}
+    }
+}
+machine preference(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, action: u64) requires i < 3 terminates? {
+    transition !w.levels[i].bar.directory.read_only && !w.levels[i].bar.owner.no_app_storage && !w.levels[i].bar.app.editing {
+        true -> {
+            w.levels[i].bar.directory.config = |utilities|::preference(w.levels[i].bar.directory.config, action);
+            w.levels[i].bar.refresh = true;
+            publish(w, i);
+            let size: |viewport|::Size = s.size;
+            transition { _ -> resize(w, s, size) }
+        },
+        false -> {}
+    }
+}
+machine dismiss(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u64, hide: bool) requires i < 3 terminates? {
+    transition {
+        hide || id >= 7 -> {
+            |panes|::remove(@mutable w.levels[i].windows, id, hide);
+            transition { _ -> reveal(w, s, i) }
+        },
+        |tasks|::active(@w.levels[i].bar.owner) != id -> {},
+        |tasks|::close(@mutable w.levels[i].bar.owner) -> {
+            release(@mutable w.io, @mutable w.levels[i], id);
+            refresh(@mutable w.io, @mutable w.levels[i], s);
+            transition { _ -> reveal(w, s, i) }
+        },
+        _ -> { w.levels[i].bar.owner.confirm = ticket(w); }
+    }
+}
+machine reveal(w: @mutable Session, s: @mutable |screen|::Screen, i: u64) requires i < 3 terminates? {
+    let top: |panes|::Hit = |panes|::hit(@w.levels[i].windows, w.levels[i].bar.view.app, 0, 0, true);
+    transition top.id != 0 {
+        true -> select(w, s, i, top.id),
+        false -> {}
+    }
+}
+machine forward(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|::Event) terminates? {
+    let selected: u64 = ticket(w);
+    let depth: u64 = w.depth;
+    let i: u64 = depth -| 1;
+    match depth > 0 && depth < 4 && i < 3 {
         true -> {
             w.seat.layouts[1] = w.levels[0].bar.view;
             w.seat.layouts[2] = w.levels[1].bar.view;
             w.seat.layouts[3] = w.levels[2].bar.view;
+            let id: u64 = w.levels[i].windows.focus;
+            w.seat.layouts[depth].app = |panes|::client(@w.levels[i].windows, id, w.levels[i].bar.view.app);
             w.seat.editing = w.levels[i].bar.app.editing || w.levels[i].bar.app.expanded;
         },
         false -> { w.seat.editing = false; }
@@ -224,18 +372,7 @@ machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, target: u64,
             false -> {}
         };
         let into_child: bool = step(@mutable w.io, @mutable w.levels[i], s, bar, e);
-        let realm: u64 = (w.user -| 1) *| 3 +| i;
-        let selected: u64 = |tasks|::active(@w.levels[i].bar.owner);
-        let k: u64 = selected -| 5;
-        match selected >= 5 && k < 2 && realm < 9 && w.levels[i].guests[k].state == |runner|::EMPTY {
-            true -> {
-                let storage: bool = !w.levels[i].bar.owner.no_app_storage;
-                let view: |settings|::Layout = w.levels[i].bar.view;
-                s.area = |settings|::absolute(view, view.app);
-                |guest|::launch(@mutable w.levels[i].guests[k], @w.shelves[realm].items[k], storage, s);
-            },
-            false -> {}
-        };
+        launch(w, s, i);
         match revision != w.levels[i].bar.directory.config.revision || notes != w.levels[i].notes.files.writes || colors != w.levels[i].colors.revision {
             true -> publish(w, i),
             false -> {}
@@ -295,7 +432,7 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
             grants(w);
             let parent: u64 = i -| 1;
             match i > 0 && parent < 3 {
-                true -> { w.levels[parent].bar.owner.parked = false; },
+                true -> { w.levels[parent].bar.owner.parked = false; |command|::cancel(@mutable w.levels[parent].prompt); },
                 false -> {}
             };
             let bounds: |placement|::Rectangle = match i > 0 && parent < 3 {
@@ -313,6 +450,7 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
                 },
                 false -> {
                     w.live = i + 1;
+                    w.levels[i].use_stock = w.library.ready;
                     let backing: Realm = w.realms[realm];
                     let absent: bool = match i > 0 && parent < 3 {
                         true -> w.levels[parent].bar.owner.no_app_storage || w.levels[parent].omit_child_storage,
@@ -329,7 +467,7 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
         false -> {}
     }
 }
-machine boot(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, backing: Realm, bounds: |placement|::Rectangle, nested: bool) terminates? {
+machine boot(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen, backing: Realm, bounds: |placement|::Rectangle, nested: bool) terminates? {
     l.bar.directory.allow_nested = nested;
     l.bar.directory.config = match |settings|::valid(backing.config) {
         true -> backing.config,
@@ -343,7 +481,7 @@ machine boot(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Sc
     // A directory entry alone is no reason to start an app or acquire its endpoints.
     transition { _ -> show(b, l, s) }
 }
-machine show(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen) terminates? {
+machine show(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen) terminates? {
     s.area = l.bar.view.bounds;
     |backdrop|::show(b, @mutable l.background, s);
     l.bar.epoch = l.bar.epoch +| 1;
@@ -351,35 +489,23 @@ machine show(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Sc
     transition { _ -> resume(b, l, s, idle(), true) }
 }
 
-machine step(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, bar: bool, e: |screen|::Event) -> bool terminates? {
+machine step(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen, bar: bool, e: |screen|::Event) -> bool terminates? {
     let selected: u64 = |tasks|::active(@l.bar.owner);
     transition bar || selected == 0 {
         true -> choose(b, l, s, e),
         false -> { resume(b, l, s, e, false); false }
     }
-    machine choose(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, e: |screen|::Event) -> bool terminates? {
+    machine choose(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen, e: |screen|::Event) -> bool terminates? {
         |launcher|::run(b, @mutable l.bar, s, e);
         let closed: u64 = l.bar.owner.closed;
-        let slot: u64 = closed -| 5;
-        match closed >= 5 && slot < 2 {
-            true -> { l.guests[slot].state = |runner|::EMPTY; l.bar.owner.uncertain[slot] = false; },
+        match closed != 0 {
+            true -> release(b, l, closed),
             false -> {}
         };
-        match l.bar.owner.closed {
-            |tasks|::COLORS -> {
-                |bus|::retire(b, l.bar.pair +| 1);
-                mutable blank: |swatches|::Task;
-                blank.bytes = l.colors.bytes;
-                blank.revision = l.colors.revision;
-                l.colors = blank;
-            },
-            |tasks|::NOTES -> {
-                |bus|::retire(b, l.bar.pair +| 2);
-                mutable empty: |editor|::Task;
-                empty.files = l.notes.files;
-                l.notes = empty;
-            },
-            _ -> {}
+        let id: u64 = |tasks|::active(@l.bar.owner);
+        match l.bar.owner.changed && id != 4 && (closed == 0 || l.windows.focus == 0) {
+            true -> raise(l, id),
+            false -> {}
         };
         transition {
             l.bar.resized -> {
@@ -400,15 +526,52 @@ machine step(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Sc
     }
 }
 
-machine resume(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) terminates? {
+machine release(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, closed: u64) {
+    |panes|::remove(@mutable l.windows, closed, false);
+    let k: u64 = closed -| 2;
+    match closed >= 2 && k < 2 {
+        true -> {
+            |stock|::retire(@mutable l.stock, closed);
+            l.bar.owner.stock_pending[k] = false;
+        },
+        false -> {}
+    };
+    let slot: u64 = closed -| 5;
+    match closed >= 5 && slot < 2 {
+        true -> { l.guests[slot].state = |runner|::EMPTY; l.bar.owner.uncertain[slot] = false; },
+        false -> {}
+    };
+    match closed {
+        |tasks|::COLORS -> {
+            |bus|::retire(b, l.bar.pair +| 1);
+            mutable blank: |swatches|::Task;
+            blank.bytes = l.colors.bytes;
+            blank.revision = l.colors.revision;
+            l.colors = blank;
+        },
+        |tasks|::NOTES -> {
+            l.bar.owner.protected_notes = false;
+            |bus|::retire(b, l.bar.pair +| 2);
+            mutable empty: |editor|::Task;
+            empty.files = l.notes.files;
+            l.notes = empty;
+        },
+        _ -> {}
+    };
+}
+machine raise(l: @mutable |desk|::Level, id: u64) {
+    let ticket: u64 = match id >= 7 { true -> id, false -> |tasks|::ticket(@l.bar.owner, id) };
+    |panes|::show(@mutable l.windows, id, ticket, l.bar.view.app);
+}
+machine resume(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) terminates? {
     let id: u64 = |tasks|::active(@l.bar.owner);
-    s.area = |settings|::absolute(l.bar.view, l.bar.view.app);
+    s.area = |panes|::client(@l.windows, id, |desk|::area(l));
     l.colors.read_only = l.bar.directory.read_only;
     l.notes.read_only = l.bar.directory.read_only;
     l.notes.no_storage = l.bar.owner.no_app_storage;
     let client: bool = id == |tasks|::COLORS || id == |tasks|::NOTES;
     let pair: u64 = l.bar.pair +| (id -| 1);
-    let live: bool = match client && |bus|::enter(b, pair) {
+    let live: bool = match client && !l.use_stock && |bus|::enter(b, pair) {
         true -> {
             let running: bool = match id {
                 |tasks|::COLORS -> |swatches|::run(b, @mutable l.colors, s, e, focus),
@@ -419,12 +582,17 @@ machine resume(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::
         },
         false -> true
     };
-    l.bar.owner.protected_notes = |editor|::loss(@l.notes);
+    l.bar.owner.protected_notes = !l.use_stock && |editor|::loss(@l.notes);
     transition {
         !live -> {
             |bus|::retire(b, pair);
             _ = |tasks|::retire(@mutable l.bar.owner, id);
+            |panes|::remove(@mutable l.windows, id, false);
             transition { _ -> show(b, l, s) }
+        },
+        client && l.use_stock -> {
+            |stock|::deliver(@mutable l.stock, id, s, e, focus);
+            l.bar.owner.stock_pending = l.stock.uncertain;
         },
         id >= 5 && id <= 6 -> {
             let k: u64 = id - 5;
@@ -443,6 +611,8 @@ public machine up(w: @mutable Session, s: @mutable |screen|::Screen) terminates?
     transition w.depth > 1 && parent < 3 && !w.io.failed {
         true -> {
             w.refused = false;
+            let old: u64 = w.depth -| 1;
+            match old < 3 { true -> |command|::cancel(@mutable w.levels[old].prompt), false -> {} };
             w.depth = parent + 1;
             grants(w);
             |tasks|::park(@mutable w.levels[parent].bar.owner);
@@ -498,7 +668,7 @@ machine close(w: @mutable Session, s: @mutable |screen|::Screen, all: bool, disc
         w.user = 0;
         transition { _ -> start(w, s) }
     }
-    machine restore(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen) terminates? {
+    machine restore(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen) terminates? {
         _ = |tasks|::retire(@mutable l.bar.owner, |tasks|::MATRIX);
         // The release belonged to the parent, even if the press opened a child.
         |launcher|::run(b, @mutable l.bar, s, |screen|::Event { kind: 0x100000001, a: 0, b: 0 });
@@ -527,7 +697,7 @@ machine retire(w: @mutable Session, first: u64) terminates? {
             |bus|::retire(@mutable w.io, bar +| 1);
             |bus|::retire(@mutable w.io, bar +| 2);
             |bus|::retire(@mutable w.io, w.levels[i].background.pair);
-            mutable fresh: Level;
+            mutable fresh: |desk|::Level;
             w.levels[i] = fresh;
             w.live = i;
             transition { _ -> retire(w, first) }
@@ -542,25 +712,45 @@ public machine pulse(w: @mutable Session, s: @mutable |screen|::Screen) -> bool 
     let realm: u64 = (w.user -| 1) *| 3 +| i;
     transition w.user != 0 && w.depth != 0 && i < 3 && realm < 9 && !w.io.failed {
         true -> {
-            transition |tasks|::active(@w.levels[i].bar.owner) {
-                5 -> turn(w, s, i, realm, 0),
-                6 -> turn(w, s, i, realm, 1),
-                _ -> (false)
-            }
+            // Each runnable CXE gets one bounded slice. Background saves
+            // complete even while a utility or another app owns the seat.
+            let a: bool = stock_turn(w, s, i, 0);
+            let b: bool = stock_turn(w, s, i, 1);
+            let c: bool = turn(w, s, i, realm, 0);
+            let d: bool = turn(w, s, i, realm, 1);
+            a || b || c || d
         },
         false -> (false)
+    }
+    machine stock_turn(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, k: u64)
+    -> bool requires i < 3 && k < 2 terminates? {
+        transition w.levels[i].use_stock && w.levels[i].stock.apps[k].state == |runner|::ACTIVE {
+            true -> {
+                let id: u64 = k + 2;
+                s.area = |panes|::client(@w.levels[i].windows, id, |desk|::area(@w.levels[i]));
+                let saved: bool = |stock|::turn(@mutable w.levels[i].stock, id, @mutable w.levels[i].notes.files,
+                    @mutable w.levels[i].colors, w.read_only_at != 0, s);
+                w.levels[i].bar.owner.stock_pending = w.levels[i].stock.uncertain;
+                match saved { true -> publish(w, i), false -> {} };
+                match w.levels[i].stock.apps[k].state == |runner|::EXITED {
+                    true -> finish(w, s, i, id),
+                    false -> {}
+                };
+                true
+            },
+            false -> (false)
+        }
     }
     machine turn(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, realm: u64, k: u64)
     -> bool requires i < 3 && realm < 9 && k < 2 terminates? {
         transition w.levels[i].guests[k].state == |runner|::ACTIVE {
             true -> {
-                let view: |settings|::Layout = w.levels[i].bar.view;
-                s.area = |settings|::absolute(view, view.app);
+                s.area = |panes|::client(@w.levels[i].windows, k + 5, |desk|::area(@w.levels[i]));
                 let locked: bool = w.read_only_at != 0;
                 let saved: bool = |guest|::turn(@mutable w.levels[i].guests[k], @mutable w.shelves[realm].items[k], locked, s);
                 w.changed = w.changed || saved;
                 match w.levels[i].guests[k].state {
-                    |runner|::EXITED -> finish(@mutable w.io, @mutable w.levels[i], s, k),
+                    |runner|::EXITED -> finish(w, s, i, k + 5),
                     |runner|::FAULT -> { w.levels[i].bar.owner.uncertain[k] = false; },
                     |runner|::LIMIT -> { w.levels[i].bar.owner.uncertain[k] = false; },
                     _ -> {}
@@ -571,13 +761,12 @@ public machine pulse(w: @mutable Session, s: @mutable |screen|::Screen) -> bool 
         }
     }
 }
-machine finish(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, k: u64)
-requires k < 2 terminates? {
-    l.guests[k].state = |runner|::EMPTY;
-    l.bar.owner.uncertain[k] = false;
-    _ = |tasks|::retire(@mutable l.bar.owner, k + 5);
-    l.bar.refresh = true;
-    transition { _ -> show(b, l, s) }
+machine finish(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u64)
+requires i < 3 terminates? {
+    _ = |tasks|::retire(@mutable w.levels[i].bar.owner, id);
+    release(@mutable w.io, @mutable w.levels[i], id);
+    refresh(@mutable w.io, @mutable w.levels[i], s);
+    transition { _ -> reveal(w, s, i) }
 }
 public machine pending_close(w: @Session) -> bool {
     let i: u64 = w.depth -| 1;
@@ -590,8 +779,8 @@ public machine confirm(w: @mutable Session, s: @mutable |screen|::Screen, discar
             let id: u64 = |tasks|::active(@w.levels[i].bar.owner);
             let expected: u64 = w.levels[i].bar.owner.confirm;
             w.levels[i].bar.owner.confirm = 0;
-            transition discard && expected != 0 && expected == ticket(w) && id >= 5 && id <= 6 {
-                true -> finish(@mutable w.io, @mutable w.levels[i], s, id - 5),
+            transition discard && expected != 0 && expected == ticket(w) && id >= 2 && id <= 6 && id != 4 {
+                true -> finish(w, s, i, id),
                 false -> {
                     w.levels[i].bar.refresh = true;
                     transition { _ -> show(@mutable w.io, @mutable w.levels[i], s) }
@@ -599,5 +788,36 @@ public machine confirm(w: @mutable Session, s: @mutable |screen|::Screen, discar
             }
         },
         false -> {}
+    }
+}
+
+machine launch(w: @mutable Session, s: @mutable |screen|::Screen, i: u64) requires i < 3 terminates? {
+    let realm: u64 = (w.user -| 1) *| 3 +| i;
+    let id: u64 = |tasks|::active(@w.levels[i].bar.owner);
+    let k: u64 = id -| 5;
+    let storage: bool = !w.levels[i].bar.owner.no_app_storage;
+    s.area = |panes|::client(@w.levels[i].windows, id, |desk|::area(@w.levels[i]));
+    transition {
+        id >= 5 && k < 2 && realm < 9 && w.levels[i].guests[k].state == |runner|::EMPTY ->
+            |guest|::launch(@mutable w.levels[i].guests[k], @w.shelves[realm].items[k], storage, s),
+        w.levels[i].use_stock && (id == 2 || id == 3) ->
+            |stock|::launch(@mutable w.levels[i].stock, @w.library, id, @w.levels[i].notes.files,
+                @w.levels[i].colors, storage, s),
+        _ -> {}
+    }
+}
+public machine compose(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 3 && !w.io.failed {
+        true -> {
+            match i >= 1 { true -> owner_bar(@w.levels[0], s), false -> {} };
+            match i >= 2 { true -> owner_bar(@w.levels[1], s), false -> {} };
+            transition { _ -> |desk|::compose(@mutable w.levels[i], s) }
+        },
+        false -> {}
+    }
+    machine owner_bar(l: @|desk|::Level, s: @mutable |screen|::Screen) terminates? {
+        s.area = |settings|::absolute(l.bar.view, l.bar.view.bar);
+        transition { _ -> |chrome|::buttons(s, @l.bar, @l.windows) }
     }
 }
