@@ -6,12 +6,38 @@ use {field_writes}/transfer_model.omg;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {system}/console.omg;
 use report.omg;
+use {pipeline}/bank_store_pass.omg as bank;
 
 machine show(request: @|field_request|::Request, size: |integers|::IntegerSize) reaches |proc_auth|::StandardOutput {
     match |store_pass|::begin(request, size, 0, 0) {
         |store_pass|::Pass::Ready {base, total, transfer} -> {
             let operation: |transfer_model|::Request = transfer.request;
             |console|::Console::write("Store passes "); |report|::hex(total);
+            native(base,operation);
+        },
+        |store_pass|::Pass::RequiresGlobalLock -> |console|::Console::write_line("Store requires Global Lock"),
+        |store_pass|::Pass::End {total} -> { |console|::Console::write("Store passes "); |report|::hex(total); },
+        |store_pass|::Pass::InvalidSource -> |console|::Console::write_line("Invalid Store source"),
+        _ -> {}
+    };
+}
+
+machine bank_request(request: @|field_request|::Request, size: |integers|::IntegerSize) reaches |proc_auth|::StandardOutput {
+    match |bank|::begin(request,size,0,0) {
+        |bank|::Start::Ready {total, pass} -> match |bank|::progress(@pass) {
+            |bank|::Progress::Pending {stage, datum, region, request as op} -> {
+                |console|::Console::write_line("Pending bank selector");
+                |console|::Console::write("Store passes "); |report|::hex(total);
+                native(region.base,op);
+            }, _ -> {}
+        },
+        |bank|::Start::SelectorOverflow -> |console|::Console::write_line("Bank value exceeds selector width"),
+        |bank|::Start::RequiresGlobalLock -> |console|::Console::write_line("Bank Store requires Global Lock"),
+        |bank|::Start::End {total} -> { |console|::Console::write("Store passes "); |report|::hex(total); },
+        _ -> {}
+    };
+}
+machine native(base: u64, operation: |transfer_model|::Request) reaches |proc_auth|::StandardOutput {
             match operation.kind {
                 |transfer_model|::RequestKind::Read -> |console|::Console::write("Pending Preserve read at "),
                 |transfer_model|::RequestKind::Write -> |console|::Console::write("Pending write at ")
@@ -24,10 +50,4 @@ machine show(request: @|field_request|::Request, size: |integers|::IntegerSize) 
             match operation.kind == |transfer_model|::RequestKind::Write {
                 true -> { |console|::Console::write("native value "); |report|::hex(operation.value); }, false -> {}
             };
-        },
-        |store_pass|::Pass::RequiresGlobalLock -> |console|::Console::write_line("Store requires Global Lock"),
-        |store_pass|::Pass::End {total} -> { |console|::Console::write("Store passes "); |report|::hex(total); },
-        |store_pass|::Pass::InvalidSource -> |console|::Console::write_line("Invalid Store source"),
-        _ -> {}
-    };
 }

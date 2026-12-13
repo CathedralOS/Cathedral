@@ -596,3 +596,10 @@ word. The diagnostic stops there until a caller supplies the corresponding
 completion. An empty String has zero passes. A Global Lock request or an
 invalid address produces no native operation.
 [Normal field transfer](../../../source/platform/libraries/acpi/pipeline/normal_store_pass.omg)
+
+For a BankField Store, `--field-request` prints the first pending selector
+operation after it validates both the selector and the payload. A partial
+selector can require a Preserve read. An oversized bank value or a Global
+Lock requirement prevents the first native request. A caller using the
+pipeline can supply the selector response and inspect the payload operation.
+[BankField Store completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#bankfield-store-completions)
