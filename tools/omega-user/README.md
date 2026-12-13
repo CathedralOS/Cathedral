@@ -53,9 +53,11 @@ requests two imports, three channels and no descendants.
 
 ### Lower-level commands
 
-The existing `build-user` route still produces restricted ELF64
-`ET_EXEC` for the distribution and other targets. It uses a separate
-output directory and receipt. Neither route links a Linux runtime.
+The [interactive boot harness](../boot-harness-rs/README.md#stock-application-builds)
+uses `build-cxe` for stock desktop applications. The `build-user`
+route produces restricted ELF64 `ET_EXEC` for startup components,
+Matrix, drivers, services, test profiles and other targets. It uses
+a separate output directory and receipt. Neither route links a Linux runtime.
 
 ```text
 omega-user-builder --self-test

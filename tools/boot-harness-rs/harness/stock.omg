@@ -1,0 +1,132 @@
+// A source directory selects an output format during this trusted build.
+// It cannot grant services. The same packager decorates both host and guest.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/cryptography/blake3.omg;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use util.omg as u;
+
+// Only the interactive disk switches to CXE. All other harness modes,
+// startup bundle roles and probe substitutions retain their original ABI.
+public machine interactive(mode: @[u8]) -> bool reaches none {
+    |u|::bytes_eq(mode, "interactive") || |u|::starts_with(mode, "interactive-")
+}
+public machine source(notes: bool) -> @[u8] reaches none {
+    match notes {
+        true -> "distribution/applications/notes/native",
+        false -> "distribution/applications/colors/native"
+    }
+}
+public machine eligible(enabled: bool, dir: @[u8]) -> bool reaches none {
+    enabled && (|u|::bytes_eq(dir, source(true)) || |u|::bytes_eq(dir, source(false))
+        || |u|::bytes_eq(dir, "distribution/applications/chooser/native")
+        || |u|::bytes_eq(dir, "distribution/applications/background/native")
+        || |u|::bytes_eq(dir, "distribution/applications/omega-ui/native")
+        || |u|::bytes_eq(dir, "distribution/applications/split/native")
+        || |u|::bytes_eq(dir, "distribution/applications/input-demo/native")
+        || |u|::bytes_eq(dir, "distribution/applications/capture-demo/native")
+        || |u|::bytes_eq(dir, "distribution/applications/tone/native"))
+}
+
+public machine linked_path(repo: @[u8], dir: @[u8], dst: @mutable |u|::PathBuf) -> bool reaches none {
+    |u|::p_join4(repo, "build/omega-cxe", dir, "program.cxe", dst)
+}
+
+// Empty artwork is valid, for example for the capture demo.
+public machine package<'a>(repo: @[u8], packager: @[u8], src: @'a [u8], dst: @'a [u8], title: @'a [u8]) -> bool
+blocks? terminates? reaches |launch_auth|::ProgramLaunch {
+    let env: [@'a [u8]; 0] = [];
+    let titled: [@'a [u8]; 5] = ["--cathedral", "--title", title, src, dst];
+    let plain: [@'a [u8]; 3] = ["--cathedral", src, dst];
+    match title.length == 0 || |u|::bytes_eq(title, "-") {
+        true -> blocks? |u|::spawn_inherit_stderr(packager, @plain[..], repo, @env[..]) == 0,
+        false -> blocks? |u|::spawn_inherit_stderr(packager, @titled[..], repo, @env[..]) == 0
+    }
+}
+
+// A Windows launch pins the exact packaged bytes. Hash the staging file
+// before publishing its name. A subsequent replacement cannot change the
+// launch digest. Hashes are not signatures or authority for a new service.
+public machine publish(repo: @[u8], packager: @[u8], notes: bool, option: @mutable |u|::PathBuf) -> bool
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable linked: |u|::PathBuf;
+    mutable pending: |u|::PathBuf;
+    mutable output: |u|::PathBuf;
+    let file: @[u8] = match notes { true -> "build/apps/Notes.cxe", false -> "build/apps/Colors.cxe" };
+    let title: @[u8] = match notes { true -> "NOTES", false -> "COLORS" };
+    let ok: bool = linked_path(repo, source(notes), @mutable linked)
+        && |u|::p_join(repo, file, @mutable output)
+        && |u|::p_join(repo, file, @mutable pending)
+        && |u|::p_append(@mutable pending, ".pending")
+        && (blocks? package(repo, packager, |u|::pslice(@linked), |u|::pslice(@pending), title));
+    transition ok {
+        true -> blocks? measure(|u|::pslice(@pending), |u|::pslice(@output), option),
+        false -> false
+    }
+}
+
+machine measure(src: @[u8], dst: @[u8], option: @mutable |u|::PathBuf) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(src) && |byte_obs|::no_nul(dst) {
+        true -> blocks? checked(src, dst, option),
+        false -> false
+    }
+    machine checked(src: @[u8], dst: @[u8], option: @mutable |u|::PathBuf) -> bool
+    requires |byte_obs|::no_nul(src) && |byte_obs|::no_nul(dst)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable file: [u8; 2097152];
+        transition blocks? |fs|::Filesystem::read_all(src as + |paths|::Path, @mutable file[..], 2097152) {
+            |fs|::IoResult::Ok { count } -> match count > 0 && count < 2097152 {
+                true -> {
+                    let digest: [u8; 32] = |blake3|::hash_slice(@file[..count]);
+                    append_digest(option, @digest) && match blocks? |fs|::Filesystem::rename(src as + |paths|::Path, dst as + |paths|::Path) {
+                        |fs|::UnitResult::Ok -> true,
+                        _ -> false
+                    }
+                },
+                false -> false
+            },
+            _ -> false
+        }
+    }
+}
+
+machine append_digest(option: @mutable |u|::PathBuf, digest: @[u8; 32]) -> bool reaches none {
+    mutable text: [u8; 64];
+    encode(digest, @mutable text, 0);
+    |u|::p_append(option, @text[..])
+    machine encode(digest: @[u8; 32], out: @mutable [u8; 64], i: u64)
+    requires i <= 32
+    terminates by 32u64 - i {
+        transition i < 32 {
+            true -> {
+                let digits: @[u8] = "0123456789abcdef";
+                let v: u64 = digest[i] as u64;
+                out[i * 2] = digits[(v >> 4) & 15];
+                out[i * 2 + 1] = digits[v & 15];
+                transition { _ -> encode(digest, out, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine self_test() -> bool {
+    mutable option: |u|::PathBuf;
+    let digest: [u8; 32] = |blake3|::hash_slice("");
+    interactive("interactive") && interactive("interactive-app-stage")
+        && !interactive("desktop-service-imports") && !interactive("matrix-desktop-test")
+        && eligible(true, source(true)) && eligible(true, source(false)) && !eligible(false, source(false))
+        && !eligible(true, "distribution/matrix/native")
+        && !eligible(true, "distribution/applications/omega-ui/native-trace")
+        && |u|::p_set(@mutable option, "--stock=") && append_digest(@mutable option, @digest)
+        && |u|::bytes_eq(|u|::pslice(@option), "--stock=af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262")
+}

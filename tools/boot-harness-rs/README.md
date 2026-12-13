@@ -29,6 +29,9 @@ Close the previous window before starting another run.
 
 **Windows** opens the [native workspace](../native-desktop/README.md).
 Fresh sessions live in memory. Saved sessions use `build/native-workspace.bin`.
+With `clang.exe` and `ld.lld.exe` in `LLVM_BIN` or `C:\Program Files\LLVM\bin`,
+F5 also prepares Notes and Colors for CINE. Without LLVM it launches
+the built-in versions. See [stock application builds](#stock-application-builds).
 
 **QEMU** runs the full distribution with AC'97 audio. Windows starts QEMU
 from the harness. On Linux and macOS the terminal launches the staged
@@ -51,6 +54,34 @@ run `cargo build --locked --release -p omega --bin omega --target-dir ../Cathedr
 from the Omega repository. Other installs can use `omega` on PATH.
 For guests, install QEMU x86-64, OVMF and LLVM. Windows also searches
 `%ProgramFiles%\qemu`. Use `OVMF` and `LLVM_BIN` to override discovery.
+
+### Stock application builds
+
+Interactive QEMU builds link the shipped desktop apps directly as
+[Cathedral executables](../omega-user/README.md#build-a-cathedral-executable).
+The installer takes the decorated files in `<mode>/programs/`. Startup
+components, Matrix, drivers, services and the automated probe modes
+keep their existing ELF path. Both installers use the same title and
+artwork packaging for Notes and Colors.
+
+To stage just those two files for the native desktop, run
+
+```sh
+build/tools/harness/omega-program --stock-apps "$PWD" "$OMEGA_BIN" linux_x86_64
+```
+
+Use the host target and executable for your system. Optional final arguments
+are the Omega library directory (or `-` for the default) and the LLVM binary
+directory. The first run builds any missing host tools. Later runs check
+the cached build inputs. No QEMU, firmware or disk is required.
+
+A successful build writes `build/apps/Notes.cxe` and `build/apps/Colors.cxe`
+and prints `--stock=` followed by the two BLAKE3 digests in that order
+(64 lowercase hex digits each). Windows F5 passes this final line to
+the native desktop for this launch only. This pins the bytes from a
+trusted local build. A filename or a title alone cannot select that
+role. Missing LLVM skips staging and produces no launch argument.
+If staging fails after LLVM is found, F5 stops with the build error. The next launch cannot pick up old files by accident.
 
 ### Optional QEMU modes
 
@@ -79,10 +110,8 @@ time so the kernel and Matrix both understand the new format.
 
 Only if the file is missing does the harness try `build/preview.cth`
 and then `build/preview.elf`. A malformed preferred file stops staging.
-For a local example use the `program.elf` produced by the
-[Colors native package](../../source/distribution/applications/colors/native/build.omg)
-under `build/omega-user/distribution/applications/colors/native/` after a
-desktop build. Use one of the [preview modes](#optional-qemu-modes).
+For a local example copy `build/apps/Colors.cxe` from a
+[stock application build](#stock-application-builds) to `build/preview.cxe`. Use one of the [preview modes](#optional-qemu-modes).
 For example, on Windows with Omega and QEMU on PATH, run
 
 ```powershell
@@ -102,12 +131,14 @@ Replace the file between runs to try a different program.
 After a full preview run, close QEMU. Replace `build/preview.cxe`
 and run the same mode with `reuse-preview` in the compiler position as
 shown below. This skips Omega and LLVM. For example, try
-`build/omega-user/distribution/applications/notes/native/program.elf`
-after Colors. Focus Preview, type a note, press F1, close just the app
+`build/apps/Notes.cxe` after Colors. Open the second-page Notes tile,
+focus the editor, type a note, press F1, close just the app
 and reopen it. The note lasts until the end of that guest session.
 
 Each full preview build records its installation plan in
 `build/boot-harness-rs/<mode>/preview-plan.tsv` after building the disk.
+The first line of a new plan is `CXE\t1` with a tab separator. An older
+plan without this marker retains its numbered `.elf` paths.
 The replacement launch reuses that plan, EFI image, bundle, numbered
 programs, migration labels and host tools. It validates the app on every
 run and trims legacy ELF files. The first replacement installs a fresh guarded volume.
@@ -357,7 +388,7 @@ Click **NEW USER** to create a user, click its avatar to enter, then click **Not
 
 Close any running QEMU before starting F5. The installer and QEMU enforce file locks on the saved storage extent.
 
-The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. The logical root quota is 8 MiB, including installed code and nested snapshots. Label migration upgrades recognized stock launchers so old Notes/Colors keep data while gaining labels; customized programs stay untouched. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each trimmed program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before replacing the locked saved disk; errors leave unchanged disks intact, and unchanged installs do not reopen current-size disks. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
+The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. The logical root quota is 8 MiB, including installed code and nested snapshots. Label migration upgrades recognized stock launchers so old Notes/Colors keep data while gaining labels; customized programs stay untouched. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each packaged program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before replacing the locked saved disk. Errors leave the original disk intact before replacement. A repeat install can still compact the volume and create a backup when it reports zero updated root programs. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
 
 Full-image replacement is offline maintenance, not a power-loss-atomic commit. Errors attempt rollback; an interruption mid-copy requires restoring the content-named backup. Standalone migration commands keep their older per-stage backups. Extent and root caps remain lab limits, and maintenance errors abort without formatting.
 
@@ -444,7 +475,7 @@ to boot independently while keeping the saved image for recovery.
 
 ## Composition, resource limits, and timing analysis
 
-`source/distribution/profile.json` selects the boot package, target, and user ELFs while keeping kernel code in `source/kernel/` and drivers in `source/platform/drivers/`. `startup.initial` and `startup.launches` accept `cpu_budget_us` in `0..100000` and `ipc_channels` in `0..20` (default 4, at most 32 total), validated by [resource-budgets](resource-budgets/build.omg) and kernel admission. Storage profiles may list `startup.programs` and `startup.realm_programs`, installed under root 0 via [storage-lab](../../tools/storage-lab/build.omg) with 2 MiB trimmed-program size checks.
+`source/distribution/profile.json` selects the boot package, target, and user programs while keeping kernel code in `source/kernel/` and drivers in `source/platform/drivers/`. `startup.initial` and `startup.launches` accept `cpu_budget_us` in `0..100000` and `ipc_channels` in `0..20` (default 4, at most 32 total), validated by [resource-budgets](resource-budgets/build.omg) and kernel admission. Storage profiles may list `startup.programs` and `startup.realm_programs`, installed under root 0 via [storage-lab](../../tools/storage-lab/build.omg) with a 2 MiB limit per installed program, including title and artwork.
 
 [artifact-capture](artifact-capture/build.omg) captures compiled roles into content-hashed loadable ELF artifacts. The [rendering fixture](../../source/distribution/lab/rendering/README.md) runs host pixel benchmarks via pure-Omega `source/distribution/lab/rendering/host/build.omg`, and `tools/boot-harness/harness-cli/` runs standalone UEFI kernel policy and boot checks.
 
