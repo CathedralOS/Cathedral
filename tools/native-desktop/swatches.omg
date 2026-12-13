@@ -3,13 +3,18 @@ use {colors}/main.omg as app;
 use {colors}/state.omg as local_state;
 use {colors}/operations.omg as op;
 use {colors}/rendering/pixels.omg;
-use {protocol}/main.omg as protocol;
+use {protocol}/storage/operations.omg as code;
+use {runtime}/storage/main.omg as storage;
+use {colors_process}/storage.omg as requests;
+use binding.omg;
 use screen.omg;
+use loan.omg;
 use bus.omg;
 use presentation.omg;
 use {colors_process}/replies.omg;
 
 public data Task {
+    scope: |storage|::Scope;
     read_only: bool;
     app: |local_state|::State;
     bytes: [u8; 6];
@@ -52,10 +57,13 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
     transition cmd {
         |op|::Command::Poll -> decode(cmd, |presentation|::view(b, s, t.epoch, e, true)),
         |op|::Command::View -> decode(cmd, |presentation|::view(b, s, t.epoch, e, false)),
-        |op|::Command::BindStorage -> (|op|::Reply::Bound { status: 0, realm: 1 }),
-        |op|::Command::List { realm } -> list(t),
-        |op|::Command::Read { object } -> (|op|::Reply::Read { status: 0, revision: t.revision, length: 6, bytes: t.bytes }),
-        |op|::Command::Publish { object, revision, realm, bytes } -> save(t, object, revision, bytes),
+        |op|::Command::BindStorage -> {
+            let status: u64 = |binding|::bind(b, @mutable t.scope);
+            |op|::Reply::Bound { status: status, realm: t.scope.realm }
+        },
+        |op|::Command::List { realm } -> stored(b, t, cmd),
+        |op|::Command::Read { object } -> stored(b, t, cmd),
+        |op|::Command::Publish { object, revision, realm, bytes } -> stored(b, t, cmd),
         |op|::Command::CreateSurface { epoch, rank } -> decode(cmd, |presentation|::create(b, t.epoch, epoch, rank)),
         |op|::Command::Rectangles { epoch, revision, background, indicator } -> {
             rectangle(s, background);
@@ -72,19 +80,49 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
         },
         _ -> (|op|::Reply::Complete)
     }
-    machine list(t: @Task) -> |op|::Reply {
-        let count: u64 = match t.revision == 0 { true -> 0, false -> 1 };
-        |op|::Reply::Listed { status: 0, count: count, object: count }
+}
+
+machine stored(b: @mutable |bus|::Bus, t: @mutable Task, cmd: |op|::Command) -> |op|::Reply {
+    mutable request: [u64; 8] = |requests|::encode(cmd);
+    mutable payload: |loan|::Record;
+    match cmd {
+        |op|::Command::Publish { object, revision, realm, bytes } -> {
+            payload.length = 6;
+            payload.bytes[0] = bytes[0]; payload.bytes[1] = bytes[1]; payload.bytes[2] = bytes[2];
+            payload.bytes[3] = bytes[3]; payload.bytes[4] = bytes[4]; payload.bytes[5] = bytes[5];
+        },
+        _ -> {}
+    };
+    transition |binding|::receive(b, @t.scope, @mutable request, @mutable payload) {
+        true -> {
+            mutable response: [u64; 8] = serve(t, @request, @payload);
+            transition |bus|::reply(b, @mutable response) {
+                true -> decode(cmd, response),
+                false -> decode(cmd, |binding|::failed())
+            }
+        },
+        false -> decode(cmd, |binding|::failed())
     }
-    machine save(t: @mutable Task, id: u64, revision: u64, bytes: [u8; 6]) -> |op|::Reply {
-        let valid: bool = !t.read_only && revision == t.revision && ((id == 0 && revision == 0) || (id == 1 && revision != 0));
-        match valid { true -> { t.bytes = bytes; t.revision = t.revision +| 1; }, false -> {} };
-        let status: u64 = match { t.read_only -> |protocol|::DENIED, valid -> 0, _ -> |protocol|::IO_ERROR };
-        transition id == 0 {
-            true -> (|op|::Reply::Created { status: status }),
-            false -> (|op|::Reply::Saved { status: status, object: id, revision: t.revision })
+}
+machine serve(t: @mutable Task, frame: @[u64; 8], payload: @|loan|::Record) -> [u64; 8] {
+    let id: u64 = frame[1];
+    let count: u64 = match t.revision != 0 { true -> 1, false -> 0 };
+    transition {
+        frame[0] == |code|::LIST && id == 1 -> ([0, count, count, 0, 0, 0, 0, 0]),
+        frame[0] == |code|::READ && id == 1 && count == 1 && frame[4] == 6 ->
+            ([0, id, t.revision, 6, packed(t.bytes), 0, 0, 0]),
+        frame[0] != |code|::PUBLISH || t.read_only || payload.length != 6 || frame[4] != 6 || frame[3] != 1 -| count -> |binding|::denied(),
+        frame[2] != t.revision || id != count || t.revision == 0xffffffffffffffffu64 -> |binding|::failed(),
+        _ -> {
+            t.bytes = [payload.bytes[0], payload.bytes[1], payload.bytes[2], payload.bytes[3], payload.bytes[4], payload.bytes[5]];
+            t.revision = t.revision +| 1;
+            [0, 1, t.revision, 6, 0, 0, 0, 0]
         }
     }
+}
+machine packed(bytes: [u8; 6]) -> u64 {
+    (bytes[0] as u64) | ((bytes[1] as u64) << 8) | ((bytes[2] as u64) << 16)
+        | ((bytes[3] as u64) << 24) | ((bytes[4] as u64) << 32) | ((bytes[5] as u64) << 40)
 }
 machine rectangle(s: @mutable |screen|::Screen, r: |op|::Rectangle) terminates? {
     |screen|::fill(s, r.x, r.y, r.width, r.height, r.color)

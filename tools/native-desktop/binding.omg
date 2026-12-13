@@ -1,0 +1,55 @@
+// Per-client storage bindings are local to the scheduled provider. The
+// client uses the same binding and deadline logic as installed clients.
+use loan.omg;
+use bus.omg;
+use {protocol}/matrix.omg as matrix;
+use {matrix}/requests/wire.omg;
+use {matrix}/requests/operations.omg;
+use {runtime}/storage/main.omg as storage;
+use {runtime}/time.omg;
+use {protocol}/main.omg as protocol;
+
+public machine bind(b: @mutable |bus|::Bus, scope: @mutable |storage|::Scope) -> u64 {
+    mutable frame: [u64; 8] = |storage|::bind_request(b.tick);
+    transition |bus|::request(b, @mutable frame) {
+        true -> {
+            let provider: u64 = b.kernel.scheduler.current;
+            frame = match frame[0] == |matrix|::STORAGE_INFO && !|time|::reached(b.tick, frame[7]) {
+                true -> [0, provider, 1, 0, 0, 0, 0, 0],
+                false -> denied()
+            };
+            transition |bus|::reply(b, @mutable frame) {
+                true -> |storage|::bound(scope, frame),
+                false -> (|protocol|::IO_ERROR)
+            }
+        },
+        false -> (|protocol|::IO_ERROR)
+    }
+}
+
+// On success control is with the provider, which must always reply.
+// Reject foreign bindings before offering any operation to the realm.
+public machine receive(b: @mutable |bus|::Bus, scope: @|storage|::Scope, frame: @mutable [u64; 8], data_record: @mutable |loan|::Record) -> bool {
+    let status: u64 = |storage|::request(scope, frame, b.tick);
+    let sent: bool = match {
+        status != 0 -> false,
+        data_record.length != 0 -> |bus|::attached(b, frame, data_record, false),
+        _ -> |bus|::request(b, frame)
+    };
+    transition sent {
+        true -> {
+            let bound: bool = (frame[0] >> 16) == b.kernel.scheduler.current && (|wire|::decode(frame) in |operations|::Message::Storage);
+            frame[0] = match bound && !|time|::reached(b.tick, frame[7]) {
+                true -> frame[0] & 255, false -> 0
+            };
+            true
+        },
+        false -> (false)
+    }
+}
+public machine denied() -> [u64; 8] {
+    [|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0]
+}
+public machine failed() -> [u64; 8] {
+    [|protocol|::IO_ERROR, 0, 0, 0, 0, 0, 0, 0]
+}

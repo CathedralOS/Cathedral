@@ -1,0 +1,99 @@
+// The bus admits one synchronous transfer at a time. Bind one zeroed host
+// page to the kernel region for that transfer. The receiver can copy from
+// it only with the published read handle obtained in its own IPC packet.
+// This is a linked adapter. It does not expose host addresses to tasks.
+use {user_tasks}/regions.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Record {
+    length: u64;
+    bytes: [u8; 244];
+}
+public data Page {
+    owner: u64;
+    handle: u64;
+    object: u64;
+    length: u64;
+    bytes: [u8; 4096];
+}
+
+public machine prepare(r: @mutable |regions|::Regions, page: @mutable Page, task: u64, data_record: @mutable Record) -> bool {
+    transition data_record.length > 0 && data_record.length <= 244 {
+        true -> match |regions|::regions_allocate(r, task, 1) {
+            |regions|::RegionIndexOutcome::Ok { index } -> fill(r, page, task, data_record, index),
+            _ -> false
+        },
+        false -> (false)
+    }
+    machine fill(r: @mutable |regions|::Regions, page: @mutable Page, task: u64, data_record: @mutable Record, allocated: u64) -> bool {
+        transition allocated < |regions|::MAX_REGIONS {
+            true -> {
+                page.owner = task;
+                page.handle = |regions|::regions_handle(r, task, allocated);
+                page.object = allocated;
+                page.length = data_record.length;
+                stage(page, data_record, 0);
+                data_record.length = 0;
+                transition |regions|::regions_freeze(r, task, page.handle) {
+                    |regions|::RegionIndexOutcome::Ok { index } -> (page.object == index),
+                    _ -> (false)
+                }
+            },
+            false -> (false)
+        }
+    }
+    machine stage(page: @mutable Page, data_record: @mutable Record, i: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(244u64) {
+        transition i < 244 {
+            true -> {
+                match i < page.length { true -> { page.bytes[i] = data_record.bytes[i]; }, false -> {} };
+                data_record.bytes[i] = 0;
+                transition { _ -> stage(page, data_record, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine consume(r: @mutable |regions|::Regions, page: @Page, task: u64, handle: u64, data_record: @mutable Record) -> bool {
+    transition |regions|::regions_access(r, task, handle) {
+        |regions|::RegionIndexOutcome::Ok { index } -> match index == page.object && task != page.owner && handle != 0 {
+            true -> read(r, page, task, handle, data_record),
+            false -> false
+        },
+        _ -> (false)
+    }
+    machine read(r: @mutable |regions|::Regions, page: @Page, task: u64, handle: u64, data_record: @mutable Record) -> bool {
+        transition |regions|::regions_read_slot(r, task, handle) {
+            |regions|::RegionIndexOutcome::Ok { index } -> {
+                data_record.length = page.length;
+                copy_bytes(page, data_record, 0);
+                transition |regions|::regions_drop_read(r, index) {
+                    |regions|::DropReadOutcome::Some { object } -> (object == page.object),
+                    _ -> (false)
+                }
+            },
+            _ -> (false)
+        }
+    }
+    machine copy_bytes(page: @Page, data_record: @mutable Record, i: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(244u64) {
+        transition i < 244 {
+            true -> {
+                data_record.bytes[i] = page.bytes[i];
+                transition { _ -> copy_bytes(page, data_record, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine release(r: @mutable |regions|::Regions, page: @Page) -> bool {
+    transition |regions|::regions_release(r, page.owner, page.handle) {
+        |regions|::RegionIndexOutcome::Ok { index } -> match index == page.object && index < |regions|::MAX_REGIONS {
+            true -> !|regions|::region_live(r.entries[index]),
+            false -> false
+        },
+        _ -> (false)
+    }
+}

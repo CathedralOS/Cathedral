@@ -40,6 +40,20 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+Colors and Notes now send [scoped document requests](tools/native-desktop/binding.omg)
+through kernel IPC using the installed clients' storage encoders, runtime
+bindings and reply decoders. The stock Matrix classifies each request.
+Publish bodies and Notes bulk reads use a [frozen page](tools/native-desktop/loan.omg)
+and memory IPC. The host copies the record using the received read grant.
+One synchronous exchange owns the backing. No virtual address or page
+mapping is supplied to linked clients. F6 shows the number of objects sent.
+Linux checked a foreign binding, a read-only copy, successful create, copy
+and read, stale revision, short extent and zero charges after transfer.
+On Wine a saved child read one object. Editing, F1 and F2 raised the
+counter to three. Reopening both child levels restored the right notes.
+A Colors change sent another object, and title-bar close exited cleanly.
+Source format, layout and boundary checks passed.
+
 Use the [F6 controls](tools/native-desktop/README.md#try-a-restricted-subtree)
 to withhold keyboard input or refuse storage mutations in a live subtree.
 Wine verified that a grandchild could neither regain keys nor enable
@@ -63,8 +77,8 @@ does not verify service availability, call an entry point or grant access.
 The [linked transport](tools/native-desktop/bus.omg) uses the Cathedral
 kernel session, scheduler and IPC syscall handlers. Chooser exchanges its
 interaction and storage frames. Colors and Notes exchange view, poll and
-surface creation frames and use the installed reply decoders. Bulk data,
-app storage, painting and owner surveys still use shared or local state.
+surface creation frames and use the installed reply decoders. Chooser bulk
+data, painting and owner surveys still use shared or local state.
 One session has ten fixed client/provider pairs. They belong to the
 trusted adapters, independent of the Matrix app instance tickets.
 
@@ -89,7 +103,9 @@ The pinned compiler refused an MSR read during the UEFI build. Running
 the current distribution on the earlier kernel below under QEMU TCG,
 one login timed out under load. A retry reached the dirty note resize
 step before the guest reported loss of the root Matrix and displayed
-the restart screen. Rechecking with a newer compiler.
+the restart screen. Omega `f9b268069666c` built the current UEFI kernel
+(SHA-256 prefix `72caf0ccb1edc1d5`). The temporary harness is rechecking
+Settings with that kernel and pinned-compiler userspace.
 
 The linked window now routes a single seat through the picker and each
 level's Cathedral World. The Linux regression covers local coordinates,
