@@ -217,3 +217,17 @@ registers, and a 72-bit DataName receiving an eight-byte Buffer at either AML
 Integer width. Each reply identifies the register stage, outer operation
 serial and native request. A provider refusal terminates the active pass.
 [IndexField Store](../pipeline/index_store_pass.omg) · [Native sequences](../../../../../tools/acpi-method-canary/index_store_transfers.omg)
+
+## BankField read completions
+
+An admitted read writes the evaluated bank value to its selector before each
+native data word. The selector uses its own access width and update rule.
+A delayed selector reply identifies its original data word by ordinal.
+A mismatched reply leaves the active request pending. The normal Field reader
+assembles the final Integer or Buffer after every word has arrived.
+
+The pinned C field uses a byte selector and reads a word at 0x40006.
+The method-private fixture uses a SystemIO selector and a SystemMemory
+payload. Its 72-bit variant selects the same bank before each of five
+WordAcc reads and returns exactly nine bytes.
+[BankField reader](../pipeline/bank_field_read.omg) · [Native completions](../../../../../tools/acpi-method-canary/bank_read_transfers.omg)

@@ -617,3 +617,8 @@ on IndexName. A partial field can require another selection between reading
 its previous value and writing its updated value. The native suite follows
 the whole sequence, including the independent update rule of DataName.
 [IndexField Store completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#indexfield-store-completions)
+
+For a BankField read, `--field-request` exposes the first native selector
+operation. A partial Preserve selector begins with a read of its previous
+word. The reader completes that selector before exposing the data operand.
+[BankField read completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#bankfield-read-completions)
