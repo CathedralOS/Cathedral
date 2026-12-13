@@ -1,6 +1,7 @@
 // The interactive runtime has one linked client and provider pair for the
 // picker, and one for each linked role in each level. These are long-lived
 // adapters. App instance tickets remain scoped to the Matrix catalogue.
+use loan.omg;
 use {session}/session.omg;
 use {session}/composition.omg;
 use {scheduler}/scheduler.omg as sch;
@@ -16,6 +17,7 @@ public data Bus {
     kernel: |session|::Session;
     tick: u64;
     exchanges: u64;
+    attachments: u64;
     failed: bool;
 }
 const PAIRS: u64 = 10;
@@ -24,13 +26,24 @@ public machine start(b: @mutable Bus) -> bool {
     connect(@mutable endpoints, 0);
     let supervisors: [|composition|::SupervisionSpec; 0] = [];
     let links: [|link|::LinkSpec; 0] = [];
-    let grants: [|regions|::MemoryGrant; 0] = [];
+    mutable grants: [|regions|::MemoryGrant; 20];
+    budgets(@mutable grants, 0);
     let empty: [u64; 0] = [];
     let prepared: |composition|::PrepareOutcome = |composition|::composition_prepare(
         @mutable b.kernel, 20, 0, 0, @supervisors[..], @endpoints[..], @links[..],
         @empty[..], @empty[..], @grants[..], @empty[..], 0, false, false);
     b.failed = !(prepared in |composition|::PrepareOutcome::Ok);
     !b.failed
+}
+machine budgets(grants: @mutable [|regions|::MemoryGrant; 20], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(20u64) {
+    transition i < 20 {
+        true -> {
+            grants[i] = |regions|::MemoryGrant { task: i, private_pages: 1, shared_pages: 1 };
+            transition { _ -> budgets(grants, i + 1) }
+        },
+        false -> {}
+    }
 }
 machine connect(endpoints: @mutable [|table|::EndpointSpec; 20], i: u64)
 terminates by i -> |nat|::Nat::IncreasingTo(10u64) {
@@ -93,22 +106,71 @@ public machine reply(b: @mutable Bus, words: @mutable [u64; 8]) -> bool {
     match good { true -> { b.exchanges = b.exchanges +| 1; }, false -> {} };
     good
 }
+// A publish travels to a provider. A bulk read returns to a client.
+public machine attached(b: @mutable Bus, words: @mutable [u64; 8], data_record: @mutable |loan|::Record, returning: bool) -> bool {
+    let from: u64 = b.kernel.scheduler.current;
+    let direction: u64 = match returning { true -> 1, false -> 0 };
+    mutable page: |loan|::Page;
+    let ready: bool = !b.failed && b.kernel.scheduler.has_current && from < 20 && from % 2 == direction
+        && |loan|::prepare(@mutable b.kernel.regions, @mutable page, from, data_record);
+    let sent: bool = ready && carry(b, words, data_record, @page, direction);
+    let done: bool = ready && |loan|::release(@mutable b.kernel.regions, @page);
+    b.failed = !sent || !done;
+    match !b.failed {
+        true -> {
+            b.attachments = b.attachments +| 1;
+            match returning { true -> { b.exchanges = b.exchanges +| 1; }, false -> {} };
+        },
+        false -> {}
+    };
+    !b.failed
+}
+machine carry(b: @mutable Bus, words: @mutable [u64; 8], data_record: @mutable |loan|::Record, page: @|loan|::Page, direction: u64) -> bool {
+    let receiver: u64 = page.owner ^ 1;
+    mutable bytes: [u8; 64];
+    encode(words, @mutable bytes, 0);
+    transition send(@mutable b.kernel, page.owner, direction, @bytes[..], b.tick, page.handle)
+        && activate(b, receiver, |sch|::Event::Block) {
+        true -> {
+            let endpoint: |session|::SyscallOutcome = |channel|::simple(@mutable b.kernel, receiver, |user|::IPC_HANDLE, direction, 0, b.tick);
+            transition endpoint.ok {
+                true -> {
+                    let out: |session|::SyscallOutcome = |channel|::simple(@mutable b.kernel, receiver, |user|::IPC_RECEIVE_MEMORY, endpoint.value, 0, b.tick);
+                    transition out.ok && out.value == 64 && out.copyout_len == 80 && |channel|::word(@out.copyout, 0) == 64 {
+                        true -> {
+                            decode(words, @out.copyout, 16, 0);
+                            let name: u64 = |channel|::word(@out.copyout, 8);
+                            transition { _ -> |loan|::consume(@mutable b.kernel.regions, page, receiver, name, data_record) }
+                        },
+                        false -> (false)
+                    }
+                },
+                false -> (false)
+            }
+        },
+        false -> (false)
+    }
+}
 machine transfer(b: @mutable Bus, words: @mutable [u64; 8], from: u64, index: u64) -> bool {
     let peer: u64 = from ^ 1;
     mutable bytes: [u8; 64];
     encode(words, @mutable bytes, 0);
-    transition b.kernel.scheduler.has_current && from < 20 && send(@mutable b.kernel, from, index, @bytes[..], b.tick)
+    transition b.kernel.scheduler.has_current && from < 20 && send(@mutable b.kernel, from, index, @bytes[..], b.tick, 0)
         && activate(b, peer, |sch|::Event::Block) {
         true -> receive(@mutable b.kernel, peer, index, words, b.tick),
         false -> (false)
     }
 }
-machine send(k: @mutable |session|::Session, slot: u64, index: u64, bytes: @[u8], tick: u64) -> bool {
+machine send(k: @mutable |session|::Session, slot: u64, index: u64, bytes: @[u8], tick: u64, object: u64) -> bool {
     let handle: |session|::SyscallOutcome = |channel|::simple(k, slot, |user|::IPC_HANDLE, index, 0, tick);
     transition handle.ok {
         true -> {
-            let out: |session|::SyscallOutcome = |channel|::invoke(k, slot, |user|::IPC_SEND, handle.value,
-                bytes.length, bytes, 0, tick);
+            let operation: u64 = match object == 0 { true -> |user|::IPC_SEND, false -> |user|::IPC_SEND_MEMORY };
+            // The third argument is the byte count only for plain sends.
+            // A memory packet carries its own length and reserves this word.
+            let argument: u64 = match object == 0 { true -> bytes.length, false -> 0 };
+            let out: |session|::SyscallOutcome = |channel|::invoke(k, slot, operation, handle.value,
+                argument, bytes, object, tick);
             out.ok && out.value == bytes.length
         },
         false -> (false)
@@ -120,7 +182,7 @@ machine receive(k: @mutable |session|::Session, slot: u64, index: u64, words: @m
         true -> {
             let out: |session|::SyscallOutcome = |channel|::simple(k, slot, |user|::IPC_RECEIVE, handle.value, 64, tick);
             transition out.ok && out.copyout_len == 64 && out.value == 64 {
-                true -> { decode(words, @out.copyout, 0); true },
+                true -> { decode(words, @out.copyout, 0, 0); true },
                 false -> (false)
             }
         },
@@ -137,12 +199,12 @@ terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
         false -> {}
     }
 }
-machine decode(words: @mutable [u64; 8], bytes: @[u8; 80], i: u64)
-terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+machine decode(words: @mutable [u64; 8], bytes: @[u8; 80], base: u64, i: u64)
+requires base <= 16 terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
     transition i < 8 {
         true -> {
-            words[i] = |channel|::word(bytes, i * 8);
-            transition { _ -> decode(words, bytes, i + 1) }
+            words[i] = |channel|::word(bytes, base + i * 8);
+            transition { _ -> decode(words, bytes, base, i + 1) }
         },
         false -> {}
     }

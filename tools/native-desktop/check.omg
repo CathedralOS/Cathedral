@@ -8,6 +8,11 @@ use snapshot.omg;
 use routing.omg;
 use settings.omg;
 use bus.omg;
+use documents.omg;
+use {user_tasks}/regions.omg;
+use {runtime}/storage/main.omg as storage;
+use {notes}/operations.omg as op;
+use {protocol}/main.omg as protocol;
 use image.omg;
 use {chooser}/rendering/rendering.omg;
 use {chooser}/state.omg as chooser_state;
@@ -67,7 +72,63 @@ machine entry() crashes? Trap terminates? {
     |console|::Console::write_line("PASS: scheduled picker and three launcher IPC pairs returned to idle");
     |console|::Console::write_line("PASS: user selection, nested Notes, protected close, ticket retirement and profile separation");
     providers(@mutable w, @mutable s);
+    storage_frames(@mutable w.io);
     disconnected(@mutable w, @mutable s);
+}
+
+machine storage_frames(b: @mutable |bus|::Bus) crashes? Trap {
+    let count: u64 = b.exchanges;
+    let objects: u64 = b.attachments;
+    mutable scope: |storage|::Scope;
+    mutable files: |documents|::Files;
+    mutable record: |op|::Record;
+    record.length = 5;
+    record.bytes[4] = 65;
+    let create: |op|::Command = |op|::Command::Publish { object: 0, revision: 0, realm: 1, record: record };
+    check(|bus|::enter(b, 3));
+    check(status(|documents|::execute(b, @mutable scope, @mutable files, |op|::Command::BindStorage, false)) == 0);
+    |bus|::leave(b);
+    check(scope.binding != 0 && scope.realm == 1);
+    check(|bus|::enter(b, 6));
+    check(status(|documents|::execute(b, @mutable scope, @mutable files, create, false)) == |protocol|::DENIED);
+    check(files.count == 0);
+    |bus|::leave(b);
+    check(|bus|::enter(b, 3));
+    check(status(|documents|::execute(b, @mutable scope, @mutable files, create, false)) == 0);
+    let copy: |op|::Command = |op|::Command::Copy { object: 1, revision: 1, realm: 1 };
+    check(status(|documents|::execute(b, @mutable scope, @mutable files, copy, true)) == |protocol|::DENIED);
+    check(files.count == 1);
+    check(status(|documents|::execute(b, @mutable scope, @mutable files, copy, false)) == 0);
+    check(files.count == 2 && files.records[1].bytes[4] == 65);
+    let stale: |op|::Command = |op|::Command::Publish { object: 1, revision: 2, realm: 0, record: record };
+    check(status(|documents|::execute(b, @mutable scope, @mutable files, stale, false)) == |protocol|::IO_ERROR);
+    let short: |op|::Command = |op|::Command::Read { object: 2, revision: 1, length: 4 };
+    check(status(|documents|::execute(b, @mutable scope, @mutable files, short, false)) == |protocol|::IO_ERROR);
+    let read: |op|::Command = |op|::Command::Read { object: 2, revision: 1, length: 5 };
+    let restored: |op|::Reply = |documents|::execute(b, @mutable scope, @mutable files, read, true);
+    check(contents(restored));
+    check(b.exchanges == count +| 8 && files.writes == 2 && !b.failed);
+    check(b.attachments == objects +| 4);
+    check(clear(b, 6) && clear(b, 7) && clear(b, 12) && clear(b, 13));
+    |bus|::leave(b);
+    |console|::Console::write_line("PASS: scoped storage IPC, wrong provider, copy policy, revision and extent checks");
+    machine clear(b: @|bus|::Bus, slot: u64) -> bool {
+        let charges: |regions|::LimitsPair = |regions|::regions_charged(@b.kernel.regions, slot);
+        charges.private_pages == 0 && charges.shared_pages == 0
+    }
+    machine contents(result: |op|::Reply) -> bool {
+        transition result {
+            |op|::Reply::Storage { reply } -> match reply.result {
+                |op|::StorageResult::Read { revision, reported, record } ->
+                    reply.status == 0 && reported == 5 && record.length == 5 && record.bytes[4] == 65 && revision == 1,
+                _ -> false
+            },
+            _ -> (false)
+        }
+    }
+    machine status(result: |op|::Reply) -> u64 {
+        match result { |op|::Reply::Storage { reply } -> reply.status, _ -> 1 }
+    }
 }
 
 machine providers(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)

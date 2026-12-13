@@ -53,8 +53,11 @@ The same placement controls the app's view, clipped drawing and input.
 ## Inspect a running workspace or a local program
 
 Press **F6** or click **F6 Info**. The desktop keeps its current view
-and drafts while you inspect the user, nesting depth, IPC replies and
-kernel turns. These counters cover all linked roles since window startup.
+and drafts while you inspect the user, nesting depth, IPC replies, memory
+objects sent and kernel turns. These counters cover all linked roles since
+window startup. Try F1 on an edited note and F2 to read it back. Each
+transferred record increases **Objects sent**, even if the provider
+later refuses to store it.
 Press **Escape** or **F6** to return.
 
 ### Try a restricted subtree
@@ -145,8 +148,15 @@ the reply and eventually parks when the application waits for input.
 - Chooser sends interaction and storage frames through these channels.
   Image staging and out-of-line data use linked buffers.
 - Colors and Notes send [view, poll and surface creation](presentation.omg)
-  frames and use their installed reply decoders. Their document services,
-  drawing and owner queries still use local calls.
+  frames and [scoped storage requests](binding.omg). The installed
+  encoders and decoders handle storage frames. The provider checks the
+  binding, deadline, object and revision before changing a record.
+- Each publish and successful Notes bulk read carries a [frozen memory
+  object](loan.omg) through the kernel's memory IPC operations. The host
+  supplies one page for the duration of the transfer. The receiver uses
+  its own read grant, then releases it. Colors reads fit inside the reply.
+  The provider stores the records locally. Drawing and owner queries
+  still use local calls.
 - The host completes each turn synchronously. An IPC failure stops the
   session and is reported in the host strip. Restart the window to recover.
 
@@ -163,8 +173,9 @@ even for direct instructions outside the supplied gate.
 
 The Linux x86-64 target runs a [workspace check](check.omg) with the same
 picker, task catalogue, editor, presentation and close logic. It also
-checks per-task IPC counters and closes a launcher endpoint to test a
-failed launch. Test window creation, key dispatch and title-bar close
+checks per-task IPC counters, scoped reads and writes, released page
+charges and the effect of closing a launcher endpoint on nested launch.
+Test window creation, key dispatch and title-bar close
 separately with the GUI.
 
 ```sh
