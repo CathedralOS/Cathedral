@@ -933,4 +933,9 @@ marker on the controller-only kernel and on the liveness kernel. Both also
 completed all five IPC phases with the EDU at 19.0 and 18.1. A duplicate-device
 boot timed out while skipping EDU qualification, then completed on a rerun
 with the identical firmware and bundle. A diagnostic bundle reached phase 4
-peer introduction before one timeout. The cause of the IPC stall is open.
+peer introduction before one timeout. A subsequent trace showed the initiator
+had already sent its shared page on the direct channel. The broker received
+`BUSY` when it tried to move the occupied receiver to the responder. The
+broker now waits for the responder to confirm endpoint receipt before giving
+the initiator its sender. Both peers still exchange data directly.
+[Peer introduction](../../source/distribution/lab/shared_ipc/process/coordination_lab.omg)
