@@ -1,0 +1,53 @@
+// The supervisor sees three Cathedral arguments. Nothing is forwarded to
+// a host syscall. Check the entire copyout before committing the reply.
+use {contracts}/user.omg;
+use state.omg as cpu;
+use execute.omg;
+use {omega}/language/core/math/nat.omg;
+
+public const CLOCK: u64 = 1;
+
+public machine output(m: @mutable |cpu|::Cpu, a: u64, words: @[u64], bytes: u64, result: u64) -> bool {
+    transition {
+        m.status != |cpu|::TRAP || bytes == 0 || bytes > 80 || bytes > words.length *| 8 -> (false),
+        !|cpu|::permits(m, a, bytes, |cpu|::WRITE) -> |execute|::reply(m, |user|::BAD_ADDRESS),
+        _ -> {
+            let ok: bool = |execute|::reply(m, result);
+            copy(m, a, words, bytes, 0);
+            ok && m.status == |cpu|::RUN
+        }
+    }
+    machine copy(m: @mutable |cpu|::Cpu, a: u64, words: @[u64], bytes: u64, i: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(10u64) {
+        let left: u64 = bytes -| (i *| 8);
+        transition left > 0 && i < 10 && i < words.length {
+            true -> {
+                |cpu|::write(m, a +| (i * 8), match left >= 8 { true -> 8, false -> left }, words[i]);
+                transition { _ -> copy(m, a, words, bytes, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine startup(m: @mutable |cpu|::Cpu, tick: u64) -> bool {
+    let number: u64 = m.regs[0];
+    let a: u64 = m.regs[7];
+    let b: u64 = m.regs[6];
+    let c: u64 = m.regs[2];
+    transition {
+        number == |user|::CLOCK_HANDLE -> |execute|::reply(m, CLOCK),
+        number == |user|::TASK_ENVIRONMENT && (b != 0 || c != 0) -> |execute|::reply(m, |user|::INVALID_ARGUMENT),
+        number == |user|::TASK_ENVIRONMENT -> {
+            let empty: [u64; 6];
+            transition { _ -> output(m, a, @empty[..], |user|::ENVIRONMENT_BYTES, 0) }
+        },
+        number == |user|::CLOCK_READ && a != CLOCK -> |execute|::reply(m, |user|::BAD_HANDLE),
+        number == |user|::CLOCK_READ && c == 8 -> {
+            let time: [u64; 1] = [tick];
+            transition { _ -> output(m, b, @time[..], 8, 0) }
+        },
+        number == |user|::CLOCK_READ -> |execute|::reply(m, |user|::INVALID_ARGUMENT),
+        _ -> (false)
+    }
+}
