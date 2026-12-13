@@ -2,6 +2,7 @@
 // catalogue and drafts while a child occupies the view. Backing survives
 // retirement and is keyed by profile and the nested program's path.
 use screen.omg;
+use bus.omg;
 use launcher.omg;
 use tasks.omg;
 use routing.omg;
@@ -24,6 +25,7 @@ public data Level {
     notes: |editor|::Task;
 }
 public data Session {
+    io: |bus|::Bus;
     seat: |routing|::Seat;
     picker: |launcher|::Launcher;
     user: u64;
@@ -39,11 +41,15 @@ public machine idle() -> |screen|::Event {
 }
 
 public machine start(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
+    match w.io.kernel.tasks_count == 0 {
+        true -> { _ = |bus|::start(@mutable w.io); },
+        false -> {}
+    };
     w.picker.directory.picker = true;
     s.area = |settings|::full();
     w.picker.epoch = w.picker.epoch +| 1;
     |screen|::fill(s, 0, 0, 800, 600, 0x101827);
-    transition { _ -> |launcher|::run(@mutable w.picker, s, idle()) }
+    transition { _ -> |launcher|::run(@mutable w.io, @mutable w.picker, s, idle()) }
 }
 
 machine ticket(w: @Session) -> u64 {
@@ -83,7 +89,7 @@ machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, bar: bool, e
     }
     machine pick(w: @mutable Session, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
         let count: u64 = w.picker.directory.users;
-        |launcher|::run(@mutable w.picker, s, e);
+        |launcher|::run(@mutable w.io, @mutable w.picker, s, e);
         w.changed = w.changed || count != w.picker.directory.users;
         let user: u64 = |tasks|::active(@w.picker.owner) -| 1;
         transition user > 0 && user <= w.picker.directory.users && user <= 3 {
@@ -99,7 +105,7 @@ machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, bar: bool, e
         let notes: u64 = w.levels[i].notes.files.writes;
         let colors: u64 = w.levels[i].colors.revision;
         let revision: u64 = w.levels[i].bar.directory.config.revision;
-        let into_child: bool = step(@mutable w.levels[i], s, bar, e);
+        let into_child: bool = step(@mutable w.io, @mutable w.levels[i], s, bar, e);
         match revision != w.levels[i].bar.directory.config.revision || notes != w.levels[i].notes.files.writes || colors != w.levels[i].colors.revision {
             true -> publish(w, i),
             false -> {}
@@ -134,12 +140,13 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
         true -> {
             w.depth = i + 1;
             let backing: Realm = w.realms[realm];
-            transition { _ -> boot(@mutable w.levels[i], s, backing, i < 2) }
+            w.levels[i].bar.pair = 1 + i * 3;
+            transition { _ -> boot(@mutable w.io, @mutable w.levels[i], s, backing, i < 2) }
         },
         false -> {}
     }
 }
-machine boot(l: @mutable Level, s: @mutable |screen|::Screen, backing: Realm, nested: bool) terminates? {
+machine boot(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, backing: Realm, nested: bool) terminates? {
     l.bar.directory.allow_nested = nested;
     l.bar.directory.config = match |settings|::valid(backing.config) {
         true -> backing.config,
@@ -151,24 +158,24 @@ machine boot(l: @mutable Level, s: @mutable |screen|::Screen, backing: Realm, ne
     l.colors.revision = backing.revision;
     l.notes.files = backing.notes;
     let receipt: u64 = |tasks|::open(@mutable l.bar.owner, |tasks|::COLORS);
-    transition { _ -> show(l, s) }
+    transition { _ -> show(b, l, s) }
 }
-machine show(l: @mutable Level, s: @mutable |screen|::Screen) terminates? {
+machine show(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen) terminates? {
     s.area = |settings|::full();
     |screen|::fill(s, 0, 0, 800, 600, 0x101827);
     l.bar.epoch = l.bar.epoch +| 1;
-    |launcher|::run(@mutable l.bar, s, idle());
-    transition { _ -> resume(l, s, idle(), true) }
+    |launcher|::run(b, @mutable l.bar, s, idle());
+    transition { _ -> resume(b, l, s, idle(), true) }
 }
 
-machine step(l: @mutable Level, s: @mutable |screen|::Screen, bar: bool, e: |screen|::Event) -> bool terminates? {
+machine step(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, bar: bool, e: |screen|::Event) -> bool terminates? {
     let selected: u64 = |tasks|::active(@l.bar.owner);
     transition bar || selected == 0 {
-        true -> choose(l, s, e),
-        false -> { resume(l, s, e, false); false }
+        true -> choose(b, l, s, e),
+        false -> { resume(b, l, s, e, false); false }
     }
-    machine choose(l: @mutable Level, s: @mutable |screen|::Screen, e: |screen|::Event) -> bool terminates? {
-        |launcher|::run(@mutable l.bar, s, e);
+    machine choose(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, e: |screen|::Event) -> bool terminates? {
+        |launcher|::run(b, @mutable l.bar, s, e);
         match l.bar.owner.closed {
             |tasks|::COLORS -> {
                 mutable blank: |swatches|::Task;
@@ -188,33 +195,41 @@ machine step(l: @mutable Level, s: @mutable |screen|::Screen, bar: bool, e: |scr
                 // Changing the grant ends pointer capture. Tell the launcher
                 // before the next press, even if the pointer is now outside.
                 match e.kind & 255 == |protocol|::POINTER {
-                    true -> |launcher|::run(@mutable l.bar, s,
+                    true -> |launcher|::run(b, @mutable l.bar, s,
                         |screen|::Event { kind: (e.kind & ~0x7ff) | |protocol|::CANCEL, a: 0, b: 0 }),
                     false -> {}
                 };
-                show(l, s);
+                show(b, l, s);
                 false
             },
             !l.bar.owner.changed -> (false),
             |tasks|::active(@l.bar.owner) == |tasks|::MATRIX -> (true),
-            _ -> { resume(l, s, idle(), true); false }
+            _ -> { resume(b, l, s, idle(), true); false }
         }
     }
 }
 
-machine resume(l: @mutable Level, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) terminates? {
+machine resume(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) terminates? {
     let id: u64 = |tasks|::active(@l.bar.owner);
     s.area = l.bar.view.app;
-    let live: bool = match id {
-        |tasks|::COLORS -> |swatches|::run(@mutable l.colors, s, e, focus),
-        |tasks|::NOTES -> |editor|::run(@mutable l.notes, s, e, focus),
-        _ -> true
+    let client: bool = id == |tasks|::COLORS || id == |tasks|::NOTES;
+    let pair: u64 = l.bar.pair +| (id -| 1);
+    let live: bool = match client && |bus|::enter(b, pair) {
+        true -> {
+            let running: bool = match id {
+                |tasks|::COLORS -> |swatches|::run(b, @mutable l.colors, s, e, focus),
+                _ -> |editor|::run(b, @mutable l.notes, s, e, focus)
+            };
+            |bus|::leave(b);
+            running
+        },
+        false -> true
     };
     l.bar.owner.protected_notes = |editor|::loss(@l.notes);
     transition {
         !live -> {
             _ = |tasks|::retire(@mutable l.bar.owner, id);
-            transition { _ -> show(l, s) }
+            transition { _ -> show(b, l, s) }
         },
         id == 0 -> |screen|::fill(s, 0, 0, 800, 600, 0x182132),
         _ -> {}
@@ -242,7 +257,7 @@ public machine leave(w: @mutable Session, s: @mutable |screen|::Screen, all: boo
             let parent: u64 = w.depth -| 1;
             transition {
                 w.depth == 0 -> logout(w, s),
-                parent < 3 -> restore(@mutable w.levels[parent], s),
+                parent < 3 -> restore(@mutable w.io, @mutable w.levels[parent], s),
                 _ -> {}
             }
         }
@@ -255,11 +270,11 @@ public machine leave(w: @mutable Session, s: @mutable |screen|::Screen, all: boo
         w.user = 0;
         transition { _ -> start(w, s) }
     }
-    machine restore(l: @mutable Level, s: @mutable |screen|::Screen) terminates? {
+    machine restore(b: @mutable |bus|::Bus, l: @mutable Level, s: @mutable |screen|::Screen) terminates? {
         _ = |tasks|::retire(@mutable l.bar.owner, |tasks|::MATRIX);
         // The release belonged to the parent, even if the press opened a child.
-        |launcher|::run(@mutable l.bar, s, |screen|::Event { kind: 0x100000001, a: 0, b: 0 });
-        transition { _ -> show(l, s) }
+        |launcher|::run(b, @mutable l.bar, s, |screen|::Event { kind: 0x100000001, a: 0, b: 0 });
+        transition { _ -> show(b, l, s) }
     }
 }
 // A service publishes only committed app records. A live draft never enters

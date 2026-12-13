@@ -10,8 +10,10 @@ use tasks.omg;
 use settings.omg;
 use {chooser}/settings/settings.omg as edits;
 use screen.omg;
+use bus.omg;
 
 public data Launcher {
+    pair: u64;
     app: |local_state|::State;
     p: |op|::Exchange;
     owner: |tasks|::Owner;
@@ -26,7 +28,7 @@ public machine pending(l: @Launcher) -> bool {
     l.app.editing && |edits|::settings_dirty(@l.app)
 }
 
-public machine run(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
+public machine run(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
     l.resized = false;
     s.area = match l.directory.picker { true -> |settings|::full(), false -> l.view.bar };
     l.owner.changed = false;
@@ -39,23 +41,29 @@ public machine run(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |scree
         _ -> 2
     };
     l.tick = l.tick +% 11;
-    transition { _ -> drive(l, s, e, 256) }
+    transition |bus|::enter(b, l.pair) {
+        true -> {
+            drive(b, l, s, e, 256);
+            |bus|::leave(b);
+        },
+        false -> {}
+    }
 }
 
-machine drive(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event, remaining: u64) terminates? {
-    transition remaining == 0 {
+machine drive(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event, remaining: u64) terminates? {
+    transition remaining == 0 || b.failed {
         true -> {},
-        false -> step(l, s, e, remaining -| 1)
+        false -> step(b, l, s, e, remaining -| 1)
     }
-    machine step(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event, remaining: u64) terminates? {
+    machine step(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event, remaining: u64) terminates? {
         let command: |op|::Command = |chooser|::advance(@mutable l.app, @mutable l.p);
         let poll: bool = l.p.frame[0] == |protocol|::MATRIX_POLL && command in |op|::Command::Interaction;
         l.p.transport_status = 0;
         match command {
             |op|::Command::Clock -> { let time: u64 = l.tick; |op|::message(@mutable l.p, time, 0, 0, 0, 0, 0, 0, 0); },
             |op|::Command::BindStorage -> |op|::message(@mutable l.p, 0, 1, 0, 0, 0, 0, 0, 0),
-            |op|::Command::Storage -> |directory|::serve(@mutable l.directory, @mutable l.p),
-            |op|::Command::Interaction -> interaction(l, s, e),
+            |op|::Command::Storage -> service(b, l, s, e, true),
+            |op|::Command::Interaction -> service(b, l, s, e, false),
             |op|::Command::StageImage -> {
                 let offset: u64 = l.p.frame[1] / 8;
                 match offset == 0 { true -> { s.staged = 0; }, false -> {} };
@@ -66,9 +74,25 @@ machine drive(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::E
         let consumed: |screen|::Event = |screen|::Event { kind: 0, a: 0, b: 0 };
         transition {
             command in |op|::Command::Wait || command in |op|::Command::Exit -> {},
-            poll -> drive(l, s, consumed, remaining),
-            _ -> drive(l, s, e, remaining)
+            poll -> drive(b, l, s, consumed, remaining),
+            _ -> drive(b, l, s, e, remaining)
         }
+    }
+}
+
+// The service frame crosses an IPC endpoint. Both trusted continuations
+// still use the same staging page for the out-of-line body.
+machine service(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|::Screen,
+    e: |screen|::Event, storage: bool) terminates? {
+    transition |bus|::request(b, @mutable l.p.frame) {
+        true -> {
+            match storage {
+                true -> |directory|::serve(@mutable l.directory, @mutable l.p),
+                false -> interaction(l, s, e)
+            };
+            _ = |bus|::reply(b, @mutable l.p.frame);
+        },
+        false -> {}
     }
 }
 

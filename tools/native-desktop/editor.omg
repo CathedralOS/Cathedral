@@ -5,6 +5,10 @@ use {notes}/operations.omg as op;
 use {notes}/rendering/pixels.omg;
 use {protocol}/main.omg as protocol;
 use screen.omg;
+use bus.omg;
+use presentation.omg;
+use {notes_process}/application/application.omg as application;
+use {notes_process}/services/replies.omg;
 use documents.omg;
 use {notes}/document/document.omg;
 
@@ -22,28 +26,24 @@ public machine loss(t: @Task) -> bool {
     t.app.error != 0 || |document|::changed(@t.app)
 }
 
-public machine run(t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) -> bool terminates? {
+public machine run(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) -> bool terminates? {
     match focus { true -> { t.epoch = t.epoch +| 1; }, false -> {} };
     let reply: |op|::Reply = match t.waiting { true -> |op|::Reply::Wake, false -> |op|::Reply::Complete };
-    let event: |op|::Input = match e.kind & 255 {
-        |protocol|::KEY -> |op|::Input::Key { group: (e.kind >> 17) & 0x7fff, code: e.a, action: e.b },
-        |protocol|::POINTER -> |op|::Input::Pointer { group: (e.kind >> 17) & 0x7fff,
-            channel: e.kind >> 32, buttons: (e.kind >> 8) & 1, x: e.a, y: e.b },
-        _ -> |op|::Input::Other
-    };
-    transition { _ -> drive(t, s, event, reply, 128) }
+    transition { _ -> drive(b, t, s, e, reply, 128) }
 }
 
-machine drive(t: @mutable Task, s: @mutable |screen|::Screen, e: |op|::Input, reply: |op|::Reply, remaining: u64) -> bool terminates? {
+machine drive(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, reply: |op|::Reply, remaining: u64) -> bool terminates? {
     let done: |op|::Completion = |op|::Completion { transport_status: 0, reply: reply };
     let cmd: |op|::Command = |app|::advance(@mutable t.app, @done);
     transition {
         remaining == 0 || cmd in |op|::Command::Exit -> retire(t),
         cmd in |op|::Command::Wait -> { t.waiting = true; true },
         _ -> {
-            let result: |op|::Reply = execute(t, s, e, cmd);
-            let next: |op|::Input = match cmd in |op|::Command::Poll { true -> |op|::Input::Other, false -> e };
-            transition { _ -> drive(t, s, next, result, remaining -| 1) }
+            let result: |op|::Reply = execute(b, t, s, e, cmd);
+            let next: |screen|::Event = match cmd in |op|::Command::Poll {
+                true -> |screen|::Event { kind: 0, a: 0, b: 0 }, false -> e
+            };
+            transition { _ -> drive(b, t, s, next, result, remaining -| 1) }
         }
     }
     machine retire(t: @mutable Task) -> bool {
@@ -54,11 +54,11 @@ machine drive(t: @mutable Task, s: @mutable |screen|::Screen, e: |op|::Input, re
     }
 }
 
-machine execute(t: @mutable Task, s: @mutable |screen|::Screen, e: |op|::Input, cmd: |op|::Command) -> |op|::Reply terminates? {
+machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, cmd: |op|::Command) -> |op|::Reply terminates? {
     transition cmd {
-        |op|::Command::Poll -> (|op|::Reply::View { view: |op|::View { status: 0, epoch: t.epoch,
-            width: s.area.width, height: s.area.height, frames: true, requested: false, more: false, input: e } }),
-        |op|::Command::CreateSurface { epoch, rank } -> (|op|::Reply::Surface { status: 0, handle: rank +| 1 }),
+        |op|::Command::Poll -> decode(cmd, |presentation|::view(b, s, t.epoch, e, true)),
+        |op|::Command::View -> decode(cmd, |presentation|::view(b, s, t.epoch, e, false)),
+        |op|::Command::CreateSurface { epoch, rank } -> decode(cmd, |presentation|::create(b, t.epoch, epoch, rank)),
         |op|::Command::Paint { epoch, surface, width, height, color } -> {
             |screen|::fill(s, 0, 0, width, height, color);
             // Repainting the base must preserve unchanged higher surfaces.
@@ -101,4 +101,11 @@ machine draw(t: @|local_state|::State, s: @mutable |screen|::Screen, img: |op|::
         |screen|::point(s, img.x +| (i % img.width), img.y +| (i / img.width), color);
         transition { _ -> draw(t, s, img, kind, i +| 1) }
     }
+}
+
+machine decode(cmd: |op|::Command, words: [u64; 8]) -> |op|::Reply {
+    let request: |application|::Request = |application|::Request { command: cmd };
+    mutable result: |application|::Work;
+    |replies|::decoded(@mutable result, @request, words);
+    result.event.reply
 }

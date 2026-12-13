@@ -87,8 +87,25 @@ and [close decisions](../../source/distribution/matrix/service/children/control/
 [Directory replies](directory.omg) supply the linked entries and user
 templates. [Note objects](documents.omg) have local IDs and revisions.
 
-This trusted host completes app requests synchronously. The installed Matrix
-process, native syscall path, independent address spaces, hardware drivers,
+The [transport](bus.omg) creates a Cathedral kernel session for the window.
+The picker has one client and provider pair. Each level has three more
+pairs, one each for Chooser, Colors and Notes. These adapters live for the
+session and the kernel schedules their turns. The Matrix catalogue still
+issues and retires the app instance tickets. For a request the client sends
+an eight-word frame on its own endpoint and blocks. The provider receives
+that frame and responds on the reverse endpoint. The client resumes, reads
+the reply and eventually parks when the application waits for input.
+
+- Chooser sends interaction and storage frames through these channels.
+  Image staging and out-of-line data use linked buffers.
+- Colors and Notes send [view, poll and surface creation](presentation.omg)
+  frames and use their installed reply decoders. Their document services,
+  drawing and owner queries still use local calls.
+- The host completes each turn synchronously. An IPC failure stops the
+  session and is reported in the host strip. Restart the window to recover.
+
+These scheduler slots share one trusted process. The installed Matrix
+process, native trap entry, independent address spaces, hardware drivers,
 background services and cursor policy still require
 the guest. For the full startup path or an independently built Cathedral ELF
 use the [interactive guest](../boot-harness-rs/README.md#try-an-independently-built-app).
@@ -99,8 +116,10 @@ even for direct instructions outside the supplied gate.
 ## Regression check
 
 The Linux x86-64 target runs a [workspace check](check.omg) with the same
-picker, task catalogue, editor, presentation and close logic. Test window
-creation, key dispatch and title-bar close separately with the GUI.
+picker, task catalogue, editor, presentation and close logic. It also
+checks per-task IPC counters and closes a launcher endpoint to test a
+failed launch. Test window creation, key dispatch and title-bar close
+separately with the GUI.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/native-desktop-check tools/native-desktop/build.omg
