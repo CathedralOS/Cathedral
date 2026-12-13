@@ -14,6 +14,8 @@ spec.
 - [Audio hierarchy and shared resources](audio_graph_notes.md) covers routing
   vs. processing, retained samples, streaming lifetimes, and timing tests
   needed before choosing an audio protocol.
+- [Portable app execution](portable_app_execution.md) compares ways to
+  run an independent Colors build with bounded execution and Matrix grants.
 - [Deprecated specification notes](deprecated/README.md) holds historical
   status tables, bring-up workarounds, and retired notes moved out of
   `wiki/spec/`.
