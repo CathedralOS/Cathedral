@@ -137,3 +137,22 @@ SDT and the full field footprint before reading any bytes from the copy. The
 same DWord field changed to 72 bits requires three words. Only the low byte
 of the third word enters the nine-byte result.
 [Read transfer](../pipeline/normal_field_read.omg) · [Word and replay checks](../../../../../tools/acpi-method-canary/normal_read_transfers.omg)
+
+### Continuing a named Field read from a supplied SDT
+
+A caller with an immutable SDT copy can now run a method with
+`program::run_program_with_table`. The first byte of the copy is at the base
+of the supplied reserved or NVS range. The reader validates the header and
+extent before starting the method. When a named Field is needed as a value,
+the decoder keeps its next AML byte and the current frame. A complete
+SystemMemory read inside the copy contributes an Integer or a bounded Buffer
+to that frame. Nested calls and loops continue with the remaining method
+budget. A second read does not replay instructions preceding the first.
+
+The original snapshot fixture covers normal, wide and method-private fields.
+Another fixture increments a counter on either side of two nested reads and
+returns 161. A loop increments the counter three times. Outside the supplied
+extent, or when a field requires a Global Lock, evaluation returns its
+outstanding region request. Stores and read-modify-write targets also return
+their requests. [Method continuation](../pipeline/table_field_resume.omg) ·
+[Method and budget cases](../../../../../tools/acpi-method-canary/table_method_reads.omg)

@@ -43,7 +43,7 @@ use connection_report.omg;
 use serial_report.omg;
 use package_query.omg;
 
-data FieldQuery [copy] {case None; case Address; case Field; case Linear; case Request; case Service; case TableRead;}
+data FieldQuery [copy] {case None; case Address; case Field; case Linear; case Request; case Service; case TableRead; case TableMethod;}
 data InputMode [copy] {case Single; case Installed; case Catalog; case Reserved; case Nvs;}
 data Query [copy] {
     width: u64;
@@ -69,7 +69,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method [--debugger] [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [--initialize-devices] [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request | --table-field]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--debugger] [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [--initialize-devices] [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request | --table-field | --evaluate-table-fields]] < table.aml");
             2
         }
     };
@@ -177,6 +177,7 @@ machine field_option(option: |args|::ArgumentRead, arg: @[u8; 256]) -> FieldQuer
             argument_matches(arg, length, "--pci-field", 0) -> FieldQuery::Field,
             argument_matches(arg, length, "--linear-field", 0) -> FieldQuery::Linear,
             argument_matches(arg, length, "--table-field", 0) -> FieldQuery::TableRead,
+            argument_matches(arg, length, "--evaluate-table-fields", 0) -> FieldQuery::TableMethod,
             argument_matches(arg, length, "--field-request", 0) -> FieldQuery::Request,
             argument_matches(arg, length, "--service-request", 0) -> FieldQuery::Service,
             _ -> FieldQuery::None
@@ -278,6 +279,7 @@ machine execute(
         false -> 0
     };
     transition {
+        query.field_query == FieldQuery::TableMethod && !located -> fail("--evaluate-table-fields requires a located SDT"),
         query.field_query == FieldQuery::TableRead && !located -> fail("--table-field requires a located SDT"),
         catalog_status != 0 -> catalog_status,
         admitted != |execution|::ExecutionOutcome::Success -> fail("invalid located table, checksum, or physical extent"),
@@ -392,7 +394,7 @@ machine query_object(
         query.field_query == FieldQuery::Address -> show_address(query.path, |pci_region_address|::identify(state, id, 1024)),
         query.field_query == FieldQuery::Field -> pci_field(state, query.path, id),
         query.field_query == FieldQuery::Linear -> linear_field(state, query.path, id),
-        query.field_query == FieldQuery::TableRead || query.field_query == FieldQuery::Request || query.field_query == FieldQuery::Service -> method(state, query, size, snapshot),
+        query.field_query == FieldQuery::TableMethod || query.field_query == FieldQuery::TableRead || query.field_query == FieldQuery::Request || query.field_query == FieldQuery::Service -> method(state, query, size, snapshot),
         named && id < 64 -> {
             let value: |model|::Value = state.store.space.objects[id].value;
             match query.indices.count == 0 && !display_value(value) || value in |model|::Value::Method {
@@ -533,7 +535,15 @@ machine method(
     state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize, snapshot: @[u8]
 ) -> i32 reaches |proc_auth|::StandardOutput {
     mutable args: [|model|::Value; 7];
-    let result: |engine|::ExecutionResult = |program|::run_program(state, query.path, @args, 0, size, 1024);
+    let result: |engine|::ExecutionResult = match query.field_query == FieldQuery::TableMethod {
+        true -> {
+            let kind:|table_locations|::MemoryKind=match query.mode==InputMode::Nvs {
+                true -> |table_locations|::MemoryKind::AddressRangeNVS, false -> |table_locations|::MemoryKind::AddressRangeReserved
+            };
+            let range:|table_locations|::MemoryRange=|table_locations|::MemoryRange {base:query.physical_base,length:snapshot.length,kind:kind};
+            |program|::run_program_with_table(state,query.path,@args,0,size,1024,snapshot,range)
+        }, false -> |program|::run_program(state,query.path,@args,0,size,1024)
+    };
     transition {
         query.field_query == FieldQuery::TableRead -> {
             |report|::label(query.path, true);

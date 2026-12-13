@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Resume only a named value operand whose decoder retained its next byte.
+// Field targets, package initialization and Store have different continuations.
+use {aml}/model.omg;
+use {aml}/table_locations.omg;
+use {execution}/runtime_model.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/field_request.omg;
+use {execution}/operands.omg;
+use {execution}/byte_result.omg;
+use table_field_read.omg as reader;
+
+machine resume(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    runtime: @mutable |runtime_model|::Runtime,
+    snapshot: @[u8],
+    range: |table_locations|::MemoryRange
+) -> |exec|::ExecutionOutcome {
+    let n: u64 = runtime.count;
+    transition n > 0 && n <= 4 && runtime.outcome == |exec|::ExecutionOutcome::UnresolvedRegion {
+        true -> frame(input, store, @mutable runtime.frames[n - 1], snapshot, range),
+        false -> |exec|::ExecutionOutcome::UnresolvedRegion
+    }
+}
+machine frame(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    current: @mutable |exec|::Frame,
+    snapshot: @[u8],
+    range: |table_locations|::MemoryRange
+) -> |exec|::ExecutionOutcome {
+    let next: u64 = current.field_value_next;
+    transition next > current.pc && next <= current.end && current.end <= current.source_length && current.source_length <= 1024 && current.field_operand in |exec|::FieldOperand::Read {
+        false -> |exec|::ExecutionOutcome::UnresolvedRegion,
+        true -> {
+            let request: |field_request|::Request = |field_request|::snapshot(@store.space, current.field_operand);
+            let result: |reader|::Result = |reader|::decode(@request, current.size, snapshot, range.base, range);
+            let outcome: |exec|::ExecutionOutcome = match result {
+                |reader|::Result::Integer { value } -> |operands|::contribute_integer(current, value),
+                |reader|::Result::Buffer { length, bytes } ->
+                    |byte_result|::commit(
+                        input,
+                        store,
+                        current,
+                        |byte_result|::Prepared {
+                            outcome: |exec|::ExecutionOutcome::Success,
+                            string: false,
+                            length: length,
+                            bytes: bytes
+                        },
+                        |exec|::Target::Null,
+                        false
+                    ),
+                _ -> |exec|::ExecutionOutcome::UnresolvedRegion
+            };
+            match outcome == |exec|::ExecutionOutcome::Success {
+                true -> {
+                    current.pc = next;
+                    current.field_operand = |exec|::FieldOperand::None;
+                    current.field_value_next = 0;
+                },
+                false -> {
+                }
+            };
+            outcome
+        }
+    }
+}

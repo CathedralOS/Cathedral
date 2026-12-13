@@ -7,6 +7,8 @@ use {aml}/model.omg;
 use {aml}/namespace.omg;
 use {aml}/loader.omg;
 use table_sources.omg;
+use located_tables.omg;
+use {aml}/table_locations.omg;
 use table_catalog.omg;
 use table_execution.omg;
 use package_field_initializers.omg as field_members;
@@ -108,6 +110,41 @@ public machine run_program_limited(
     result_objects: u64,
     result_bytes: u64
 ) -> |engine|::ExecutionResult {
+    let unused: [u8; 1];
+    let range: |table_locations|::MemoryRange;
+    run_selected(program, path, arguments, count, size, budget, result_objects, result_bytes, @unused[0..0], range)
+}
+
+// Supply an immutable copy whose first byte is at range.base. Only named
+// SystemMemory value reads completely inside the admitted SDT can resume.
+public machine run_program_with_table(
+    program: @mutable Program,
+    path: |model|::Path,
+    arguments: @[|model|::Value; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    budget: u64,
+    snapshot: @[u8],
+    range: |table_locations|::MemoryRange
+) -> |engine|::ExecutionResult {
+    let valid: |execution_model|::ExecutionOutcome = |located_tables|::validate(snapshot, range.base, range);
+    transition valid == |execution_model|::ExecutionOutcome::Success {
+        true -> run_selected(program, path, arguments, count, size, budget, 64, 16384, snapshot, range),
+        false -> |engine|::admission_failure(valid)
+    }
+}
+machine run_selected(
+    program: @mutable Program,
+    path: |model|::Path,
+    arguments: @[|model|::Value; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    budget: u64,
+    result_objects: u64,
+    result_bytes: u64,
+    snapshot: @[u8],
+    range: |table_locations|::MemoryRange
+) -> |engine|::ExecutionResult {
     let valid: bool = |result_graph|::limits_valid(result_objects, result_bytes);
     transition {
         !program.loaded || (program.initialized_for_width && program.initial_size != size) ->
@@ -146,7 +183,7 @@ public machine run_program_limited(
                 field_request: |field_request|::Request::None,
                 connection: |connection_buffer|::Snapshot::None
             }),
-        _ -> execute(program, path, arguments, count, size, budget, result_objects, result_bytes)
+        _ -> execute(program, path, arguments, count, size, budget, result_objects, result_bytes, snapshot, range)
     }
     machine execute(
         program: @mutable Program,
@@ -156,12 +193,14 @@ public machine run_program_limited(
         size: |integers|::IntegerSize,
         budget: u64,
         result_objects: u64,
-        result_bytes: u64
+        result_bytes: u64,
+        snapshot: @[u8],
+        range: |table_locations|::MemoryRange
     ) -> |engine|::ExecutionResult {
         let selected: |model|::Outcome = |field_members|::select(@mutable program.store, @program.wide_members, size, 0);
         transition selected == |model|::Outcome::Success {
             true -> {
-                let result: |engine|::ExecutionResult = |table_execution|::run(program, path, arguments, count, size, budget);
+                let result: |engine|::ExecutionResult = |table_execution|::run(program, path, arguments, count, size, budget, snapshot, range);
                 transition result.outcome == |execution_model|::ExecutionOutcome::Success && result.has_value {
                     true -> returned(program, result, result_objects, result_bytes),
                     _ -> (result)

@@ -622,3 +622,11 @@ For a BankField read, `--field-request` exposes the first native selector
 operation. A partial Preserve selector begins with a read of its previous
 word. The reader completes that selector before exposing the data operand.
 [BankField read completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#bankfield-read-completions)
+
+Use `--evaluate-table-fields` on a named method to continue its value reads
+from a supplied SDT. For example, append an OEM table to a DSDT and run
+`upstream-method --region-reserved 0x1000 64 '\HEAD' --evaluate-table-fields`.
+A method that returns reads from several fields can now finish and print its
+normal result. SystemIO, locked fields and writes remain pending. Choose
+`--table-field` to inspect the first read at the point where execution stops.
+[Copied-SDT method evaluation](../../../source/platform/libraries/acpi/aml/operation-regions.PORT.md#continuing-a-named-field-read-from-a-supplied-sdt)
