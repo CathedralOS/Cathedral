@@ -1,0 +1,117 @@
+// One private interpreter per running install. Only the current task gets
+// slices, input or a presentation rectangle. Switching tasks parks its RAM.
+use {engine}/state.omg as cpu;
+use {engine}/process.omg as runner;
+use {engine}/objects.omg;
+use {services}/types.omg;
+use {protocol}/main.omg as protocol;
+use packages.omg;
+use controls.omg;
+use screen.omg;
+
+public machine launch(p: @mutable |runner|::Process, file: @|packages|::Package,
+    storage: bool, s: @mutable |screen|::Screen) terminates? {
+    let offer: |types|::Binding = |packages|::binding(file, storage);
+    let n: u64 = file.length;
+    transition n >= 64 && n <= 2097152 && offer.status == 0 && (offer.mask & |types|::INTERACTION) != 0
+        && |cpu|::load(@mutable p.machine_state, @file.bytes[0..n]) {
+        true -> {
+            |runner|::start(p, s.area.width, s.area.height);
+            match storage && (offer.mask & |types|::STORAGE) != 0 {
+                true -> {
+                    p.session.storage.enabled = true;
+                    p.session.storage.scope.volume = file.files;
+                },
+                false -> {}
+            };
+        },
+        false -> { p.state = |runner|::FAULT; transition { _ -> draw(p, s) } }
+    }
+}
+
+public machine deliver(p: @mutable |runner|::Process, s: @mutable |screen|::Screen,
+    e: |screen|::Event, focus: bool) terminates? {
+    match e.kind != 0 && !|runner|::input(p, e.kind, e.a, e.b) && p.state == |runner|::ACTIVE {
+        true -> { p.state = |runner|::LIMIT; },
+        false -> {}
+    };
+    match p.state == |runner|::PARKED { true -> resize(p, s), false -> {} };
+    transition focus || p.state == |runner|::LIMIT {
+        true -> draw(p, s),
+        false -> {}
+    }
+}
+
+// Change epoch at a wait boundary. An in-flight frame may complete against
+// its original grant, but screen always clips it to the new rectangle.
+machine resize(p: @mutable |runner|::Process, s: @|screen|::Screen) {
+    transition s.area.width != p.view.width || s.area.height != p.view.height {
+        true -> {
+            p.view.width = s.area.width;
+            p.view.height = s.area.height;
+            p.view.epoch = p.view.epoch +| 1;
+            p.view.surfaces = 0;
+            p.view.ticket = 0;
+            p.view.painted = false;
+            p.view.revision = 0;
+            p.view.layers[0].width = 0;
+            p.view.layers[1].width = 0;
+            p.view.layers[2].width = 0;
+            p.view.layers[3].width = 0;
+            _ = |runner|::input(p, 0x100000000 | |protocol|::CANCEL, 0, 0);
+        },
+        false -> {}
+    }
+}
+public machine turn(p: @mutable |runner|::Process, file: @mutable |packages|::Package,
+    read_only: bool, s: @mutable |screen|::Screen) -> bool terminates? {
+    let frames: u64 = p.view.frames;
+    let images: u64 = p.view.images;
+    let painted: bool = p.view.painted;
+    p.session.storage.scope.read_only = read_only;
+    |runner|::slice(p, 24000);
+    let saved: bool = p.session.storage.enabled && p.session.storage.scope.volume.writes != file.files.writes;
+    match saved { true -> { file.files = p.session.storage.scope.volume; }, false -> {} };
+    match p.state != |runner|::ACTIVE || p.view.frames != frames || p.view.images != images || p.view.painted != painted {
+        true -> draw(p, s),
+        false -> {}
+    };
+    match p.state == |runner|::PARKED { true -> resize(p, s), false -> {} };
+    saved
+}
+machine draw(p: @|runner|::Process, s: @mutable |screen|::Screen) terminates? {
+    let visible: bool = p.state == |runner|::PARKED || p.state == |runner|::ACTIVE;
+    let color: u64 = match visible && p.view.painted { true -> p.view.color, false -> 0x101827 };
+    let width: u64 = s.area.width;
+    let height: u64 = s.area.height;
+    |screen|::fill(s, 0, 0, width, height, color);
+    transition {
+        p.state == |runner|::LIMIT -> |controls|::text_at(s, 24, 24, "APP STOPPED / RESOURCE LIMIT", 0xffbb59),
+        p.state == |runner|::FAULT -> |controls|::text_at(s, 24, 24, "APP STOPPED / UNSUPPORTED OPERATION", 0xffbb59),
+        visible -> {
+            |screen|::fill(s, p.view.indicator.x, p.view.indicator.y,
+                p.view.indicator.width, p.view.indicator.height, p.view.indicator.color);
+            transition { _ -> layers(s, p, 0) }
+        },
+        _ -> {}
+    }
+}
+machine layers(s: @mutable |screen|::Screen, p: @|runner|::Process, i: u64) terminates? {
+    transition i < 4 {
+        true -> {
+            paint(s, @p.view.layers[i], 0);
+            transition { _ -> layers(s, p, i + 1) }
+        },
+        false -> {}
+    }
+}
+machine paint(s: @mutable |screen|::Screen, layer: @|objects|::Layer, i: u64) terminates? {
+    let w: u64 = layer.width;
+    transition w > 0 && i < 11520 && i < w *| layer.height {
+        true -> {
+            |screen|::point(s, layer.x +| (i % w), layer.y +| (i / w), layer.pixels[i] as u64);
+            transition { _ -> paint(s, layer, i + 1) }
+        },
+        false -> {}
+    }
+}

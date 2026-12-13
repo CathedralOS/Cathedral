@@ -1,0 +1,125 @@
+// Installation copies the validated snapshot. The directory sees only two
+// passive records. The interpreter receives neither the path nor a host file.
+use {engine}/volume.omg;
+use {services}/types.omg;
+use {decisions}/catalogue/resource.omg;
+use {decisions}/catalogue/assets.omg;
+use requirements.omg;
+use image.omg;
+
+public data Source {
+    bytes: [u8; 4194304];
+    length: u64;
+}
+public data Card [copy] {
+    present: bool;
+    title: [u64; 4];
+    icon: [u64; 4];
+}
+public data Package {
+    length: u64;
+    bytes: [u8; 2097152];
+    files: |volume|::Volume;
+}
+public data Shelf {
+    items: [Package; 2];
+}
+public data Result [copy] {
+    case Added;
+    case Exists;
+    case Full;
+    case Denied;
+    case Unsupported;
+    case TooLarge;
+    case Invalid;
+    case Removed;
+    case Running;
+}
+
+public machine binding(p: @Package, storage: bool) -> |types|::Binding terminates? {
+    mutable r: |requirements|::Requirements;
+    let n: u64 = p.length;
+    transition n >= 64 && n <= 2097152 && |requirements|::scan(@mutable r, @p.bytes[0..n]) {
+        true -> |requirements|::resolve(@r, storage),
+        false -> (|types|::Binding { status: |types|::MALFORMED, mask: 0, contract: 0 })
+    }
+}
+
+public machine find(s: @Shelf, bytes: @[u8]) -> u64 terminates? {
+    transition {
+        bytes.length == 0 -> (2),
+        s.items[0].length == bytes.length && equal(@s.items[0], bytes, 0) -> (0),
+        s.items[1].length == bytes.length && equal(@s.items[1], bytes, 0) -> (1),
+        _ -> (2)
+    }
+    machine equal(p: @Package, bytes: @[u8], i: u64) -> bool terminates? {
+        transition {
+            i == bytes.length -> (true),
+            i < bytes.length && i < 2097152 && p.bytes[i] == bytes[i] -> equal(p, bytes, i + 1),
+            _ -> (false)
+        }
+    }
+}
+public machine install(s: @mutable Shelf, bytes: @[u8], storage: bool) -> Result terminates? {
+    let slot: u64 = match s.items[0].length == 0 { true -> 0, false -> 1 };
+    mutable program: |image|::Program;
+    transition {
+        bytes.length > 2097152 -> (Result::TooLarge),
+        find(s, bytes) < 2 -> (Result::Exists),
+        slot >= 2 || s.items[slot].length != 0 -> (Result::Full),
+        |image|::load(@mutable program, bytes) in |image|::Result::Loaded -> {
+            let offer: |types|::Binding = |requirements|::resolve(@program.requirements, storage);
+            transition offer.status == 0 && (offer.mask & |types|::INTERACTION) != 0 {
+                true -> {
+                    copy_in(@mutable s.items[slot], bytes, 0);
+                    s.items[slot].length = bytes.length;
+                    Result::Added
+                },
+                false -> (Result::Unsupported)
+            }
+        },
+        _ -> (Result::Invalid)
+    }
+    machine copy_in(p: @mutable Package, bytes: @[u8], i: u64) terminates? {
+        transition i < 2097152 && i < bytes.length {
+            true -> { p.bytes[i] = bytes[i]; transition { _ -> copy_in(p, bytes, i + 1) } },
+            false -> {}
+        }
+    }
+}
+
+public machine card(p: @Package) -> Card terminates? {
+    mutable c: Card;
+    let n: u64 = p.length;
+    match n >= 64 && n <= 2097152 {
+        true -> {
+            c.present = true;
+            mutable title: [u64; 8];
+            mutable icon: [u64; 8];
+            tail(p, @mutable title, n - 32, 0);
+            tail(p, @mutable icon, n - 64, 0);
+            mutable name: [u8; 13];
+            match |resource|::title(@title, @mutable name) {
+                true -> {
+                    c.title = [|assets|::TITLE, title[5], title[6], 0];
+                    let art: [u64; 3] = |resource|::icon(@icon);
+                    c.icon = [|assets|::ICON, art[0], art[1], art[2]];
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+    c
+    machine tail(p: @Package, frame: @mutable [u64; 8], start: u64, i: u64) terminates? {
+        let at: u64 = start +| i;
+        transition i < 32 && at < 2097152 {
+            true -> {
+                let word: u64 = 4 + i / 8;
+                frame[word] = frame[word] | ((p.bytes[at] as u64) << ((i % 8) * 8));
+                transition { _ -> tail(p, frame, start, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}

@@ -9,6 +9,8 @@ use resume.omg;
 use controls.omg;
 use storage.omg;
 use preview.omg;
+use packages.omg;
+use install.omg;
 use selection.omg;
 use inspector.omg;
 use sandbox.omg;
@@ -129,16 +131,24 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                     }
                 },
                 _ -> {
-                    match kind == 513 || kind == 514 {
+                    match kind == 513 || kind == 514 || kind == 516 {
                         true -> { blocks? button(window, d, kind, message.words[3]); },
                         false -> { blocks? host_input(window, d, kind, key, message.words[3]); }
+                    };
+                    match |workspace|::pending_close(@d.session) {
+                        true -> {
+                            let discard: bool = blocks? |win|::discard_app(window);
+                            |workspace|::confirm(@mutable d.session, @mutable d.surface, discard);
+                            d.surface.dirty = true;
+                        },
+                        false -> {}
                     };
                     d.surface.dirty = d.surface.dirty || d.session.io.failed;
                     match kind == 514 && |win|::Messages::captured() == window {
                         true -> { _ = |win|::Messages::release(); },
                         false -> {}
                     };
-                    match kind == 256 || kind == 260 || kind == 513 || kind == 514 {
+                    match kind == 256 || kind == 260 || kind == 513 || kind == 514 || kind == 516 {
                         true -> {
                             let ok: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
                             match ok { true -> {}, false -> { d.surface.dirty = true; } };
@@ -164,6 +174,11 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                 },
                 false -> {}
             };
+            let ran: bool = !d.inspector.visible && |workspace|::pulse(@mutable d.session, @mutable d.surface);
+            match ran && d.session.changed && d.store.saved {
+                true -> { _ = blocks? |storage|::commit(@mutable d.store, @mutable d.session); },
+                false -> {}
+            };
             match d.surface.dirty {
                 true -> {
                     match d.frame.source.height > d.surface.size.height && !d.inspector.visible {
@@ -180,7 +195,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                 false -> {}
             };
             d.surface.dirty = false;
-            match !|sandbox|::active(@d.sample) { true -> Clock::sleep(8), false -> {} };
+            match !ran && !|sandbox|::active(@d.sample) { true -> Clock::sleep(8), false -> {} };
             transition { _ -> blocks? pump(window, d) }
         }
     }
@@ -232,19 +247,53 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
     measure(window, d);
     let arg: u64 = |viewport|::map(d.frame, raw);
     let hit: bool = |viewport|::inside(d.frame, raw);
-    match kind == 513 && hit && !d.inspector.visible && (arg >> 16) < d.surface.size.height {
+    let control: u64 = match hit && !d.down && !d.inspector.visible && (kind == 513 || kind == 516) {
+        true -> |install|::hit(@d.session, arg & 0xffff, arg >> 16, kind == 516),
+        false -> 0
+    };
+    match control == 0 && kind == 513 && hit && !d.inspector.visible && (arg >> 16) < d.surface.size.height {
         true -> { _ = |win|::Messages::capture(window); },
         false -> {}
     };
-    transition kind == 514 || hit {
-        true -> blocks? host_input(window, d, kind, 0, arg),
-        false -> {}
+    transition {
+        control == 1 -> blocks? browse_install(window, d),
+        control >= 5 && (blocks? |win|::remove_app(window)) -> blocks? apply_install(window, d, control),
+        kind == 516 -> {},
+        kind == 514 || hit -> blocks? host_input(window, d, kind, 0, arg),
+        _ -> {}
+    }
+}
+
+machine browse_install(window: u64, d: @mutable Desktop) blocks? terminates? {
+    d.surface.dirty = true;
+    transition blocks? |selection|::browse(window, @mutable d.inspector.path) {
+        |selection|::Outcome::Selected -> {
+            blocks? select_image(d);
+            transition { _ -> blocks? apply_install(window, d, 0) }
+        },
+        |selection|::Outcome::Cancel -> {},
+        |selection|::Outcome::Failed -> blocks? |win|::explain(window, "Windows could not open the file picker.")
+    }
+}
+machine apply_install(window: u64, d: @mutable Desktop, remove: u64) blocks? terminates? {
+    d.surface.dirty = true;
+    let result: |packages|::Result = |install|::change(@mutable d.session, @mutable d.surface, @d.inspector.source, remove);
+    transition result {
+        |packages|::Result::Added -> { d.inspector.visible = false; },
+        |packages|::Result::Removed -> {},
+        |packages|::Result::Exists -> blocks? |win|::explain(window, "This exact app is already installed here."),
+        |packages|::Result::Full -> blocks? |win|::explain(window, "Both install slots are in use. Right-click an installed app to remove it."),
+        |packages|::Result::Running -> blocks? |win|::explain(window, "Close this app before removing it."),
+        |packages|::Result::Denied -> blocks? |win|::explain(window, "Select a writable Matrix and close Settings first."),
+        |packages|::Result::TooLarge -> blocks? |win|::explain(window, "This desktop accepts apps up to 2 MiB."),
+        |packages|::Result::Unsupported -> blocks? |win|::explain(window, "The app needs a valid declaration and services offered by this Matrix."),
+        _ -> blocks? |win|::explain(window, "Choose a readable Cathedral x86-64 executable up to 2 MiB.")
     }
 }
 
 machine select_image(d: @mutable Desktop) blocks? terminates? {
     d.inspector.dialog_error = false;
-    d.inspector.status = blocks? |preview|::reload(@d.inspector.path, @mutable d.inspector.program);
+    d.inspector.status = blocks? |preview|::reload(@d.inspector.path, @mutable d.inspector.program, @mutable d.inspector.source);
     d.inspector.page = 0;
     d.surface.dirty = true;
 }
@@ -265,6 +314,9 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
     let strip: bool = kind == 513 && y >= 600 && y < 640;
     let back: bool = d.inspector.visible && ((press && key == 27) || (strip && x >= 590));
     transition {
+        !d.down && !d.inspector.visible && press && key == 45 && d.session.depth > 0 -> blocks? browse_install(window, d),
+        !d.sample.visible && d.inspector.visible && press && key == 45 && d.session.depth > 0
+            && !d.inspector.dialog_error && d.inspector.status in |image|::Result::Loaded -> blocks? apply_install(window, d, 0),
         d.sample.visible && (back || (press && key == 117)) -> {
             d.sample.visible = false;
             d.inspector.visible = key != 117;

@@ -98,6 +98,12 @@ the Windows session. F6 opens the inspector.
 Drag an edge or maximize to give the Matrices more space. The window
 remembers its size and position. For a [fixed desktop size](tools/native-desktop/README.md#resize-the-desktop)
 append `--size=1920x1080` to the Windows command.
+To [install an independent Cathedral app](tools/native-desktop/README.md#install-a-cathedral-app),
+open **Apps**, click **Install** or press **Insert** in the active Matrix,
+then choose a trusted x86-64 Cathedral file. Click its new tile to run it.
+The host interprets these apps and keeps each install's files private.
+The saved workspace retains installs across restarts.
+
 In the inspector F8 opens a Windows file picker. F7 reloads the selected
 file or reads `build/preview.elf` if you haven't chosen one. F5 starts an
 [interpreted preview](tools/native-desktop/README.md#run-an-independent-program)

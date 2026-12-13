@@ -1,12 +1,14 @@
 // Local object IDs are scoped to the Chooser's directory. The picker sees
-// a hidden template and up to three users. Other levels see linked programs.
+// a hidden template and up to three users. Other levels see linked and installed programs.
 use settings.omg;
+use packages.omg;
 use {decisions}/catalogue/assets.omg;
 use {chooser}/operations.omg as op;
 use {protocol}/main.omg as protocol;
 use {protocol}/storage/operations.omg as storage;
 
 public data Directory {
+    cards: [|packages|::Card; 2];
     config: |settings|::Record;
     read_only: bool;
     picker: bool;
@@ -26,6 +28,8 @@ public machine serve(d: @mutable Directory, p: @mutable |op|::Exchange) {
             |op|::message(p, 0, d.users +| 1, 1, 0, 0, 0, 0, 0);
         },
         !d.picker && f[1] >= 2 && (f[1] <= 3 || (f[1] == 4 && d.allow_nested)) -> presentation(p, @f),
+        !d.picker && f[1] == 5 && d.cards[0].present -> records(p, @f, d.cards[0].title, d.cards[0].icon),
+        !d.picker && f[1] == 6 && d.cards[1].present -> records(p, @f, d.cards[1].title, d.cards[1].icon),
         !d.picker && !(d.read_only && f[0] == |storage|::PUBLISH) -> |settings|::serve(@mutable d.config, p),
         _ -> |op|::message(p, |protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0)
     }
@@ -55,13 +59,22 @@ machine programs(d: @Directory, p: @mutable |op|::Exchange) -> u64 {
     entry_at(p, 0, 1, 0x7265736f6f6843);
     entry_at(p, 10, 2, 0x73726f6c6f43);
     entry_at(p, 20, 3, 0x7365746f4e);
-    transition d.allow_nested {
+    mutable count: u64 = match d.allow_nested {
         true -> { entry_at(p, 30, 4, 0x64657473654e); 4 },
-        false -> (3)
-    }
+        false -> 3
+    };
+    match d.cards[0].present && count <= 4 {
+        true -> { entry_at(p, count * 10, 5, 0x3120707041); count = count + 1; },
+        false -> {}
+    };
+    match d.cards[1].present && count <= 5 {
+        true -> { entry_at(p, count * 10, 6, 0x3220707041); count = count + 1; },
+        false -> {}
+    };
+    count
 }
 // Little-endian name and application/x-executable fields.
-machine entry_at(p: @mutable |op|::Exchange, at: u64, id: u64, name: u64) requires at <= 30 {
+machine entry_at(p: @mutable |op|::Exchange, at: u64, id: u64, name: u64) requires at <= 50 {
     p.payload[at] = id;
     p.payload[at + 1] = 1;
     p.payload[at + 2] = name;
@@ -76,10 +89,14 @@ machine presentation(p: @mutable |op|::Exchange, f: @[u64; 8]) {
     let id: u64 = f[1];
     let label: u64 = match id { 2 -> |assets|::COLORS, 3 -> |assets|::NOTES, _ -> |assets|::NESTED };
     let art: [u64; 4] = |assets|::stock(label);
+    transition { _ -> records(p, f, [|assets|::TITLE, label, 0, 0], art) }
+}
+machine records(p: @mutable |op|::Exchange, f: @[u64; 8], title: [u64; 4], art: [u64; 4]) {
+    let id: u64 = f[1];
     let read: bool = f[0] == |storage|::READ && f[2] == 1 && f[4] == 32;
     transition {
         f[0] == |storage|::HEAD -> |op|::message(p, 0, id, 1, 64, 0, 0, 0, 0),
-        read && f[3] == 32 -> |op|::message(p, 0, id, 1, 64, |assets|::TITLE, label, 0, 0),
+        read && f[3] == 32 -> |op|::message(p, 0, id, 1, 64, title[0], title[1], title[2], title[3]),
         read && f[3] == 0 -> |op|::message(p, 0, id, 1, 64, art[0], art[1], art[2], art[3]),
         _ -> |op|::message(p, |protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0)
     }

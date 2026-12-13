@@ -1,0 +1,73 @@
+// Only explicit host input reaches these operations. IDs are meaningful
+// in the currently visible Matrix and nowhere else.
+use packages.omg;
+use workspace.omg;
+use launcher.omg;
+use screen.omg;
+use tasks.omg;
+use {engine}/volume.omg;
+
+public machine hit(w: @|workspace|::Session, x: u64, y: u64, remove: bool) -> u64 {
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 3 {
+        true -> button(@w.levels[i].bar, x, y, remove),
+        false -> (0)
+    }
+    machine button(l: @|launcher|::Launcher, x: u64, y: u64, remove: bool) -> u64 {
+        let left: u64 = l.view.bounds.x +| l.view.bar.x;
+        let top: u64 = l.view.bounds.y +| l.view.bar.y;
+        let button_y: u64 = top +| (l.view.bar.height -| 36) / 2;
+        let button_x: u64 = left +| (l.app.dock.left -| 140);
+        let pins: u64 = left +| l.app.dock.pins;
+        let pitch: u64 = l.app.dock.pitch;
+        transition {
+            !remove && |launcher|::install_button(l) && x >= button_x && x < button_x +| 128
+                && y >= button_y && y < button_y +| 36 -> (1),
+            remove && !l.app.editing && y >= top && y < top +| l.view.bar.height && x >= pins && pitch > 0 -> {
+                let cell: u64 = (x -| pins) / pitch +| 1;
+                transition cell < 6 && cell < l.app.entries.count && l.app.entries.ids[cell] >= 5 {
+                    true -> (l.app.entries.ids[cell]),
+                    false -> (0)
+                }
+            },
+            _ -> (0)
+        }
+    }
+}
+
+public machine change(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
+    source: @|packages|::Source, remove: u64) -> |packages|::Result terminates? {
+    let i: u64 = w.depth -| 1;
+    let realm: u64 = (w.user -| 1) *| 3 +| i;
+    transition w.depth > 0 && i < 3 && w.user > 0 && realm < 9 && w.read_only_at == 0
+        && !w.io.failed && !w.levels[i].bar.app.editing {
+        true -> {
+            let storage: bool = !w.levels[i].bar.owner.no_app_storage;
+            let result: |packages|::Result = match {
+                remove == 0 && source.length > 0 && source.length <= 4194304 ->
+                    |packages|::install(@mutable w.shelves[realm], @source.bytes[0..source.length], storage),
+                remove >= 5 && remove <= 6 && |tasks|::position(@w.levels[i].bar.owner, remove) != 0 ->
+                    |packages|::Result::Running,
+                remove >= 5 && remove <= 6 -> {
+                    let slot: u64 = remove - 5;
+                    let files: |volume|::Volume;
+                    w.shelves[realm].items[slot].length = 0;
+                    w.shelves[realm].items[slot].files = files;
+                    |packages|::Result::Removed
+                },
+                _ -> |packages|::Result::Invalid
+            };
+            match result in |packages|::Result::Added || result in |packages|::Result::Removed {
+                true -> {
+                    w.changed = true;
+                    |launcher|::discover(@mutable w.levels[i].bar, @w.shelves[realm]);
+                    w.levels[i].bar.refresh = true;
+                    |launcher|::run(@mutable w.io, @mutable w.levels[i].bar, s, |workspace|::idle());
+                },
+                false -> {}
+            };
+            result
+        },
+        false -> (|packages|::Result::Denied)
+    }
+}

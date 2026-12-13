@@ -3,6 +3,9 @@
 This is a bounded, pure Omega userspace interpreter for the experimental
 Cathedral x86-64 process ABI. The [Windows window](../native-desktop/README.md#run-an-independent-program)
 can run an independently built Notes or Background with `--preview`.
+[Install a Cathedral app](../native-desktop/README.md#install-a-cathedral-app)
+to launch from the active Matrix's Chooser and retain private storage in a
+saved workspace.
 Use `--scratch` for an in-memory store with Colors or Notes. From the
 workspace use F6, F7 and then F5 or F9 respectively. The Windows host never
 enters supplied bytes as native code.
