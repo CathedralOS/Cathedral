@@ -1,10 +1,12 @@
-// One fixed desktop. The app and launcher receive disjoint client areas.
+// Top-down BGRX32, one word per pixel. The GDI stride is exactly the
+// active width, even when the client is an odd number of pixels wide.
+// 4096 x 2304 active pixels plus 40 rows at the maximum width.
 use {matrix}/children/configuration/placement.omg;
+use viewport.omg;
 public data Screen {
+    size: |viewport|::Size;
     area: |placement|::Rectangle;
-    pixels: [u8; 1536000];
-    // Only one launcher submits an image at a time. Publication must stay
-    // within that launcher's contiguous series of staged chunks.
+    pixels: [u32; 9601024];
     staging: [u64; 8192];
     staged: u64;
     dirty: bool;
@@ -14,32 +16,52 @@ public data Event [copy] {
     a: u64;
     b: u64;
 }
+
 public machine point(s: @mutable Screen, x: u64, y: u64, rgb: u64) {
     let dx: u64 = s.area.x +| x;
     let dy: u64 = s.area.y +| y;
-    transition x < s.area.width && y < s.area.height && dx < 800 && dy < 640 {
-        true -> put(s, dx, dy, rgb),
+    let at: u64 = dy *| s.size.width +| dx;
+    transition x < s.area.width && y < s.area.height && dx < s.size.width
+        && dy < s.size.height +| 40 && at < 9601024 {
+        true -> {
+            s.pixels[at] = (rgb & 0xffffff) as u32;
+            s.dirty = true;
+        },
         false -> {}
-    }
-    machine put(s: @mutable Screen, x: u64, y: u64, rgb: u64) requires x < 800 && y < 640 {
-        let i: u64 = (y * 800 + x) * 3;
-        s.pixels[i] = (rgb & 255) as u8;
-        s.pixels[i + 1] = ((rgb >> 8) & 255) as u8;
-        s.pixels[i + 2] = ((rgb >> 16) & 255) as u8;
-        s.dirty = true;
     }
 }
+
+// Clip once before walking contiguous spans. Full-window backgrounds
+// should not need a division and coordinate transform for each pixel.
 public machine fill(s: @mutable Screen, x: u64, y: u64, w: u64, h: u64, rgb: u64) terminates? {
-    transition w > 0 && w <= 800 && h <= 600 {
-        true -> paint(s, x, y, w, w *| h, rgb, 0),
+    let dx: u64 = s.area.x +| x;
+    let dy: u64 = s.area.y +| y;
+    let width: u64 = least(w, least(s.area.width -| x, s.size.width -| dx));
+    let height: u64 = least(h, least(s.area.height -| y, (s.size.height +| 40) -| dy));
+    transition width > 0 && height > 0 {
+        true -> {
+            s.dirty = true;
+            let at: u64 = dy *| s.size.width +| dx;
+            transition { _ -> rows(s, at, width, height, (rgb & 0xffffff) as u32) }
+        },
         false -> {}
     }
-    machine paint(s: @mutable Screen, x: u64, y: u64, w: u64, end: u64, rgb: u64, i: u64)
-    requires w > 0 terminates? {
-        transition i < end {
+    machine least(a: u64, b: u64) -> u64 { match a < b { true -> a, false -> b } }
+    machine rows(s: @mutable Screen, at: u64, width: u64, left: u64, pixel: u32) terminates? {
+        transition left > 0 && at < 9601024 {
             true -> {
-                point(s, x +| (i % w), y +| (i / w), rgb);
-                transition { _ -> paint(s, x, y, w, end, rgb, i +| 1) }
+                span(s, at, at +| width, pixel);
+                let next: u64 = at +| s.size.width;
+                transition { _ -> rows(s, next, width, left - 1, pixel) }
+            },
+            false -> {}
+        }
+    }
+    machine span(s: @mutable Screen, at: u64, end: u64, pixel: u32) terminates? {
+        transition at < end && at < 9601024 {
+            true -> {
+                s.pixels[at] = pixel;
+                transition { _ -> span(s, at + 1, end, pixel) }
             },
             false -> {}
         }
