@@ -5,6 +5,7 @@ use workspace.omg;
 use resume.omg;
 use screen.omg;
 use viewport.omg;
+use placement.omg;
 use presentation.omg;
 use tasks.omg;
 use snapshot.omg;
@@ -36,6 +37,7 @@ use {contracts}/user.omg;
 
 machine entry() crashes? Trap terminates? {
     scale();
+    geometry();
     images();
     manifests();
     status_placement();
@@ -130,11 +132,12 @@ crashes? Trap terminates? {
     check(w.depth == 3 && w.levels[2].bar.view.bounds.height == 392);
     check(w.levels[2].bar.view.bounds.x == 16 && w.levels[2].bar.view.bar.y == 304);
     // These samples are inside the leftmost icon on each launcher.
-    check(s.pixels[(531 * 800 + 19) * 3] == 0x43 && s.pixels[(435 * 800 + 27) * 3] == 0x43
-        && s.pixels[(339 * 800 + 35) * 3] == 0x43);
+    check(s.pixels[531 * 800 + 19] & 255 == 0x43 && s.pixels[435 * 800 + 27] & 255 == 0x43
+        && s.pixels[339 * 800 + 35] & 255 == 0x43);
     |console|::Console::write_line("PASS: mouse-launched Matrices keep all three Chooser bars visible");
     click(w, s, 112, 360);
     key(w, s, 15);
+    resized(w, s);
     check(w.levels[2].notes.app.length == 1 && !|workspace|::can_leave(w, 1));
     click(w, s, 612, 552);
     check(w.depth == 3 && w.live == 3);
@@ -159,6 +162,29 @@ crashes? Trap terminates? {
     click(w, s, 176, 200);
     check(|tasks|::active(@w.levels[2].bar.owner) == |tasks|::NOTES && !w.io.failed);
     |console|::Console::write_line("PASS: maximum saved spacing still leaves a clickable third bar and editor");
+}
+
+machine resized(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
+    let old: u64 = w.levels[2].notes.epoch;
+    let ticket: [u64; 8] = |tasks|::row(@w.levels[0].bar.owner, 2);
+    let hd: |viewport|::Size = |viewport|::Size { width: 1920, height: 1080 };
+    |workspace|::resize(w, s, hd);
+    check(w.depth == 3 && w.levels[2].bar.view.app.width == 1872 && w.levels[2].bar.view.app.height == 768);
+    check(w.levels[2].notes.epoch > old && w.levels[2].notes.app.draft[0] == 97);
+    check(s.pixels[1011 * 1920 + 19] & 255 == 0x43 && s.pixels[915 * 1920 + 27] & 255 == 0x43
+        && s.pixels[819 * 1920 + 35] & 255 == 0x43);
+    click(w, s, 96, 1032);
+    check(w.depth == 1 && w.live == 3 && |tasks|::active(@w.levels[0].bar.owner) == |tasks|::NOTES);
+    |workspace|::resize(w, s, |viewport|::Size { width: 1357, height: 853 });
+    click(w, s, 152, 805);
+    let again: [u64; 8] = |tasks|::row(@w.levels[0].bar.owner, 2);
+    check(w.depth == 3 && ticket[1] == again[1] && w.levels[2].bar.view.app.width == 1309);
+    check(w.levels[2].notes.app.draft[0] == 97 && !w.io.failed);
+    |workspace|::resize(w, s, |viewport|::Size { width: 4096, height: 2304 });
+    check(w.levels[2].bar.view.app.width == 4048 && w.levels[2].bar.view.app.height == 1992);
+    check(s.pixels[2235 * 4096 + 19] & 255 == 0x43 && !w.io.failed);
+    |workspace|::resize(w, s, |viewport|::baseline());
+    |console|::Console::write_line("PASS: 1080p and 4096 x 2304 views, three bars, odd-width parked restore and unchanged Notes draft");
 }
 
 machine paint_checks(b: @mutable |bus|::Bus, s: @mutable |screen|::Screen) crashes? Trap terminates? {
@@ -239,24 +265,52 @@ machine catalogues(w: @mutable |workspace|::Session) crashes? Trap {
     |console|::Console::write_line("PASS: scoped Chooser catalogue, bounded rows, zero tail and released grants");
 }
 
+machine geometry() crashes? Trap terminates? {
+    let empty: |placement|::Position;
+    let p: |placement|::Position = |placement|::place(empty, 0, 0, 1920, 1040);
+    check(p.width == 1632 && p.height == 884 && p.x == 144 && p.y == 78);
+    let moved: |placement|::Position = |placement|::place(p, -1920, 0, 0, 1040);
+    check(moved.x == -1776);
+    let smaller: |placement|::Position = |placement|::place(p, 0, 0, 1366, 768);
+    check(smaller.x == 0 && smaller.y == 0 && smaller.width == 1366 && smaller.height == 768);
+    let auto: |viewport|::Size;
+    let wide: |viewport|::Size = |viewport|::desktop(1921, 1080, auto);
+    let frame: |viewport|::Frame = |viewport|::fit(1921, 1080, wide);
+    check(frame.width == 1921 && frame.height == 1080 && frame.left == 0);
+    let corner: u64 = 1920 | (1079u64 << 16);
+    check(|viewport|::map(frame, corner) == corner);
+    let fixed: |viewport|::Size = |viewport|::parse("1920x1080", 0, 0, 0);
+    let preset: |viewport|::Size = |viewport|::desktop(1200, 750, fixed);
+    let large: |viewport|::Size = |viewport|::desktop(7680, 4320, auto);
+    let square: |viewport|::Size = |viewport|::desktop(4096, 4096, auto);
+    check(square.width == 3072 && square.height == 3072 && |viewport|::supported(square));
+    let portrait: |viewport|::Size = |viewport|::desktop(2160, 3840, auto);
+    check(preset.width == 1920 && preset.height == 1080);
+    check(large.width == 4096 && large.height == 2304 && portrait.height == 3840 && portrait.width == 2160);
+    check(!|viewport|::supported(|viewport|::parse("4096x4096", 0, 0, 0)));
+    check(!|viewport|::supported(|viewport|::parse("800x600x", 0, 0, 0)));
+    |console|::Console::write_line("PASS: monitor fallback, restore bounds, adaptive, portrait, fixed and oversized clients");
+}
+
 machine scale() crashes? Trap {
-    let desktop: |viewport|::Frame = |viewport|::fit(800, 600, false);
+    let inspector: |viewport|::Size = |viewport|::Size { width: 800, height: 640 };
+    let desktop: |viewport|::Frame = |viewport|::fit(800, 600, |viewport|::baseline());
     check(desktop.width == 800 && desktop.height == 600);
     check(|viewport|::map(desktop, 799 | (599u64 << 16)) == (799 | (599u64 << 16)));
-    let normal: |viewport|::Frame = |viewport|::fit(800, 640, true);
+    let normal: |viewport|::Frame = |viewport|::fit(800, 640, inspector);
     check(|viewport|::map(normal, 799 | (639u64 << 16)) == (799 | (639u64 << 16)));
-    let wide: |viewport|::Frame = |viewport|::fit(1921, 1080, true);
+    let wide: |viewport|::Frame = |viewport|::fit(1921, 1080, inspector);
     check(wide.left == 285 && wide.top == 0 && wide.width == 1350 && wide.height == 1080);
     check(!|viewport|::inside(wide, 284) && |viewport|::inside(wide, 285));
     check(|viewport|::inside(wide, 1634) && !|viewport|::inside(wide, 1635));
     check(|viewport|::map(wide, 960 | (540u64 << 16)) == (400 | (320u64 << 16)));
     check(|viewport|::map(wide, 0xfffe | (1600u64 << 16)) == (639u64 << 16));
-    let small: |viewport|::Frame = |viewport|::fit(400, 720, true);
+    let small: |viewport|::Frame = |viewport|::fit(400, 720, inspector);
     check(small.top == 200 && small.height == 320 && small.left == 0);
     check(!|viewport|::inside(small, 100 | (520u64 << 16)));
     check(|viewport|::map(small, 180 | (500u64 << 16)) == (360 | (600u64 << 16)));
     check(|viewport|::map(small, 480 | (0xffffu64 << 16)) == 799);
-    let minimized: |viewport|::Frame = |viewport|::fit(0, 0, true);
+    let minimized: |viewport|::Frame = |viewport|::fit(0, 0, inspector);
     check(!|viewport|::inside(minimized, 0) && |viewport|::map(minimized, 123) == 0);
     |console|::Console::write_line("PASS: desktop and inspector scaling, ignored margins, captured release and minimized window");
 }
@@ -495,7 +549,8 @@ machine configure(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen
 
 machine routed() crashes? Trap {
     mutable seat: |routing|::Seat;
-    seat.layouts[1] = |settings|::open(|settings|::initial());
+    seat.size = |viewport|::baseline();
+    seat.layouts[1] = |settings|::within(|settings|::initial(), |settings|::full(seat.size));
     let second: |settings|::Layout = |settings|::within(|settings|::initial(), seat.layouts[1].app);
     seat.layouts[2] = second;
     seat.layouts[3] = |settings|::within(|settings|::initial(), |settings|::absolute(second, second.app));

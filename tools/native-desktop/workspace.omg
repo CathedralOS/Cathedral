@@ -2,6 +2,7 @@
 // catalogue and drafts while a child occupies the view. Backing survives
 // retirement and is keyed by profile and the nested program's path.
 use screen.omg;
+use viewport.omg;
 use {matrix}/children/configuration/placement.omg;
 use bus.omg;
 use backdrop.omg;
@@ -98,10 +99,46 @@ public machine start(w: @mutable Session, s: @mutable |screen|::Screen) terminat
         true -> { _ = |bus|::start(@mutable w.io); },
         false -> {}
     };
+    let size: |viewport|::Size = match |viewport|::supported(s.size) { true -> s.size, false -> |viewport|::baseline() };
+    transition { _ -> resize(w, s, size) }
+}
+
+// Reissue the view down the visible branch. Changing the grant never
+// launches a task, changes focus or replays a user selection. A parked
+// level will pick up its parent's current rectangle in enter().
+public machine resize(w: @mutable Session, s: @mutable |screen|::Screen, size: |viewport|::Size) terminates? {
+    transition |viewport|::supported(size) && !w.io.failed {
+        true -> {
+            s.size = size;
+            w.seat.size = size;
+            w.seat.epoch = w.seat.epoch +| 1;
+            transition w.depth == 0 {
+                true -> picker(w, s),
+                false -> layout_branch(w, s, 0, |settings|::full(size))
+            }
+        },
+        false -> {}
+    }
+    machine layout_branch(w: @mutable Session, s: @mutable |screen|::Screen, i: u64,
+        bounds: |placement|::Rectangle) terminates? {
+        transition i < w.depth && i < 3 {
+            true -> {
+                let view: |settings|::Layout = |settings|::within(w.levels[i].bar.directory.config, bounds);
+                w.levels[i].bar.view = view;
+                show(@mutable w.io, @mutable w.levels[i], s);
+                transition { _ -> layout_branch(w, s, i + 1, |settings|::absolute(view, view.app)) }
+            },
+            false -> {}
+        }
+    }
+}
+
+machine picker(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
     w.picker.directory.picker = true;
-    s.area = |settings|::full();
+    s.area = |settings|::full(s.size);
     w.picker.epoch = w.picker.epoch +| 1;
-    |screen|::fill(s, 0, 0, 800, 600, 0x101827);
+    let size: |viewport|::Size = s.size;
+    |screen|::fill(s, 0, 0, size.width, size.height, 0x101827);
     transition { _ -> |launcher|::run(@mutable w.io, @mutable w.picker, s, idle()) }
 }
 
@@ -246,7 +283,7 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
             };
             let bounds: |placement|::Rectangle = match i > 0 && parent < 3 {
                 true -> |settings|::absolute(w.levels[parent].bar.view, w.levels[parent].bar.view.app),
-                false -> |settings|::full()
+                false -> |settings|::full(s.size)
             };
             transition i < w.live {
                 true -> {

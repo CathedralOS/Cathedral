@@ -40,6 +40,26 @@ not been run in this Windows session.
 
 ### Interactive Windows workspace
 
+The [native desktop](tools/native-desktop/README.md#resize-the-desktop)
+uses the measured client size. The host reissues view grants along the
+visible Matrix path and calculates an inactive child's layout on return.
+The first window uses 85% of the monitor work area on each axis.
+`build/window-placement.bin` stores the normal rectangle and maximize
+flag independently of profiles. Append `--size=1920x1080` to the
+desktop command to hold the view fixed. QEMU stays at 1024 × 768.
+
+Windows x64 under Wine opened at 1958 × 1139 on a 2304 × 1340 work area.
+Resized a three-level Notes draft to 1920 × 1080 and 1357 × 853 client
+sizes, switched to the parent and back, typed again, maximized in F6,
+saved and closed with X. Resume restored the maximized editor and the
+previous normal bounds. Checked the smaller-than-minimum view, moving
+the window, unsaved Settings through resize and a pinned 1080p session.
+On a larger Wine display resized to a 3840 × 2160 client, switched
+branches from the root bar, reopened the inspector and returned to
+1080p. All 32 Linux desktop groups, source layout and boundary passed.
+The inspector and standalone preview still use a fixed layout. Physical
+Windows and mixed-DPI monitor transitions remain unverified.
+
 Click **Nested** on a Matrix's Chooser to open a child with its own bar.
 The [linked workspace](tools/native-desktop/workspace.omg) delegates
 only the app rectangle to the next Matrix. Up to three Choosers are

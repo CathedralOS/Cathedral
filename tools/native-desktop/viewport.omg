@@ -1,26 +1,77 @@
-// The 800 x 600 desktop has no host chrome. Only the inspector and
-// exceptional notices need the extra 40 rows.
+use {system}/arguments.omg as args;
+use {omega}/language/core/math/nat.omg;
+
+// The linked desktop follows the Win32 client in logical pixels. The
+// inspector and standalone preview have their own fixed control layout.
+public data Size [copy] { width: u64; height: u64; }
+
 public data Frame [copy] {
     left: u64;
     top: u64;
     width: u64;
     height: u64;
-    extra: bool;
+    source: Size;
 }
 
-public machine fit(width: i32, height: i32, extra: bool) -> Frame {
+public machine baseline() -> Size { Size { width: 800, height: 600 } }
+
+// The smallest desktop still accommodates three stock launchers. Cap
+// each axis at the Matrix limit and keep a 4096 x 2304 pixel budget,
+// including portrait orientations. The warning area has separate space.
+public machine supported(s: Size) -> bool {
+    s.width >= 800 && s.height >= 600 && s.width <= 4096 && s.height <= 4096
+        && s.width *| s.height <= 9437184
+}
+public machine desktop(w: i32, h: i32, fixed: Size) -> Size {
+    transition {
+        supported(fixed) -> (fixed),
+        w <= 0 || h <= 0 || w > 32767 || h > 32767 -> baseline(),
+        _ -> adapt(w as u64, h as u64)
+    }
+    machine adapt(w: u64, h: u64) -> Size {
+        // Reduce both axes together for unusually large windows.
+        let long: u64 = match w > h { true -> w, false -> h };
+        let limit: u64 = match long > 4096 { true -> long, false -> 4096 };
+        let width: u64 = (w *| 4096) / limit;
+        let height: u64 = (h *| 4096) / limit;
+        let factor: u64 = match width *| height <= 9437184 {
+            true -> 4096,
+            false -> scale(width, height, 0, 4096, 0)
+        };
+        let x: u64 = (width *| factor) / 4096;
+        let y: u64 = (height *| factor) / 4096;
+        Size { width: match x < 800 { true -> 800, false -> x },
+            height: match y < 600 { true -> 600, false -> y } }
+    }
+    // Search the 4096 possible scale factors only when the pixel budget
+    // binds. Keeping the same factor on both axes avoids jumps when a
+    // nearly square window changes from landscape to portrait.
+    machine scale(w: u64, h: u64, low: u64, high: u64, step: u64) -> u64
+    terminates by step -> |nat|::Nat::IncreasingTo(12u64) {
+        let mid: u64 = (low +| high) / 2;
+        let area: u64 = ((w *| mid) / 4096) *| ((h *| mid) / 4096);
+        transition {
+            step >= 12 || mid == low -> (low),
+            area <= 9437184 -> scale(w, h, mid, high, step + 1),
+            _ -> scale(w, h, low, mid, step + 1)
+        }
+    }
+}
+
+public machine fit(width: i32, height: i32, source: Size) -> Frame {
     let empty: Frame;
     // Windows supplies pointer coordinates as signed 16-bit client offsets.
-    transition width >= 5 && height >= 4 && width <= 32767 && height <= 32767 {
-        true -> center(width as u64, height as u64, extra),
+    transition width > 0 && height > 0 && width <= 32767 && height <= 32767
+        && source.width > 0 && source.height > 0 {
+        true -> center(width as u64, height as u64, source),
         false -> (empty)
     }
-    machine center(w: u64, h: u64, extra: bool) -> Frame {
-        let units: u64 = match w / 5 < h / 4 { true -> w / 5, false -> h / 4 };
-        let desktop: u64 = match w / 4 < h / 3 { true -> w / 4, false -> h / 3 };
-        let dx: u64 = match extra { true -> units *| 5, false -> desktop *| 4 };
-        let dy: u64 = match extra { true -> units *| 4, false -> desktop *| 3 };
-        Frame { left: (w -| dx) / 2, top: (h -| dy) / 2, width: dx, height: dy, extra: extra }
+    machine center(w: u64, h: u64, source: Size) -> Frame
+    requires source.width > 0 && source.height > 0 {
+        let wide: bool = w *| source.height > h *| source.width;
+        let dx: u64 = match wide { true -> (h *| source.width) / source.height, false -> w };
+        let dy: u64 = match wide { true -> h, false -> (w *| source.height) / source.width };
+        Frame { left: (w -| dx) / 2, top: (h -| dy) / 2, width: dx, height: dy, source: source }
     }
 }
 
@@ -33,8 +84,8 @@ public machine inside(frame: Frame, arg: u64) -> bool {
 // A captured release outside the picture still belongs to the app.
 // Clamp each signed offset to the corresponding edge of the picture.
 public machine map(frame: Frame, arg: u64) -> u64 {
-    let x: u64 = axis(arg & 0xffff, frame.left, frame.width, 800);
-    let y: u64 = axis((arg >> 16) & 0xffff, frame.top, frame.height, match frame.extra { true -> 640, false -> 600 });
+    let x: u64 = axis(arg & 0xffff, frame.left, frame.width, frame.source.width);
+    let y: u64 = axis((arg >> 16) & 0xffff, frame.top, frame.height, frame.source.height);
     (x & 0xffff) | ((y & 0xffff) << 16)
     machine axis(value: u64, start: u64, length: u64, extent: u64) -> u64 {
         transition {
@@ -42,5 +93,32 @@ public machine map(frame: Frame, arg: u64) -> u64 {
             value >= start +| length -> (extent -| 1),
             _ -> (((value -| start) *| extent) / length)
         }
+    }
+}
+
+// An explicit --size=WIDTHxHEIGHT keeps a repeatable desktop even if the
+// host window is maximized. This option never consumes a preview path.
+public machine requested(index: u64) -> Size terminates? {
+    mutable flag: [u8; 16];
+    let empty: Size;
+    transition |args|::ProcessArgumentReader::read_argument(index, @mutable flag[..]) {
+        |args|::ArgumentRead::Ok { length } -> match {
+            length >= 14 && length <= 16 && flag[0] == 45 && flag[1] == 45 && flag[2] == 115
+                && flag[3] == 105 && flag[4] == 122 && flag[5] == 101 && flag[6] == 61 ->
+                parse(@flag[7..length], 0, 0, 0),
+            _ -> empty
+        },
+        _ -> (empty)
+    }
+}
+public machine parse(text: @[u8], i: u64, width: u64, value: u64) -> Size terminates? {
+    let empty: Size;
+    let result: Size = Size { width: width, height: value };
+    transition {
+        i == text.length && supported(result) -> (result),
+        i >= text.length || i >= 9 -> (empty),
+        text[i] == 120 && width == 0 && value >= 800 -> parse(text, i +| 1, value, 0),
+        text[i] >= 48 && text[i] <= 57 -> parse(text, i +| 1, width, (value *| 10) +| ((text[i] as u64) -| 48)),
+        _ -> (empty)
     }
 }

@@ -15,11 +15,39 @@ data choose **Temporary workspace** or omit `--saved`. The original
 **Desktop · Native Windows · Run last build** also starts a temporary window.
 No QEMU, firmware or guest disk is involved.
 
-Drag an edge or maximize the window to enlarge the desktop. The
-[viewport](viewport.omg) fits the 800 × 600 desktop to the window.
-The inspector and exceptional notices use a separate 800 × 640 frame.
-Clicks in black margins have no effect. A button released over a margin
-or outside the window still reaches the app that captured the press.
+### Resize the desktop
+
+Drag an edge or maximize the window. Each visible Matrix gets a new
+view of the available space, keeping its bar, open apps and drafts.
+A parked child gets the new bounds when it returns. The first window
+occupies 85% of the monitor's work area in each dimension. Ordinary
+launches remember the window position, normal size and maximized state
+in `build/window-placement.bin`, even in temporary mode. To reset
+[window placement](placement.omg), close the window and move that
+file aside. It is independent of your user data.
+
+For reproducible tests, pin the Matrix view with `--size=WIDTHxHEIGHT`
+alone or after `--saved` or `--resume`. For example, run
+
+```powershell
+.\build\native-desktop\omega-program.exe --saved --size=1920x1080
+```
+
+At that size, open a profile and click **Nested** twice using the
+default layout. The innermost app gets 1872 × 768 pixels. Each Matrix
+reserves 8 pixels on either side and 104 vertically for the bar, gap
+and margins. An ordinary adaptive run at the same client size gives
+the app exactly the same view.
+
+The [viewport](viewport.omg) uses the Windows client dimensions in
+logical pixels. The supported range starts at 800 × 600, with up to
+4096 pixels per axis and 9,437,184 pixels total. This includes landscape
+and portrait 4K. An unsupported preset falls back to adaptive sizing.
+Outside these limits or in fixed mode, the host fits the desktop into
+the window. The inspector and standalone preview use 800 × 640. Clicks
+in black margins have no effect. A button released over a margin or
+outside the window still reaches the app that captured the press.
+Windows handles display scaling. Apps keep their own icon and font sizes.
 
 ### Return directly to an app
 

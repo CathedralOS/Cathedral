@@ -93,6 +93,9 @@ parent's bar. Click Nested on the new bar to go another level deeper.
 Each bar controls its own Matrix. F11 also enters a child, F7 returns
 to the parent and F8 closes the current subtree. The title-bar X exits
 the Windows session. F6 opens the inspector.
+Drag an edge or maximize to give the Matrices more space. The window
+remembers its size and position. For a [fixed desktop size](tools/native-desktop/README.md#resize-the-desktop)
+append `--size=1920x1080` to the Windows command.
 In the inspector F8 opens a Windows file picker. F7 reloads the selected
 file or reads `build/preview.elf` if you haven't chosen one. F5 starts an
 [interpreted preview](tools/native-desktop/README.md#run-an-independent-program)
