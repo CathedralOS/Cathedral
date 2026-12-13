@@ -9,6 +9,7 @@ use execution_model.omg as exec;
 public data Access [copy] {
     case Read;
     case Store(value: u64);
+    case StoreBytes(kind: |storage|::ByteKind, length: u64, bytes: [u8; 256]);
 }
 public data Register [copy] {
     region: |regions|::Descriptor;
@@ -32,6 +33,11 @@ machine snapshot(
     transition pending {
         |exec|::FieldOperand::Read { object } -> field(space, object, Access::Read),
         |exec|::FieldOperand::Store { object, value } -> field(space, object, Access::Store { value: value }),
+        |exec|::FieldOperand::BytesStore { object, kind, length, bytes } ->
+            match length <= 256 {
+                true -> bytes_field(space, object, Access::StoreBytes { kind: kind, length: length, bytes: bytes }),
+                false -> Request::None
+            },
         |exec|::FieldOperand::SerialStore { object, length, bytes } ->
             match serial_register(space, object) {
                 RegisterResult::Found { register } ->
@@ -44,8 +50,8 @@ machine snapshot(
         _ -> Request::None
     }
 }
-// Snapshot the bidirectional transaction input before method-private objects retire.
-machine serial_operand(
+// The String or Buffer is evaluated while its declaring method and source unit still exist.
+machine bytes_operand(
     input: @[u8; 1024],
     length: u64,
     unit: u64,
@@ -53,16 +59,44 @@ machine serial_operand(
     target: u64,
     source: u64
 ) -> |exec|::FieldOperand {
-    transition serial_register(@store.space, target) {
-        RegisterResult::Found { register } -> {
-            let data: |storage|::ByteRead = |storage|::read_bytes(input, length, unit, store, source);
-            match data.outcome == |storage|::ByteOutcome::Success && data.kind == |storage|::ByteKind::Buffer {
-                true -> |exec|::FieldOperand::SerialStore { object: target, length: data.length, bytes: data.bytes },
-                false -> |exec|::FieldOperand::None
+    let data: |storage|::ByteRead = |storage|::read_bytes(input, length, unit, store, source);
+    transition {
+        data.outcome != |storage|::ByteOutcome::Success -> |exec|::FieldOperand::None,
+        data.kind == |storage|::ByteKind::Buffer && serial_register(@store.space, target) in RegisterResult::Found ->
+            |exec|::FieldOperand::SerialStore { object: target, length: data.length, bytes: data.bytes },
+        _ -> |exec|::FieldOperand::BytesStore {
+                object: target,
+                kind: data.kind,
+                length: data.length,
+                bytes: data.bytes
             }
-        },
-        _ -> |exec|::FieldOperand::None
     }
+}
+
+// Ordinary byte-addressed regions take the evaluated bytes as the Store source.
+// Bus transactions with their own data format keep their separate request types.
+machine bytes_field(
+    space: @|model|::Namespace,
+    object: u64,
+    access: Access
+) -> Request {
+    let request: Request = field(space, object, access);
+    let ordinary: bool = match request {
+        Request::Normal { region, field, access as source } -> ordinary_space(region.space),
+        Request::Bank { selector, bank_value, payload, access as source } -> ordinary_space(selector.region.space) && ordinary_space(payload.region.space),
+        Request::Index { selector, data_register, field, access as source } ->
+            ordinary_space(selector.region.space) && ordinary_space(data_register.region.space),
+        _ -> false
+    };
+    match ordinary {
+        true -> request,
+        false -> Request::None
+    }
+}
+machine ordinary_space(
+    space: |regions|::Space
+) -> bool {
+    space in |regions|::Space::SystemMemory || space in |regions|::Space::SystemIO || space in |regions|::Space::PciConfig || space in |regions|::Space::EmbeddedControl
 }
 machine serial_register(
     space: @|model|::Namespace,

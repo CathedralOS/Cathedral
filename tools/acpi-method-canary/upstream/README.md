@@ -560,6 +560,16 @@ the interpreter profile that requests a debugger service. The caller can
 inspect the pending operation before supplying any host response.
 [Clock and debugger semantics](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#timer-reads-and-debugger-stops)
 
+### Inspecting the source of a Field Store
+
+With `--field-request`, a stopped Store prints the evaluated source before
+the register description. `Store buffer 00a500` includes the embedded and
+trailing zeroes. `Store string 4142` represents the two characters in "AB".
+BankField reports the selector write separately. IndexField also reports the
+index range, stride and Preserve-read count. The host can inspect these values
+after a method-local source retires. The interpreter remains stopped at the
+request. [Source and target coverage](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md)
+
 ### Inspect a pending field read in a supplied SDT
 
 Use `--table-field` with `--region-reserved` or `--region-nvs`. Supply the

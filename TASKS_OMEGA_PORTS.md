@@ -410,6 +410,10 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+Pending normal, banked and indexed Field stores retain the evaluated String
+or Buffer before its declaring method retires. The runner reports the source
+and target registers at both AML widths. [Execution and fixtures](source/platform/libraries/acpi/interpreter/execution/PORT.md)
+
 The full-table AML reader now traverses DataTableRegion declarations whose
 signature, OEM ID and OEM table ID are literal Strings. It returns the complete
 declaration when requested and continues to later names and methods. The
