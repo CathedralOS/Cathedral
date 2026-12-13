@@ -33,6 +33,9 @@ public data Cpu {
     mxcsr: u64;
     image: |elf|::ElfImage;
     low: u64;
+    // Exclusive end of the executable interval starting at BASE, if
+    // present. Never includes the next segment or any mutable mapping.
+    text_end: u64;
     // Separate backing for owner and broker, one 16-page staging area,
     // storage writer and reader pages and the read-only object grant.
     active: u64;
@@ -62,6 +65,7 @@ machine initialize(m: @mutable Cpu, image: @|elf|::ElfImage, file: @[u8]) -> boo
             m.block = 0;
             m.active = 0;
             m.image = $image;
+            m.text_end = BASE;
             m.low = TOP -| (image.stack_pages *| 4096);
             m.pc = image.entry;
             m.next = m.pc;
@@ -96,7 +100,13 @@ machine install(m: @mutable Cpu, file: @[u8], i: u64) -> bool terminates? {
             transition seg.address >= BASE && seg.memory_size <= 2097152 -| offset
                 && seg.file_size <= seg.memory_size && !(seg.writable && seg.executable)
                 && copy(m, file, seg.file_offset, offset, seg.file_size) {
-                true -> install(m, file, i + 1),
+                true -> {
+                    match seg.address == BASE && seg.executable && seg.memory_size <= m.low -| BASE {
+                        true -> { m.text_end = BASE +| seg.memory_size; },
+                        false -> {}
+                    };
+                    transition { _ -> install(m, file, i + 1) }
+                },
                 false -> (false)
             }
         },
@@ -182,7 +192,13 @@ public machine take(m: @mutable Cpu, n: u64) -> u64 {
     let a: u64 = m.next;
     transition n <= 15 -| (a -| m.pc) {
         true -> {
-            let v: u64 = get(m, a, n, FETCH);
+            // Prefix, opcode, ModR/M and SIB each fetch one byte. The
+            // installed code range is immutable for the life of the process.
+            let offset: u64 = a -% BASE;
+            let v: u64 = match n == 1 && m.status == RUN && a < m.text_end && offset < 2097152 {
+                true -> m.ram[offset] as u64,
+                false -> get(m, a, n, FETCH)
+            };
             m.next = a +% n;
             v
         },
@@ -191,9 +207,23 @@ public machine take(m: @mutable Cpu, n: u64) -> u64 {
 }
 machine get(m: @mutable Cpu, a: u64, n: u64, access: u64) -> u64 {
     transition m.status == RUN && n <= 8 && permits(m, a, n, access) {
-        true -> gather(m, index_of(a), n, 0, 0),
+        true -> scalar(m, index_of(a), n),
         false -> { stop(m, access, a); 0 }
     }
+}
+// Full permission and width were checked by get. Specialize the common
+// little-endian widths without reading beyond the requested interval.
+machine scalar(m: @Cpu, base: u64, n: u64) -> u64 {
+    transition {
+        n == 1 && base < 3276800 -> (m.ram[base] as u64),
+        n == 4 && base <= 3276796 -> word32(m, base),
+        n == 8 && base <= 3276792 -> (word32(m, base) | ((word32(m, base + 4) & 0xffffffff) << 32)),
+        _ -> gather(m, base, n, 0, 0)
+    }
+}
+machine word32(m: @Cpu, at: u64) -> u64 requires at <= 3276796 {
+    (m.ram[at] as u64) | ((m.ram[at + 1] as u64) << 8)
+        | ((m.ram[at + 2] as u64) << 16) | ((m.ram[at + 3] as u64) << 24)
 }
 machine gather(m: @Cpu, base: u64, n: u64, i: u64, value: u64) -> u64
     terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
