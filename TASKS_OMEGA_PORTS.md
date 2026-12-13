@@ -410,6 +410,13 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+The full-table AML reader now traverses DataTableRegion declarations whose
+signature, OEM ID and OEM table ID are literal Strings. It returns the complete
+declaration when requested and continues to later names and methods. The
+native test checks nested and root declarations together with truncation,
+duplicate names and unsupported identifier expressions.
+[Static lookup and bounds](source/platform/libraries/acpi/aml/PORT.md) · [Namespace fixture](tools/edu-register-canary/static_name_checks.omg)
+
 ACPI-004 normalizes ordered AML name components and shares the one-segment
 search predicate across namespace, interpreter and routing lookups.
 [242 pinned Rust path results](source/platform/libraries/acpi/aml/PORT.md#component-path-normalization)

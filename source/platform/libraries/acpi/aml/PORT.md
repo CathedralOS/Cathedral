@@ -302,9 +302,10 @@ one absolute path in a caller-owned AML term list. A caller sets the work
 budget. Each declaration or scope exit costs one step. The parser tracks at
 most sixteen simultaneous scopes including the root. It descends into Scope,
 Device, Processor, PowerResource and ThermalZone bodies and skips Method, Field and literal data by their
-encoded extents. It also consumes Mutex and OperationRegion declarations with
-literal region operands. Aliases, dynamic operands and other unsupported
-terms require the namespace loader or interpreter. Lookup consumes the whole
+encoded extents. It recognizes Alias, Event, Mutex, OperationRegion with literal
+bounds, and DataTableRegion with three literal String identifiers. It records
+the complete DataTableRegion declaration span in the enclosing scope. The
+bound Program handles identifier expressions that require evaluation. Lookup consumes the whole
 term list and returns an empty span on failure, including a duplicate Name
 for the requested path. The [q35 routing check](../../../../../tools/edu-register-canary/README.md#check-the-raw-routing-package)
 uses this subset to locate a package in the full DSDT.
