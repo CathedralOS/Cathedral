@@ -7,6 +7,8 @@ use {execution}/field_request.omg;
 use secondary_tables.omg;
 use table_sources.omg;
 use table_placement.omg;
+use table_field_resume.omg;
+use {aml}/table_locations.omg;
 use {execution}/retire.omg;
 use table_selection.omg;
 use module_initialization.omg as init;
@@ -26,7 +28,9 @@ machine run(
     args: @[|model|::Value; 7],
     count: u64,
     size: |integers|::IntegerSize,
-    budget: u64
+    budget: u64,
+    snapshot: @[u8],
+    range: |table_locations|::MemoryRange
 ) -> |engine|::ExecutionResult {
     mutable runtime: |runtime_model|::Runtime;
     let started: |exec|::ExecutionOutcome = |engine|::begin_method(
@@ -48,7 +52,7 @@ machine run(
             runtime.table_service = state.initialized_for_width && !state.device_initialization_started;
             runtime.catalog_service = runtime.table_service && state.catalog.supplied;
             mutable child_fault: |init|::LoadResult;
-            drive(state, @mutable runtime, budget, @mutable child_fault);
+            drive(state, @mutable runtime, budget, @mutable child_fault, snapshot, range);
             mutable result: |engine|::ExecutionResult = |engine|::finish_method_with_source(@state.source, @mutable state.store, @runtime, size);
             match !(child_fault.host_request in |exec|::HostRequest::None) {
                 true -> {
@@ -73,17 +77,29 @@ machine drive(
     state: @mutable |program|::Program,
     runtime: @mutable |runtime_model|::Runtime,
     remaining: u64,
-    child_fault: @mutable |init|::LoadResult
+    child_fault: @mutable |init|::LoadResult,
+    snapshot: @[u8],
+    range: |table_locations|::MemoryRange
 )
     terminates by remaining
 {
     let before: u64 = runtime.steps;
     _ = |engine|::execution_run_scan(@state.source, @mutable state.store, @state.definitions.entries, runtime, 0, remaining);
     let request: |runtime_model|::TableRequest = runtime.table_request;
-    transition !(request in |runtime_model|::TableRequest::None) {
-        false -> {
+    transition {
+        runtime.outcome == |exec|::ExecutionOutcome::UnresolvedRegion && snapshot.length > 0 && runtime.steps > before && runtime.steps - before <= remaining -> {
+            let left: u64 = remaining - (runtime.steps - before);
+            let resumed: |exec|::ExecutionOutcome = |table_field_resume|::resume(@state.source, @mutable state.store, runtime, snapshot, range);
+            runtime.outcome = resumed;
+            transition resumed == |exec|::ExecutionOutcome::Success {
+                true -> drive(state, runtime, left, child_fault, snapshot, range),
+                false -> {
+                }
+            }
         },
-        true -> {
+        request in |runtime_model|::TableRequest::None -> {
+        },
+        _ -> {
             runtime.table_request = |runtime_model|::TableRequest::None;
             transition runtime.steps > before && runtime.steps - before < remaining {
                 false -> {
@@ -107,7 +123,7 @@ machine drive(
                         },
                         _ -> {
                             let left: u64 = fuel - (after - prior);
-                            drive(state, runtime, left, child_fault)
+                            drive(state, runtime, left, child_fault, snapshot, range)
                         }
                     }
                 }
