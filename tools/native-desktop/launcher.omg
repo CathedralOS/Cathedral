@@ -6,6 +6,9 @@ use {chooser}/operations.omg as op;
 use {protocol}/main.omg as protocol;
 use {protocol}/matrix.omg;
 use directory.omg;
+use catalogue.omg;
+use binding.omg;
+use {runtime}/storage/main.omg as storage;
 use tasks.omg;
 use settings.omg;
 use {chooser}/settings/settings.omg as edits;
@@ -15,6 +18,7 @@ use acquisition.omg;
 
 public data Launcher {
     rights: |acquisition|::Rights;
+    scope: |storage|::Scope;
     pair: u64;
     app: |local_state|::State;
     p: |op|::Exchange;
@@ -69,7 +73,14 @@ machine drive(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|
                 l.p.transport_status = |acquisition|::acquire(b, @mutable l.rights, true, true, l.p.frame[0], l.p.frame[1]);
             },
             |op|::Command::Clock -> { let time: u64 = l.tick; |op|::message(@mutable l.p, time, 0, 0, 0, 0, 0, 0, 0); },
-            |op|::Command::BindStorage -> |op|::message(@mutable l.p, 0, 1, 0, 0, 0, 0, 0, 0),
+            |op|::Command::BindStorage -> {
+                let status: u64 = match |acquisition|::available(b, @l.rights, true) {
+                    true -> |binding|::bind(b, @mutable l.scope),
+                    false -> |protocol|::IO_ERROR
+                };
+                l.p.transport_status = status;
+                |op|::message(@mutable l.p, status, l.scope.realm, 0, 0, 0, 0, 0, 0);
+            },
             |op|::Command::Storage -> service(b, l, s, e, true),
             |op|::Command::Interaction -> service(b, l, s, e, false),
             |op|::Command::StageImage -> {
@@ -88,19 +99,16 @@ machine drive(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|
     }
 }
 
-// The service frame crosses an IPC endpoint. Both trusted continuations
-// still use the same staging page for the out-of-line body.
 machine service(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|::Screen,
-    e: |screen|::Event, storage: bool) terminates? {
-    transition |acquisition|::available(b, @l.rights, storage) && |bus|::begin(b, @mutable l.p.frame, storage) {
-        true -> {
-            match storage {
-                true -> |directory|::serve(@mutable l.directory, @mutable l.p),
-                false -> interaction(l, s, e)
-            };
+    e: |screen|::Event, files: bool) terminates? {
+    transition {
+        !|acquisition|::available(b, @l.rights, files) -> { l.p.transport_status = |protocol|::IO_ERROR; },
+        files -> |catalogue|::exchange(b, @l.scope, @mutable l.directory, @mutable l.p),
+        |bus|::request(b, @mutable l.p.frame) -> {
+            interaction(l, s, e);
             _ = |bus|::reply(b, @mutable l.p.frame);
         },
-        false -> { l.p.transport_status = |protocol|::IO_ERROR; }
+        _ -> { l.p.transport_status = |protocol|::IO_ERROR; }
     }
 }
 

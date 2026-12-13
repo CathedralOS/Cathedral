@@ -94,7 +94,9 @@ and drafts while you inspect the user, nesting depth, IPC replies, memory
 objects sent and kernel turns. These counters cover all linked roles since
 window startup. Try F1 on an edited note and F2 to read it back. Each
 transferred record increases **Objects sent**, even if the provider
-later refuses to store it.
+later refuses to store it. The count includes Chooser directory listings,
+profile names and Settings data. An empty user picker has already
+received a listing containing its hidden template.
 Press **Escape** or **F6** to return.
 
 **Current services** shows what the running clients at this level
@@ -248,8 +250,12 @@ the reply and eventually parks when the application waits for input.
   paints the workspace whenever it receives a new view. It has no input.
   Background and Notes send base paint frames through the scheduled
   provider, which checks the view, base layer and dimensions.
-- Chooser sends interaction and storage frames through these channels.
-  Image staging and out-of-line data use linked buffers.
+- Chooser binds storage to its own scheduled provider. Its
+  [catalogue adapter](catalogue.omg) sends new profile names, Settings
+  lookups and configuration writes through memory IPC. Directory pages
+  travel back the same way. Chooser checks the requested byte limit,
+  ordered 80-byte rows, metadata and cursor before using a listing.
+  Image staging still uses a linked buffer.
 - Colors and Notes send [view, poll and surface creation](presentation.omg)
   frames and [scoped storage requests](binding.omg). The installed
   encoders and decoders handle storage frames. The provider checks the
@@ -276,7 +282,8 @@ even for direct instructions outside the supplied gate.
 
 The Linux x86-64 target runs a [workspace check](check.omg) with the same
 picker, task catalogue, editor, presentation and close logic. It also
-checks per-task IPC counters, scoped reads and writes, released page
+checks per-task IPC counters, scoped reads and writes, malformed
+catalogue rows and short receive limits, released page
 charges and the effect of closing a launcher endpoint on nested launch.
 Test window creation, key dispatch and title-bar close
 separately with the GUI.
