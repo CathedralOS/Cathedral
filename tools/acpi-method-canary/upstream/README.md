@@ -630,3 +630,10 @@ A method that returns reads from several fields can now finish and print its
 normal result. SystemIO, locked fields and writes remain pending. Choose
 `--table-field` to inspect the first read at the point where execution stops.
 [Copied-SDT method evaluation](../../../source/platform/libraries/acpi/aml/operation-regions.PORT.md#continuing-a-named-field-read-from-a-supplied-sdt)
+
+For a field reached through DerefOf, `--field-request` shows a Read when a
+consumer needs the value. ObjectType can inspect the descriptor without a
+read. A descriptor returned directly to the command line reports
+UnsupportedValue. The pinned de_ref_of reference and String-path fixtures
+also check that changes to the original byte or named integer reach the
+method result at both AML widths.
