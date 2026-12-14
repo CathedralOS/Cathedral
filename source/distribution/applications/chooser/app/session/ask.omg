@@ -1,0 +1,160 @@
+// The compact prompt only chooses a visible pin. The usual action path
+// performs the launch using the same scoped Matrix interaction endpoint.
+use {omega}/language/core/math/nat.omg;
+use {decisions}/layout.omg;
+use {protocol}/main.omg;
+use state.omg as local_state;
+
+public data Result [copy] {
+    case Pass;
+    case Consume;
+    case Launch;
+}
+
+public machine handle(
+    s: @mutable |local_state|::State
+) -> Result {
+    let kind: u64 = s.snapshot[5] & 255;
+    let asking: bool = s.asking;
+    let visible: bool = s.scene && !s.picker && !s.expanded && !s.editing && s.confirming == 0 && s.dock.gap != 0;
+    let cancelled: bool = kind == |main|::CANCEL || kind == |main|::CANCEL_KEYS || kind == |main|::RETIRED || kind == |main|::GROUP_RETIRED;
+    transition {
+        asking && (!visible || cancelled) -> reset(s, false, Result::Consume),
+        !visible -> (Result::Pass),
+        s.clicked && hit(s) -> reset(s, !asking, Result::Consume),
+        !asking -> (Result::Pass),
+        s.clicked -> reset(s, false, Result::Pass),
+        kind == |main|::KEY -> key(s),
+        _ -> (Result::Consume)
+    }
+}
+
+machine hit(
+    s: @|local_state|::State
+) -> bool {
+    let top: u64 = |layout|::tile_top(s.height, false);
+    |layout|::inside(s.snapshot[6], s.dock.ask +| 8, s.dock.gap -| 16) && |layout|::inside(s.snapshot[7], top +| 8, 48)
+}
+
+machine reset(
+    s: @mutable |local_state|::State,
+    asking: bool,
+    result: Result
+) -> Result {
+    let empty: [u8; 20];
+    s.query = empty;
+    s.used = 0;
+    s.asking = asking;
+    s.review = 0;
+    s.missed = false;
+    s.dirty = true;
+    result
+}
+
+machine key(
+    s: @mutable |local_state|::State
+) -> Result {
+    let code: u64 = s.snapshot[6];
+    let edge: u64 = s.snapshot[7];
+    let used: u64 = s.used;
+    let ch: u64 = match {
+        code >= 15 && code <= 40 -> code +| 50,
+        code >= 41 && code <= 50 -> code +| 7,
+        code == 51 -> 32,
+        _ -> 0
+    };
+    transition {
+        edge == |main|::PRESS && code == |main|::ENTER -> submit(s),
+        edge != |main|::PRESS && edge != |main|::REPEAT -> (Result::Consume),
+        code == 52 && used == 0 && edge == |main|::PRESS -> reset(s, false, Result::Consume),
+        code == 52 && used > 0 && used <= 20 -> edit(s, used - 1, 0),
+        ch != 0 && used < 20 -> edit(s, used, ch as u8),
+        _ -> (Result::Consume)
+    }
+}
+
+machine edit(
+    s: @mutable |local_state|::State,
+    i: u64,
+    ch: u8
+) -> Result
+    requires i < 20
+{
+    s.query[i] = ch;
+    s.used = match ch == 0 {
+        true -> i,
+        false -> i + 1
+    };
+    s.review = 0;
+    s.missed = false;
+    s.dirty = true;
+    Result::Consume
+}
+
+// Re-resolve on each press. An edit, renamed or replaced object, or newly
+// ambiguous title cannot use a previous approval.
+machine submit(
+    s: @mutable |local_state|::State
+) -> Result {
+    let pin: u64 = find(s, 1, 0);
+    s.dirty = true;
+    transition pin > 0 && pin < 6 {
+        true -> {
+            let object: u64 = s.entries.ids[pin];
+            let approved: bool = s.review == object && s.selected == pin;
+            s.selected = pin;
+            s.review = object;
+            s.missed = false;
+            transition approved {
+                true -> reset(s, false, Result::Launch),
+                false -> (Result::Consume)
+            }
+        },
+        false -> {
+            s.review = 0;
+            s.missed = true;
+            Result::Consume
+        }
+    }
+}
+
+// Count both literal titles and "OPEN <title>" interpretations, so an
+// app named OPEN NOTES cannot intercept a request to open Notes.
+machine find(
+    s: @|local_state|::State,
+    i: u64,
+    found: u64
+) -> u64
+    terminates by i -> |nat|::Nat::IncreasingTo(6u64)
+{
+    transition i < s.entries.count && i < 6 {
+        true -> {
+            let prefix: bool = s.query[0] == 79 && s.query[1] == 80 && s.query[2] == 69 && s.query[3] == 78 && s.query[4] == 32;
+            let matches: bool = s.entries.ids[i] != 0 && (same(s, @s.names[i], 0, 0) || (prefix && same(s, @s.names[i], 5, 0)));
+            transition {
+                !matches -> find(s, i + 1, found),
+                found != 0 -> (0),
+                _ -> find(s, i + 1, i)
+            }
+        },
+        false -> (found)
+    }
+}
+
+machine same(
+    s: @|local_state|::State,
+    name: @[u8; 13],
+    start: u64,
+    i: u64
+) -> bool
+    requires start <= 5
+    terminates by i -> |nat|::Nat::IncreasingTo(13u64)
+{
+    transition {
+        s.used <= start || s.used > start + 13 -> (false),
+        i >= 13 -> (true),
+        start +| i == s.used -> (name[i] == 0),
+        s.query[start + i] != name[i] -> (false),
+        _ -> same(s, name, start, i + 1)
+    }
+}

@@ -1,12 +1,13 @@
 # Ask and Terminal
 
-Choose **Ask** on the [Windows desktop](README.md) or press **Ctrl+Space**.
+Click the centered sparkle field on the [Windows desktop](README.md) or
+press **Ctrl+Space** to open Ask.
 Type `could you show me my files please` and press **Enter**. Check that
 the proposed action says **Open Files**, then choose **Allow once** or
 press **Enter** again. **No** or **Backspace** drops the request.
 **Esc** closes the panel.
 
-Choose **Terminal** or press **Ctrl+grave** (the backtick key) to see
+Click the **>_** icon or press **Ctrl+grave** (the backtick key) to see
 short commands next to the actions. Both panels use the same small,
 local phrase matcher. They have no connection to an AI service, the
 network or a host shell.

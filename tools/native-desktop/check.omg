@@ -6,6 +6,8 @@ use loss.omg;
 use action_checks.omg;
 use panes.omg;
 use desk.omg;
+use chrome.omg;
+use {decisions}/layout.omg;
 use {matrix}/children/configuration/placement.omg as rect;
 use stock.omg;
 use ink_checks.omg;
@@ -108,7 +110,7 @@ machine entry() blocks? crashes? Trap terminates? {
     check(w.user == 1 && w.depth == 1 && |tasks|::active(@w.levels[0].bar.owner) == 0);
     check(w.levels[0].colors.rights.parts == 0 && w.levels[0].notes.rights.parts == 0);
     check(w.levels[0].bar.app.icons[1][0] != 0 && w.levels[0].bar.app.icons[2][0] != 0 && w.levels[0].bar.app.icons[3][0] != 0);
-    click(@mutable w, @mutable s, 258, 552);
+    pin(@mutable w, @mutable s, 0, 1, false);
     check(w.levels[0].bar.app.expanded && |tasks|::active(@w.levels[0].bar.owner) == 0);
     click(@mutable w, @mutable s, 296, 552);
     check(!w.levels[0].bar.app.expanded && |tasks|::active(@w.levels[0].bar.owner) == 2);
@@ -174,35 +176,110 @@ machine visual() crashes? Trap terminates? {
     stacked(@mutable w, @mutable s)
 }
 
-// Use physical click coordinates at the default geometry. The parent
-// and child each retain live Chooser pixels and separate pointer targets.
+// The stock compact row has Apps (1), the available task IDs in order,
+// then Settings (0). Drive actual screen presses from bar-local reports,
+// including the parent's X while a child is visible.
+machine pin(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
+    i: u64, id: u64, close: bool) requires i < 3 terminates? {
+    let view: |settings|::Layout = w.levels[i].bar.view;
+    let bar: |rect|::Rectangle = |settings|::absolute(view, view.bar);
+    let d: |layout|::Dock = w.levels[i].bar.app.dock;
+    let start: u64 = match id {
+        0 -> d.end -| d.pitch,
+        1 -> d.left,
+        _ -> d.pins +| (id -| 2) *| d.pitch
+    };
+    let x: u64 = bar.x +| start +| match close { true -> d.pitch -| 10, false -> d.pitch / 2 };
+    let y: u64 = bar.y +| bar.height / 2 -| match close { true -> 21, false -> 0 };
+    transition { _ -> click(w, s, x, y) }
+}
+
+// Check the composed Apps mark and prompt placement independently of
+// the coordinates used to send clicks. The last level has one fewer pin.
+machine mark(l: @|desk|::Level, s: @|screen|::Screen) -> bool {
+    let bar: |rect|::Rectangle = |settings|::absolute(l.bar.view, l.bar.view.bar);
+    let ask: |rect|::Rectangle = |chrome|::button(@l.bar, 11);
+    let d: |layout|::Dock = l.bar.app.dock;
+    let x: u64 = bar.x +| d.left +| 26 -| 7;
+    let y: u64 = bar.y +| bar.height / 2 -| 7;
+    let at: u64 = y *| s.size.width +| x;
+    d.pitch == 52 && d.pins == d.left +| 52 && d.end +| 12 == ask.x
+        && ask.width >= 88 && ask.x +| ask.width / 2 == bar.width / 2
+        && at < 9601024 && s.pixels[at] == 0x91e4ff
+}
+
+machine compact(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
+    |workspace|::compose(w, s);
+    let bar: |rect|::Rectangle = |settings|::absolute(w.levels[0].bar.view, w.levels[0].bar.view.bar);
+    verify(mark(@w.levels[0], s) && w.levels[0].bar.app.dock.left == 34, "FAIL: compact Apps mark or prompt placement");
+    // The former caption row below the first icon should be uninterrupted.
+    let row: u64 = (bar.y +| bar.height / 2 +| 18) *| s.size.width +| bar.x +| w.levels[0].bar.app.dock.pins;
+    verify(plain(s, row +| 6, 40), "FAIL: compact pin retained a caption");
+    let icon: |rect|::Rectangle = |chrome|::button(@w.levels[0].bar, 7);
+    let x: u64 = bar.x +| icon.x +| icon.width / 2;
+    let y: u64 = bar.y +| icon.y +| icon.height / 2;
+    let at: u64 = y *| s.size.width +| x;
+    verify(icon.x > bar.width / 2 && at < 9601024 && s.pixels[at] == 0x9edfff, "FAIL: missing Files folder");
+    click(w, s, bar.x +| bar.width / 2, bar.y +| bar.height / 2);
+    verify(|workspace|::modal(w) && !w.levels[0].prompt.terminal, "FAIL: center click did not open Ask");
+    key(w, s, 53);
+    verify(!|workspace|::modal(w) && !w.io.failed, "FAIL: Escape did not dismiss Ask");
+    click(w, s, x, y);
+    verify(w.levels[0].windows.focus == 7, "FAIL: Files icon did not open Files");
+    let a: |rect|::Rectangle = |desk|::area(@w.levels[0]);
+    let files: |rect|::Rectangle = |panes|::local(|panes|::frame(w.levels[0].windows.items[7], a), a);
+    click(w, s, files.x +| files.width -| 18, files.y +| 18);
+    check(w.levels[0].windows.focus == 0 && !w.io.failed);
+    // The catalogue uses the whole interval. Old tools must neither draw
+    // over the page nor receive input behind it.
+    pin(w, s, 0, 1, false);
+    let expanded: |layout|::Dock = w.levels[0].bar.app.dock;
+    let middle: u64 = bar.y +| bar.height / 2;
+    let line: u64 = (middle +| 18) *| s.size.width +| bar.x +| expanded.pins;
+    let plus: u64 = bar.x +| expanded.left -| 32;
+    verify(w.levels[0].bar.app.expanded && expanded.pitch == 96
+        && plain(s, line +| 16, 64), "FAIL: expanded pin retained a caption");
+    verify(|chrome|::hit(@w.levels[0].bar, bar.width / 2, bar.height / 2) == 0
+        && |install|::hit(w, plus, middle, false) == 1 && |install|::hit(w, plus -| 22, middle, false) == 0,
+        "FAIL: expanded launcher hit testing");
+    click(w, s, bar.x +| expanded.left +| 32, middle);
+    verify(mark(@w.levels[0], s) && !w.levels[0].bar.app.expanded, "FAIL: compact bar did not return");
+    |console|::Console::write_line("PASS: centered Ask, Files, icon-only pins and catalogue install control");
+    machine plain(s: @|screen|::Screen, at: u64, count: u64) -> bool terminates? {
+        transition {
+            count <= 1 -> (true),
+            at < 9601023 && s.pixels[at] == s.pixels[at + 1] -> plain(s, at + 1, count -| 1),
+            _ -> (false)
+        }
+    }
+}
+
 machine stacked(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
 crashes? Trap terminates? {
     click(w, s, 400, 300);
     click(w, s, 324, 300);
     check(w.depth == 1);
-    click(w, s, 460, 552);
+    compact(w, s);
+    pin(w, s, 0, |tasks|::MATRIX, false);
     check(w.depth == 2 && w.levels[1].bar.view.bounds.width == 784);
     check(w.levels[1].bar.view.bounds.height == 496 && w.levels[1].bar.view.bar.y == 408);
-    click(w, s, 460, 456);
+    pin(w, s, 1, |tasks|::MATRIX, false);
     check(w.depth == 3 && w.levels[2].bar.view.bounds.height == 392);
     check(w.levels[2].bar.view.bounds.x == 16 && w.levels[2].bar.view.bar.y == 304);
-    // Sample the cyan Apps mark on each launcher.
-    check(s.pixels[539 * 800 + 249] == 0x91e4ff && s.pixels[443 * 800 + 249] == 0x91e4ff
-        && s.pixels[347 * 800 + 283] == 0x91e4ff);
+    check(mark(@w.levels[0], s) && mark(@w.levels[1], s) && mark(@w.levels[2], s));
     |console|::Console::write_line("PASS: mouse-launched Matrices keep all three Chooser bars visible");
-    click(w, s, 426, 360);
+    pin(w, s, 2, |tasks|::NOTES, false);
     key(w, s, 15);
     resized(w, s);
     check(w.levels[2].notes.app.length == 1 && !|workspace|::can_leave(w, 1));
-    click(w, s, 484, 531);
+    pin(w, s, 0, |tasks|::MATRIX, true);
     check(w.depth == 3 && w.live == 3);
-    click(w, s, 392, 552);
+    pin(w, s, 0, |tasks|::NOTES, false);
     check(w.depth == 1 && w.live == 3 && |tasks|::active(@w.levels[0].bar.owner) == |tasks|::NOTES);
-    click(w, s, 460, 552);
+    pin(w, s, 0, |tasks|::MATRIX, false);
     check(w.depth == 3 && w.levels[2].notes.app.draft[0] == 97);
     key(w, s, 6);
-    click(w, s, 484, 531);
+    pin(w, s, 0, |tasks|::MATRIX, true);
     check(w.depth == 1 && w.live == 1 && !w.io.failed);
     |console|::Console::write_line("PASS: parent task switch, protected descendant, restored draft and parent X");
     |workspace|::leave(w, s, true);
@@ -211,11 +288,11 @@ crashes? Trap terminates? {
     w.realms[1].config = large;
     w.realms[2].config = large;
     click(w, s, 324, 300);
-    click(w, s, 460, 496);
-    click(w, s, 460, 320);
+    pin(w, s, 0, |tasks|::MATRIX, false);
+    pin(w, s, 1, |tasks|::MATRIX, false);
     check(w.depth == 3 && w.levels[2].bar.view.app.height == 64);
     check(w.levels[2].bar.view.bar.height == 80 && w.levels[2].bar.directory.config.height == 128);
-    click(w, s, 426, 200);
+    pin(w, s, 2, |tasks|::NOTES, false);
     check(|tasks|::active(@w.levels[2].bar.owner) == |tasks|::NOTES && !w.io.failed);
     |console|::Console::write_line("PASS: maximum saved spacing still leaves a clickable third bar and editor");
 }
@@ -227,18 +304,17 @@ machine resized(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) 
     |workspace|::resize(w, s, hd);
     check(w.depth == 3 && w.levels[2].bar.view.app.width == 1872 && w.levels[2].bar.view.app.height == 768);
     check(w.levels[2].notes.epoch > old && w.levels[2].notes.app.draft[0] == 97);
-    check(s.pixels[1019 * 1920 + 809] == 0x91e4ff && s.pixels[923 * 1920 + 809] == 0x91e4ff
-        && s.pixels[827 * 1920 + 843] == 0x91e4ff);
-    click(w, s, 952, 1032);
+    check(mark(@w.levels[0], s) && mark(@w.levels[1], s) && mark(@w.levels[2], s));
+    pin(w, s, 0, |tasks|::NOTES, false);
     check(w.depth == 1 && w.live == 3 && |tasks|::active(@w.levels[0].bar.owner) == |tasks|::NOTES);
     |workspace|::resize(w, s, |viewport|::Size { width: 1357, height: 853 });
-    click(w, s, 738, 805);
+    pin(w, s, 0, |tasks|::MATRIX, false);
     let again: [u64; 8] = |tasks|::row(@w.levels[0].bar.owner, 2);
     check(w.depth == 3 && ticket[1] == again[1] && w.levels[2].bar.view.app.width == 1309);
     check(w.levels[2].notes.app.draft[0] == 97 && !w.io.failed);
     |workspace|::resize(w, s, |viewport|::Size { width: 4096, height: 2304 });
     check(w.levels[2].bar.view.app.width == 4048 && w.levels[2].bar.view.app.height == 1992);
-    check(s.pixels[2243 * 4096 + 1897] == 0x91e4ff && !w.io.failed);
+    check(mark(@w.levels[0], s) && !w.io.failed);
     |workspace|::resize(w, s, |viewport|::baseline());
     |console|::Console::write_line("PASS: 1080p and 4096 x 2304 views, three bars, odd-width parked restore and unchanged Notes draft");
 }
@@ -588,7 +664,7 @@ crashes? Trap terminates? {
 machine configure(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
     check(w.levels[0].bar.view.bar.y == 512 && w.levels[0].bar.view.app.width == 784);
     let before: |settings|::Record = w.realms[0].config;
-    click(w, s, 534, 552);
+    pin(w, s, 0, 0, false);
     check(w.levels[0].bar.app.editing);
     |console|::Console::write_line("PASS: opened stock Settings with the local Matrix object");
     // Select Height + with keyboard focus on the launcher. Margin + by mouse.
@@ -1061,7 +1137,8 @@ machine shell() blocks? crashes? Trap terminates? {
         && steps > 0, "FAIL: local shell counters");
     |workspace|::compose(@mutable w, @mutable s);
     verify(w.levels[0].tools.steps == steps, "FAIL: exposed shell woke during repaint");
-    click(@mutable w, @mutable s, 258, 552);
+    compact(@mutable w, @mutable s);
+    pin(@mutable w, @mutable s, 0, 1, false);
     verify(w.levels[0].bar.app.expanded && !w.io.failed, "FAIL: interpreted Apps menu");
     click(@mutable w, @mutable s, 296, 552);
     verify(w.levels[0].windows.focus == 2 && !w.io.failed, "FAIL: Colors from interpreted menu");
@@ -1127,13 +1204,11 @@ machine loss_check(app: @|packages|::Package) crashes? Trap terminates? {
     key(@mutable w, @mutable s, 16);
     check(park(@mutable w, @mutable s, 1, 4096));
     verify(!|loss|::branch(@mutable w, 0), "FAIL: nested draft escaped the parent survey");
-    let x: u64 = w.levels[0].bar.view.bar.x +| w.levels[0].bar.app.dock.pins
-        +| w.levels[0].bar.app.dock.pitch *| 3 -| 10;
-    click(@mutable w, @mutable s, x, 531);
+    pin(@mutable w, @mutable s, 0, |tasks|::MATRIX, true);
     verify(w.depth == 2 && w.live == 2, "FAIL: parent closed child with installed draft");
     key(@mutable w, @mutable s, 6);
     check(park(@mutable w, @mutable s, 1, 4096));
-    click(@mutable w, @mutable s, x, 531);
+    pin(@mutable w, @mutable s, 0, |tasks|::MATRIX, true);
     verify(w.depth == 1 && w.live == 1 && !w.io.failed, "FAIL: parent did not retire saved child on X");
     |workspace|::shortcut(@mutable w, @mutable s, 2);
     |workspace|::shortcut(@mutable w, @mutable s, 3);

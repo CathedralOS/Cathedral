@@ -1,6 +1,7 @@
 // The distribution's Chooser owns the bar. This adapter supplies a local
 // realm and the same directory, viewport and image frames as installed apps.
 use {chooser}/main.omg as chooser;
+use {chooser}/dock_report.omg as dock;
 use {chooser}/state.omg as local_state;
 use {chooser}/operations.omg as op;
 use {protocol}/main.omg as protocol;
@@ -9,7 +10,9 @@ use directory.omg;
 use packages.omg;
 use {services}/types.omg;
 use {chooser}/catalogue/catalogue.omg as listing;
-use controls.omg;
+use ink.omg;
+use panes.omg;
+use {matrix}/children/configuration/placement.omg as place;
 use {decisions}/outcomes.omg;
 use catalogue.omg;
 use binding.omg;
@@ -54,8 +57,12 @@ public machine discover(l: @mutable Launcher, shelf: @|packages|::Shelf) termina
 
 // This control belongs to the Windows host. It occupies only unused bar
 // space outside the Chooser island and cannot be invoked by a guest frame.
-public machine install_button(l: @Launcher) -> bool {
-    !l.directory.picker && l.app.expanded && !l.app.editing && l.app.dock.left >= 150
+public machine install_button(l: @Launcher) -> |place|::Rectangle {
+    let blank: |place|::Rectangle;
+    transition !l.directory.picker && l.app.expanded && !l.app.editing && l.app.dock.left >= 56 {
+        true -> |panes|::rect(l.app.dock.left -| 52, (l.view.bar.height -| 40) / 2, 40, 40),
+        false -> (blank)
+    }
 }
 public machine pending(l: @Launcher) -> bool {
     match l.interpreted { true -> l.has_draft, false -> l.app.editing && |edits|::settings_dirty(@l.app) }
@@ -67,7 +74,7 @@ public machine run(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |sc
     l.owner.changed = false;
     l.owner.closed = 0;
     s.staged = 0;
-    l.p.argument = match l.directory.picker { true -> 1, false -> 256 };
+    l.p.argument = match l.directory.picker { true -> 1, false -> 256 | |dock|::ROLE };
     l.owner.maximum = match {
         l.directory.picker -> l.directory.users,
         l.directory.allow_nested -> 3,
@@ -85,14 +92,12 @@ public machine run(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |sc
         },
         _ -> {}
     };
-    transition !b.failed && install_button(l) {
+    let add: |place|::Rectangle = install_button(l);
+    transition !b.failed && add.width != 0 {
         true -> {
-            let top: u64 = (l.view.bar.height -| 36) / 2;
-            let left: u64 = l.app.dock.left -| 140;
-            |screen|::fill(s, left, top, 128, 36, 0x263c55);
-            |screen|::fill(s, left +| 12, top +| 17, 14, 2, 0x83cfef);
-            |screen|::fill(s, left +| 18, top +| 11, 2, 14, 0x83cfef);
-            |controls|::text_at(s, left +| 34, top +| 11, "INSTALL", 0xc9e5fa);
+            |ink|::round(s, add.x, add.y, add.width, add.height, 20, 0x263c55);
+            |screen|::fill(s, add.x +| 12, add.y +| 19, 16, 2, 0x83cfef);
+            |screen|::fill(s, add.x +| 19, add.y +| 12, 2, 16, 0x83cfef);
         },
         false -> {}
     }
@@ -136,6 +141,9 @@ machine drive(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|
             },
             |op|::Command::Storage -> service(b, l, s, e, true),
             |op|::Command::Interaction -> service(b, l, s, e, false),
+            // This owner reads the linked dock directly. Never interpret a
+            // leftover poll epoch as a request to reload on the next wake.
+            |op|::Command::Wait -> { l.p.frame[1] = 0; },
             |op|::Command::StageImage -> {
                 let offset: u64 = l.p.frame[1] / 8;
                 match offset == 0 { true -> { s.staged = 0; }, false -> {} };

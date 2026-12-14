@@ -126,8 +126,9 @@ at the picker regardless of the last destination.
 1. Click **New User** in Chooser, then select **User 1**. Create up to
    three local profiles. These are development workspaces with separate
    data. They have no passwords or Windows account integration.
-2. The new desktop shows Dusk and a centered island. Click Colors or press
-   F9, then press Enter to toggle its background. Click Notes or press
+2. The new desktop shows Dusk and an icon bar. Click the three colored
+   circles or press F9 for Colors, then press Enter to toggle its background.
+   Click the white page for Notes or press
    F10. Type letters, digits, spaces and Enter. Backspace edits, F1 saves,
    F2 reloads, F3 copies and F4 cycles through notes. Each level has eight
    note slots. Switch to Colors with F9.
@@ -160,8 +161,13 @@ read-only [presentation records](../../source/distribution/applications/chooser/
 for the programs it offers. F9, F10 and F11 hit the same displayed cells as
 the mouse. Starting an idle desktop acquires no Colors or Notes endpoints.
 
+The sparkle field at the center opens [Ask](OPERATIONS.md). To its right
+are Files, Tasks, Terminal, Monitor and Settings, in that order. To see
+program names, open the folder and select Applications. The sliders on
+the left open Chooser's layout editor.
+
 A light line marks a live task. Select its icon to bring it forward or its
-X to request ordinary close. **Apps** refreshes the directory and widens
+X to request ordinary close. The **Apps** grid refreshes the directory and widens
 the cells. Choosing there asks the owner for a launch. The Windows owner
 keeps one instance per program. The installed owner can admit several.
 Click **Apps** again to return to task switching.
@@ -177,7 +183,7 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
    Windows executables and ordinary Linux programs use
    different ABIs. This development interpreter implements a subset of the
    Cathedral ABI and has no security audit for untrusted binaries.
-2. Enter a user or child Matrix. Open **Apps** and click **Install** to the
+2. Enter a user or child Matrix. Open the **Apps** grid and click **+** to the
    left of the island, or press **Insert** directly. Narrow bars may only
    have room for the keyboard shortcut. Choose a file in the Windows picker.
    If you already inspected it with F6 and F8, press **Insert** in the
@@ -227,7 +233,7 @@ kernel for full syscall coverage and hardware tests.
 ## Adjust a workspace
 
 For immediate changes open **Settings** with Ctrl+comma. To preview edits
-before saving, use the original settings control inside the Chooser island. Change **Bar height** and **Spacing**
+before saving, click the sliders beside the app icons. Change **Bar height** and **Spacing**
 with the minus and plus buttons, or use the arrow keys and Enter.
 **Save** applies the change immediately. **Cancel** returns to the
 launcher and discards any changes since the last save. App shortcuts

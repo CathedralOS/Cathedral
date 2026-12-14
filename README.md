@@ -92,18 +92,20 @@ default and leaves your saved data alone.
 | [Windows](tools/native-desktop/README.md) | Open a temporary native workspace. | Keep users, apps and files in `build/native-workspace.bin`. |
 
 For quick app and UX changes, choose **Windows**. Click **New User**, then **User 1**. The desktop starts idle.
-Choose an icon on the centered island, or click **Apps** to refresh the
-local catalogue and see full labels. F10 opens Notes and F1 saves.
-Press **Ctrl+E** for Files or **Ctrl+Space** for the
-[local command panel](tools/native-desktop/OPERATIONS.md). You can
+Click an icon to open an app. The four-square grid refreshes the local
+catalogue. **F10** opens Notes and **F1** saves. Click the folder or
+press **Ctrl+E** for Files, where Applications lists the app names.
+Click the centered sparkle field or press **Ctrl+Space** for
+[Ask](tools/native-desktop/OPERATIONS.md). Try `open files`, press Enter
+to review, then Enter again to approve. You can
 [move, resize, snap and stack windows](tools/native-desktop/README.md#work-with-several-windows).
 With LLVM installed, Windows F5 stages the same [four executables](tools/native-desktop/STOCK.md)
 as a fresh interactive guest disk. Chooser runs the user picker and the
 bar in each Matrix, Background paints the wallpaper, and Notes and Colors
 open from the bar. Without LLVM the desktop uses linked versions.
 
-Click **Nested** to open another desktop above the
-parent's bar. Click Nested on the new bar to go another level deeper.
+Click the blue frame with a purple inset to enter **Nested** above the
+parent's bar. Click the same icon on the new bar to go another level deeper.
 Each bar controls its own Matrix. F11 also enters a child, F7 returns
 to the parent and F8 closes the current subtree. The title-bar X exits
 the Windows session. F6 opens the inspector.
@@ -111,7 +113,7 @@ Drag an edge or maximize to give the Matrices more space. The window
 remembers its size and position. For a [fixed desktop size](tools/native-desktop/README.md#resize-the-desktop)
 append `--size=1920x1080` to the Windows command.
 To [install an independent Cathedral app](tools/native-desktop/README.md#install-a-cathedral-app),
-open **Apps**, click **Install** or press **Insert** in the active Matrix,
+click the grid and then **+** or press **Insert** in the active Matrix,
 then choose a trusted x86-64 [Cathedral executable (`.cxe`)](tools/omega-user/README.md#build-a-cathedral-executable).
 Click its new tile to run it. For larger text, click **1x** in its
 title bar. Click **2x** to switch back.

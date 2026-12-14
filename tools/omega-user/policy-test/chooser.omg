@@ -22,7 +22,7 @@ public machine cycle() crashes? Trap {
     mutable ids: [u64; 6];
     mutable tasks: [[u64; 8]; 3];
     let context: |model|::Context = |model|::Context {
-        dock: |layout|::dock(1024, 6, false, false, @ids, @tasks),
+        dock: |layout|::dock(1024, 6, false, false, false, @ids, @tasks),
         paged: false, picker: false, count: 4u64, width: 640u64, height: 480u64,
         selected: 1u64, managed: false, retry: false
     };
@@ -51,6 +51,7 @@ public machine picker_start() crashes? Trap {
 public machine named_icon() crashes? Trap {
     stale_resources();
     drawn_tickets();
+    centered_controls();
     management_offer();
     let notes: [u64; 4] = |assets|::stock(|assets|::NOTES);
     mutable f: [u64; 8] = [0, 103, 2, 2000, notes[0], notes[1], notes[2], notes[3]];
@@ -121,12 +122,12 @@ machine management_offer() crashes? Trap {
     s.entries.count = 6;
     s.managed = 37;
     _ = |paint|::render(@mutable s, @mutable p);
-    |assertion|::require(s.dock.controls == 674 && s.dock.end == 754);
+    |assertion|::require(s.dock.controls == 804 && s.dock.end == 884);
     let compact: |model|::Context = |model|::Context {
         dock: s.dock, paged: true, picker: false, count: 6, width: 1024, height: 96,
         selected: 1, managed: true, retry: false
     };
-    let settings: |model|::Selection = |pointer|::select_pointer(@compact, 714, 27, true);
+    let settings: |model|::Selection = |pointer|::select_pointer(@compact, 844, 27, true);
     |assertion|::require(settings.activate && settings.selected == |model|::SETTINGS);
     s.expanded = true;
     s.dirty = true;
@@ -144,6 +145,26 @@ machine management_offer() crashes? Trap {
     |assertion|::require(s.dock.end == 824);
 }
 
+// The center belongs to Ask, even when the next pin has a live ticket.
+// Closing that pin and paging through the arrow must remain distinct.
+machine centered_controls() crashes? Trap {
+    let ids: [u64; 6] = [1, 2, 3, 4, 5, 6];
+    mutable rows: [[u64; 8]; 3];
+    rows[0] = [0, 123, 6, 1, 0, 0, 0, 0];
+    let d: |layout|::Dock = |layout|::dock(1025, 6, false, false, false, @ids, @rows);
+    |assertion|::require(d.ask == 424 && d.gap == 176 && |layout|::pin_x(@d, 2) == 600);
+    let field: |model|::Input = |model|::Input::Pointer { x: 589, y: 27, clicked: true };
+    let close: |model|::Input = |model|::Input::Pointer { x: 780, y: 27, clicked: true };
+    let arrow: |model|::Input = |model|::Input::Pointer { x: 796, y: 27, clicked: true };
+    let selected: |model|::TaskHit = |hit|::task_click(@d, 96, close, true);
+    |assertion|::require(selected.hit && selected.close && selected.ticket == 123);
+    |assertion|::require(!|hit|::task_click(@d, 96, field, true).hit && !|hit|::task_click(@d, 96, arrow, true).hit);
+    let small: |layout|::Dock = |layout|::dock(640, 6, false, false, false, @ids, @rows);
+    |assertion|::require(small.gap == 0 && small.end <= 640 && |layout|::pin_x(@small, 4) +| small.pitch == small.controls);
+    let owner: |layout|::Dock = |layout|::dock(560, 6, false, false, true, @ids, @rows);
+    |assertion|::require(owner.pitch == 32 && owner.end +| 12 +| |layout|::prompt_half(560) == 280);
+}
+
 machine drawn_tickets() crashes? Trap {
     mutable ids: [u64; 6];
     ids[1] = 7;
@@ -151,16 +172,16 @@ machine drawn_tickets() crashes? Trap {
     rows[0] = [0, 123, 7, 1, 0, 0, 0, 0];
     rows[1] = [0, 456, 7, 0, 0, 0, 0, 0];
     rows[2] = [0, 789, 8, 0, 0, 0, 0, 0];
-    let d: |layout|::Dock = |layout|::dock(800, 2, false, false, @ids, @rows);
+    let d: |layout|::Dock = |layout|::dock(800, 2, false, false, false, @ids, @rows);
     |assertion|::require(d.extra == 2 && d.running[1] == 1);
     rows[0][1] = 999;
-    let close: |model|::Input = |model|::Input::Pointer { x: d.pins +| 58, y: 27, clicked: true };
+    let close: |model|::Input = |model|::Input::Pointer { x: |layout|::pin_x(@d, 0) +| 58, y: 27, clicked: true };
     let old: |model|::TaskHit = |hit|::task_click(@d, 96, close, false);
     |assertion|::require(old.hit && old.ticket == 123 && old.close);
     let extra: |model|::Input = |model|::Input::Pointer { x: d.pins -| 96, y: 48, clicked: true };
     let other: |model|::TaskHit = |hit|::task_click(@d, 96, extra, false);
     |assertion|::require(other.hit && other.ticket == 456 && !other.close);
-    let browse: |layout|::Dock = |layout|::dock(800, 2, true, false, @ids, @rows);
+    let browse: |layout|::Dock = |layout|::dock(800, 2, true, false, false, @ids, @rows);
     |assertion|::require(browse.extra == 0 && browse.running[1] == 0);
 }
 
@@ -195,14 +216,16 @@ public machine app_pages() crashes? Trap {
     mutable ids: [u64; 6];
     mutable tasks: [[u64; 8]; 3];
     let context: |model|::Context = |model|::Context {
-        dock: |layout|::dock(1024, 6, false, false, @ids, @tasks),
+        dock: |layout|::dock(1024, 6, false, false, false, @ids, @tasks),
         paged: true, picker: false, count: 6u64, width: 1024u64, height: 96u64,
         selected: 5u64, managed: false, retry: false
     };
-    let app: |model|::Selection = |pointer|::select_pointer(@context, 640u64, 48u64, true);
+    let app: |model|::Selection = |pointer|::select_pointer(@context, 760u64, 48u64, true);
     |assertion|::require(app.activate && app.selected == 5u64);
-    let more: |model|::Selection = |pointer|::select_pointer(@context, 668u64, 48u64, true);
+    let more: |model|::Selection = |pointer|::select_pointer(@context, 798u64, 48u64, true);
     |assertion|::require(more.activate && more.selected == |model|::NEXT_PAGE);
+    let center: |model|::Selection = |pointer|::select_pointer(@context, 512, 48, true);
+    |assertion|::require(!center.activate && context.dock.ask +| context.dock.gap / 2 == 512);
     let key: |model|::Selection = |keyboard|::select_key(@context, |protocol|::RIGHT, true);
     |assertion|::require(key.activate && key.selected == |model|::NEXT_PAGE);
 }
