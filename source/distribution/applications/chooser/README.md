@@ -15,11 +15,26 @@ Start at [app/main.omg](app/main.omg), then [session/session.omg](app/session/se
 The centered island has two modes. The compact bar selects a running
 instance by the ticket it displayed. Its X selects that exact instance
 before requesting ordinary close. Additional instances and off-page tasks
-get their own numbered controls. **Apps** asks the local directory for a
-new listing, shows wider labels, and requests launch by object even if an
-instance is already running. Click Apps again to leave that view. The
+get their own overlapping-window icons. The **Apps** grid asks the local
+directory for a new listing, widens the icons' hit areas, and requests
+launch by object even if an instance is already running. Click the grid
+again to leave that view. The
 owner decides admission. [Presentation metadata](RESOURCES.md) has no role
 in service selection, executable identity, task control or grants.
+
+In a guest, click the centered sparkle field and type a visible app name
+or `open notes`. Press Enter to review and Enter again to request launch.
+Click the field again, click away or press Backspace on an empty query
+to leave. [Ask](app/session/ask.omg) only matches a unique title on the
+current page. It rechecks the slot and local object before using the
+normal launch path. It has no network or voice service. The field shares
+one tile image with the pin to its right. On a narrow bar without space
+for both sides, the pins take priority.
+
+On [Windows](../../../../tools/native-desktop/README.md#choose-a-program)
+the immediate owner supplies the prompt and utility buttons. The
+reporting launcher reserves that space in the same [layout](policy/layout.omg)
+used for input. No launcher needs to know how deeply it is nested.
 
 When the owner offers task management, open **Apps** to see **End App**
 or press F3 with Chooser focused. The same action can appear beside an

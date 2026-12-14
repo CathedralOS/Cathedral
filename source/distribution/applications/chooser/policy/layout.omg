@@ -6,6 +6,9 @@ public const APPS: u64 = 64;
 public const MORE: u64 = 14;
 public data Dock [copy] {
     left: u64;
+    grid: u64;
+    ask: u64;
+    gap: u64;
     pins: u64;
     pitch: u64;
     controls: u64;
@@ -21,6 +24,7 @@ public machine dock(
     count: u64,
     expanded: bool,
     notice: bool,
+    owner_prompt: bool,
     ids: @[u64; 6],
     tasks: @[[u64; 8]; 3]
 ) -> Dock {
@@ -35,6 +39,7 @@ public machine dock(
         false -> 80
     };
     let n: u64 = tile_count(count, false);
+    d.grid = APPS;
     let leading: u64 = APPS +| d.extra *| 64;
     let room: u64 = (width -| leading) -| controls;
     let requested: u64 = match expanded {
@@ -58,9 +63,82 @@ public machine dock(
     d.pins = d.left +| leading;
     d.controls = d.pins +| d.pitch *| n;
     d.end = d.controls +| controls;
+    match {
+        expanded || notice -> {
+        },
+        owner_prompt -> beside_prompt(@mutable d, width, n),
+        n != 0 -> split(@mutable d, width, n, leading),
+        _ -> {
+        }
+    };
     d
 }
 
+// A reporting launcher leaves a centered space for its immediate owner's
+// prompt and the tools on the far side. Keep every pin inside the grant.
+public machine prompt_half(
+    width: u64
+) -> u64 {
+    let room: u64 = width / 2 -| 306;
+    match {
+        room >= 132 -> 132,
+        room < 44 -> 44,
+        _ -> room
+    }
+}
+machine beside_prompt(
+    d: @mutable Dock,
+    width: u64,
+    n: u64
+) {
+    let end: u64 = width / 2 -| prompt_half(width) -| 12;
+    let extra: u64 = d.extra *| 64;
+    let cells: u64 = n +| 2;
+    let cap: u64 = (end -| extra) / cells;
+    transition cap >= 32 {
+        true -> {
+            let step: u64 = match cap >= 52 {
+                true -> 52,
+                false -> cap & ~1u64
+            };
+            d.pitch = step;
+            d.grid = step;
+            d.left = end -| (step *| cells) -| extra;
+            d.pins = d.left +| step +| extra;
+            d.controls = end -| step;
+            d.end = end;
+        },
+        false -> {
+        }
+    }
+}
+
+// With no owner prompt, the launcher can ask about the current page
+// itself. Pack the field into the first tile on its right so the original
+// eight-surface budget still holds (176 + 68 pixels by 64 at four bytes).
+machine split(
+    d: @mutable Dock,
+    width: u64,
+    n: u64,
+    leading: u64
+) {
+    let wing: u64 = width / 2 -| 88;
+    let before: u64 = n / 2 -| d.extra / 2;
+    let left: u64 = leading +| before *| d.pitch;
+    let right: u64 = 80 +| (n -| before) *| d.pitch;
+    transition left <= wing && right <= wing {
+        true -> {
+            d.ask = wing;
+            d.gap = 176;
+            d.left = wing -| left;
+            d.pins = d.left +| leading;
+            d.end = wing +| 176 +| right;
+            d.controls = d.end -| 80;
+        },
+        false -> {
+        }
+    }
+}
 machine assign(
     d: @mutable Dock,
     count: u64,
@@ -209,13 +287,23 @@ public machine geometry(
         },
         x: match picker {
             true -> picker_left(width, tile_count(count, picker), tile),
-            false -> d.pins +| d.pitch *| tile
+            false -> pin_x(d, tile)
         },
         y: tile_top(height, picker),
         item: tile_id(count, picker, tile)
     }
 }
 
+public machine pin_x(
+    d: @Dock,
+    tile: u64
+) -> u64 {
+    let x: u64 = d.pins +| d.pitch *| tile;
+    match x >= d.ask {
+        true -> x +| d.gap,
+        false -> x
+    }
+}
 machine limit(
     n: u64
 ) -> u64 {

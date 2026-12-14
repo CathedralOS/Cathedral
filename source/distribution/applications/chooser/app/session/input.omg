@@ -11,6 +11,7 @@ use state.omg as local_state;
 use transport.omg;
 use session/session.omg;
 use session/actions.omg;
+use session/ask.omg;
 use settings/settings.omg;
 use management.omg;
 public machine input(
@@ -101,8 +102,14 @@ public machine input(
         s: @mutable |local_state|::State,
         p: @mutable |operations|::Exchange
     ) -> |operations|::Command {
-        transition s.confirming != 0u64 {
-            true -> |management|::management_input(s, p),
+        let result: |ask|::Result = |ask|::handle(s);
+        transition {
+            result in |ask|::Result::Launch -> |actions|::act(s, p),
+            // Drain queued typing before repainting the whole dock. Always
+            // present a proposal or a miss before polling for another key.
+            s.asking && s.more && s.snapshot[5] & 255 == |main|::KEY && s.review == 0 && !s.missed -> |session|::finish(s, p),
+            result in |ask|::Result::Consume -> |session|::after_input(s, p),
+            s.confirming != 0u64 -> |management|::management_input(s, p),
             _ -> editor(s, p)
         }
     }

@@ -132,7 +132,7 @@ not been run in this Windows session.
 ### Independent Windows workspace apps
 
 In the [Windows desktop](tools/native-desktop/README.md#install-a-cathedral-app),
-open Apps and click Install or press Insert in the current Matrix.
+open the Apps grid and click **+** or press Insert in the current Matrix.
 Choose a trusted Cathedral x86-64 executable. Insert also installs an
 inspected image without rereading the host path. The directory exports
 passive presentation records. Only a tile selection starts the saved
@@ -613,6 +613,31 @@ also accepted a cached image with relative receipt paths from Linux.
 The complete compiler and LLVM build ran on Linux only.
 
 #### Interactive desktop and shared applications
+
+The [Chooser bar](source/distribution/applications/chooser/README.md)
+uses icons in both compact and expanded views. Each Matrix centers Ask
+in its own rectangle. The grid opens Apps and the sliders open the
+layout editor. On Windows, the tools to the right are Files, Tasks,
+Terminal, Monitor and Settings. Files → Applications lists the names.
+The centered field opens the same local Ask panel as Ctrl+Space.
+
+In a guest the [field](source/distribution/applications/chooser/app/session/ask.omg)
+accepts a unique visible title or `open notes`. Enter reviews the target.
+A second press resolves the name again before requesting launch through
+the existing Matrix endpoint. Click away to dismiss. The field and its
+neighbor use one image within the existing surface and byte limits.
+Narrow grants keep the pins when the field will not fit. Neither version
+uses a model, microphone or network.
+
+Verification used Omega `a2c7dfc721a`. Both policy modes passed after
+updating the Notes wrap fixture for the editor's current column count.
+The linked and stock desktop checks passed, including both icon rows,
+Files, Ask, nested bars and resizing. The independent x64 Chooser,
+source layout, boundary and formatting checks passed. The Windows build
+ran under Wine. QEMU used a fresh volume with new user programs and
+prebuilt compatibility boot components. Desktop and split passed fresh
+and cold, and Settings passed all three boots. In a three-level desktop,
+the deepest field opened Notes and a save succeeded there.
 
 The [Windows desktop](tools/native-desktop/README.md#work-with-several-windows)
 keeps a window stack per Matrix. The owner resolves decorations and

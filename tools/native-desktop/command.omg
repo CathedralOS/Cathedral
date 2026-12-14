@@ -211,12 +211,15 @@ machine edit(c: @mutable State, key: u64) {
 // The smallest nested desktop can have a very short client. Keep the
 // input and approval controls usable even if the list must disappear.
 data Panel [copy] { x: u64; y: u64; w: u64; h: u64; head: u64; rows: u64; }
-machine panel(s: @|screen|::Screen) -> Panel {
+machine panel(s: @|screen|::Screen, review: bool) -> Panel {
     let w: u64 = match s.area.width > 592 { true -> 568, false -> s.area.width -| 12 };
     let h: u64 = match s.area.height > 324 { true -> 300, false -> s.area.height -| 8 };
     let head: u64 = match h >= 144 { true -> 48, false -> 8 };
+    // Keep the input and review buttons at the same coordinates when
+    // collapsing the list. A second click must never land on Allow once.
     let rows: u64 = (h -| head -| 96) / 36;
-    Panel { x: (s.area.width -| w) / 2, y: (s.area.height -| h) / 2, w: w, h: h, head: head, rows: rows }
+    let height: u64 = match review && h > head +| 88 { true -> head +| 88, false -> h };
+    Panel { x: (s.area.width -| w) / 2, y: (s.area.height -| h) / 2, w: w, h: height, head: head, rows: rows }
 }
 machine first(p: Panel, i: u64) -> u64 {
     match p.rows > 0 { true -> i -| (i % p.rows), false -> 0 }
@@ -236,14 +239,15 @@ machine back(c: @mutable State) {
 }
 public machine input(c: @mutable State, s: @|screen|::Screen, e: |screen|::Event,
     grants: u64, epoch: u64) -> u64 terminates? {
+    let review: bool = c.broker.pending != 0;
     let key: u64 = match (e.kind & 255) == 2 && (e.b == 1 || e.b == 2) { true -> e.a, false -> 0 };
     transition {
         !c.visible -> (0),
         key == 53 || s.area.width < 384 || s.area.height < 64 -> { cancel(c); 0 },
-        (e.kind & 0x7ff) == 257 -> click(c, panel(s), e.a, e.b, grants, epoch),
+        (e.kind & 0x7ff) == 257 -> click(c, panel(s, review), e.a, e.b, grants, epoch),
         key == 5 && e.b == 1 -> submit(c, grants, epoch),
         key == 6 -> { back(c); c.status = HELP; 0 },
-        c.broker.pending != 0 -> {
+        review -> {
             match key == 52 { true -> back(c), false -> {} };
             0
         },
@@ -261,8 +265,8 @@ machine click(c: @mutable State, p: Panel, a: u64, b: u64, grants: u64, epoch: u
     transition {
         a < p.x || b < p.y || x >= p.w || y >= p.h -> { cancel(c); 0 },
         p.head > 8 && y < 44 && x >= p.w -| 48 -> { cancel(c); 0 },
-        p.head > 8 && y < 44 && x >= p.w -| 140 -> {
-            let history: bool = !c.history && !review;
+        !review && p.head > 8 && y < 44 && x >= p.w -| 140 -> {
+            let history: bool = !c.history;
             back(c);
             c.history = history;
             0
@@ -294,8 +298,8 @@ const MINT: u64 = 0x63dfc4;
 const AMBER: u64 = 0xffca85;
 
 public machine draw(c: @State, s: @mutable |screen|::Screen, grants: u64, epoch: u64) terminates? {
-    let p: Panel = panel(s);
     let review: bool = c.broker.pending != 0;
+    let p: Panel = panel(s, review);
     transition {
         !c.visible -> {},
         s.area.width < 384 || s.area.height < 64 -> |ink|::text(s, 10, 8, "Enlarge the workspace", AMBER),
@@ -323,8 +327,13 @@ machine heading(c: @State, s: @mutable |screen|::Screen, p: Panel, review: bool)
     |ink|::round(s, x, y +| 3, 10, 10, 5, MINT);
     |ink|::text(s, x +| 20, y, name, INK);
     |ink|::text(s, x +| 138, y, "Local", DIM);
-    |ink|::round(s, end -| 140, y -| 6, 88, 28, 8, PANEL);
-    |ink|::text(s, end -| 124, y, match { review -> "Cancel", c.history -> "Actions", _ -> "History" }, DIM);
+    match !review {
+        true -> {
+            |ink|::round(s, end -| 140, y -| 6, 88, 28, 8, PANEL);
+            |ink|::text(s, end -| 124, y, match c.history { true -> "Actions", false -> "History" }, DIM);
+        },
+        false -> {}
+    };
     |ink|::text(s, end -| 34, y, "x", DIM);
 }
 machine prompt(c: @State, s: @mutable |screen|::Screen, p: Panel) terminates? {
@@ -368,14 +377,8 @@ machine confirmation(c: @State, s: @mutable |screen|::Screen, p: Panel, current:
     |ink|::text(s, end -| 164, y +| 14, match current { true -> "Allow once", false -> "Expired" }, BASE);
     |ink|::text(s, end -| 48, y +| 14, "No", INK);
     match p.h >= p.head +| 86 {
-        true -> |ink|::text(s, x +| 10, y +| 62, match current {
-            true -> "Applies once in this workspace.", false -> "Select the action again."
-        }, DIM),
-        false -> {}
-    };
-    match p.h >= p.head +| 120 {
-        true -> |ink|::text(s, x +| 10, y +| 88, match current {
-            true -> "Enter to allow, Backspace to cancel.", false -> "Backspace to go back."
+        true -> |ink|::text(s, x +| 12, y +| 57, match current {
+            true -> "Enter to allow once, Backspace to cancel", false -> "Backspace to go back"
         }, DIM),
         false -> {}
     }
@@ -412,7 +415,8 @@ machine rows(c: @State, s: @mutable |screen|::Screen, p: Panel, grants: u64, sta
             let result: u64 = |ops|::recent(@c.broker, index).result;
             let status: @[u8] = match {
                 !c.history && c.terminal -> alias(op),
-                !c.history -> "Review",
+                !c.history && selected -> ">",
+                !c.history -> "",
                 result == |ops|::APPROVED -> "Approved",
                 result == |ops|::REVOKED -> "Canceled",
                 result == |ops|::STALE -> "Expired",
@@ -433,7 +437,7 @@ machine footer(c: @State, s: @mutable |screen|::Screen, p: Panel) terminates? {
         c.status == HELP -> "Type an action, history or exit",
         c.history -> "Select to request again",
         p.w < 456 -> "Arrows to browse",
-        _ -> "Arrows to browse    Enter to review    Esc"
+        _ -> "Arrows to browse    Enter to review"
     };
     |screen|::fill(s, p.x +| 16, y -| 9, p.w -| 32, 1, EDGE);
     |ink|::text(s, p.x +| 24, y +| 2, hint, DIM);

@@ -6,6 +6,8 @@ use launcher.omg;
 use utility_ui.omg as ui;
 use ink.omg;
 use panes.omg;
+use dock_icons.omg;
+use {decisions}/layout.omg;
 
 const MINT: u64 = 0x79ead2;
 const LIGHT: u64 = 0xdceafa;
@@ -67,21 +69,24 @@ machine label(id: u64) -> @[u8] {
         11 -> "Ask", _ -> ">_"
     }
 }
-machine button(bar: @|launcher|::Launcher, id: u64) -> |place|::Rectangle {
-    let left: u64 = bar.app.dock.left;
-    let right: u64 = bar.app.dock.end;
-    let room: u64 = bar.view.bar.width -| right;
-    let h: u64 = |panes|::min(bar.view.bar.height -| 8, 38);
-    let y: u64 = (bar.view.bar.height -| h) / 2;
+// Chooser reports the end of the app group. Only use the reserved space
+// when that exact layout was granted. Expanded pages and notices own it.
+public machine button(bar: @|launcher|::Launcher, id: u64) -> |place|::Rectangle {
+    let width: u64 = bar.view.bar.width;
+    let height: u64 = bar.view.bar.height;
+    let half: u64 = |layout|::prompt_half(width);
+    let start: u64 = width / 2 +| half +| 12;
+    let step: u64 = |panes|::min((width -| start) / 5, 52);
+    let y: u64 = (height -| 64) / 2;
     let blank: |place|::Rectangle;
     transition {
-        bar.app.expanded || bar.app.editing || h < 20 -> (blank),
-        id == 7 && left >= 76 -> |panes|::rect(left -| 72, y, 60, h),
-        id == 8 && left >= 164 -> |panes|::rect(left -| 160, y, 84, h),
-        id == 9 && room >= 182 -> |panes|::rect(right +| 118, y, 60, h),
-        id == 10 && room >= 262 -> |panes|::rect(right +| 182, y, 76, h),
-        id == 11 && room >= 70 -> |panes|::rect(right +| 12, y, 56, h),
-        id == 12 && room >= 118 -> |panes|::rect(right +| 72, y, 42, h),
+        bar.directory.picker || bar.app.expanded || bar.app.editing || height < 64 || step < 32 -> (blank),
+        bar.app.dock.end != width / 2 -| half -| 12 -> (blank),
+        id == 11 -> |panes|::rect(width / 2 -| half, y +| 6, half *| 2, 52),
+        id >= 7 && id <= 12 -> {
+            let slot: u64 = match id { 7 -> 0, 9 -> 1, 12 -> 2, 10 -> 3, _ -> 4 };
+            transition { _ -> |panes|::rect(start +| slot *| step, y, step, 64) }
+        },
         _ -> (blank)
     }
 }
@@ -97,29 +102,38 @@ public machine hit(bar: @|launcher|::Launcher, x: u64, y: u64) -> u64 {
     }
 }
 public machine buttons(s: @mutable |screen|::Screen, bar: @|launcher|::Launcher, z: @|panes|::Stack) terminates? {
-    paint(s, bar, z, 7)
+    let ask: |place|::Rectangle = button(bar, 11);
+    let tools: |place|::Rectangle = button(bar, 7);
+    transition ask.width != 0 && tools.width != 0 {
+        true -> {
+            |ink|::round(s, ask.x, ask.y, ask.width, ask.height, 26, 0x5895a7);
+            |ink|::round(s, ask.x +| 1, ask.y +| 1, ask.width -| 2, ask.height -| 2, 25, 0x1c344b);
+            |dock_icons|::draw(s, 11, ask.x +| 15, ask.y +| 14);
+            |dock_icons|::draw(s, 13, ask.x +| ask.width -| 39, ask.y +| 14);
+            |ink|::round(s, tools.x, tools.y, tools.width *| 5, 64, 18, 0x46516d);
+            |ink|::round(s, tools.x +| 1, tools.y +| 1, tools.width *| 5 -| 2, 62, 17, 0x1d2437);
+            transition { _ -> paint(s, bar, z, 7) }
+        },
+        false -> {}
+    }
     machine paint(s: @mutable |screen|::Screen, bar: @|launcher|::Launcher, z: @|panes|::Stack, id: u64) terminates? {
-        transition id <= 12 {
-            true -> {
+        transition {
+            id == 11 -> paint(s, bar, z, 12),
+            id <= 12 -> {
                 let r: |place|::Rectangle = button(bar, id);
-                match r.width != 0 {
-                    true -> {
-                        let bg: u64 = match { id == 11 -> 0x16473f, z.focus == id -> 0x284663, _ -> 0x192739 };
-                        let fg: u64 = match id >= 11 { true -> MINT, false -> LIGHT };
-                        |ink|::round(s, r.x, r.y, r.width, r.height, 10, bg);
-                        let offset: u64 = match id { 8 -> 18, 11 -> 16, 12 -> 13, _ -> 10 };
-                        let text: @[u8] = match id == 8 { true -> "Layout", false -> label(id) };
-                        |ink|::text(s, r.x +| offset, r.y +| (r.height -| 16) / 2, text, fg);
-                        match id < 11 && z.items[id].ticket != 0 {
-                            true -> |screen|::fill(s, r.x +| r.width / 2 -| 7, r.y +| r.height -| 3, 14, 2, MINT),
-                            false -> {}
-                        };
-                    },
+                let center: u64 = r.x +| r.width / 2;
+                match z.focus == id {
+                    true -> |ink|::round(s, r.x +| 2, r.y +| 4, r.width -| 4, 56, 13, 0x354768),
+                    false -> {}
+                };
+                |dock_icons|::draw(s, id, center -| 12, r.y +| 20);
+                match id < 11 && z.items[id].ticket != 0 {
+                    true -> |screen|::fill(s, center -| 10, r.y +| 57, 20, 3, MINT),
                     false -> {}
                 };
                 transition { _ -> paint(s, bar, z, id + 1) }
             },
-            false -> {}
+            _ -> {}
         }
     }
 }
