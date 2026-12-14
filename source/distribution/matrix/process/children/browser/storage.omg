@@ -1,0 +1,229 @@
+// Only this owner deals in content. A selection names an exact edition.
+// An ambiguous publication is never retried or reported as saved.
+use {omega}/language/core/math/nat.omg;
+use {protocol}/matrix.omg;
+use {protocol}/storage/operations.omg;
+use {runtime}/kernel.omg;
+use {runtime}/memory/object.omg;
+use {shared}/state.omg as desktop;
+use {shared}/storage.omg;
+use {connections}/storage/storage.omg as request;
+use {connections}/storage/synchronous.omg;
+use {connections}/storage/exchange.omg;
+use {delivery}/transfer.omg;
+use {delivery}/edit.omg;
+use {notes}/operations.omg as notes;
+use {notes}/document/encoding.omg;
+use {policy}/requests/documents.omg;
+use funding.omg;
+
+public machine valid(
+    o: @|transfer|::Offer
+) -> bool {
+    let r: |notes|::Record = |notes|::Record { length: o.length, bytes: o.bytes };
+    |encoding|::valid(@r)
+}
+
+public machine prepare(
+    gate: @|kernel|::Gate,
+    s: @mutable |desktop|::State,
+    now: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let id: u64 = s.browser_session.intent.id;
+    let revision: u64 = s.browser_session.intent.revision;
+    let words: [u64; 8] = [
+        |matrix|::STORAGE_BASE +% |operations|::BULK,
+        id,
+        revision,
+        0,
+        0,
+        0,
+        0,
+        0
+    ];
+    let r: |storage|::Outcome = blocks? |request|::request(gate, s, now, words);
+    let n: u64 = r.words[4];
+    let reader: |object|::Object = |object|::Object { handle: r.attachment };
+    |transfer|::discard(@mutable s.invitation);
+    s.invitation.length = n;
+    let ok: bool = r.words[0] == 0 && r.words[1] == id && r.words[2] == revision && r.words[3] == n && n >= 4 && n <= 244 && r.attachment != 0
+        && (blocks? read(gate, @reader, @mutable s.invitation, 0));
+    blocks? |exchange|::release(gate, r.attachment);
+    ok && valid(@s.invitation)
+}
+
+machine read(
+    gate: @|kernel|::Gate,
+    file: @|object|::Object,
+    o: @mutable |transfer|::Offer,
+    at: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable data: [u64; 8];
+    let size: u64 = ((o.length -| at) +| 7) / 8;
+    let count: u64 = match size > 8 {
+        true -> 8,
+        false -> size
+    };
+    transition {
+        at >= o.length -> (true),
+        at >= 244 || count == 0 || count > 8 -> (false),
+        blocks? |object|::read(gate, file, at / 8, @mutable data, count) != 0 -> (false),
+        _ -> {
+            unpack(o, @data, at, 0);
+            transition {
+                _ -> blocks? read(gate, file, o, at +| 64)
+            }
+        }
+    }
+}
+
+machine unpack(
+    o: @mutable |transfer|::Offer,
+    words: @[u64; 8],
+    at: u64,
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+{
+    let k: u64 = at +| i;
+    transition i < 64 && k < 244 && k < o.length {
+        true -> {
+            o.bytes[k] = ((words[i / 8] >>((i % 8) * 8)) & 255) as u8;
+            transition {
+                _ -> unpack(o, words, at, i + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}
+
+public machine create(
+    gate: @|kernel|::Gate,
+    s: @mutable |desktop|::State,
+    now: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let name: [u64; 8] = |documents|::describe(@s.review);
+    mutable words: [u64; 2048];
+    words[0] = name[4];
+    words[1] = name[5];
+    words[2] = name[6];
+    // 64 bytes of name + media metadata followed by an empty NTS1 record.
+    words[4] = 0x616c702f74786574;
+    words[5] = 0x6e69;
+    words[8] = 0x3153544e;
+    let frame: [u64; 8] = [
+        |matrix|::STORAGE_BASE +% |operations|::CREATE_NAMED,
+        0,
+        0,
+        s.documents_root,
+        68,
+        0,
+        0,
+        0
+    ];
+    let reply: [u64; 8] = blocks? send(gate, s, now, @words, frame);
+    reply[0] == 0 && reply[1] != 0 && reply[2] != 0
+}
+
+public machine save(
+    gate: @|kernel|::Gate,
+    s: @mutable |desktop|::State,
+    now: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let id: u64 = s.editor.file.id;
+    let revision: u64 = s.editor.session.revision;
+    mutable words: [u64; 2048];
+    pack(@mutable words, @s.editor.session.candidate, 0);
+    let n: u64 = s.editor.session.candidate.length;
+    let frame: [u64; 8] = [
+        |matrix|::STORAGE_BASE +% |operations|::PUBLISH,
+        id,
+        revision,
+        0,
+        n,
+        0,
+        0,
+        0
+    ];
+    let reply: [u64; 8] = blocks? send(gate, s, now, @words, frame);
+    match reply[0] == 0 && reply[1] == id && reply[2] > revision {
+        true -> {
+            _ = |edit|::finish(@mutable s.editor.session, |edit|::SAVED, reply[2]);
+            s.editor.file.revision = reply[2];
+        },
+        false -> {
+            _ = |edit|::finish(@mutable s.editor.session, |edit|::CONFLICT, 0);
+        }
+    };
+}
+
+machine pack(
+    words: @mutable [u64; 2048],
+    o: @|transfer|::Offer,
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(244u64)
+{
+    transition i < o.length && i < 244 {
+        true -> {
+            words[i / 8] = words[i / 8] | ((o.bytes[i] as u64) << ((i % 8) * 8));
+            transition {
+                _ -> pack(words, o, i + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}
+
+machine send(
+    gate: @|kernel|::Gate,
+    s: @mutable |desktop|::State,
+    now: u64,
+    words: @[u64; 2048],
+    frame: [u64; 8]
+) -> [u64; 8]
+    reaches none
+    blocks?
+    terminates?
+{
+    let denied: [u64; 8] = [|kernel|::DENIED, 0, 0, 0, 0, 0, 0, 0];
+    // Child admission accounts for the child's own pages and its links.
+    // Cover the owner's single outgoing page before creating it. A later
+    // publication reuses that capacity after releasing the sealed object.
+    transition frame[4] >= 4 && frame[4] <= 244 && (blocks? |funding|::ensure(gate, s, now, [1, 0, 0, 0, 1])) == 0 {
+        true -> {
+            let result: |object|::Creation = blocks? |object|::create(gate, words, frame[4]);
+            transition result {
+                |object|::Creation::Ready { object } -> {
+                    let r: |storage|::Outcome = blocks? |synchronous|::request(gate, s, now, 0, frame, object.handle);
+                    blocks? |exchange|::release(gate, object.handle);
+                    blocks? |exchange|::release(gate, r.attachment);
+                    transition r.attachment == 0 {
+                        true -> (r.words),
+                        false -> (denied)
+                    }
+                },
+                _ -> (denied)
+            }
+        },
+        false -> (denied)
+    }
+}

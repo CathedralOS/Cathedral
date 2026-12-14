@@ -29,6 +29,8 @@ use recovery.omg;
 use {connections}/presentation.omg;
 use {connections}/upstream.omg;
 use launch/launch.omg;
+use {policy}/children/launch/files.omg;
+use browser/dispatch.omg;
 use funding.omg;
 use {connections}/responses.omg;
 
@@ -296,6 +298,7 @@ public machine dispatch_held(
             blocks? updating(gate, context, slot, issued, frame, incarnation),
         batch -> blocks? presenting(gate, context, slot, issued, frame, incarnation),
         frame.payload[0] == |desktop|::LAUNCH -> blocks? launching(gate, context, slot, issued, frame, incarnation),
+        |dispatch|::handles(frame.payload[0]) -> blocks? browsing(gate, context, slot, issued, frame, incarnation, now),
         frame.payload[0] == |matrix|::LAUNCH_STATUS && |geometry|::zeros_from(@frame.payload, 2u64) ->
             blocks? observing(gate, context, slot, issued, frame, incarnation),
         frame.payload[0] == |matrix|::FUND -> blocks? funding(gate, context, slot, issued, frame, now),
@@ -413,6 +416,26 @@ machine save_query(
     let reply: [u64; 8] = blocks? |management|::save_request(gate, context, slot, incarnation, frame.payload, retry);
     blocks? answered(gate, context, slot, issued, reply)
 }
+machine browsing(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64,
+    now: u64
+) -> u64
+    reaches none
+    requires slot <= 4
+    blocks?
+    terminates?
+{
+    let result: |presentation|::Submission = blocks? |dispatch|::request(gate, context, now, slot, incarnation, @frame.payload);
+    transition result {
+        |presentation|::Submission::Pending -> (0),
+        |presentation|::Submission::Answer { words } -> blocks? answered(gate, context, slot, issued, words)
+    }
+}
 machine launching(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -426,7 +449,8 @@ machine launching(
     blocks?
     terminates?
 {
-    let result: |presentation|::Submission = |launch|::begin(gate, context, slot, incarnation, frame.payload);
+    let ordinary: |files|::Purpose;
+    let result: |presentation|::Submission = |launch|::begin(gate, context, slot, incarnation, frame.payload, ordinary);
     transition result {
         |presentation|::Submission::Pending -> (0u64),
         |presentation|::Submission::Answer { words } -> blocks? answered(gate, context, slot, issued, words)

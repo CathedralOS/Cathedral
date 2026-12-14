@@ -1,0 +1,282 @@
+// A Files or editor request pauses at the chrome. Only the placed owner
+// can inspect or decide the exact question. Never carry approval across
+// a changed catalogue or process incarnation.
+use {runtime}/kernel.omg;
+use {protocol}/services.omg;
+use {shared}/state.omg as desktop;
+use {connections}/presentation.omg;
+use {connections}/listing.omg;
+use {delivery}/browser.omg;
+use {delivery}/edit.omg;
+use {delivery}/transfer.omg;
+use {world}/geometry.omg;
+use {world}/level.omg;
+use {world}/layout.omg;
+use {policy}/requests/documents.omg;
+use {policy}/requests/desktop.omg as ui;
+use {policy}/children/launch/files.omg;
+use browser/storage.omg as disk;
+use browser/catalogue.omg;
+use workspace.omg;
+use launch/authority.omg;
+use launch/launch.omg;
+
+public machine handles(
+    op: u64
+) -> bool {
+    op == |documents|::REVIEW || op == |documents|::DECIDE || op == |transfer|::READ || |edit|::handles(op)
+}
+
+public machine request(
+    gate: @|kernel|::Gate,
+    s: @mutable |desktop|::State,
+    now: u64,
+    slot: u64,
+    holder: u64,
+    words: @[u64; 8]
+) -> |presentation|::Submission
+    requires slot <= 4
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        words[0] == |transfer|::READ || |edit|::handles(words[0]) -> editor(s, slot, holder, words),
+        !|workspace|::chrome(s, slot, holder) -> denied(),
+        words[0] == |documents|::REVIEW && |geometry|::zeros_from(words, 1) -> {
+            let reply: [u64; 8] = |documents|::describe(@s.review);
+            |presentation|::Submission::Answer { words: reply }
+        },
+        words[0] == |documents|::DECIDE && words[2] <= 1 && |geometry|::zeros_from(words, 4) && |layout|::allowed(@s.world, slot, holder, words[3]) && s.launch.purpose.question == 0 ->
+            blocks? decide(gate, s, now, holder, words[1], words[2] == 1),
+        _ -> denied()
+    }
+}
+
+public machine propose(
+    s: @mutable |desktop|::State,
+    slot: u64,
+    holder: u64,
+    item: |browser|::Entry
+) {
+    let a: |browser|::Intent = s.browser_session.intent;
+    let asked: bool = match {
+        a.verb == |browser|::CREATE && a.id == 0 && s.documents_root != 0 ->
+            |documents|::ask(@mutable s.review, slot, holder, |documents|::CREATE, a.name, a.length),
+        a.verb == |browser|::OPEN && item.kind == |browser|::TEXT && s.editor.slot == 0 ->
+            |documents|::ask(@mutable s.review, slot, holder, |documents|::EDIT, item.name, item.length),
+        _ -> false
+    };
+    match asked {
+        true -> |level|::notify(@mutable s.world, 0),
+        false -> |browser|::finish(@mutable s.browser_session, false)
+    };
+}
+
+machine editor(
+    s: @mutable |desktop|::State,
+    slot: u64,
+    holder: u64,
+    words: @[u64; 8]
+) -> |presentation|::Submission
+    requires slot <= 4
+{
+    transition {
+        slot == 0 || slot != s.editor.slot || holder != s.editor.incarnation || !s.desktop || !s.slots[slot].live || s.retire_after_present[slot] || s.slots[slot].listener.incarnation != holder ->
+            denied(),
+        words[0] == |transfer|::READ -> {
+            let reply: [u64; 8] = |transfer|::take(@mutable s.editor.copy, words, |kernel|::DENIED);
+            |presentation|::Submission::Answer { words: reply }
+        },
+        _ -> {
+            let reply: [u64; 8] = |edit|::handle(@mutable s.editor.session, words, |kernel|::DENIED);
+            match words[0] == |edit|::PUBLISH && reply[0] == 0 && s.editor.session.pending {
+                true -> {
+                    let e: |browser|::Entry = s.editor.file;
+                    match |disk|::valid(@s.editor.session.candidate) && |documents|::ask(@mutable s.review, slot, holder, |documents|::SAVE, e.name, e.length) {
+                        true -> |level|::notify(@mutable s.world, 0),
+                        false -> {
+                            _ = |edit|::finish(@mutable s.editor.session, |edit|::DENIED, 0);
+                            |level|::notify(@mutable s.world, slot);
+                        }
+                    };
+                },
+                false -> {
+                }
+            };
+            |presentation|::Submission::Answer { words: reply }
+        }
+    }
+}
+
+machine decide(
+    gate: @|kernel|::Gate,
+    s: @mutable |desktop|::State,
+    now: u64,
+    chrome: u64,
+    serial: u64,
+    approve: bool
+) -> |presentation|::Submission
+    reaches none
+    blocks?
+    terminates?
+{
+    let slot: u64 = s.review.slot;
+    transition {
+        slot == 0 || slot > 3 || !|documents|::matches(@s.review, serial, slot, s.review.holder) -> denied(),
+        _ -> blocks? current(gate, s, now, chrome, slot, approve)
+    }
+}
+
+machine current(
+    gate: @|kernel|::Gate,
+    s: @mutable |desktop|::State,
+    now: u64,
+    chrome: u64,
+    slot: u64,
+    approve: bool
+) -> |presentation|::Submission
+    requires slot >= 1 && slot <= 3
+    reaches none
+    blocks?
+    terminates?
+{
+    let holder: u64 = s.review.holder;
+    let live: bool = s.slots[slot].live && !s.retire_after_present[slot] && s.slots[slot].listener.incarnation == holder;
+    transition {
+        !live -> denied(),
+        s.review.action == |documents|::SAVE && s.editor.slot == slot && s.editor.incarnation == holder && s.editor.session.pending ->
+            blocks? publish(gate, s, now, slot, approve),
+        s.review.action == |documents|::SAVE || !|authority|::browser_bound(s, slot, holder) || !s.browser_session.pending -> denied(),
+        !approve || !(blocks? |catalogue|::list(gate, s, now)) || !|browser|::valid(@s.browser_session.catalogue, s.browser_session.intent) -> done(s, false),
+        s.review.action == |documents|::CREATE -> {
+            let ok: bool = blocks? |disk|::create(gate, s, now);
+            transition {
+                _ -> done(s, ok)
+            }
+        },
+        s.review.action == |documents|::EDIT && s.editor.slot == 0 -> blocks? invite(gate, s, now, chrome),
+        _ -> done(s, false)
+    }
+}
+
+machine publish(
+    gate: @|kernel|::Gate,
+    s: @mutable |desktop|::State,
+    now: u64,
+    slot: u64,
+    approve: bool
+) -> |presentation|::Submission
+    requires slot <= 4
+    reaches none
+    blocks?
+    terminates?
+{
+    let e: |browser|::Entry = s.editor.file;
+    let root: u64 = s.editor.root;
+    // Re-resolve both paths in this Matrix. Storage checks the exact
+    // revision again on PUBLISH. An editor may outlive the browser.
+    let dir: [u64; 4] = [0x746e656d75636f44, 0x73, 0, 0];
+    let name: [u64; 8] = |documents|::describe(@s.review);
+    let text: [u64; 4] = [name[4], name[5], name[6], 0];
+    let parent: u64 = |listing|::realm(s);
+    match {
+        !approve -> {
+            _ = |edit|::finish(@mutable s.editor.session, |edit|::DENIED, 0);
+        },
+        root == 0 || (blocks? |listing|::find(gate, s, now, parent, @dir)) != root || (blocks? |listing|::find(gate, s, now, root, @text)) != e.id -> {
+            _ = |edit|::finish(@mutable s.editor.session, |edit|::CONFLICT, 0);
+        },
+        _ -> blocks? |disk|::save(gate, s, now)
+    };
+    |documents|::clear(@mutable s.review);
+    |level|::notify(@mutable s.world, slot);
+    let browser: u64 = s.browser_grant.slot;
+    match browser > 0 && browser <= 3 {
+        true -> |level|::notify(@mutable s.world, browser),
+        false -> {
+        }
+    };
+    ok()
+}
+
+machine invite(
+    gate: @|kernel|::Gate,
+    s: @mutable |desktop|::State,
+    now: u64,
+    chrome: u64
+) -> |presentation|::Submission
+    reaches none
+    blocks?
+    terminates?
+{
+    // Only the owner's configured editor may receive this edition. Its
+    // app instance has Interaction only, including after a successful save.
+    let path: [u64; 4] = [0x2f726573776f7242, 0x6f696c6f46, 0, 0];
+    let root: u64 = |listing|::realm(s);
+    let program: u64 = blocks? |listing|::find_path(gate, s, now, root, @path);
+    transition program != 0 && (blocks? |disk|::prepare(gate, s, now)) {
+        true -> {
+            let mask: u64 = |services|::SLOT_IMPORTS & ~|services|::INTERACTION;
+            let purpose: |files|::Purpose = |files|::Purpose {
+                assign: false,
+                delegated: false,
+                question: s.review.serial,
+                revision: 0
+            };
+            let result: |presentation|::Submission = |launch|::begin(gate, s, 0, chrome, [|ui|::LAUNCH, program, mask, 0, 0, 0, 0, 0], purpose);
+            transition result {
+                |presentation|::Submission::Pending -> (|presentation|::Submission::Pending),
+                _ -> done(s, false)
+            }
+        },
+        false -> done(s, false)
+    }
+}
+
+machine done(
+    s: @mutable |desktop|::State,
+    success: bool
+) -> |presentation|::Submission {
+    finish(s, success);
+    ok()
+}
+public machine finish(
+    s: @mutable |desktop|::State,
+    success: bool
+) {
+    let slot: u64 = s.review.slot;
+    |browser|::finish(@mutable s.browser_session, success);
+    |documents|::clear(@mutable s.review);
+    |transfer|::discard(@mutable s.invitation);
+    match slot > 0 && slot <= 3 {
+        true -> |level|::notify(@mutable s.world, slot),
+        false -> {
+        }
+    };
+}
+
+public machine install(
+    s: @mutable |desktop|::State,
+    slot: u64
+)
+    requires slot <= 4
+{
+    let file: |browser|::Entry = |browser|::find(@s.browser_session.catalogue, s.browser_session.intent.id);
+    s.editor.slot = slot;
+    s.editor.incarnation = s.slots[slot].listener.incarnation;
+    s.editor.root = s.documents_root;
+    s.editor.file = file;
+    s.editor.copy.length = s.invitation.length;
+    s.editor.copy.bytes = s.invitation.bytes;
+    |edit|::open(@mutable s.editor.session, file.revision);
+}
+
+machine denied(
+) -> |presentation|::Submission {
+    |presentation|::Submission::Answer { words: [|kernel|::DENIED, 0, 0, 0, 0, 0, 0, 0] }
+}
+machine ok(
+) -> |presentation|::Submission {
+    |presentation|::Submission::Answer { words: [0, 0, 0, 0, 0, 0, 0, 0] }
+}

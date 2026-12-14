@@ -7,114 +7,240 @@ use {shared}/state.omg as shared_state;
 use {runtime}/server/deferred.omg;
 use {policy}/children/launch/admission.omg;
 use {policy}/children/launch/roles.omg;
+use {policy}/children/launch/files.omg;
+use {connections}/listing.omg;
+use {delivery}/browser.omg;
+use {policy}/requests/documents.omg;
 use {world}/launches.omg;
 use {world}/scopes.omg;
 use declaration.omg;
 // Cancel any in-flight launch whose target or requester matches this slot when
 // owner policy or authority changes, even if a later update restores old values.
-public machine policy_changed(context: @mutable |shared_state|::State, slot: u64) requires slot <= 4u64 {
+public machine policy_changed(
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    requires slot <= 4u64
+{
     let target: u64 = |bounds|::child_slot(context.launch.slot);
     let requester: u64 = |bounds|::child_slot(context.launch.requester);
     transition context.launch.phase != 0u64 && (target == slot || requester == slot) {
         true -> cancelled(context),
         _ -> done()
     }
-    machine cancelled(context: @mutable |shared_state|::State) { context.launch.cancelled = true; }
-    machine done() {}
+    machine cancelled(
+        context: @mutable |shared_state|::State
+    ) {
+        context.launch.cancelled = true;
+    }
+    machine done() {
+    }
 }
 // Cancel any in-flight launch when a matrix-wide owner command alters state.
-public machine owner_changed(context: @mutable |shared_state|::State) {
+public machine owner_changed(
+    context: @mutable |shared_state|::State
+) {
     transition context.launch.phase != 0u64 {
         true -> cancelled(context),
         _ -> done()
     }
-    machine cancelled(context: @mutable |shared_state|::State) { context.launch.cancelled = true; }
-    machine done() {}
+    machine cancelled(
+        context: @mutable |shared_state|::State
+    ) {
+        context.launch.cancelled = true;
+    }
+    machine done() {
+    }
 }
-public machine valid(context: @|shared_state|::State) -> bool {
+public machine valid(
+    context: @|shared_state|::State
+) -> bool {
     !context.slots[|bounds|::child_slot(context.launch.slot)].live && caller(context)
 }
 // After spawn finishes, the target may be live but unserved; the caller's
 // original permissions must still hold.
-public machine constructed(context: @|shared_state|::State) -> bool {
+public machine constructed(
+    context: @|shared_state|::State
+) -> bool {
     (context.launch.phase == 2u64 || context.launch.phase == 7u64) && caller(context)
 }
 // During scene activation, verify the caller still holds its original grant
 // (the scene transaction checks the new child's incarnation and epoch).
-public machine presenting(context: @|shared_state|::State) -> bool {
+public machine presenting(
+    context: @|shared_state|::State
+) -> bool {
     context.launch.phase == 3u64 && caller(context)
 }
 // After a login handoff retires the picker, its closed connection no longer
 // cancels the launch; only target policy changes or explicit cancellation do.
-public machine handoff_current(context: @|shared_state|::State) -> bool {
+public machine handoff_current(
+    context: @|shared_state|::State
+) -> bool {
     let target: u64 = |bounds|::child_slot(context.launch.slot);
-    context.launch.handoff && !context.launch.cancelled
-        && context.slots[target].live && !context.retire_after_present[target]
-        && context.login == context.launch.login && context.desktop == context.launch.desktop
-        && unchanged(context.policies[target], context.launch.policy)
+    context.launch.handoff && !context.launch.cancelled && context.slots[target].live && !context.retire_after_present[target] && context.login == context.launch.login
+        && context.desktop == context.launch.desktop && unchanged(context.policies[target], context.launch.policy)
 }
-machine caller(context: @|shared_state|::State) -> bool {
+public machine browser_bound(
+    context: @|shared_state|::State,
+    slot: u64,
+    incarnation: u64
+) -> bool
+    requires slot <= 4
+{
+    context.desktop && context.slots[slot].live && !context.retire_after_present[slot] && context.slots[slot].listener.incarnation == incarnation
+        && |files|::current(@context.browser_grant, slot, incarnation, |listing|::realm(context))
+}
+
+// A delegated request uses the owner's existing application scope only
+// inside the broker. The browser never receives a storage binding for it.
+public machine storage_slot(
+    requester: u64,
+    purpose: |files|::Purpose
+) -> u64
+    requires requester <= 4
+    ensures result <= 4
+{
+    match purpose.delegated {
+        true -> 0,
+        false -> requester
+    }
+}
+
+public machine delegated(
+    context: @|shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    object: u64,
+    revision: u64
+) -> bool
+    requires slot <= 4
+{
+    let intent: |browser|::Intent = context.browser_session.intent;
+    let item: |browser|::Entry = |browser|::find(@context.browser_session.catalogue, object);
+    browser_bound(context, slot, incarnation) && context.browser_session.pending && intent.verb == |browser|::OPEN && intent.id == object && item.kind == |browser|::PROGRAM
+        && intent.revision == revision && |browser|::valid(@context.browser_session.catalogue, intent)
+}
+
+machine editing(
+    context: @|shared_state|::State
+) -> bool {
+    let slot: u64 = context.review.slot;
+    let intent: |browser|::Intent = context.browser_session.intent;
+    let item: |browser|::Entry = |browser|::find(@context.browser_session.catalogue, intent.id);
+    context.review.action == |documents|::EDIT && context.review.serial == context.launch.purpose.question && slot > 0 && slot <= 3 && browser_bound(
+        context,
+        slot,
+        context.review.holder
+    ) && context.editor.slot == 0 && context.browser_session.pending && intent.verb == |browser|::OPEN && item.kind == |browser|::TEXT && |browser|::valid(
+        @context.browser_session.catalogue,
+        intent
+    )
+}
+
+machine caller(
+    context: @|shared_state|::State
+) -> bool {
     let slot: u64 = |bounds|::child_slot(context.launch.requester);
     let target: u64 = |bounds|::child_slot(context.launch.slot);
-    let bound: |scopes|::Bound = |scopes|::authorize(@context.store.scopes, slot, context.launch.storage_incarnation, context.launch.revision);
-    !context.launch.cancelled && context.slots[slot].live
-        && |deferred|::matches(@context.slots[slot].listener, context.launch.ticket)
-        && context.slots[slot].listener.incarnation == context.launch.incarnation
-        && context.store.listeners[slot].incarnation == context.launch.storage_incarnation && bound.status == 0u64
-        && context.login == context.launch.login && context.desktop == context.launch.desktop
-        && unchanged(context.policies[target], context.launch.policy)
+    let source: u64 = storage_slot(slot, context.launch.purpose);
+    let bound: |scopes|::Bound = |scopes|::authorize(@context.store.scopes, source, context.launch.storage_incarnation, context.launch.revision);
+    !context.launch.cancelled && context.slots[slot].live && |deferred|::matches(@context.slots[slot].listener, context.launch.ticket) && context.slots[slot].listener.incarnation == context.launch.incarnation
+        && context.store.listeners[source].incarnation == context.launch.storage_incarnation && bound.status == 0u64 && (!context.launch.purpose.delegated
+        || delegated(context, slot, context.launch.incarnation, context.launch.object, context.launch.purpose.revision)) && (!context.launch.purpose.assign
+        || (slot == 0 && context.browser_grant.incarnation == 0)) && (context.launch.purpose.question == 0 || (slot == 0 && editing(context)))
+        && context.login == context.launch.login && context.desktop == context.launch.desktop && unchanged(context.policies[target], context.launch.policy)
 }
-machine unchanged(left: |shared_state|::SlotPolicy, right: |shared_state|::SlotPolicy) -> bool {
-    left.images == right.images
-        && left.private_pages == right.private_pages
-        && left.reader_pages == right.reader_pages
-        && left.channels == right.channels
-        && left.descendants == right.descendants
-        && left.cpu == right.cpu
-        && left.surfaces == right.surfaces
-        && left.placed == right.placed
-        && left.x == right.x
-        && left.y == right.y
-        && left.width == right.width
-        && left.height == right.height
-        && left.keys == right.keys
-        && left.imports == right.imports
-        && left.imports_set == right.imports_set
-        && left.standing == right.standing
+machine unchanged(
+    left: |shared_state|::SlotPolicy,
+    right: |shared_state|::SlotPolicy
+) -> bool {
+    left.images == right.images && left.private_pages == right.private_pages && left.reader_pages == right.reader_pages && left.channels == right.channels
+        && left.descendants == right.descendants && left.cpu == right.cpu && left.surfaces == right.surfaces && left.placed == right.placed && left.x == right.x
+        && left.y == right.y && left.width == right.width && left.height == right.height && left.keys == right.keys && left.imports == right.imports
+        && left.imports_set == right.imports_set && left.standing == right.standing
 }
 // Treat a pending launch as busy before the target process starts.
-public machine facts(context: @|shared_state|::State, requester: u64, bound: bool) -> |admission|::Facts requires requester <= 4u64 {
+public machine facts(
+    context: @|shared_state|::State,
+    requester: u64,
+    bound: bool,
+    approved: bool
+) -> |admission|::Facts
+    requires requester <= 4u64
+{
     |admission|::Facts {
-        busy: context.launch.phase != 0u64 || context.owner_launch.phase != 0u64 || |bounds|::frame_count(context.frame_count) != 0u64, desktop: context.desktop, exact_chrome: context.desktop && requester == 0u64, requester: |roles|::Requester::Child { slot: requester },
-        occupied_slots: occupied(context, 0u64, 0u64), unavailable_connections: 0u64, storing: false,
-        has_receipt: |launches|::available(@context.observations, requester), has_ticket: true,
-        standing_slots: standing(context, 0u64, 0u64), has_storage_binding: bound }
+        busy: context.launch.phase != 0u64 || context.owner_launch.phase != 0u64 || |bounds|::frame_count(context.frame_count) != 0u64,
+        desktop: context.desktop,
+        exact_chrome: context.desktop && requester == 0u64,
+        requester: |roles|::Requester::Child { slot: requester },
+        occupied_slots: occupied(context, 0u64, 0u64),
+        unavailable_connections: 0u64,
+        storing: false,
+        delegated: approved,
+        has_receipt: |launches|::available(@context.observations, requester),
+        has_ticket: true,
+        standing_slots: standing(context, 0u64, 0u64),
+        has_storage_binding: bound
+    }
 }
-machine occupied(context: @|shared_state|::State, slot: u64, mask: u64) -> u64 requires slot <= 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
+machine occupied(
+    context: @|shared_state|::State,
+    slot: u64,
+    mask: u64
+) -> u64
+    requires slot <= 5u64
+    terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+{
     transition slot < 5u64 {
         true -> counted(context, slot, mask),
         _ -> (mask)
     }
-    machine counted(context: @|shared_state|::State, slot: u64, mask: u64) -> u64 requires slot < 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
+    machine counted(
+        context: @|shared_state|::State,
+        slot: u64,
+        mask: u64
+    ) -> u64
+        requires slot < 5u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
         transition context.slots[slot].live || context.retire_after_present[slot] {
             true -> occupied(context, slot + 1u64, mask | (1u64 << slot)),
             _ -> occupied(context, slot + 1u64, mask)
         }
     }
 }
-machine standing(context: @|shared_state|::State, slot: u64, mask: u64) -> u64 requires slot <= 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
+machine standing(
+    context: @|shared_state|::State,
+    slot: u64,
+    mask: u64
+) -> u64
+    requires slot <= 5u64
+    terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+{
     transition slot < 5u64 {
         true -> counted(context, slot, mask),
         _ -> (mask)
     }
-    machine counted(context: @|shared_state|::State, slot: u64, mask: u64) -> u64 requires slot < 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
+    machine counted(
+        context: @|shared_state|::State,
+        slot: u64,
+        mask: u64
+    ) -> u64
+        requires slot < 5u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
         transition context.policies[slot].standing {
             true -> standing(context, slot + 1u64, mask | (1u64 << slot)),
             _ -> standing(context, slot + 1u64, mask)
         }
     }
 }
-public machine offered(context: @|shared_state|::State, slot: u64) -> u64 requires slot <= 4u64 {
+public machine offered(
+    context: @|shared_state|::State,
+    slot: u64
+) -> u64
+    requires slot <= 4u64
+{
     transition context.policies[slot].imports_set {
         true -> (context.policies[slot].imports),
         _ -> (|declaration|::ALL)

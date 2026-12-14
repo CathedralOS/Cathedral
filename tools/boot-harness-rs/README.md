@@ -64,7 +64,7 @@ components, Matrix, drivers, services and the automated probe modes
 keep their existing ELF path. Both installers use the same title and
 artwork packaging. Chooser has the stock title `LAUNCHER`.
 
-To stage the four files for the native desktop, run
+To stage the six files for the native desktop, run
 
 ```sh
 build/tools/harness/omega-program --stock-apps "$PWD" "$OMEGA_BIN" linux_x86_64
@@ -75,16 +75,17 @@ are the Omega library directory (or `-` for the default) and the LLVM binary
 directory. The first run builds any missing host tools. Later runs check
 the cached build inputs. No QEMU, firmware or disk is required.
 
-A successful build writes four files in `build/apps/`. The last line of
-output contains two space-separated options. Each contains two BLAKE3
+A successful build writes six files in `build/apps/`. The last line of
+output contains three space-separated options. Each contains two BLAKE3
 digests of the packaged files, each encoded as 64 lowercase hex digits.
 
 | Option | First digest | Second digest |
 | --- | --- | --- |
 | `--stock=` | `Notes.cxe` | `Colors.cxe` |
 | `--shell=` | `Background.cxe` | `Chooser.cxe` |
+| `--files=` | `Files.cxe` | `Folio.cxe` |
 
-Windows F5 validates both options together, then passes them as separate
+Windows F5 validates all three options together, then passes them as separate
 arguments to the native desktop for this launch only. This pins the
 bytes from a trusted local build. A filename or a title alone cannot
 select that role. Missing LLVM skips staging and produces no launch arguments.
@@ -380,7 +381,7 @@ disk verification can fall outside these intervals. Reject failed runs
 from a timing sample and retain their diagnostics. The serial, pixel and
 disk assertions still determine success.
 
-Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
+Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-files`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
 
 The `matrix-desktop-test` profile installs the nested Matrix and Colors probe in storage and runs a fresh boot followed by a cold boot on the same disk. `matrix-desktop-pressure-test` installs the spinner under the same nested Matrix and checks focus and scanout under its CPU ceiling. `matrix-database-test` checks both private data roots against the seeded image. `database-recovery-test` injects provider stalls and lost replies in the guest.
 
@@ -425,6 +426,7 @@ to boot independently while keeping the saved image for recovery.
 - `cathedral-harness --boot ... desktop-provider-live`, `desktop-provider-live-offline`, and `desktop-provider-live-nested` establish a 1-user desktop disk on the ordinary F5 profile and verify all six live storage-provider failure/reconciliation modes across 2 cold boots per mode via `qemu-runner --run-provider-live-test` (`desktop-provider-live`: `precommit`, `postcommit`; `desktop-provider-live-offline`: `exhausted`, `readiness-stall`; `desktop-provider-live-nested`: `nested`, `deep`), repacking `BUNDLE.BIN` with pure-Omega `shell/probes/storage-live-*` and `storage/native-probes`, confirming draft retention, close protection, cold persistence, and `volume-cli verify-guards`.
 - `cathedral-harness --boot ... desktop-bootstrap` (plus per-stage `desktop-bootstrap-display`, `desktop-bootstrap-input`, and `desktop-bootstrap-root`) establishes a 1-user desktop disk on the ordinary F5 profile and verifies bootstrap rollback, bounded retry, resource reclamation, and terminal diagnostics via `qemu-runner --run-bootstrap-test` (`desktop-bootstrap`: 6 cross-stage cases covering `display`, `input`, and `root` across all 5 failure modes and both `once` recovery and `repeat` exhaustion; per-stage modes cover all 10 cases for each stage = 30 total), checking `volume-cli compare-exact` on persistent failures and `volume-cli verify-guards` on recovered boots.
 - `cathedral-harness --boot ... desktop-omega-ui` exercises the installed Omega UI application (`native-trace`) across cold reboot.
+- [`cathedral-harness --boot ... desktop-files`](desktop-runner/workloads_files.omg) uses the interactive CXEs. It opens Files through Apps, creates a named document, opens it in Folio and verifies that declining a save preserves the draft. It approves a second save and checks the text after a cold boot. The same test filters applications and launches Notes as a sibling on the desktop and in a nested Matrix, where **F** in Apps opens the local Files role. The two Notes drafts must stay separate. Each template contains `Browser/Files`, `Browser/Folio` and a `Documents` folder. The [Matrix](../../source/distribution/matrix/process/children/browser/README.md) resolves those objects in its own scope.
 - `cathedral-harness --boot ... desktop-split` and `desktop-split-deep` exercise the independent **Split** matrix (two persistent Notes instances with separate realms, dirty-close, live resize, repeated subtree reclamation, and cold reboot).
 - `cathedral-harness --boot ... desktop-nested` exercises recursive nested desktops (depth 3, protected close, saved Notes/Colors, repeated subtree reclamation, and isolation across cold reboot).
 - `cathedral-harness --boot ... desktop-service-imports` and `desktop-service-imports-incompatible` patch `CTHIMP03` on Notes to verify scoped service acquisition (`undeclared` / `incompatible` storage refusal while Colors retains its own binding).

@@ -1,0 +1,220 @@
+// The publisher owns the storage connection. Copy only printable direct
+// executable names and edition numbers into the current role's snapshot.
+// ENTRIES returns a sealed sheet. Release it on every path.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/memory/object.omg;
+use {protocol}/matrix.omg;
+use {protocol}/storage/operations.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/storage.omg as shared_storage;
+use {connections}/listing.omg;
+use {connections}/storage/storage.omg;
+use {connections}/storage/exchange.omg;
+use {delivery}/browser.omg;
+use {policy}/requests/documents.omg;
+
+public machine list(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let parent: u64 = |listing|::realm(context);
+    // Files polls LIST before dispatching input. Keep its current selection
+    // valid if all visible rows still match the last published snapshot.
+    let prior: u64 = context.browser_session.catalogue.count;
+    let old_root: u64 = context.documents_root;
+    context.browser_session.catalogue.count = 0;
+    context.documents_root = 0;
+    let apps: bool = blocks? page(gate, context, now, parent, 0, 0);
+    let root: u64 = context.documents_root;
+    let complete: bool = apps && (root == 0 || blocks? page(gate, context, now, root, 0, 0));
+    let create: u64 = match root != 0 && context.browser_session.catalogue.count < 48 {
+        true -> 1 << |browser|::CREATE,
+        false -> 0
+    };
+    transition {
+        complete && root == old_root && context.browser_session.catalogue.epoch != 0 && prior == context.browser_session.catalogue.count -> (true),
+        complete && context.browser_epoch < 0xffffffffffffffff -> {
+            context.browser_epoch = context.browser_epoch + 1;
+            context.browser_session.catalogue.epoch = context.browser_epoch;
+            context.browser_session.catalogue.flags = (1 << |browser|::OPEN) | create;
+            true
+        },
+        _ -> {
+            context.browser_session.catalogue.epoch = 0;
+            context.browser_session.catalogue.count = 0;
+            false
+        }
+    }
+}
+
+machine page(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    parent: u64,
+    after: u64,
+    pages: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let words: [u64; 8] = [
+        |matrix|::STORAGE_BASE +% |operations|::ENTRIES,
+        parent,
+        0,
+        after,
+        0,
+        0,
+        0,
+        0
+    ];
+    let result: |shared_storage|::Outcome = blocks? |storage|::request(gate, context, now, words);
+    let count: u64 = result.words[1];
+    let last: u64 = result.words[2];
+    let valid: bool = result.words[0] == 0 && count <= |listing|::ROWS && (count == 0 || result.attachment != 0);
+    let apps: bool = parent == |listing|::realm(context);
+    let copied: bool = match valid && count > 0 {
+        true -> blocks? rows(gate, context, result.attachment, count, after, 0, apps),
+        false -> valid
+    };
+    blocks? |exchange|::release(gate, result.attachment);
+    transition {
+        !copied -> (false),
+        count < |listing|::ROWS || context.browser_session.catalogue.count >= 48 -> (true),
+        last <= after || pages >= |listing|::PAGES -> (false),
+        _ -> blocks? page(gate, context, now, parent, last, pages + 1)
+    }
+}
+
+machine rows(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    sheet: u64,
+    count: u64,
+    after: u64,
+    row: u64,
+    apps: bool
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        row >= count || context.browser_session.catalogue.count >= 48 -> (true),
+        row >= |listing|::ROWS -> (false),
+        _ -> {
+            mutable header: [u64; 8];
+            mutable media: [u64; 8];
+            let source: |object|::Object = |object|::Object { handle: sheet };
+            let offset: u64 = row * |listing|::ROW_WORDS;
+            let first: u64 = blocks? |object|::read(gate, @source, offset, @mutable header, 6);
+            let second: u64 = blocks? |object|::read(gate, @source, offset + 6, @mutable media, 4);
+            let ok: bool = first == 0 && second == 0 && header[0] > after;
+            transition ok {
+                true -> {
+                    add(context, @header, @media, apps);
+                    transition {
+                        _ -> blocks? rows(gate, context, sheet, count, header[0], row + 1, apps)
+                    }
+                },
+                false -> (false)
+            }
+        }
+    }
+}
+
+machine add(
+    context: @mutable |shared_state|::State,
+    header: @[u64; 8],
+    media: @[u64; 8],
+    apps: bool
+) {
+    // Exactly application/x-executable. A media type only selects a
+    // candidate. Execution still validates the scoped, revision-pinned CXE.
+    let executable: bool = media[0] == 0x746163696c707061 && media[1] == 0x78652d782f6e6f69 && media[2] == 0x656c626174756365 && media[3] == 0;
+    let text: bool = media[0] == 0x616c702f74786574 && media[1] == 0x6e69 && media[2] == 0 && media[3] == 0;
+    let program: u64 = header[0];
+    // Only direct text objects beneath the owner's Documents folder.
+    // A sibling program's private storage is never traversed.
+    match apps && !executable && header[2] == 0x746e656d75636f44 && header[3] == 0x73 && header[4] == 0 && header[5] == 0 {
+        true -> {
+            context.documents_root = program;
+        },
+        false -> {
+        }
+    };
+    let public_app: bool = program != context.launcher_object && program != context.background_object && program != context.browser_grant.program;
+    let i: u64 = context.browser_session.catalogue.count;
+    match ((apps && executable && public_app) || (!apps && text)) && header[5] == 0 && i < 48 {
+        true -> {
+            let size: u64 = length(header, 0) & 255;
+            let kind: u64 = match apps {
+                true -> |browser|::PROGRAM,
+                false -> |browser|::TEXT
+            };
+            let packed: [u64; 8] = [
+                0,
+                1,
+                program,
+                header[1],
+                kind | (size << 8),
+                header[2],
+                header[3],
+                header[4]
+            ];
+            let e: |browser|::Entry = |browser|::decode(@packed);
+            match e.id != 0 && (apps || |documents|::named(@e.name, e.length)) {
+                true -> {
+                    let old: |browser|::Entry = context.browser_session.catalogue.items[i];
+                    match old.id != e.id || old.revision != e.revision || old.length != e.length || !same_name(@old.name, @e.name, 0) {
+                        true -> {
+                            context.browser_session.catalogue.epoch = 0;
+                        },
+                        false -> {
+                        }
+                    };
+                    context.browser_session.catalogue.items[i] = e;
+                    context.browser_session.catalogue.count = i + 1;
+                },
+                false -> {
+                }
+            };
+        },
+        false -> {
+        }
+    };
+}
+
+machine same_name(
+    a: @[u8; 24],
+    b: @[u8; 24],
+    i: u64
+) -> bool
+    terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+{
+    transition {
+        i >= 24 -> (true),
+        a[i] != b[i] -> (false),
+        _ -> same_name(a, b, i + 1)
+    }
+}
+
+machine length(
+    header: @[u64; 8],
+    i: u64
+) -> u64
+    terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+{
+    transition {
+        i >= 24 -> (24),
+        ((header[2 + i / 8] >>((i % 8) * 8)) & 255) == 0 -> (i),
+        _ -> length(header, i + 1)
+    }
+}
