@@ -321,8 +321,22 @@ units can be one, two or four bytes and must be naturally aligned.
 
 In the pinned PCI fixture, TEST.DATA uses one byte at 0x50 on 0004:03:02.1.
 The Rust recording handler observes that offset for both the write and the
-read. Cathedral reports the same address, offset and width. The method's
-actual field access continues to return UnresolvedRegion.
+read. Cathedral reports the same address, offset and width. Ordinary method
+execution still stops at UnresolvedRegion without a provider.
+
+The [native method fixture](../../../../../tools/acpi-method-canary/pci_method_words.omg)
+supplies a scripted one-byte write and read for the original TEST.RDWR call
+inside MAIN. It resolves the suspended field in a detached program copy so
+evaluating the address methods cannot change the running program. It accepts
+only a complete unlocked byte at the requested function and offset. A wrong
+function stops before the write. A wrong read offset or width stops after
+one accepted word. The original 0xa5 reply gives zero and changing that reply
+to 0xa4 gives AML Ones at each Integer width.
+
+The pinned Rust test passed. ACPICA 20250404 returned zero after two accesses
+to space 0x02 at each width. Its trace reports the space and count. The Rust
+handler supplies the expected function, offset, direction, width and value.
+No live PCI configuration access is involved.
 
 The second fixture has a 12-bit locked field spanning the final two words of
 a function. Its masks are 0xf000 and 0x00ff. Invalid alignment, a field that
