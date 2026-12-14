@@ -11935,14 +11935,16 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   independent descendant gates surviving parent resume, preserved budget accounting
   and storage grants without redistribution, unauthorized/stale control rejection,
   and unsaved draft retention + cold-reboot save persistence.
-- [ ] **Continue lifecycle recovery where it is still incomplete.** Explicit
-  live-session storage retry via `RETRY SAVES`, ordinary desktop session
-  lock/unlock + subtree suspension, focused settings/end-app action outlines
-  (`#689`), and live `input`/`display` recovery (`REBIND_SOURCE` /
-  `REBIND_SCENE`) plus live `root` exit detection, clean teardown, and static
-  `SESSION ENDED` / `PLEASE RESTART` recovery screen (`desktop-live-recovery`,
-  5 boots + `GUARDS OK`) are now landed and verified live. Post-root-exit
-  interactive recovery UX policy remains queued in `OWNER_QUESTIONS.md`.
+- [x] **Recover a live desktop after provider or session loss.** Explicit
+  storage retry via `RETRY SAVES`, lock/unlock with subtree suspension and
+  focused settings/end-app actions (`#689`) are in place. Input and display
+  recovery preserve open drafts. On [session loss](wiki/spec/human_surface/compositor_and_seat.md#boot-matrix-and-session-failure),
+  [Boot Matrix](source/distribution/matrix/boot/process/session.omg) replaces
+  the session once per boot and returns to sign-in with a draft-loss warning.
+  A failed replacement or second loss leads to the protected restart screen
+  when display is available. The [five-boot recovery suite](tools/boot-harness-rs/qemu-runner/qmp_desktop_live_recovery.omg)
+  passed with provider reconnection, silence at sign-in, clean Notes on
+  re-entry and the second-loss fallback. Initial-program failure is separate.
 - [x] **Remove desktop requirements from shared matrix machinery.** The stock
   executable/configuration/recovery/control router belong to distribution. Platform
   supplies local authority state with caller-selected child capacity and geometry.
