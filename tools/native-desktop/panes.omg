@@ -4,6 +4,7 @@
 use {matrix}/children/configuration/placement.omg as place;
 use {omega}/language/core/math/nat.omg;
 use guest.omg;
+use {matrix}/children/workspace/windows.omg as layout;
 
 public const BODY: u64 = 1;
 public const MOVE: u64 = 2;
@@ -17,6 +18,8 @@ public const TITLE: u64 = 36;
 public data Panel [copy] {
     normal: |place|::Rectangle;
     mode: u64;
+    column: u64;
+    columns: u64;
     ticket: u64;
     rank: u64;
     hidden: bool;
@@ -25,6 +28,8 @@ public data Panel [copy] {
 public data Stack {
     items: [Panel; 11];
     focus: u64;
+    tiled: bool;
+    reflow: bool;
     serial: u64;
     drag: u64;
     anchor: |place|::Rectangle;
@@ -64,6 +69,13 @@ machine initial(id: u64, a: |place|::Rectangle) -> |place|::Rectangle {
 public machine frame(p: Panel, a: |place|::Rectangle) -> |place|::Rectangle {
     let split: u64 = a.width / 2;
     transition {
+        p.mode == 4 -> {
+            let cell: |layout|::Pane = |layout|::pane(a.width, a.height, p.columns, p.column);
+            transition cell.width >= 200 {
+                true -> rect(cell.x, cell.y, cell.width, cell.height),
+                false -> fit(p.normal, a)
+            }
+        },
         p.mode == 1 -> rect(0, 0, a.width, a.height),
         p.mode == 2 && split >= 354 -> rect(0, 0, split, a.height),
         p.mode == 3 && split >= 354 -> rect(split, 0, a.width -| split, a.height),
@@ -98,6 +110,7 @@ public machine scale_button(id: u64, staged: bool, r: |place|::Rectangle) -> |pl
 public machine show(z: @mutable Stack, id: u64, ticket: u64, a: |place|::Rectangle) {
     transition id >= 2 && id < 11 && id != 4 && ticket != 0 {
         true -> {
+            let added: bool = z.items[id].ticket != ticket || z.items[id].hidden;
             match z.items[id].ticket != ticket {
                 true -> {
                     z.items[id].normal = initial(id, a);
@@ -112,6 +125,7 @@ public machine show(z: @mutable Stack, id: u64, ticket: u64, a: |place|::Rectang
             z.items[id].hidden = false;
             z.focus = id;
             z.drag = 0;
+            match added && z.tiled && id <= 6 { true -> arrange(z, true), false -> {} };
         },
         false -> {}
     }
@@ -124,8 +138,40 @@ public machine remove(z: @mutable Stack, id: u64, hide: bool) {
                 false -> { let blank: Panel; z.items[id] = blank; }
             };
             match z.focus == id { true -> { z.focus = 0; z.drag = 0; }, false -> {} };
+            match z.tiled && id <= 6 && id != 4 { true -> arrange(z, true), false -> {} };
         },
         false -> {}
+    }
+}
+// Owner utilities float over the applications. A parked nested Matrix
+// already has its own workspace. Neither consumes a client column here.
+public machine arrange(z: @mutable Stack, tiled: bool) {
+    let n: u64 = (visible(z, 2) as u64) +| (visible(z, 3) as u64)
+        +| (visible(z, 5) as u64) +| (visible(z, 6) as u64);
+    z.tiled = tiled;
+    z.drag = 0;
+    z.reflow = true;
+    assign(z, 2, n, 0)
+    machine visible(z: @Stack, id: u64) -> bool requires id <= 6 {
+        z.items[id].ticket != 0 && !z.items[id].hidden
+    }
+    machine assign(z: @mutable Stack, id: u64, n: u64, at: u64)
+    terminates by id -> |nat|::Nat::IncreasingTo(7u64) {
+        transition id <= 6 {
+            true -> {
+                let front: bool = id != 4 && visible(z, id);
+                match id != 4 && z.items[id].ticket != 0 {
+                    true -> {
+                        z.items[id].mode = match { !z.tiled -> 1, front -> 4, _ -> 0 };
+                        z.items[id].column = at;
+                        z.items[id].columns = n;
+                    },
+                    false -> {}
+                };
+                transition { _ -> assign(z, id + 1, n, at +| (front as u64)) }
+            },
+            false -> {}
+        }
     }
 }
 public machine next(z: @Stack, rank: u64) -> u64 {

@@ -49,6 +49,11 @@ machine decode(m: @mutable |cpu|::Cpu, fuel: u64) -> u64 {
 machine window(m: @mutable |cpu|::Cpu, offset: u64, fuel: u64) -> u64 requires offset <= 2097149 {
     let first: u64 = m.ram[offset] as u64;
     transition {
+        // Common unprefixed calls in widget code. Keep the usual stack
+        // and displacement checks, including the one-step fault path.
+        first == 0xc3 -> { let target: u64 = |op|::pop(m); m.next = target; 1 },
+        first == 0xe8 -> { m.next = m.pc +% 1; |control|::relative(m); 1 },
+        first == 0xe9 -> { m.next = m.pc +% 1; |control|::branch(m, 4, true); 1 },
         first == 0xf3 -> repeat(m, offset, fuel),
         first == 0x66 -> { prefixes(m); 1 },
         _ -> {
@@ -64,6 +69,13 @@ machine window(m: @mutable |cpu|::Cpu, offset: u64, fuel: u64) -> u64 requires o
             };
             transition {
                 group > 0 -> (group),
+                code == 0x63 && n == 8 && selector >= 0xc0 -> {
+                    let src: u64 = (selector & 7) | ((rex & 1) << 3);
+                    let dst: u64 = ((selector >> 3) & 7) | ((rex & 4) << 1);
+                    m.regs[dst & 15] = |op|::extend(m.regs[src & 15], 4);
+                    m.next = m.next +% 1;
+                    1
+                },
                 code == 0x83 && selector >= 0xf8 -> |ladder|::compare(m, rex, selector, n, fuel),
                 selector >= 0xc0 && (code == 0x89 || code == 0x8b || code == 0x85
                     || (code < 0x40 && (code & 5) == 1)) -> {
@@ -78,6 +90,21 @@ machine window(m: @mutable |cpu|::Cpu, offset: u64, fuel: u64) -> u64 requires o
                     let take: bool = |alu|::condition(@m.flags, code);
                     let delta: u64 = match take { true -> |op|::extend(selector, 1), false -> 0 };
                     m.next = m.next +% 1 +% delta;
+                    1
+                },
+                // CMOVcc is frequent in signed layout and clipping. Only
+                // register sources can skip the ordinary operand fetch.
+                code == 0x0f && selector >= 0x40 && selector <= 0x4f
+                    && offset <= 2097148 && 4 <= m.text_end -| m.pc
+                    && m.ram[offset + 2 + ((rex != 0) as u64)] >= 0xc0 -> {
+                    let modrm: u64 = m.ram[offset + 2 + ((rex != 0) as u64)] as u64;
+                    let src: u64 = (modrm & 7) | ((rex & 1) << 3);
+                    let dst: u64 = ((modrm >> 3) & 7) | ((rex & 4) << 1);
+                    let value: u64 = match |alu|::condition(@m.flags, selector) {
+                        true -> m.regs[src & 15], false -> m.regs[dst & 15]
+                    };
+                    m.regs[dst & 15] = value & |op|::mask(n);
+                    m.next = m.next +% 2;
                     1
                 },
                 code == 0x0f && selector >= 0x80 && selector <= 0x8f -> {
@@ -161,6 +188,7 @@ machine dispatch(m: @mutable |cpu|::Cpu, repeated: bool, half: bool, rex: u64, c
             let v: u64 = |op|::pop(m);
             |op|::put(m, |op|::reg(idx, false, rex), 8, v);
         },
+        code == 0x63 && n == 8 -> widen(m, rex, 8, 4, true),
         (code == 0x69 || code == 0x6b) && n == 8 -> {
             let p: |op|::Pair = |op|::decode(m, rex, 8, 8);
             // Consume the signed immediate before resolving a RIP-relative source.
@@ -196,6 +224,7 @@ machine dispatch(m: @mutable |cpu|::Cpu, repeated: bool, half: bool, rex: u64, c
             let a: u64 = |op|::location(m, p.rm);
             transition p.rm.memory { true -> |op|::put(m, p.reg, n, a), false -> |cpu|::unsupported(m) }
         },
+        code == 0x99 && n == 8 -> { m.regs[2] = 0u64 -% (m.regs[0] >> 63); },
         code == 0xa8 || code == 0xa9 -> {
             let v: u64 = |op|::immediate(m, narrow);
             test(m, |op|::reg(0, false, rex), narrow, v);
@@ -254,8 +283,8 @@ machine test(m: @mutable |cpu|::Cpu, dst: |op|::Operand, n: u64, v: u64) {
 machine unary(m: @mutable |cpu|::Cpu, rex: u64, n: u64) {
     let p: |op|::Pair = |op|::decode(m, rex, n, n);
     transition {
-        p.extension == 4 && n == 8 -> |wide|::multiply(m, p, false),
-        p.extension == 6 && n == 8 -> |wide|::divide(m, p),
+        (p.extension == 4 || p.extension == 5) && n == 8 -> |wide|::multiply(m, p, p.extension == 5, true),
+        (p.extension == 6 || p.extension == 7) && n == 8 -> |wide|::divide(m, p, p.extension == 7),
         p.extension == 0 -> { let v: u64 = |op|::immediate(m, n); test(m, p.rm, n, v); },
         p.extension == 2 -> { let x: u64 = |op|::get(m, p.rm, n); |op|::put(m, p.rm, n, 0xffffffffffffffff ^ x); },
         p.extension == 3 -> {
@@ -267,6 +296,14 @@ machine unary(m: @mutable |cpu|::Cpu, rex: u64, n: u64) {
     }
 }
 
+// Read exactly the source width, including AH..BH in byte encodings
+// without a REX prefix. put() handles the destination's partial write.
+machine widen(m: @mutable |cpu|::Cpu, rex: u64, n: u64, source: u64, signed: bool) {
+    let p: |op|::Pair = |op|::decode(m, rex, n, source);
+    let x: u64 = |op|::get(m, p.rm, source);
+    |op|::put(m, p.reg, n, match signed { true -> |op|::extend(x, source), false -> x })
+}
+
 machine extended(m: @mutable |cpu|::Cpu, rex: u64, n: u64) {
     let code: u64 = |cpu|::take(m, 1);
     let take: bool = |alu|::condition(@m.flags, code);
@@ -275,22 +312,26 @@ machine extended(m: @mutable |cpu|::Cpu, rex: u64, n: u64) {
         code >= 0x40 && code < 0x50 -> {
             let p: |op|::Pair = |op|::decode(m, rex, n, n);
             let x: u64 = |op|::get(m, p.rm, n);
-            transition take { true -> |op|::put(m, p.reg, n, x), false -> {} }
+            // A skipped 32-bit conditional move still clears bits 63:32.
+            transition {
+                take -> |op|::put(m, p.reg, n, x),
+                n == 4 -> {
+                    let old: u64 = |op|::get(m, p.reg, n);
+                    |op|::put(m, p.reg, n, old);
+                },
+                _ -> {}
+            }
         },
         code >= 0x80 && code < 0x90 -> |control|::branch(m, 4, take),
         code >= 0x90 && code < 0xa0 -> {
             let p: |op|::Pair = |op|::decode(m, rex, 1, 1);
             |op|::put(m, p.rm, 1, match take { true -> 1, false -> 0 });
         },
-        code == 0xb6 || code == 0xb7 -> {
-            let source: u64 = match code == 0xb6 { true -> 1, false -> 2 };
-            let p: |op|::Pair = |op|::decode(m, rex, n, source);
-            let x: u64 = |op|::get(m, p.rm, source);
-            |op|::put(m, p.reg, n, x);
-        },
+        code == 0xb6 || code == 0xb7 || code == 0xbe || code == 0xbf ->
+            widen(m, rex, n, match (code & 1) == 0 { true -> 1, false -> 2 }, (code & 8) != 0),
         code == 0xaf && n == 8 -> {
             let p: |op|::Pair = |op|::decode(m, rex, n, n);
-            |wide|::multiply(m, p, true);
+            |wide|::multiply(m, p, true, false);
         },
         code == 0xae -> {
             let p: |op|::Pair = |op|::decode(m, rex, 4, 4);

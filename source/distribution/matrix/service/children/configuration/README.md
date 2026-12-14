@@ -7,12 +7,11 @@ are named values. [wire.omg](wire.omg) decodes the actual eight-word IPC request
 bounded arithmetic. Chrome takes the bottom bar, app positions take the workspace,
 and background takes the full extent. Only standing app placements are remembered.
 
-The [host](../../../../../../source-rs/distribution/matrix/service/children/configuration/layout.rs)
-rechecks the exact controller/incarnation/epoch in `World::layout`, validates all
-rectangles before mutation, preserves revoked views and key masks, then remembers
-placements, flushes and replays retained scenes. These resource operations and
-failure propagation stay in the host; the Omega plan grants no authority and does
-not make publication atomic across IPC hops.
+[Workspace](../../../process/children/workspace.omg) also handles two
+[window mode requests](../workspace/README.md) on the same controller endpoint.
+These preserve the standing workspace. The [arrangement transaction](../../../process/children/arrangement/arrangement.omg)
+rechecks the controller, incarnation, epoch and World placements before
+committing the local change. A regular geometry request returns to Single mode.
 
 Saved settings enter through [encoding.omg](encoding.omg), with canonical names
 in [name.omg](name.omg). The chooser calls this codec directly. CTHMAT02 is the

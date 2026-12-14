@@ -98,6 +98,27 @@ reaches |proc_auth|::StandardOutput
         && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "three", 1, |qmp|::NOT_FOUND, sbuf)
 }
 
+// The app can disappear before the launcher has retired its task ticket.
+// Wait for both updates before a pin click can start another instance.
+machine closed_workspace(
+    flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+    out_dir: @[u8], allowed_panic: @[u8], sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    |ppm|::q_add_px(@mutable q, 13, 18, 16, 24, 39)
+        && |ppm|::q_add_px(@mutable q, |dc|::pin_x(0), 708, 136, 204, 255)
+        && |ppm|::q_add_nepx(@mutable q, |dc|::pin_x(0), 746, 145, 228, 255)
+        && |ppm|::q_add_nepx(@mutable q, |dc|::pin_x(1), 746, 145, 228, 255)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "empty desktop and retired Notes and Colors pins", sbuf)
+}
+
 machine run_multitask(
     flow: @|net|::ConnectedFlow,
     qb: @mutable |ses|::QmpConnBuf,
@@ -135,22 +156,78 @@ reaches |proc_auth|::StandardOutput
         && blocks? switch_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, 0, "one", sbuf)
         && blocks? switch_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, 1, "two", sbuf)
         && blocks? switch_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, 2, "three", sbuf)
+        && blocks? tile_drafts(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
         && blocks? |ses|::click(flow, qb, st, 414, 699)
         && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "one", 1, 432, sbuf)
         && blocks? discard_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, "one", sbuf)
         && blocks? discard_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, "two", sbuf)
         && blocks? discard_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, "three", sbuf)
-        && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+        && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
         && blocks? |dc|::click_chrome(flow, qb, st, 1)
         && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "", 0, |qmp|::NOT_FOUND, sbuf)
         && blocks? |dc|::app_close(flow, qb, st)
-        && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf);
+        && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf);
     match ok_sw {
         true -> {
-            |console|::Console::write_line("PASS: three Notes instances, independent drafts, switch, capacity refusal, protected close and slot reuse");
+            |console|::Console::write_line("PASS: three Notes instances, independent tiled drafts, focus, single view, capacity refusal, protected close and slot reuse");
             true
         },
         false -> false
+    }
+
+    machine tile_drafts(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        // The launcher has a management ticket for the selected app, so
+        // the layout choices follow the wide controls in the Apps grid.
+        mutable controls: |ppm|::QueryList;
+        |ppm|::q_init(@mutable controls);
+        let ready: bool = |ppm|::q_add_px(@mutable controls, 940, 720, 145, 228, 255)
+            && |ppm|::q_add_px(@mutable controls, 952, 720, 168, 159, 242)
+            && |ppm|::q_add_px(@mutable controls, 982, 712, 145, 228, 255);
+        // The 1008px workspace has 330, 330, 332px panes and two 8px gaps.
+        mutable panes: |ppm|::QueryList;
+        |ppm|::q_init(@mutable panes);
+        let opened: bool = ready
+            && |ppm|::q_add_note(@mutable panes, 18, 28, true, "one")
+            && |ppm|::q_add_note(@mutable panes, 356, 28, true, "two")
+            && |ppm|::q_add_note(@mutable panes, 694, 28, true, "three")
+            && |ppm|::q_add_px(@mutable panes, 342, 128, 16, 24, 39)
+            && |ppm|::q_add_px(@mutable panes, 680, 128, 16, 24, 39)
+            && blocks? |ses|::click(flow, qb, st, 196, 720)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @controls, |ses|::SER_NONE, "", 0, 0, "Apps layout controls", sbuf)
+            && blocks? |ses|::click(flow, qb, st, 946, 720)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @panes, |ses|::SER_NONE, "", 0, 0, "three tiled Notes drafts", sbuf);
+        mutable capture: |qmp|::SmallBuf;
+        |ppm|::q_init(@mutable panes);
+        opened && blocks? |ses|::click(flow, qb, st, 512, 128)
+            && blocks? |ses|::key(flow, qb, "x")
+            && |ppm|::q_add_note(@mutable panes, 18, 28, true, "one")
+            && |ppm|::q_add_note(@mutable panes, 356, 28, true, "twox")
+            && |ppm|::q_add_note(@mutable panes, 694, 28, true, "three")
+            // The apps and the bar present independently. Capture the
+            // focused task and restored settings icon in the same frame.
+            && |ppm|::q_add_px(@mutable panes, 260, 746, 145, 228, 255)
+            && |ppm|::q_add_px(@mutable panes, 918, 720, 145, 228, 255)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @panes, |ses|::SER_NONE, "", 0, 0, "edit only the middle pane", sbuf)
+            && |ses|::join_path(out_dir, "tiled-drafts.png", @mutable capture)
+            && blocks? |ppm|::copy_file_stream(png_s, @capture.bytes[0..|qmp|::clamp_u64(capture.len, 1024)])
+            && blocks? |ses|::click(flow, qb, st, 196, 720)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @controls, |ses|::SER_NONE, "", 0, 0, "Apps while tiled", sbuf)
+            && blocks? |ses|::click(flow, qb, st, 982, 720)
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "twox", 1, 260, sbuf)
+            && blocks? |dc|::focus_app(flow, qb, st)
+            && blocks? |ses|::key(flow, qb, "backspace")
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "two", 1, 260, sbuf)
+            && blocks? |ses|::click(flow, qb, st, 324, 720)
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "three", 1, 324, sbuf)
     }
 
     machine launch_and_type(
@@ -317,11 +394,11 @@ reaches |proc_auth|::StandardOutput
                 && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral two", 0, |qmp|::NOT_FOUND, sbuf)
                 && blocks? |dc|::check_tabs(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 1, sbuf)
                 && blocks? |dc|::app_close(flow, qb, st)
-                && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
                 && blocks? |dc|::click_chrome(flow, qb, st, 1)
                 && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
                 && blocks? |dc|::app_close(flow, qb, st)
-                && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf),
+                && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf),
             false -> blocks? drive_boot1(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, sbuf)
         },
         false -> false
@@ -371,7 +448,7 @@ reaches |proc_auth|::StandardOutput
             && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 1, |qmp|::NOT_FOUND, sbuf)
             && blocks? |dc|::app_close(flow, qb, st)
             && blocks? |dc|::choose_close(flow, qb, st, 1)
-            && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+            && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
             && blocks? |dc|::click_chrome(flow, qb, st, 1)
             && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
             && blocks? |dc|::check_tabs(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, 0, sbuf)
@@ -394,7 +471,7 @@ reaches |proc_auth|::StandardOutput
                     && blocks? |ses|::key(flow, qb, "f4")
                     && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
                     && blocks? |dc|::app_close(flow, qb, st)
-                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf);
+                    && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf);
 
                 let off_lc: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
                 let t_lc: |time|::Instant = |time|::instant_now();
@@ -413,7 +490,7 @@ reaches |proc_auth|::StandardOutput
 
                 let ok_reopen: bool = ok_sc
                     && blocks? |dc|::app_close(flow, qb, st)
-                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                    && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
                     && blocks? reopen_cycle(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 3, sbuf);
 
                 mutable nc_p: |qmp|::SmallBuf;
@@ -430,12 +507,12 @@ reaches |proc_auth|::StandardOutput
                     && |ses|::join_path(out_dir, "notes-close.png", @mutable nc_p)
                     && blocks? |ppm|::copy_file_stream(png_s, @nc_p.bytes[0..|qmp|::clamp_u64(nc_p.len, 1024)])
                     && blocks? |dc|::choose_close(flow, qb, st, 2)
-                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                    && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
                     && blocks? |dc|::click_chrome(flow, qb, st, 1)
                     && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
                     && blocks? |dc|::check_tabs(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 0, sbuf)
                     && blocks? |dc|::app_close(flow, qb, st)
-                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                    && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
                     && blocks? |dc|::click_chrome(flow, qb, st, 2)
                     && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 209, 139, 53, "workspace color d18b35", sbuf);
                 match ok_fin {
@@ -479,11 +556,11 @@ reaches |proc_auth|::StandardOutput
                 let ok: bool = blocks? |dc|::click_chrome(flow, qb, st, 1)
                     && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
                     && blocks? |dc|::app_close(flow, qb, st)
-                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                    && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
                     && blocks? |dc|::click_chrome(flow, qb, st, 2)
                     && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 209, 139, 53, "workspace color d18b35", sbuf)
                     && blocks? |dc|::app_close(flow, qb, st)
-                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf);
+                    && blocks? closed_workspace(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf);
                 match ok {
                     true -> blocks? reopen_cycle(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, rem - 1, sbuf),
                     false -> false

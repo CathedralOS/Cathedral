@@ -614,6 +614,47 @@ The complete compiler and LLVM build ran on Linux only.
 
 #### Interactive desktop and shared applications
 
+**Current baseline.** Open Apps in the active Matrix and press T or S
+for [Tile or Single](source/distribution/matrix/service/children/workspace/README.md).
+Chooser sends a layout intent through the existing owner connection.
+The Matrix assigns the rectangles and focus, without changing saved
+settings. QEMU reflows up to three occupied slots, including a running
+nested Matrix. The same surface budget can refuse a third app alongside
+an active child desktop. Windows tiles the application windows. Its
+owner tools float and Nested still occupies the parent's client area.
+
+On Windows [Ask and Terminal](tools/native-desktop/OPERATIONS.md)
+resolve installed titles against current offers, with a separate approval.
+[Closed CXE updates](tools/native-desktop/README.md#update-an-installed-cxe)
+retain private files after explicit approval of the selected build. No
+signature or migration is implied. [Open copy](tools/native-desktop/UTILITIES.md#open-a-copy)
+offers a single published Notes revision to a closed app. Folio accepts
+it into a new draft. Its drag selection, replacement and eight undo levels
+use [Omega UI](source/distribution/libraries/omega-ui/README.md). The
+[Controls demo](source/distribution/applications/omega-ui/README.md)
+runs as an independent CXE in CINE with Interaction alone.
+
+**Verification.** Omega `a2c7dfc721a` built the host tools and apps.
+The Matrix and Chooser policies, Folio model and process, Omega UI,
+independent Chooser and Controls, 46 linked and 62 staged desktop checks,
+source layout, ABI boundary and changed-source formatting passed on Linux.
+The Windows build ran under Wine with staged apps. Checks included
+tiling, private copy, edit, save, a reviewed update, reopening by title,
+restart, and the Controls theme and text field. Native Windows hardware
+remains unverified. The EFI kernel required Omega `f9b26806966` for
+MTRR support. The QEMU disk used refreshed startup services, existing
+matching recovery, storage and AC97 components, the same four stock CXEs
+as Windows and Folio in the preview slot. Fresh and cold desktop and
+recursive runs passed, including the disk guards and 1,604 records on
+the desktop run. Earlier compatibility runs below are historical.
+
+**Next.** Resolve [document visibility](OWNER_QUESTIONS.md) before
+granting an independent guest Files app any default collection. Keep the
+guest's ordinary no-document launch available. Exercise the update picker
+and focus on native Windows and measure interaction latency independently
+of interpreter CPU checks. The Store and external agent services remain
+deferred.
+
 The [Chooser bar](source/distribution/applications/chooser/README.md)
 uses icons in both compact and expanded views. Each Matrix centers Ask
 in its own rectangle. The grid opens Apps and the sliders open the

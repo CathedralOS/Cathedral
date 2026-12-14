@@ -2,7 +2,7 @@
 use files.omg;
 use {notes}/operations.omg as op;
 use {notes}/state.omg as editor_state;
-use {notes}/document/document.omg;
+use editing.omg;
 use {notes}/document/lines.omg;
 
 public const SAVE: u64 = 6;
@@ -26,9 +26,12 @@ public machine first(
     b.selected -| 5
 }
 public machine scroll(
-    s: @|editor_state|::State
+    b: @|files|::Cabinet
 ) -> u64 {
-    ((|lines|::position(s) / 30) -| 5) *| 30
+    match b.dragging {
+        true -> b.origin,
+        false -> ((|lines|::position(@b.editor) / 30) -| 5) *| 30
+    }
 }
 
 public machine event(
@@ -57,15 +60,30 @@ public machine event(
             };
             let dx: u64 = left(b.editor.width);
             let dy: u64 = top(b.editor.height);
-            transition start && x >= dx && y >= dy && x < dx +| 240 && y < dy +| 144 {
-                true -> click(b, (x - dx) / 8, (y - dy) / 16),
-                false -> (0)
+            let inside: bool = x >= dx && y >= dy && x < dx +| 240 && y < dy +| 144;
+            transition {
+                start && inside -> click(b, x -| dx, (y -| dy) / 16),
+                b.dragging && channel == b.pointer -> {
+                    // A host may coalesce motion. The release itself carries
+                    // the final endpoint in the original viewport.
+                    match inside && y >= dy +| 32 && y < dy +| 128 {
+                        true -> place(b, x -| dx, (y -| dy) / 16),
+                        false -> {
+                        }
+                    };
+                    b.dragging = down;
+                    b.editor.dirty = true;
+                    0
+                },
+                _ -> (0)
             }
         },
         |op|::Input::Cancel { channel, retire } -> {
             match channel == b.pointer {
                 true -> {
                     b.pressed = false;
+                    b.dragging = false;
+                    b.editor.dirty = true;
                 },
                 false -> {
                 }
@@ -78,17 +96,30 @@ public machine event(
 
 machine click(
     b: @mutable |files|::Cabinet,
-    x: u64,
+    pixel: u64,
     y: u64
 ) -> u64
     terminates?
 {
+    let x: u64 = pixel / 8;
     let i: u64 = first(b) +| (y -| 2);
     transition {
         y == 0 && x >= 23 -> key(b, RELOAD),
         y == 0 && x >= 17 -> key(b, SAVE),
         y == 0 && x >= 13 -> key(b, NEW),
         y == 0 && x >= 7 -> key(b, BROWSE),
+        y == 8 && (b.blocked || b.reminder || b.confirming) -> (0),
+        !b.listing && y == 8 && x < 16 -> {
+            |editing|::step(b, x >= 8);
+            0
+        },
+        !b.listing && y == 8 -> {
+            b.anchor = 0;
+            b.editor.cursor = b.editor.length;
+            b.editor.dirty = true;
+            b.editor.moving_vertically = false;
+            0
+        },
         b.listing && y == 8 && x < 6 -> key(b, 1),
         b.listing && y == 8 && x < 12 -> key(b, 2),
         y < 2 || y >= 8 -> (0),
@@ -96,19 +127,36 @@ machine click(
             |files|::open(b, i);
             0
         },
-        b.listing -> (0),
+        b.listing || b.blocked -> (0),
         _ -> {
-            let target: u64 = scroll(@b.editor) +| (y -| 2) *| 30 +| x;
-            b.editor.cursor = locate(@b.editor, target, 0, 0);
-            b.editor.dirty = true;
-            b.editor.moving_vertically = false;
+            b.origin = scroll(b);
+            b.dragging = true;
+            place(b, pixel, y);
+            b.anchor = b.editor.cursor;
             b.confirming = false;
+            b.reminder = false;
             0
         }
     }
 }
+machine place(
+    b: @mutable |files|::Cabinet,
+    pixel: u64,
+    row: u64
+)
+    terminates?
+{
+    // The last half-cell can round to the next row on a soft wrap,
+    // but a hard break still belongs to the row the pointer hit.
+    let start: u64 = b.origin +| (row -| 2) *| 30;
+    let target: u64 = start +| (pixel +| 4) / 8;
+    b.editor.cursor = locate(@b.editor, start, target, 0, 0);
+    b.editor.dirty = true;
+    b.editor.moving_vertically = false;
+}
 machine locate(
     s: @|editor_state|::State,
+    start: u64,
     target: u64,
     i: u64,
     pos: u64
@@ -117,15 +165,18 @@ machine locate(
 {
     transition {
         i >= s.length || i >= 240 || pos >= target -> (i),
-        s.draft[i] == 10 && pos / 30 == target / 30 -> (i),
-        _ -> locate(s, target, i + 1, |lines|::advance(pos, s.draft[i]))
+        s.draft[i] == 10 && pos >= start -> (i),
+        _ -> locate(s, start, target, i + 1, |lines|::advance(pos, s.draft[i]))
     }
 }
 
 machine key(
     b: @mutable |files|::Cabinet,
     code: u64
-) -> u64 {
+) -> u64
+    terminates?
+{
+    b.dragging = false;
     let confirmed: bool = b.confirming;
     let dirty: bool = |files|::changed(b);
     b.editor.dirty = true;
@@ -179,7 +230,7 @@ machine key(
         },
         b.listing || b.blocked || code == NEW -> (0),
         _ -> {
-            |document|::edit(@mutable b.editor, code);
+            |editing|::edit(b, code);
             0
         }
     }

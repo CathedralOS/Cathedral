@@ -2,6 +2,8 @@
 // owner HEALTH / LOSS while waiting on either granted service.
 use service.omg;
 use disk.omg;
+use incoming.omg;
+use {delivery}/transfer.omg;
 use view.omg as presentation;
 use {runtime}/entry.omg;
 use {runtime}/kernel.omg;
@@ -27,7 +29,7 @@ public ProgramProvider satisfies |entry|::Program {
         mutable io: |service|::Link;
         let status: u64 = blocks? |startup|::open(gate, @mutable io.context);
         let result: u64 = match status == 0 {
-            true -> blocks? run_app(gate, @mutable io),
+            true -> blocks? run_app(gate, @mutable io, second == |transfer|::OPEN_COPY),
             false -> status
         };
         match io.context.text.handle != 0 {
@@ -46,7 +48,8 @@ public ProgramProvider satisfies |entry|::Program {
 
 machine run_app(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link
+    io: @mutable |service|::Link,
+    offered: bool
 ) -> u64
     reaches none
     blocks?
@@ -57,7 +60,10 @@ machine run_app(
     transition blocks? |service|::send(gate, io, @b.editor, |op|::Command::AcquireInteraction) {
         true -> {
             blocks? |disk|::start(gate, io, @mutable b);
-            blocks? poll(gate, io, @mutable b, @mutable canvas, 0)
+            transition {
+                offered && !(blocks? |incoming|::receive(gate, io, @mutable b)) -> (|kernel|::IO_ERROR),
+                _ -> blocks? poll(gate, io, @mutable b, @mutable canvas, 0)
+            }
         },
         false -> (io.result.event.transport_status)
     }
@@ -103,6 +109,7 @@ machine interact(
             b.editor.scene = false;
             b.editor.epoch = view.epoch;
             b.pressed = false;
+            b.dragging = false;
         },
         false -> {
         }

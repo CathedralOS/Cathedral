@@ -9,3 +9,10 @@ interaction, polls scoped pointer/key input, drives animations, and publishes
 atomic region surfaces through [process/presentation.omg](process/presentation.omg).
 [process/view.omg](process/view.omg) owns the demo's controls (Theme, Reset,
 Clear, Volume switch/slider, Workspace text field, and Close button).
+
+The standard [presentation record](native/presentation.json) supplies the
+title **Controls** and a two-slider icon. [Build the CXE](../../../../tools/omega-user/README.md#build-a-cathedral-executable)
+with package `distribution/applications/omega-ui/native`. Install it on
+Windows, then select the icon or ask to `open controls`. Use at least
+360 × 336 logical pixels for the demo. The [CINE check](../../../../tools/hosted-x64/README.md#independent-omega-ui)
+exercises the same program with Interaction alone.

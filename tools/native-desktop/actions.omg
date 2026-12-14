@@ -1,6 +1,9 @@
 // Local desktop operations. An untrusted planner may describe one of
 // these requests. The offer, confirmation and execution stay with the
 // owning workspace. No caller supplies a target handle, path or key.
+use {decisions}/catalogue/resource.omg;
+use {decisions}/interaction/titles.omg;
+
 public const NOTES: u64 = 1;
 public const COLORS: u64 = 2;
 public const NESTED: u64 = 4;
@@ -12,6 +15,55 @@ public const MAXIMIZE: u64 = 128;
 public const RESTORE: u64 = 256;
 public const MINIMIZE: u64 = 512;
 public const ALL: u64 = 1023;
+public const FIRST: u64 = 1024;
+public const SECOND: u64 = 2048;
+
+// A snapshot of this owner's two private installation slots. Names are
+// passive presentation. Only the owner adds an operation to the offer.
+public data Offer [copy] {
+    grants: u64;
+    epoch: u64;
+    catalogue: u64;
+    tickets: [u64; 2];
+    names: [[u8; 13]; 2];
+}
+
+public machine fixed(grants: u64, epoch: u64) -> Offer {
+    mutable o: Offer;
+    o.grants = grants & ALL;
+    o.epoch = epoch;
+    o
+}
+public machine installed(o: @mutable Offer, slot: u64, title: @[u64; 4], ticket: u64) {
+    let frame: [u64; 8] = [0, 0, 0, 0, title[0], title[1], title[2], title[3]];
+    transition slot < 2 && o.catalogue != 0 && o.catalogue != 0xffffffffffffffff {
+        true -> {
+            match |resource|::title(@frame, @mutable o.names[slot]) {
+                true -> {
+                    o.tickets[slot] = ticket;
+                    o.grants = o.grants | match slot == 0 { true -> FIRST, false -> SECOND };
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    }
+}
+public machine slot(op: u64) -> u64 {
+    match { op == FIRST -> 0, op == SECOND -> 1, _ -> 2 }
+}
+public machine resolve(o: @Offer, q: @[u8], built_in: u64) -> u64 {
+    let ids: [u64; 2] = [o.grants & FIRST, o.grants & SECOND];
+    let names: [[u8; 13]; 2] = o.names;
+    transition |titles|::resolve(q, @names[..], @ids[..]) {
+        |titles|::Match::Missing -> (built_in),
+        |titles|::Match::Unique { row } -> {
+            // Passive metadata must never silently outrank a built-in phrase.
+            transition built_in == 0 && row < 2 { true -> (ids[row]), false -> (0) }
+        },
+        _ -> (0)
+    }
+}
 
 public machine label(op: u64) -> @[u8] {
     match {
@@ -24,7 +76,7 @@ public machine label(op: u64) -> @[u8] {
 }
 
 public machine available(grants: u64, op: u64) -> bool {
-    op != 0 && op <= MINIMIZE && (op & (op -| 1)) == 0 && (grants & op) == op
+    op != 0 && op <= SECOND && (op & (op -| 1)) == 0 && (grants & op) == op
 }
 
 // No gap or index reveals a withheld operation. Return zero after the
@@ -32,11 +84,12 @@ public machine available(grants: u64, op: u64) -> bool {
 public machine offered(grants: u64, index: u64) -> u64 {
     enumerate(grants, index, 0)
     machine enumerate(grants: u64, index: u64, i: u64) -> u64
-    requires i <= 10
-    terminates by 10u64 - i {
-        transition i < 10 {
+    requires i <= 12
+    terminates by 12u64 - i {
+        transition i < 12 {
             true -> {
-                let op: u64 = 1u64 << i;
+                let order: [u64; 12] = [NOTES, COLORS, NESTED, FIRST, SECOND, FILES, SETTINGS, TASKS, MONITOR, MAXIMIZE, RESTORE, MINIMIZE];
+                let op: u64 = order[i];
                 transition {
                     (grants & op) == 0 -> enumerate(grants, index, i + 1),
                     index == 0 -> (op),
@@ -56,27 +109,26 @@ public data Decision [copy] {
     id: u64;
     op: u64;
     result: u64;
+    catalogue: u64;
 }
 public data Broker {
     serial: u64;
     pending: u64;
-    epoch: u64;
-    offer: u64;
+    offer: Offer;
     history: [Decision; 8];
 }
 
 // Request IDs are local to the owner's broker. Only one request may be
 // awaiting a decision. A second proposal cannot replace the reviewed one.
-public machine propose(b: @mutable Broker, op: u64, grants: u64, epoch: u64) -> u64 {
+public machine propose(b: @mutable Broker, op: u64, offer: @Offer) -> u64 {
     transition {
         b.pending != 0 || b.serial == 0xffffffffffffffff -> (0),
         _ -> {
             b.serial = b.serial +| 1;
-            transition epoch != 0 && available(grants, op) {
+            transition offer.epoch != 0 && available(offer.grants, op) {
                 true -> {
                     b.pending = op;
-                    b.epoch = epoch;
-                    b.offer = grants & ALL;
+                    b.offer = $offer;
                     b.serial
                 },
                 false -> {
@@ -89,20 +141,33 @@ public machine propose(b: @mutable Broker, op: u64, grants: u64, epoch: u64) -> 
     }
 }
 
-public machine current(b: @Broker, grants: u64, epoch: u64) -> bool {
-    epoch != 0 && b.epoch == epoch && b.offer == (grants & ALL) && available(grants, b.pending)
+public machine current(b: @Broker, now: @Offer) -> bool {
+    let i: u64 = slot(b.pending);
+    let prior: Offer = b.offer;
+    transition {
+        now.epoch == 0 || prior.epoch != now.epoch || prior.grants != now.grants || !available(now.grants, b.pending) -> (false),
+        // Reinstalling even identical metadata is a new offer. A reviewed
+        // focus request must not restart an exited instance either.
+        i < 2 -> (prior.catalogue == now.catalogue && prior.tickets[i] == now.tickets[i]),
+        _ -> (true)
+    }
+}
+public machine replay(d: Decision, now: @Offer) -> u64 {
+    match available(now.grants, d.op) && (slot(d.op) == 2 || d.catalogue == now.catalogue) {
+        true -> d.op, false -> 0
+    }
 }
 
 // Owner input only. A decision applies to the reviewed action, and any
 // matching decision consumes the proposal before an effect is returned.
 // The caller still performs its normal admission checks.
-public machine decide(b: @mutable Broker, id: u64, grants: u64, epoch: u64, allow: bool) -> u64 {
+public machine decide(b: @mutable Broker, id: u64, offer: @Offer, allow: bool) -> u64 {
     transition id == b.serial && id != 0 && b.pending != 0 {
         true -> {
             let op: u64 = b.pending;
             let result: u64 = match {
                 !allow -> REVOKED,
-                !current(b, grants, epoch) -> STALE,
+                !current(b, offer) -> STALE,
                 _ -> APPROVED
             };
             record(b, result);
@@ -116,11 +181,11 @@ public machine revoke(b: @mutable Broker) {
     match b.pending != 0 { true -> record(b, REVOKED), false -> {} }
 }
 machine record(b: @mutable Broker, result: u64) {
-    let entry: Decision = Decision { id: b.serial, op: b.pending, result: result };
+    let entry: Decision = Decision { id: b.serial, op: b.pending, result: result, catalogue: b.offer.catalogue };
     b.history[b.serial & 7] = entry;
     b.pending = 0;
-    b.epoch = 0;
-    b.offer = 0;
+    let empty: Offer;
+    b.offer = empty;
 }
 public machine recent(b: @Broker, offset: u64) -> Decision {
     mutable none: Decision;

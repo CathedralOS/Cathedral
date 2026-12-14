@@ -9,6 +9,7 @@ use {matrix}/children/configuration/placement.omg as place;
 use chrome.omg;
 use command.omg;
 use utilities.omg;
+use share.omg;
 use actions.omg as ops;
 
 public const FORWARD: u64 = 0;
@@ -19,6 +20,7 @@ public const HIDE: u64 = 4;
 public const CLOSE: u64 = 5;
 public const PREFERENCE: u64 = 6;
 public const CLIENT: u64 = 7;
+public const OPEN_COPY: u64 = 8;
 
 public data Request [copy] { action: u64; target: u64; }
 machine request(action: u64, target: u64) -> Request { Request { action: action, target: target } }
@@ -37,6 +39,10 @@ public machine resolve(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, 
     let key: bool = e.kind & 255 == 2;
     let event: |screen|::Event = local(e, a);
     match down { true -> { l.windows.consume = false; }, false -> {} };
+    match id != 7 || l.prompt.visible || (down && |panes|::inside(bar, e.a, e.b)) {
+        true -> |share|::clear(@mutable l.tools.files.review),
+        false -> {}
+    };
     transition {
         key && !keys -> request(CONSUME, 0),
         e.kind & 0x7ff == 1 && l.windows.consume -> {
@@ -61,6 +67,10 @@ public machine resolve(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, 
         down && |panes|::inside(a, e.a, e.b) && !l.bar.app.editing -> {
             let hit: |panes|::Hit = |panes|::hit(@l.windows, a, event.a, event.b, false, l.use_stock);
             l.windows.consume = hit.action != |panes|::BODY || hit.id >= 7;
+            match hit.id != 7 || hit.action != |panes|::BODY {
+                true -> |share|::clear(@mutable l.tools.files.review),
+                false -> {}
+            };
             transition {
                 hit.id == 0 -> request(CONSUME, 0),
                 hit.action == |panes|::BODY && hit.id < 7 -> request(CLIENT, hit.id),
@@ -81,6 +91,7 @@ machine tool(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, id: u64, e
     };
     let choice: u64 = |utilities|::input(s, @mutable l.tools, id, @l.bar, @l.notes.files, local(e, s.area));
     transition {
+        id == 7 && choice == |share|::OPEN_COPY -> request(OPEN_COPY, l.tools.files.review.target),
         choice >= 2 && choice <= 10 -> request(SELECT, choice),
         choice >= 11 && choice <= 15 -> request(PREFERENCE, choice),
         _ -> request(CONSUME, 0)
@@ -113,21 +124,21 @@ machine decoration(l: @mutable |desk|::Level, a: |place|::Rectangle, h: |panes|:
     }
 }
 machine prompt(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, e: |screen|::Event, down: bool) -> Request terminates? {
-    let offered: u64 = |desk|::offer(l);
-    let epoch: u64 = |desk|::epoch(l);
+    let offered: |ops|::Offer = |desk|::offer(l);
     s.area = l.bar.view.bounds;
     l.windows.consume = down;
-    let op: u64 = |command|::input(@mutable l.prompt, s, local(e, s.area), offered, epoch);
+    let op: u64 = |command|::input(@mutable l.prompt, s, local(e, s.area), @offered);
     let id: u64 = l.windows.focus;
     transition {
-        !|ops|::available(|desk|::offer(l), op) || epoch != |desk|::epoch(l) -> request(CONSUME, 0),
+        !|ops|::available(offered.grants, op) -> request(CONSUME, 0),
         op == |ops|::MINIMIZE -> request(HIDE, id),
         (op == |ops|::MAXIMIZE || op == |ops|::RESTORE) && id > 0 && id < 11 -> {
             l.windows.items[id].mode = match op == |ops|::MAXIMIZE { true -> 1, false -> 0 };
             transition { _ -> request(RELAYOUT, id) }
         },
         _ -> request(SELECT, match op {
-            |ops|::NOTES -> 3, |ops|::COLORS -> 2, |ops|::NESTED -> 4, |ops|::FILES -> 7,
+            |ops|::NOTES -> 3, |ops|::COLORS -> 2, |ops|::NESTED -> 4,
+            |ops|::FIRST -> 5, |ops|::SECOND -> 6, |ops|::FILES -> 7,
             |ops|::SETTINGS -> 8, |ops|::TASKS -> 9, |ops|::MONITOR -> 10, _ -> 0
         })
     }

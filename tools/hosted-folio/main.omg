@@ -1,6 +1,7 @@
 // Drive the built Cathedral executable through the same CINE interpreter
 // as an independent install. No imports of Folio, Notes or the desktop.
 use {engine}/volume.omg;
+use {delivery}/transfer.omg;
 use {engine}/process.omg as runner;
 use {engine}/state.omg as cpu;
 use {system}/console.omg;
@@ -71,6 +72,8 @@ machine verify(image: @[u8]) -> bool terminates? {
         && key(@mutable p, 10) && loss(@mutable p, true)
         && !p.session.storage.scope.bound && p.session.storage.scope.volume.count == 0
         && p.session.storage.scope.volume.writes == 0;
+    let copied: bool = withheld && transfer(@mutable p, image, saved);
+    let edited: bool = copied && launch(@mutable p, image, true, empty) && editing(@mutable p);
     match {
         !decorated -> |console|::Console::write_line("FAIL: linked Folio title or icon differs from the expected records"),
         !clean -> |console|::Console::write_line("FAIL: Folio did not present an empty editor with a single caret"),
@@ -79,9 +82,72 @@ machine verify(image: @[u8]) -> bool terminates? {
         !denied -> |console|::Console::write_line("FAIL: Folio denied write or recovery after readback"),
         !uncertain -> |console|::Console::write_line("FAIL: Folio lost track of an unresolved empty create"),
         !withheld -> |console|::Console::write_line("FAIL: Folio did not isolate its memory-only session"),
-        _ -> |console|::Console::write_line("PASS: Folio CXE title, icon, create, reopen, edit and owner loss surveys for drafts, uncertain saves and session files")
+        !copied -> |console|::Console::write_line("FAIL: launch copy, independent draft or save"),
+        !edited -> |console|::Console::write_line("FAIL: Folio multiline selection, Undo, Redo or Select all"),
+        _ -> |console|::Console::write_line("PASS: launch copy and Folio CXE title, icon, create, reopen, selection, undo, redo and owner loss surveys for drafts, uncertain saves and session files")
     };
-    withheld
+    edited
+}
+
+// Save "garden" and "chives" on separate lines. The pane starts at
+// (40,28). Drag from after the g to just before the s, without sending
+// intermediate motion. The selected background starts at column one.
+machine editing(p: @mutable |runner|::Process) -> bool terminates? {
+    let selected: bool = key(p, 21) && key(p, 15) && key(p, 32) && key(p, 18) && key(p, 19) && key(p, 28)
+        && key(p, 5) && key(p, 17) && key(p, 22) && key(p, 23) && key(p, 36) && key(p, 19) && key(p, 33)
+        && key(p, 6) && loss(p, false)
+        && drag(p, 48, 68, 80, 84) && loss(p, false)
+        && p.view.layers[1].pixels[7680] == 0x111d2d && p.view.layers[1].pixels[7688] == 0x3866a7;
+    let replaced: bool = selected && key(p, 39) && loss(p, true);
+    // Undo, Redo, Undo. The saved baseline stays fixed throughout.
+    let restored: bool = replaced && drag(p, 68, 164, 68, 164) && loss(p, false)
+        && drag(p, 128, 164, 128, 164) && loss(p, true)
+        && drag(p, 68, 164, 68, 164) && loss(p, false);
+    restored && drag(p, 216, 164, 216, 164) && key(p, 52) && loss(p, true)
+        && blank_line(p, 7680) && drag(p, 68, 164, 68, 164) && loss(p, false)
+        && p.session.storage.scope.volume.writes == 1
+}
+machine drag(p: @mutable |runner|::Process, x: u64, y: u64, tx: u64, ty: u64) -> bool terminates? {
+    |runner|::input(p, 0x100000101, x, y) && |runner|::input(p, 0x100000001, tx, ty) && idle(p, 1000)
+}
+
+// Exercise all seven message chunks. Only bytes in the published record
+// may arrive. Save must create a third document, preserving the first two.
+machine transfer(p: @mutable |runner|::Process, image: @[u8], files: |volume|::Volume) -> bool terminates? {
+    mutable offer: |transfer|::Offer;
+    offer.length = 244;
+    offer.bytes[0] = 78; offer.bytes[1] = 84; offer.bytes[2] = 83; offer.bytes[3] = 49;
+    fill(@mutable offer, 4);
+    let bad: [u64; 8] = [|transfer|::READ, 40, 0, 0, 0, 0, 0, 0];
+    mutable probe: |transfer|::Offer;
+    probe.bytes = offer.bytes;
+    probe.length = 244;
+    let refused: [u64; 8] = |transfer|::take(@mutable probe, @bad, 5);
+    transition refused[0] == 5 && probe.length == 0 && |cpu|::load(@mutable p.machine_state, image) {
+        true -> {
+            |runner|::start(p, 320, 200);
+            p.session.storage.enabled = true;
+            p.session.storage.scope.volume = files;
+            p.machine_state.regs[6] = |transfer|::OPEN_COPY;
+            p.session.offered_copy = offer;
+            let received: bool = idle(p, 1000) && p.session.offered_copy.length == 0
+                && p.session.storage.scope.volume.writes == files.writes && loss(p, true);
+            let once: [u64; 8] = [|transfer|::READ, 0, 0, 0, 0, 0, 0, 0];
+            let again: [u64; 8] = |transfer|::take(@mutable p.session.offered_copy, @once, 5);
+            let ok: bool = received && again[0] == 5 && key(p, 6) && loss(p, false);
+            let v: |volume|::Volume = p.session.storage.scope.volume;
+            ok && v.count == 3 && v.writes == files.writes +| 1
+                && v.items[0].words[0] == files.items[0].words[0] && v.items[1].revision == files.items[1].revision
+                && v.items[2].length == 244 && v.items[2].revision == 1 && v.items[2].words[30] == 0x7a616161
+        },
+        false -> (false)
+    }
+    machine fill(o: @mutable |transfer|::Offer, i: u64) terminates? {
+        transition i < 244 {
+            true -> { o.bytes[i] = match i == 243 { true -> 122, false -> 97 }; transition { _ -> fill(o, i + 1) } },
+            false -> {}
+        }
+    }
 }
 
 // First edit line of the actual retained image. Every pixel should be

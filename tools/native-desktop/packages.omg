@@ -1,6 +1,7 @@
 // Installation copies the validated snapshot. The directory sees only two
 // passive records. The interpreter receives neither the path nor a host file.
 use {engine}/volume.omg;
+use {contracts}/executable.omg;
 use {services}/types.omg;
 use {decisions}/catalogue/resource.omg;
 use {decisions}/catalogue/assets.omg;
@@ -34,6 +35,11 @@ public data Result [copy] {
     case Invalid;
     case Removed;
     case Running;
+    case CxeOnly;
+    case DifferentServices;
+    case Review;
+    case ReviewFiles;
+    case Updated;
 }
 
 public machine binding(p: @Package, storage: bool) -> |types|::Binding terminates? {
@@ -62,20 +68,42 @@ public machine find(s: @Shelf, bytes: @[u8]) -> u64 terminates? {
 }
 public machine install(s: @mutable Shelf, bytes: @[u8], storage: bool) -> Result terminates? {
     let slot: u64 = match s.items[0].length == 0 { true -> 0, false -> 1 };
+    transition { _ -> admit(s, slot, bytes, storage, Admission::New) }
+}
+
+// Only the owner can select a closed slot. Review and confirmation use the
+// same host-owned snapshot. Neither title nor icon participates in admission.
+data Admission [copy] { case New; case Review; case Replace; }
+public machine replace(s: @mutable Shelf, slot: u64, bytes: @[u8], storage: bool, approved: bool) -> Result terminates? {
+    let mode: Admission = match approved { true -> Admission::Replace, false -> Admission::Review };
+    transition {
+        !storage -> (Result::Denied),
+        slot < 2 && s.items[slot].length != 0 -> admit(s, slot, bytes, storage, mode),
+        _ -> (Result::Invalid)
+    }
+}
+machine admit(s: @mutable Shelf, slot: u64, bytes: @[u8], storage: bool, mode: Admission) -> Result terminates? {
     mutable program: |image|::Program;
+    let replacing: bool = !(mode in Admission::New);
     transition {
         bytes.length > 2097152 -> (Result::TooLarge),
         find(s, bytes) < 2 -> (Result::Exists),
-        slot >= 2 || s.items[slot].length != 0 -> (Result::Full),
-        |image|::load(@mutable program, bytes) in |image|::Result::Loaded -> {
+        slot >= 2 || (!replacing && s.items[slot].length != 0) -> (Result::Full),
+        slot < 2 && replacing && (!|executable|::recognizes(bytes) || !|executable|::recognizes(@s.items[slot].bytes[..])) -> (Result::CxeOnly),
+        slot < 2 && |image|::load(@mutable program, bytes) in |image|::Result::Loaded -> {
             let offer: |types|::Binding = |requirements|::resolve(@program.requirements, storage);
-            transition offer.status == 0 && (offer.mask & |types|::INTERACTION) != 0 {
-                true -> {
+            transition {
+                offer.status != 0 || (offer.mask & |types|::INTERACTION) == 0 -> (Result::Unsupported),
+                replacing && !compatible(@s.items[slot], @program.requirements.declaration) -> (Result::DifferentServices),
+                mode in Admission::Review && (offer.mask & |types|::STORAGE) != 0 -> (Result::ReviewFiles),
+                mode in Admission::Review -> (Result::Review),
+                _ -> {
+                    // No fallible work remains. Publish the new launch bytes
+                    // while leaving this slot's private records in place.
                     copy_in(@mutable s.items[slot], bytes, 0);
                     s.items[slot].length = bytes.length;
-                    Result::Added
-                },
-                false -> (Result::Unsupported)
+                    match replacing { true -> Result::Updated, false -> Result::Added }
+                }
             }
         },
         _ -> (Result::Invalid)
@@ -84,6 +112,38 @@ public machine install(s: @mutable Shelf, bytes: @[u8], storage: bool) -> Result
         transition i < 2097152 && i < bytes.length {
             true -> { p.bytes[i] = bytes[i]; transition { _ -> copy_in(p, bytes, i + 1) } },
             false -> {}
+        }
+    }
+}
+
+// A closed-slot update is intentionally narrow. Check the whole declaration,
+// including optional imports that happen to be absent in this Matrix.
+machine compatible(old: @Package, next: @|types|::Declaration) -> bool terminates? {
+    let n: u64 = old.length;
+    mutable r: |requirements|::Requirements;
+    transition n >= 64 && n <= 2097152 && |requirements|::scan(@mutable r, @old.bytes[0..n]) && r.declared {
+        true -> same(@r.declaration, next),
+        false -> (false)
+    }
+    machine same(a: @|types|::Declaration, b: @|types|::Declaration) -> bool terminates? {
+        a.brokered == b.brokered && a.funded == b.funded && a.profiled == b.profiled
+            && a.channels == b.channels && a.descendants == b.descendants
+            && a.private_pages == b.private_pages && a.reader_pages == b.reader_pages && a.surfaces == b.surfaces
+            && a.count == b.count && entries(a, b, 0)
+    }
+    machine entries(a: @|types|::Declaration, b: @|types|::Declaration, i: u64) -> bool terminates? {
+        transition {
+            i == a.count -> (true),
+            i < 4 -> {
+                let x: |types|::Import = a.entries[i];
+                let y: |types|::Import = b.entries[i];
+                transition x.contract == y.contract && x.required == y.required
+                    && x.minimum == y.minimum && x.maximum == y.maximum {
+                    true -> entries(a, b, i + 1),
+                    false -> (false)
+                }
+            },
+            _ -> (false)
         }
     }
 }

@@ -1,0 +1,106 @@
+// Window positions are local to the supplied workspace. The owner supplies
+// dense ordinals of live instances, never executable identities or permissions.
+use requests/desktop.omg;
+use children/workspace/catalogue.omg;
+
+public data Pane [copy] {
+    x: u64;
+    y: u64;
+    width: u64;
+    height: u64;
+}
+
+const GAP: u64 = 8;
+
+// Partition the available width exactly. The final column absorbs 0..2
+// remainder pixels. An empty pane means the proposal cannot be used.
+public machine pane(
+    width: u64,
+    height: u64,
+    count: u64,
+    index: u64
+) -> Pane {
+    let empty: Pane;
+    transition {
+        count == 0 || count > 3 || index >= count || height == 0 -> (empty),
+        _ -> column(width, height, count, index)
+    }
+    machine column(
+        width: u64,
+        height: u64,
+        count: u64,
+        index: u64
+    ) -> Pane
+        requires count >= 1 && count <= 3 && index < count
+    {
+        let usable: u64 = width -| (count - 1) * GAP;
+        let step: u64 = usable / count;
+        let x: u64 = index *| (step +| GAP);
+        let empty: Pane;
+        let size: u64 = match index + 1 == count {
+            true -> width -| x,
+            false -> step
+        };
+        transition step > 0 {
+            true -> (Pane { x: x, y: 0, width: size, height: height }),
+            _ -> (empty)
+        }
+    }
+}
+
+// The new wire forms deliberately require zero geometry. These are requests
+// for the Matrix's own workspace, not an override of its chrome or margins.
+public const TILE: u64 = 1;
+public const SINGLE: u64 = 2;
+
+public machine request(
+    words: @[u64; 8]
+) -> bool {
+    words[0] == |desktop|::APPLY_LAYOUT && words[2] == 0 && words[3] == 0 && words[4] == 0 && (words[5] == TILE || words[5] == SINGLE) && words[6] == 0
+        && words[7] == 0
+}
+
+// Bit i denotes stock slot i (one through three). Empty positions consume
+// no space. An unoccupied position has a normal grant on its next launch
+// until the launch preview commits the new partition.
+public machine occupied(
+    mask: u64,
+    slot: u64
+) -> bool {
+    slot >= 1 && slot <= 3 && ((mask >> slot) & 1) != 0
+}
+
+public machine mask(
+    apps: @|catalogue|::Catalogue
+) -> u64 {
+    bit(apps.instances[0], 2) | bit(apps.instances[1], 4) | bit(apps.instances[2], 8)
+    machine bit(
+        instance: |catalogue|::Instance,
+        value: u64
+    ) -> u64 {
+        transition instance {
+            |catalogue|::Instance::Published -> (value),
+            _ -> (0)
+        }
+    }
+}
+
+public machine position(
+    width: u64,
+    height: u64,
+    mask: u64,
+    slot: u64
+) -> Pane {
+    let first: u64 = (mask >> 1) & 1;
+    let second: u64 = (mask >> 2) & 1;
+    let third: u64 = (mask >> 3) & 1;
+    let index: u64 = match {
+        slot == 1 -> 0,
+        slot == 2 -> first,
+        _ -> first +| second
+    };
+    transition occupied(mask, slot) {
+        true -> (pane(width, height, first +| second +| third, index)),
+        _ -> (pane(width, height, 1, 0))
+    }
+}

@@ -2,6 +2,13 @@
 
 The installed chooser is a standalone Omega process. [native entry](native/main.omg) invokes [process/main.omg](process/main.omg), which acquires interaction and storage links, runs the app, and cleans up. Its manifest requests required imports without granting authority. The startup argument picks login-picker or taskbar mode and names the launcher's scoped object.
 
+Click the four-square grid and press **T** to tile open apps or **S** to
+return to a single view. The expanded bar also offers split and single
+rectangle icons when space permits. These [layout requests](../../matrix/service/children/workspace/README.md)
+are local to this bar's owner. They leave saved preferences alone.
+The centered field matches a [local title](policy/interaction/titles.omg).
+Enter reviews the match and a second Enter requests the launch.
+
 The app takes named `State` and `Exchange` values and returns a `Command`. `Exchange` holds the frame, 4,080-byte payload (one directory page or raster chunk), transport result, startup argument, and wait request; `Phase` names the active continuation. No host opcode or 4,096-word packet appears in this app API.
 
 Start at [app/main.omg](app/main.omg), then [session/session.omg](app/session/session.omg): acquire services, list the realm, refresh state, poll, dispatch input, render, and wait (with an optional 100-tick idle refresh to observe task exits after surface notices). Responsibilities:

@@ -39,5 +39,8 @@ operations. A draft must report changes until saved. An unconfirmed create
 of an empty file must still report risk until the user reloads. With
 Storage withheld, a file saved in memory must keep reporting risk after
 switching to a new file or opening the directory. Each survey must leave
-the live frame and write counts untouched. Window dispatch and guest
-kernel execution need separate tests.
+the live frame and write counts untouched. The launch test offers a maximum-length document, checks rejection of an
+out-of-order read and a replay, then saves the copy beside two existing files.
+The editing test drags across two lines, replaces the selection, uses Undo,
+Redo and Select all, and checks the visible cells, loss state and write count.
+Window dispatch and guest kernel execution need separate tests.

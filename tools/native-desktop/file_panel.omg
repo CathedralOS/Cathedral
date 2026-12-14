@@ -1,7 +1,8 @@
 // Files reads only a published Notes list and passive launch descriptors
-// furnished for this client. Selection and scroll offsets are the only state.
+// furnished for this client. A review pins one revision and slot until approval.
 // No paths, private installed volumes, draft bytes or grant handles survive.
 use screen.omg;
+use share.omg;
 use launcher.omg;
 use documents.omg;
 use tasks.omg;
@@ -16,6 +17,7 @@ public data State {
     index: u64;
     preview: bool;
     line: u64;
+    review: |share|::Review;
 }
 
 machine total(bar: @|launcher|::Launcher, docs: @|documents|::Files, apps: bool) -> u64 {
@@ -87,12 +89,14 @@ public machine input(s: @|screen|::Screen, state: @mutable State, bar: @|launche
     let activate: bool = key == |protocol|::ENTER || |ui|::hit(e, w -| 140, h -| 44, 124, 30);
     transition {
         bar.owner.no_app_storage -> { mutable clear: State; $state = clear; 0 },
+        state.review.revision != 0 -> |share|::input(@mutable state.review, bar, docs, e, w, h),
         state.preview && !state.apps && index < n && index < 8 -> {
             let max: u64 = page_limit(@docs.records[index], w, h);
             let pos: u64 = chosen(state.line, max +| 1);
             state.line = pos;
             match {
                 key == 52 || key == |protocol|::LEFT || |ui|::hit(e, 16, 12, 88, 30) -> { state.preview = false; state.line = 0; },
+                key == |protocol|::RIGHT || |ui|::hit(e, w -| 122, 12, 106, 30) -> |share|::begin(@mutable state.review, bar, docs, index),
                 up -> { state.line = pos -| 1; },
                 down && pos < max -> { state.line = pos +| 1; },
                 _ -> {}
@@ -140,7 +144,14 @@ public machine draw(s: @mutable |screen|::Screen, state: @State, bar: @|launcher
             |ink|::text(s, 22, 24, "No storage access", |ui|::TEXT);
             |ink|::text(s, 22, 54, "No folder was shared with Files.", |ui|::DIM);
         },
-        state.preview && !state.apps && index < n && index < 8 -> preview(s, @docs.records[index], docs.revisions[index], state.line),
+        state.review.revision != 0 -> |share|::draw(s, @state.review, bar, docs),
+        state.preview && !state.apps && index < n && index < 8 -> {
+            preview(s, @docs.records[index], docs.revisions[index], state.line);
+            match |share|::available(bar, docs, index) {
+                true -> |ui|::button(s, w -| 122, 12, 106, "Open copy", false, true),
+                false -> {}
+            };
+        },
         _ -> {
             |ui|::button(s, 16, 12, 116, "Documents", !state.apps, true);
             |ui|::button(s, 140, 12, 126, "Applications", state.apps, true);

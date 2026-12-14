@@ -16,7 +16,7 @@ public machine chunk(
     transition i < 240 && cell < 270 {
         true -> {
             let code: u64 = p.cells[cell];
-            let colors: [u64; 4] = palette(code >> 8);
+            let colors: [u64; 4] = palette((code >> 8) & 15);
             // A newly cleared cell has no character. Avoid the font's
             // fallback glyph for zero, including cells with a color band.
             let glyph: @[u8] = match code & 255 {
@@ -42,6 +42,31 @@ public machine chunk(
                     words[base + 3] = bg;
                 }
             };
+            match (code & |page|::BUTTON) != 0 {
+                true -> {
+                    // Half a cell of padding centers odd-width labels within
+                    // even spans, including buttons with just one spare cell.
+                    match (code & |page|::HALF) != 0 {
+                        true -> {
+                            words[base + 3] = words[base + 1];
+                            words[base + 2] = words[base];
+                            let prev: u64 = cell -| 1;
+                            let previous: @[u8] = match {
+                                (code & |page|::LEFT) != 0 || prev >= 270 -> "",
+                                (p.cells[prev] & 255) == 0 -> "",
+                                _ -> |face|::glyph(p.cells[prev] & 255)
+                            };
+                            words[base] = pair(@colors, previous, at +| 4);
+                            words[base + 1] = pair(@colors, previous, at +| 6);
+                        },
+                        false -> {
+                        }
+                    };
+                    corners(words, base, code, line);
+                },
+                false -> {
+                }
+            };
             transition {
                 _ -> chunk(words, p, y, i + 1)
             }
@@ -49,6 +74,53 @@ public machine chunk(
         false -> {
         }
     }
+}
+machine corners(
+    words: @mutable [u64; 1024],
+    base: u64,
+    code: u64,
+    line: u64
+)
+    requires base <= 956
+{
+    let gap: u64 = 0x00111d2d00111d2d;
+    let inset: bool = line <= 2 || line >= 13;
+    match {
+        line == 0 || line == 15 -> {
+            words[base] = gap;
+            words[base + 1] = gap;
+            words[base + 2] = gap;
+            words[base + 3] = gap;
+        },
+        (code & |page|::LEFT) != 0 -> {
+            words[base] = match inset {
+                true -> gap,
+                false -> (words[base] & 0xffffffff00000000) | 0x111d2d
+            };
+            match line == 1 || line == 14 {
+                true -> {
+                    words[base + 1] = gap;
+                },
+                false -> {
+                }
+            };
+        },
+        (code & |page|::RIGHT) != 0 -> {
+            words[base + 3] = match inset {
+                true -> gap,
+                false -> (words[base + 3] & 0xffffffff) | 0x00111d2d00000000
+            };
+            match line == 1 || line == 14 {
+                true -> {
+                    words[base + 2] = gap;
+                },
+                false -> {
+                }
+            };
+        },
+        _ -> {
+        }
+    };
 }
 machine pair(
     colors: @[u64; 4],
@@ -83,6 +155,7 @@ machine palette(
         6 -> [0x172438, 0x5f697d, 0xa5acc1, 0xe5f0ff],
         7 -> [0x123643, 0x306f6e, 0x51aaa0, 0x7aefd0],
         8 -> [0x203149, 0x475b74, 0x748fae, 0xadccef],
+        9 -> [0x3866a7, 0x7794c1, 0xb6cae0, 0xffffff],
         _ -> [0x111d2d, 0x5b6676, 0xa4abb5, 0xe6effe]
     }
 }
