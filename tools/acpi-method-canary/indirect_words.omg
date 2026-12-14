@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Single-pass Stores and reads in the original BankField and IndexField methods.
+// One trace entry must match every native operation, including each selector.
+use {aml}/operation_regions.omg as regions;
+use {execution}/field_request.omg as fields;
+use {field_writes}/transfer_model.omg as tx;
+use {integers}/integers.omg;
+use {pipeline}/normal_field_read.omg as reads;
+use {pipeline}/bank_field_read.omg as bank_read;
+use {pipeline}/index_field_read.omg as index_read;
+use {pipeline}/bank_store_pass.omg as bank_write;
+use {pipeline}/index_store_pass.omg as index_write;
+use scripted_field_words.omg as trace;
+
+machine store(
+    request: @|fields|::Request,
+    size: |integers|::IntegerSize,
+    words: @[|trace|::Word],
+    used: @mutable u64,
+    correlation: u64
+) -> bool {
+    transition request {
+        |fields|::Request::Bank { .. } ->
+            match |bank_write|::begin(request, size, 0, correlation) {
+                |bank_write|::Start::Ready { total, pass } -> {
+                    mutable active: |bank_write|::Pass = pass;
+                    total == 1 && send_bank(@mutable active, words, used, words.length)
+                },
+                _ -> false
+            },
+        |fields|::Request::Index { .. } ->
+            match |index_write|::begin(request, size, 0, correlation) {
+                |index_write|::Start::Ready { total, pass } -> {
+                    mutable active: |index_write|::Pass = pass;
+                    total == 1 && send_index(@mutable active, words, used, words.length)
+                },
+                _ -> false
+            },
+        _ -> false
+    }
+}
+
+machine accepts(
+    word: |trace|::Word,
+    region: |regions|::Descriptor,
+    request: |tx|::Request
+) -> bool {
+    let writing: bool = request.kind in |tx|::RequestKind::Write;
+    request.offset <= 0xffffffffffffffff - region.base && |trace|::matches(word, region.space, writing, region.base + request.offset, request.width)
+        && (!writing || word.value == request.value)
+}
+machine reply(
+    word: |trace|::Word,
+    request: |tx|::Request
+) -> |tx|::Completion {
+    match word.writing {
+        true -> |tx|::Completion::Written { request: request },
+        false -> |tx|::Completion::Word { request: request, value: word.value }
+    }
+}
+
+machine read(
+    request: @|fields|::Request,
+    size: |integers|::IntegerSize,
+    words: @[|trace|::Word],
+    used: @mutable u64,
+    correlation: u64
+) -> |reads|::Step {
+    transition request {
+        |fields|::Request::Bank { .. } ->
+            match |bank_read|::begin(request, size, correlation) {
+                |bank_read|::Start::Ready { pass } -> {
+                    mutable active: |bank_read|::Pass = pass;
+                    collect_bank(@mutable active, words, used, words.length)
+                },
+                _ -> |reads|::Step::Invalid
+            },
+        |fields|::Request::Index { .. } ->
+            match |index_read|::begin(request, size, correlation) {
+                |index_read|::Start::Ready { pass } -> {
+                    mutable active: |index_read|::Pass = pass;
+                    collect_index(@mutable active, words, used, words.length)
+                },
+                _ -> |reads|::Step::Invalid
+            },
+        _ -> |reads|::Step::Invalid
+    }
+}
+
+machine send_bank(
+    pass: @mutable |bank_write|::Pass,
+    words: @[|trace|::Word],
+    used: @mutable u64,
+    left: u64
+) -> bool
+    terminates by left
+{
+    let at: u64 = $used;
+    transition |bank_write|::progress(pass) {
+        |bank_write|::Progress::Finished -> true,
+        |bank_write|::Progress::Pending { stage, datum, region, request } ->
+            match at < words.length && left > 0 {
+                false -> false,
+                true -> {
+                    let word: |trace|::Word = words[at];
+                    transition accepts(word, region, request) && |bank_write|::complete(pass, stage, datum, reply(word, request)) == |tx|::Acceptance::Accepted {
+                        false -> false,
+                        true -> {
+                            $used = at + 1;
+                            send_bank(pass, words, used, left - 1)
+                        }
+                    }
+                }
+            },
+        _ -> false
+    }
+}
+
+machine collect_bank(
+    pass: @mutable |bank_read|::Pass,
+    words: @[|trace|::Word],
+    used: @mutable u64,
+    left: u64
+) -> |reads|::Step
+    terminates by left
+{
+    let at: u64 = $used;
+    let step: |bank_read|::Step = |bank_read|::step(pass);
+    transition step {
+        |bank_read|::Step::Integer { value } -> |reads|::Step::Integer { value: value },
+        |bank_read|::Step::Buffer { length, bytes } -> |reads|::Step::Buffer { length: length, bytes: bytes },
+        _ ->
+            match at < words.length && left > 0 {
+                false -> |reads|::Step::Invalid,
+                true -> {
+                    let word: |trace|::Word = words[at];
+                    let ok: bool = match step {
+                        |bank_read|::Step::Select { datum, region, request } ->
+                            accepts(word, region, request) && |bank_read|::complete_selector(pass, datum, reply(word, request)) == |tx|::Acceptance::Accepted,
+                        |bank_read|::Step::Read { region, request } ->
+                            |trace|::matches(word, region.space, false, request.address, request.width) && |bank_read|::supply_word(pass, request, word.value),
+                        _ -> false
+                    };
+                    transition ok {
+                        false -> |reads|::Step::Invalid,
+                        true -> {
+                            $used = at + 1;
+                            collect_bank(pass, words, used, left - 1)
+                        }
+                    }
+                }
+            }
+    }
+}
+
+machine send_index(
+    pass: @mutable |index_write|::Pass,
+    words: @[|trace|::Word],
+    used: @mutable u64,
+    left: u64
+) -> bool
+    terminates by left
+{
+    let at: u64 = $used;
+    transition |index_write|::progress(pass) {
+        |index_write|::Progress::Finished -> true,
+        |index_write|::Progress::Pending { stage, operation, region, request } ->
+            match at < words.length && left > 0 {
+                false -> false,
+                true -> {
+                    let word: |trace|::Word = words[at];
+                    transition accepts(word, region, request) && |index_write|::complete(pass, stage, operation, reply(word, request)) == |tx|::Acceptance::Accepted {
+                        false -> false,
+                        true -> {
+                            $used = at + 1;
+                            send_index(pass, words, used, left - 1)
+                        }
+                    }
+                }
+            },
+        _ -> false
+    }
+}
+
+machine collect_index(
+    pass: @mutable |index_read|::Pass,
+    words: @[|trace|::Word],
+    used: @mutable u64,
+    left: u64
+) -> |reads|::Step
+    terminates by left
+{
+    let at: u64 = $used;
+    let step: |index_read|::Step = |index_read|::step(pass);
+    transition step {
+        |index_read|::Step::Integer { value } -> |reads|::Step::Integer { value: value },
+        |index_read|::Step::Buffer { length, bytes } -> |reads|::Step::Buffer { length: length, bytes: bytes },
+        _ ->
+            match at < words.length && left > 0 {
+                false -> |reads|::Step::Invalid,
+                true -> {
+                    let word: |trace|::Word = words[at];
+                    let ok: bool = match step {
+                        |index_read|::Step::Select { datum, region, request } ->
+                            accepts(word, region, request) && |index_read|::complete_selector(pass, datum, reply(word, request)) == |tx|::Acceptance::Accepted,
+                        |index_read|::Step::Read { datum, region, request } ->
+                            |trace|::matches(word, region.space, false, request.address, request.width) && |index_read|::supply_word(
+                                pass,
+                                datum,
+                                request,
+                                word.value
+                            ),
+                        _ -> false
+                    };
+                    transition ok {
+                        false -> |reads|::Step::Invalid,
+                        true -> {
+                            $used = at + 1;
+                            collect_index(pass, words, used, left - 1)
+                        }
+                    }
+                }
+            }
+    }
+}
