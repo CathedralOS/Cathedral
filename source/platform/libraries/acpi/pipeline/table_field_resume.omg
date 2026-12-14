@@ -7,8 +7,8 @@ use {aml}/table_locations.omg;
 use {execution}/runtime_model.omg;
 use {execution}/execution_model.omg as exec;
 use {execution}/field_request.omg;
-use {execution}/operands.omg;
-use {execution}/byte_result.omg;
+use field_completion.omg;
+use normal_field_read.omg as reads;
 use table_field_read.omg as reader;
 
 machine resume(
@@ -31,48 +31,16 @@ machine frame(
     snapshot: @[u8],
     range: |table_locations|::MemoryRange
 ) -> |exec|::ExecutionOutcome {
-    let resume_at: u64 = match current.field_value_resume {
-        |exec|::FieldValueResume::Named { next } -> next,
-        _ -> current.pc
-    };
-    let accepts_value: bool = match current.field_value_resume {
-        |exec|::FieldValueResume::Named { next } -> next > current.pc,
-        |exec|::FieldValueResume::Contribute -> true,
-        _ -> false
-    };
-    transition accepts_value && resume_at <= current.end && current.end <= current.source_length && current.source_length <= 1024 && current.field_operand in |exec|::FieldOperand::Read {
+    transition |field_completion|::readable(current) {
         false -> |exec|::ExecutionOutcome::UnresolvedRegion,
         true -> {
             let request: |field_request|::Request = |field_request|::snapshot(@store.space, current.field_operand);
-            let result: |reader|::Result = |reader|::decode(@request, current.size, snapshot, range.base, range);
-            let outcome: |exec|::ExecutionOutcome = match result {
-                |reader|::Result::Integer { value } -> |operands|::contribute_integer(current, value),
-                |reader|::Result::Buffer { length, bytes } ->
-                    |byte_result|::commit(
-                        input,
-                        store,
-                        current,
-                        |byte_result|::Prepared {
-                            outcome: |exec|::ExecutionOutcome::Success,
-                            string: false,
-                            length: length,
-                            bytes: bytes
-                        },
-                        |exec|::Target::Null,
-                        false
-                    ),
-                _ -> |exec|::ExecutionOutcome::UnresolvedRegion
+            let result: |reads|::Step = match |reader|::decode(@request, current.size, snapshot, range.base, range) {
+                |reader|::Result::Integer { value } -> |reads|::Step::Integer { value: value },
+                |reader|::Result::Buffer { length, bytes } -> |reads|::Step::Buffer { length: length, bytes: bytes },
+                _ -> |reads|::Step::Invalid
             };
-            match outcome == |exec|::ExecutionOutcome::Success {
-                true -> {
-                    current.pc = resume_at;
-                    current.field_operand = |exec|::FieldOperand::None;
-                    current.field_value_resume = |exec|::FieldValueResume::None;
-                },
-                false -> {
-                }
-            };
-            outcome
+            |field_completion|::read(input, store, current, result)
         }
     }
 }

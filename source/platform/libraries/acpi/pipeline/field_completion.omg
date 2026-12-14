@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Complete a suspended AML value after a caller has serviced its entire field.
+use {aml}/model.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/operands.omg;
+use {execution}/byte_result.omg;
+use normal_field_read.omg as reader;
+
+public machine read(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    current: @mutable |exec|::Frame,
+    result: |reader|::Step
+) -> |exec|::ExecutionOutcome {
+    let resume_at: u64 = position(current);
+    transition readable(current) {
+        false -> |exec|::ExecutionOutcome::UnresolvedRegion,
+        true -> {
+            let outcome: |exec|::ExecutionOutcome = match result {
+                |reader|::Step::Integer { value } -> |operands|::contribute_integer(current, value),
+                |reader|::Step::Buffer { length, bytes } ->
+                    |byte_result|::commit(
+                        input,
+                        store,
+                        current,
+                        |byte_result|::Prepared {
+                            outcome: |exec|::ExecutionOutcome::Success,
+                            string: false,
+                            length: length,
+                            bytes: bytes
+                        },
+                        |exec|::Target::Null,
+                        false
+                    ),
+                _ -> |exec|::ExecutionOutcome::UnresolvedRegion
+            };
+            match outcome == |exec|::ExecutionOutcome::Success {
+                true -> {
+                    current.pc = resume_at;
+                    current.field_operand = |exec|::FieldOperand::None;
+                    current.field_value_resume = |exec|::FieldValueResume::None;
+                },
+                false -> {
+                }
+            };
+            outcome
+        }
+    }
+}
+
+machine position(
+    current: @|exec|::Frame
+) -> u64 {
+    match current.field_value_resume {
+        |exec|::FieldValueResume::Named { next } -> next,
+        _ -> current.pc
+    }
+}
+public machine readable(
+    current: @|exec|::Frame
+) -> bool {
+    let fits: bool = position(current) <= current.end && current.end <= current.source_length && current.source_length <= 1024;
+    fits && current.field_operand in |exec|::FieldOperand::Read && match current.field_value_resume {
+        |exec|::FieldValueResume::Named { next } -> next > current.pc,
+        |exec|::FieldValueResume::Contribute -> true,
+        _ -> false
+    }
+}
+// A field Store expression contributes its original source, including its kind
+// and full width. The device may have accepted fewer bits.
+public machine stored(
+    frame: @mutable |exec|::Frame
+) -> |exec|::ExecutionOutcome {
+    transition frame.field_value_resume {
+        |exec|::FieldValueResume::Stored { source } ->
+            match frame.field_operand in |exec|::FieldOperand::Store || frame.field_operand in |exec|::FieldOperand::BytesStore {
+                false -> |exec|::ExecutionOutcome::UnresolvedRegion,
+                true -> {
+                    let outcome: |exec|::ExecutionOutcome = |operands|::contribute_operand(frame, source);
+                    match outcome == |exec|::ExecutionOutcome::Success {
+                        true -> {
+                            frame.field_operand = |exec|::FieldOperand::None;
+                            frame.field_value_resume = |exec|::FieldValueResume::None;
+                        },
+                        false -> {
+                        }
+                    };
+                    outcome
+                }
+            },
+        _ -> |exec|::ExecutionOutcome::UnresolvedRegion
+    }
+}
