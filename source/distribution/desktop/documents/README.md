@@ -5,8 +5,12 @@ and a receiving app. It uses their already granted Interaction connection.
 It requires no new kernel call, CXE field or platform service. An ordinary
 launch does not depend on it.
 
-The Windows Files panel can already preview published Notes in its
-active workspace. [Review](../../../../tools/native-desktop/share.omg)
+The Windows Files panel runs inside the workspace owner, which can
+preview published Notes. A replacement [Files program](../../../../wiki/spec/human_surface/compositor_and_seat.md#files-role)
+needs separate authority for previews. This transfer carries one approved
+copy and grants no browsing rights.
+
+[Review](../../../../tools/native-desktop/share.omg)
 contains the record index, published revision, installation catalogue
 generation and chosen slot. Cancel, focus changes and permission changes
 invalidate the proposal. The owner checks those facts again at approval

@@ -29,6 +29,10 @@ endpoint lookup. A matched bit says only that the supplied offer satisfies that
 declaration. Actual authority and provider behavior remain separate. The API uses
 typed records; the stock matrix's temporary native packet is not this contract.
 
+The [capability request rules](../../../../wiki/spec/execution/components_and_matrices.md#capability-requests)
+also cover requests made after startup. The `required` bit governs launch
+admission. It encodes neither prompt timing nor a user's approval.
+
 The stock Matrix offers interaction and storage, and workspace or user slots may
 also offer playback (contract 32, version 1). A playback grant authorizes stream
 operations on the existing broker connection. Brokered startup may additionally

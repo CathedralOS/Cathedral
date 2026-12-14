@@ -31,6 +31,7 @@ states. Implementation details live beside the code.
 | Scoped coordination and checked shared-memory IPC | [Coordination and IPC](communication/ipc.md) |
 | Capability-controlled signals, waits, and combined signal-and-wait | [Notifications and parking](execution/notifications.md) |
 | Replaceable desktop programs and protected outer recovery chrome | [Compositor and seat](human_surface/compositor_and_seat.md) |
+| File explorer replacement, discovery and launch | [Files role](human_surface/compositor_and_seat.md#files-role) and [capability requests](execution/components_and_matrices.md#capability-requests) |
 | Scoped input delivery, representations, targets, and mappings | [Input delivery and interaction](human_surface/input.md) |
 | Logical input channels, stable identity, and scoped discovery | [Input channels and discovery](human_surface/input_channels.md) |
 | Exclusive focus-group control, recursive local selection, and input transitions | [Focus groups and routes](human_surface/focus_routes.md) |

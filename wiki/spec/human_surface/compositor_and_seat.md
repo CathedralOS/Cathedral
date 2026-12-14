@@ -14,6 +14,29 @@ mechanisms enforce display/input authority and the protected recovery route.
 This neither requires a second platform-owned desktop nor prevents a fork from
 replacing the distribution's implementation.
 
+### Files role
+
+The stock desktop assigns a bundle of capabilities to the Files role.
+When the user selects a replacement, the host grants it the same bundle
+on launch within the current matrix's limits. Installing the program or
+launching it outside the role confers no such authority. The replacement
+does not inherit the previous instance's additional grants or approvals.
+
+* **Browse.** Files can list and query metadata in the user's granted
+  view before a file is selected. The owner's view can include private
+  entries where the host grants private enumeration. [Listing](../storage/realms_and_objects.md#names-and-media-types-are-hierarchy-metadata)
+  alone grants no preview, content read, write, delete or unlock rights.
+* **Launch.** Files can ask its host to launch an authorized program.
+  The host launches it as a sibling with its own grants. The program
+  receives no Files capabilities merely because Files launched it.
+* **Open with.** A trusted selection can authorize the host to grant the
+  previewer or chosen app read access to that object. This gives Files
+  no standing access to file contents.
+
+Files can [request additional authority](../execution/components_and_matrices.md#capability-requests)
+like any other app. For example, a one-time [delete](../storage/deletion_and_erasure.md#service-boundary)
+approval covers only the selected reference and approved retention policy.
+
 ## Protected outer recovery chrome
 
 The shipped outer desktop keeps an OS recovery chrome opened by a long press of
