@@ -151,11 +151,11 @@ public machine available(lib: @Library, id: u64) -> bool {
 }
 
 public machine launch(pair: @mutable Pair, lib: @Library, id: u64, notes: @|documents|::Files,
-    colors: @|swatches|::Task, storage: bool, s: @mutable |screen|::Screen) terminates? {
+    colors: @|swatches|::Task, storage: bool, s: @mutable |screen|::Screen, zoom: bool) terminates? {
     let k: u64 = id -| COLORS;
     transition available(lib, id) && k < 2 && pair.apps[k].state == |runner|::EMPTY {
         true -> {
-            |guest|::launch(@mutable pair.apps[k], @lib.images[k], storage, s);
+            |guest|::launch(@mutable pair.apps[k], @lib.images[k], storage, s, zoom);
             transition pair.apps[k].state == |runner|::ACTIVE && pair.apps[k].session.storage.enabled {
                 true -> seed(@mutable pair.apps[k].session.storage.scope.volume, id, notes, colors),
                 false -> {}
@@ -169,10 +169,12 @@ public machine launch(pair: @mutable Pair, lib: @Library, id: u64, notes: @|docu
 // Ambiguous input stays protected until an explicit close can ask the
 // parked guest about the remaining draft.
 public machine deliver(pair: @mutable Pair, id: u64, s: @mutable |screen|::Screen,
-    e: |screen|::Event, focus: bool) terminates? {
+    event: |screen|::Event, focus: bool, zoom: bool) terminates? {
     let k: u64 = id -| COLORS;
     transition id >= COLORS && k < 2 {
         true -> {
+            |guest|::deliver(@mutable pair.apps[k], s, event, focus, zoom);
+            let e: |screen|::Event = |guest|::project(@pair.apps[k], s, event, zoom);
             let press: bool = (e.kind & 255) == |protocol|::KEY && e.b == |protocol|::PRESS;
             let change: bool = match id == COLORS {
                 true -> press && e.a == |protocol|::ENTER,
@@ -200,19 +202,18 @@ public machine deliver(pair: @mutable Pair, id: u64, s: @mutable |screen|::Scree
                 true -> { pair.final_save[k] = save && !pair.pending[k]; pair.pending[k] = true; },
                 false -> {}
             };
-            transition { _ -> |guest|::deliver(@mutable pair.apps[k], s, e, focus) }
         },
         false -> {}
     }
 }
 
 public machine turn(pair: @mutable Pair, id: u64, notes: @mutable |documents|::Files,
-    colors: @mutable |swatches|::Task, read_only: bool, s: @mutable |screen|::Screen) -> bool terminates? {
+    colors: @mutable |swatches|::Task, read_only: bool, s: @mutable |screen|::Screen, zoom: bool) -> bool terminates? {
     let k: u64 = id -| COLORS;
     transition id >= COLORS && k < 2 && pair.apps[k].state == |runner|::ACTIVE {
         true -> {
             let before: u64 = pair.apps[k].session.storage.scope.volume.writes;
-            |guest|::advance(@mutable pair.apps[k], read_only, s);
+            |guest|::advance(@mutable pair.apps[k], read_only, s, zoom);
             let after: u64 = pair.apps[k].session.storage.scope.volume.writes;
             let changed: bool = pair.apps[k].session.storage.enabled && after > before;
             let saved: bool = changed && !read_only && publish(@pair.apps[k].session.storage.scope.volume,

@@ -69,6 +69,8 @@ machine entry() blocks? crashes? Trap terminates? {
     check(|utility_checks|::verify());
     check(|action_checks|::verify());
     check(|stock_checks|::verify());
+    verify(|stock_checks|::clipping(), "FAIL: magnification clipped or misrouted a client edge");
+    |console|::Console::write_line("PASS: odd client edges and stale pointer cancellation in a wrapped queue");
     check(blocks? |stock|::mount(@mutable w.library));
     match w.library.shell_ready {
         true -> {
@@ -82,6 +84,8 @@ machine entry() blocks? crashes? Trap terminates? {
     match w.library.ready {
         true -> {
             check(|stock_checks|::exercise(@w.library));
+            verify(|stock_checks|::magnified(@w.library), "FAIL: scaled stock Notes toolbar or stale click");
+            |console|::Console::write_line("PASS: cancelled an obsolete Save during resize, then saved and copied at 2x");
             loss_check(@w.library.images[1]);
             w.library.ready = false;
             |console|::Console::write_line("PASS: launched and saved both stock CXEs, verified isolation and relaunch");
@@ -658,6 +662,12 @@ machine persisted(w: @|workspace|::Session, s: @mutable |screen|::Screen) crashe
     |console|::Console::write_line("PASS: committed records only, draft exclusion and damaged checkpoint refusal");
 }
 
+machine drag(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, x: u64, y: u64, end_x: u64, end_y: u64) terminates? {
+    |workspace|::input(w, s, |screen|::Event { kind: 257, a: x, b: y });
+    |workspace|::motion(w, s, end_x, end_y);
+    transition { _ -> |workspace|::input(w, s, |screen|::Event { kind: 1, a: end_x, b: end_y }) }
+}
+
 machine click(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, x: u64, y: u64) terminates? {
     |workspace|::input(w, s, |screen|::Event { kind: 0x100000101, a: x, b: y });
     transition { _ -> |workspace|::input(w, s, |screen|::Event { kind: 0x100000001, a: x, b: y }) }
@@ -996,11 +1006,6 @@ machine windows() crashes? Trap terminates? {
     verify(w.levels[0].windows.focus == 7 && w.levels[0].windows.items[3].ticket == 0, "FAIL: close did not return to Files");
     |console|::Console::write_line("PASS: overlapping windows, redraw without wakes, focus, snap, resize, restore and protected close");
     panels(@mutable w, @mutable s);
-    machine drag(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, x: u64, y: u64, end_x: u64, end_y: u64) terminates? {
-        |workspace|::input(w, s, |screen|::Event { kind: 257, a: x, b: y });
-        |workspace|::motion(w, s, end_x, end_y);
-        transition { _ -> |workspace|::input(w, s, |screen|::Event { kind: 1, a: end_x, b: end_y }) }
-    }
     machine panels(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
         |workspace|::hotkey(w, s, 12);
         |workspace|::wheel(w, s, false);
@@ -1108,7 +1113,7 @@ machine loss_check(app: @|packages|::Package) crashes? Trap terminates? {
     verify(|workspace|::needs_prompt(@mutable w, @mutable s)
         && steps == w.levels[0].guests[0].machine_state.steps, "FAIL: surveyed draft changed or closed");
     |workspace|::confirm(@mutable w, @mutable s, false);
-    key(@mutable w, @mutable s, 6);
+    magnify(@mutable w, @mutable s, r);
     check(park(@mutable w, @mutable s, 0, 4096));
     verify(w.shelves[0].items[0].files.count == 1, "FAIL: installed save did not publish");
     verify(|loss|::branch(@mutable w, 0), "FAIL: saved install reported loss");
@@ -1140,6 +1145,31 @@ machine loss_check(app: @|packages|::Package) crashes? Trap terminates? {
     |workspace|::leave(@mutable w, @mutable s, true);
     verify(w.depth == 0 && w.live == 0 && w.shelves[1].items[0].files.count == 1, "FAIL: logout lost a private publication");
     |console|::Console::write_line("PASS: parent logout surveyed a parked child without advancing its installed app");
+}
+// A real installed editor keeps its draft through changes of scale and
+// client size. Send clicks in the coordinates supplied by Windows.
+machine magnify(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, r: |rect|::Rectangle)
+crashes? Trap terminates? {
+    let ticket: u64 = w.levels[0].windows.items[5].ticket;
+    let edge: u64 = r.x +| r.width;
+    let grip: u64 = r.y +| r.height -| 5;
+    click(w, s, edge -| 126, r.y +| 18);
+    verify(park(w, s, 0, 4096) && w.levels[0].windows.items[5].double_size
+        && w.levels[0].guests[0].view.width == 260 && w.levels[0].guests[0].view.height == 185,
+        "FAIL: 2x did not reissue a logical client");
+    drag(w, s, edge -| 5, grip, edge -| 45, grip);
+    verify(park(w, s, 0, 4096) && w.levels[0].guests[0].view.width == 480
+        && w.levels[0].windows.items[5].double_size, "FAIL: narrow client did not fall back to 1x");
+    drag(w, s, edge -| 45, grip, edge -| 5, grip);
+    verify(park(w, s, 0, 4096) && w.levels[0].guests[0].view.width == 260
+        && w.levels[0].windows.items[5].ticket == ticket && !|loss|::branch(w, 0)
+        && w.shelves[0].items[0].files.writes == 0, "FAIL: resize lost or published the draft");
+    // Physical (121,23) misses the toolbar at 1x, but maps to Save (60,11) at 2x.
+    let client: |rect|::Rectangle = |panes|::body(r);
+    click(w, s, client.x +| 121, client.y +| 23);
+    verify(park(w, s, 0, 4096) && w.shelves[0].items[0].files.writes == 1
+        && w.shelves[0].items[0].files.items[0].words[0] == 0x613153544e, "FAIL: magnified Save hit the wrong target");
+    |console|::Console::write_line("PASS: installed editor at 2x, narrow fallback, restored grant and one pointer save");
 }
 machine park(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, i: u64, remaining: u64) -> bool
 requires i < 3 terminates? {

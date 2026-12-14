@@ -31,6 +31,17 @@ needs at least 708 pixels across the work area. The three buttons on the
 right minimize, maximize or restore, and close. Choose a minimized app
 on the bar to bring it back. The same shortcut or button reopens a tool.
 
+For larger text and controls in an installed app, click **1x** in its title
+bar. Click **2x** to switch back. This also works for staged Notes and
+Colors. The app sees half the client dimensions, rounded up, and each
+logical pixel occupies a 2 × 2 block. The upper-left corner stays fixed.
+Only the window's content changes scale. The title, launcher and other
+windows keep their original size.
+
+A client smaller than 520 × 288 temporarily returns to 1x. Widen or
+maximize the window to restore 2x. The choice stays with the running
+instance through minimize and restore. A new instance opens at 1x.
+
 Each Matrix keeps its own stacking order. Opening **Nested** gives the
 child the whole work area and its own bar. The parent keeps its windows.
 Click a parent app or press F7 to return. Window positions live for the
