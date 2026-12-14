@@ -1,0 +1,32 @@
+// One request per process. Return the observed GSI to the launching owner.
+// The answer is data. Nothing here can install a route or map a register.
+use {routing}/endpoint.omg;
+use {routing}/link_current.omg;
+use {runtime}/kernel.omg;
+use snapshot.omg;
+
+public machine omega_app_step(
+    first: u64,
+    second: u64,
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable table: [u8; 16384];
+    let source: |snapshot|::Source = blocks? |snapshot|::load(gate, @mutable table);
+    transition source {
+        |snapshot|::Source::Present { device, pin, length } ->
+            match length > 36 && length <= 16384 {
+                true ->
+                    match |endpoint|::interrupt(@table[0..length], device, pin) {
+                        |link_current|::Current::Interrupt { gsi } -> gsi as u64,
+                        _ -> |kernel|::INVALID_ARGUMENT
+                    },
+                false -> |kernel|::INVALID_ARGUMENT
+            },
+        |snapshot|::Source::NoGrant -> |kernel|::BAD_HANDLE,
+        _ -> |kernel|::INVALID_ARGUMENT
+    }
+}

@@ -54,26 +54,19 @@ public machine new_frame(
     unit: u64,
     length: u64
 ) -> |execution_model|::FrameResult {
-    let valid: bool = |names|::path_valid(scope);
-    transition length <= 1024 && count <= 7 && valid && scope.absolute {
-        true -> kind(method, scope, arguments, count, size, unit, length),
-        _ -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::InvalidState, frame: empty_frame() })
-    }
-    machine kind(
-        method: |model|::Value,
-        scope: |model|::Path,
-        arguments: @[|execution_model|::Operand; 7],
-        count: u64,
-        size: |integers|::IntegerSize,
-        unit: u64,
-        length: u64
-    ) -> |execution_model|::FrameResult {
-        transition method {
-            |model|::Value::Method { flags, body } -> build_method(scope, arguments, count, size, unit, length, flags, body),
-            _ -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::UnsupportedValue, frame: empty_frame() })
-        }
-    }
-    machine build_method(
+    mutable frame: |execution_model|::Frame;
+    let outcome: |execution_model|::ExecutionOutcome = match length <= 1024 && count <= 7 && |names|::path_valid(scope) && scope.absolute {
+        true ->
+            match method {
+                |model|::Value::Method { flags, body } -> prepare(@mutable frame, scope, arguments, count, size, unit, length, flags, body),
+                _ -> |execution_model|::ExecutionOutcome::UnsupportedValue
+            },
+        false -> |execution_model|::ExecutionOutcome::InvalidState
+    };
+    |execution_model|::FrameResult { outcome: outcome, frame: frame }
+
+    machine prepare(
+        frame: @mutable |execution_model|::Frame,
         scope: |model|::Path,
         arguments: @[|execution_model|::Operand; 7],
         count: u64,
@@ -82,7 +75,7 @@ public machine new_frame(
         length: u64,
         flags: u8,
         body: |model|::Span
-    ) -> |execution_model|::FrameResult {
+    ) -> |execution_model|::ExecutionOutcome {
         // Stage record values as typed scalars before unsigned ordering. The
         // pinned evaluator miscompares a direct field carrying u64::MAX.
         let start: u64 = body.start;
@@ -90,19 +83,17 @@ public machine new_frame(
         let source_unit: u64 = body.unit;
         let facts: |object_metadata|::MethodFacts = |object_metadata|::method_flags(flags);
         transition {
-            source_unit != unit -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::SourceUnit, frame: empty_frame() }),
-            start > end || end > length -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::Truncated, frame: empty_frame() }),
-            (facts.argument_count as u64) != count ->
-                (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::ArgumentCount, frame: empty_frame() }),
+            source_unit != unit -> |execution_model|::ExecutionOutcome::SourceUnit,
+            start > end || end > length -> |execution_model|::ExecutionOutcome::Truncated,
+            (facts.argument_count as u64) != count -> |execution_model|::ExecutionOutcome::ArgumentCount,
             facts.serialized -> {
-                mutable frame: |execution_model|::Frame = empty_frame();
                 frame.host_request = |execution_model|::HostRequest::SerializedMethod { path: scope, sync_level: facts.sync_level };
-                |execution_model|::FrameResult {
-                    outcome: |execution_model|::ExecutionOutcome::UnresolvedSynchronization,
-                    frame: frame
-                }
+                |execution_model|::ExecutionOutcome::UnresolvedSynchronization
             },
-            _ -> bind_arguments(scope, arguments, count, size, body, length)
+            _ -> {
+                initialize(frame, scope, arguments, count, size, body, length);
+                |execution_model|::ExecutionOutcome::Success
+            }
         }
     }
 }
@@ -117,57 +108,46 @@ machine bind_arguments(
     length: u64
 ) -> |execution_model|::FrameResult {
     mutable frame: |execution_model|::Frame;
+    initialize(@mutable frame, scope, arguments, count, size, body, length);
+    |execution_model|::FrameResult {
+        outcome: |execution_model|::ExecutionOutcome::Success,
+        frame: frame
+    }
+}
+machine initialize(
+    frame: @mutable |execution_model|::Frame,
+    scope: |model|::Path,
+    arguments: @[|execution_model|::Operand; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    body: |model|::Span,
+    length: u64
+) {
     frame.scope = scope;
     frame.body = body;
     frame.source_length = length;
     frame.size = size;
     frame.pc = body.start;
     frame.end = body.end;
-    let result: |execution_model|::FrameResult = frame_arguments(
-        arguments,
-        0,
-        count,
-        |execution_model|::FrameResult {
-            outcome: |execution_model|::ExecutionOutcome::Success,
-            frame: frame
-        }
-    );
-    result
+    frame_arguments(arguments, 0, count, frame)
 }
+// Fill the seven binding slots in place. A frame also owns all operand,
+// block and lookup stacks, which must not be copied once per argument.
 machine frame_arguments(
     arguments: @[|execution_model|::Operand; 7],
     index: u64,
     count: u64,
-    result: |execution_model|::FrameResult
-) -> |execution_model|::FrameResult
+    frame: @mutable |execution_model|::Frame
+)
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    let next: |execution_model|::FrameResult = frame_argument(arguments, index, count, result);
-    transition index < count {
-        true -> frame_arguments(arguments, index + 1, count, next),
-        _ -> (result)
-    }
-}
-machine frame_argument(
-    arguments: @[|execution_model|::Operand; 7],
-    index: u64,
-    count: u64,
-    result: |execution_model|::FrameResult
-) -> |execution_model|::FrameResult {
-    transition result.outcome == |execution_model|::ExecutionOutcome::Success && index < count && index < 7 {
-        true -> convert(arguments, index, result),
-        _ -> (result)
-    }
-    machine convert(
-        arguments: @[|execution_model|::Operand; 7],
-        index: u64,
-        result: |execution_model|::FrameResult
-    ) -> |execution_model|::FrameResult
-        requires index < 7
-    {
-        mutable out: |execution_model|::FrameResult = result;
-        out.frame.arguments[index] = argument_binding(result.frame.size, arguments[index]);
-        out
+    transition index < count && index < 7 {
+        true -> {
+            frame.arguments[index] = argument_binding(frame.size, arguments[index]);
+            frame_arguments(arguments, index + 1, count, frame)
+        },
+        false -> {
+        }
     }
 }
 public machine argument_binding(
@@ -201,53 +181,34 @@ public machine observed_frame(
     length: u64
 ) -> |execution_model|::FrameResult {
     transition object_id < 64 {
-        true -> definition(method, object_id, definitions[object_id], arguments, count, size, unit, length),
-        _ -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::MethodDefinition, frame: empty_frame() })
+        true -> {
+            let observation: |model|::MethodDefinition = definitions[object_id];
+            let checked: |execution_model|::ExecutionOutcome = validate(method, object_id, observation);
+            transition checked == |execution_model|::ExecutionOutcome::Success {
+                true -> new_frame(method, observation.scope, arguments, count, size, unit, length),
+                false -> |execution_model|::FrameResult { outcome: checked, frame: empty_frame() }
+            }
+        },
+        false -> |execution_model|::FrameResult {
+                outcome: |execution_model|::ExecutionOutcome::MethodDefinition,
+                frame: empty_frame()
+            }
     }
-    machine definition(
+    // Only construct a frame after matching the retained definition.
+    machine validate(
         method: |model|::Value,
         object_id: u64,
-        observation: |model|::MethodDefinition,
-        arguments: @[|execution_model|::Operand; 7],
-        count: u64,
-        size: |integers|::IntegerSize,
-        unit: u64,
-        length: u64
-    ) -> |execution_model|::FrameResult {
+        observation: |model|::MethodDefinition
+    ) -> |execution_model|::ExecutionOutcome {
         transition method {
-            |model|::Value::Method { flags, body } -> compare(method, object_id, observation, flags, body, arguments, count, size, unit, length),
-            _ -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::UnsupportedValue, frame: empty_frame() })
+            |model|::Value::Method { flags, body } ->
+                match observation.present && observation.object_id == object_id && observation.flags == flags && observation.body.unit == body.unit
+                        && observation.body.start == body.start && observation.body.end == body.end {
+                    true -> |execution_model|::ExecutionOutcome::Success,
+                    false -> |execution_model|::ExecutionOutcome::MethodDefinition
+                },
+            _ -> |execution_model|::ExecutionOutcome::UnsupportedValue
         }
-    }
-    machine compare(
-        method: |model|::Value,
-        object_id: u64,
-        observation: |model|::MethodDefinition,
-        flags: u8,
-        body: |model|::Span,
-        arguments: @[|execution_model|::Operand; 7],
-        count: u64,
-        size: |integers|::IntegerSize,
-        unit: u64,
-        length: u64
-    ) -> |execution_model|::FrameResult {
-        transition observation.present && observation.object_id == object_id && observation.flags == flags && observation.body.unit == body.unit
-                && observation.body.start == body.start && observation.body.end == body.end {
-            true -> start(method, observation.scope, arguments, count, size, unit, length),
-            _ -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::MethodDefinition, frame: empty_frame() })
-        }
-    }
-    machine start(
-        method: |model|::Value,
-        scope: |model|::Path,
-        arguments: @[|execution_model|::Operand; 7],
-        count: u64,
-        size: |integers|::IntegerSize,
-        unit: u64,
-        length: u64
-    ) -> |execution_model|::FrameResult {
-        let result: |execution_model|::FrameResult = new_frame(method, scope, arguments, count, size, unit, length);
-        result
     }
 }
 

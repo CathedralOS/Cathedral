@@ -54,10 +54,11 @@ pin-supported descriptor families including GPIO/I²C, aggregate dispatch and
 strict template termination/checksum. Other defined families retain explicit
 unsupported spans. Runtime fields and complete object/context behavior remain
 pending. No count implies full AML compatibility.
-The Omega UEFI boot adapter uses the pure table parsers and q35 routing
-resolver when it finds a unique EDU endpoint. The adapter supplies a copied
-DSDT. The resolver returns the observed GSI for the enumerated pin. Boot
-retains responsibility for all physical reads. [Boot adapter](../../../kernel/boot/uefi/firmware/acpi/q35_irq.omg)
+The [UEFI adapter](../../../kernel/boot/uefi/firmware/acpi/q35_tables.omg)
+uses the [fixed table package](tables/build.omg) for fixed ACPI data and bounded physical copies.
+Keep this package independent of AML. The separate
+[userspace driver](../../drivers/firmware/acpi/README.md) imports the Q35
+resolver to evaluate the copied DSDT and report the observed GSI.
 
 ## Pin, licensing and exceptions
 

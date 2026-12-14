@@ -3,6 +3,7 @@ use {omega}/language/core/numeric/numeric_policy.omg;
 use {boot_geometry}/address_geometry.omg;
 use memory/access/handoff_access.omg;
 use {boot_storage}/handoff_storage.omg;
+use {boot_storage}/pci_interrupt.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/memory/access.omg;
@@ -24,11 +25,12 @@ data BootInformation {
     bundle: [u64; 4];
     bytes: [u8; 65536];
     uc_mmio: [u64; 32];
-    pci_interrupt: u64;
+    pci_source: u64;
+    definition: [u8; 16384];
 }
 
 const BOOT_HANDOFF_MAGIC: u64 = 0x43415448424F4F54;
-const BOOT_HANDOFF_VERSION: u64 = 5;
+const BOOT_HANDOFF_VERSION: u64 = 6;
 
 machine publish(
     storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
@@ -41,14 +43,15 @@ machine publish(
     framebuffer: @[u64; 6],
     bundle: @[u64; 4],
     uc_mmio: @[u64; 32],
-    pci_interrupt: u64
+    pci_source: u64,
+    definition: @[u8; 16384]
 ) -> bool
     requires address::Bound == 18446744073709551616
     reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
 {
     transition map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size && descriptor_size % 8 == 0 && map_size % descriptor_size == 0
             && storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
-        true -> open(storage, bytes, map_size, descriptor_size, image_base, image_size, retained_start, framebuffer, bundle, uc_mmio, pci_interrupt),
+        true -> open(storage, bytes, map_size, descriptor_size, image_base, image_size, retained_start, framebuffer, bundle, uc_mmio, pci_source, definition),
         _ -> false
     }
 
@@ -63,14 +66,29 @@ machine publish(
         framebuffer: @[u64; 6],
         bundle: @[u64; 4],
         uc_mmio: @[u64; 32],
-        pci_interrupt: u64
+        pci_source: u64,
+        definition: @[u8; 16384]
     ) -> bool
         requires address::Bound == 18446744073709551616 && map_size <= 65536
     {
         let base: u64 = |address_geometry|::offset_of(storage.base);
         transition |access|::view_extent_mut::<|handoff_access|::BootHandoffView, |profile|::BootMemory>(storage) {
             |layout|::AccessOutcome::Ready { view } ->
-                header(view, bytes, map_size, descriptor_size, image_base, image_size, retained_start, base, framebuffer, bundle, uc_mmio, pci_interrupt),
+                header(
+                    view,
+                    bytes,
+                    map_size,
+                    descriptor_size,
+                    image_base,
+                    image_size,
+                    retained_start,
+                    base,
+                    framebuffer,
+                    bundle,
+                    uc_mmio,
+                    pci_source,
+                    definition
+                ),
             |layout|::AccessOutcome::Rejected { returned, reason } -> false
         }
     }
@@ -87,7 +105,8 @@ machine publish(
         framebuffer: @[u64; 6],
         bundle: @[u64; 4],
         uc_mmio: @[u64; 32],
-        pci_interrupt: u64
+        pci_source: u64,
+        definition: @[u8; 16384]
     ) -> bool
         requires map_size <= 65536
     {
@@ -122,9 +141,10 @@ machine publish(
         view.bundle[2] = b2;
         view.bundle[3] = b3;
         let meta_sum: u64 in |numeric_policy|::Wrapping = (f0 as u64 + |numeric_policy|::Wrapping) + (f1 as u64 + |numeric_policy|::Wrapping) + (f2 as u64 + |numeric_policy|::Wrapping) + (f3 as u64 + |numeric_policy|::Wrapping) + (f4 as u64 + |numeric_policy|::Wrapping) + (f5 as u64 + |numeric_policy|::Wrapping) + (b0 as u64 + |numeric_policy|::Wrapping) + (b1 as u64 + |numeric_policy|::Wrapping) + (b2 as u64 + |numeric_policy|::Wrapping) + (b3 as u64 + |numeric_policy|::Wrapping);
-        view.pci_interrupt = pci_interrupt;
-        let route_sum: u64 in |numeric_policy|::Wrapping = meta_sum + (pci_interrupt as u64 + |numeric_policy|::Wrapping);
-        let accumulated: u64 = write_spans(view, uc_mmio, 0, route_sum as - |numeric_policy|::Wrapping);
+        view.pci_source = pci_source;
+        let source_sum: u64 in |numeric_policy|::Wrapping = meta_sum + (pci_source as u64 + |numeric_policy|::Wrapping);
+        let partial: u64 = write_definition(view, definition, |pci_interrupt|::byte_count(pci_source), source_sum as - |numeric_policy|::Wrapping);
+        let accumulated: u64 = write_spans(view, uc_mmio, 0, partial);
         let checksum: u64 in |numeric_policy|::Wrapping = accumulated as + |numeric_policy|::Wrapping;
         transition {
             _ -> copy(view, bytes, map_size, 0, checksum)
@@ -251,10 +271,11 @@ machine receive(
         information.bundle[2] = b2;
         information.bundle[3] = b3;
         let meta_sum: u64 in |numeric_policy|::Wrapping = (f0 as u64 + |numeric_policy|::Wrapping) + (f1 as u64 + |numeric_policy|::Wrapping) + (f2 as u64 + |numeric_policy|::Wrapping) + (f3 as u64 + |numeric_policy|::Wrapping) + (f4 as u64 + |numeric_policy|::Wrapping) + (f5 as u64 + |numeric_policy|::Wrapping) + (b0 as u64 + |numeric_policy|::Wrapping) + (b1 as u64 + |numeric_policy|::Wrapping) + (b2 as u64 + |numeric_policy|::Wrapping) + (b3 as u64 + |numeric_policy|::Wrapping);
-        let pci_interrupt: u64 = view.pci_interrupt;
-        information.pci_interrupt = pci_interrupt;
-        let route_sum: u64 in |numeric_policy|::Wrapping = meta_sum + (pci_interrupt as u64 + |numeric_policy|::Wrapping);
-        let accumulated: u64 = read_spans(view, information, 0, route_sum as - |numeric_policy|::Wrapping);
+        let pci_source: u64 = view.pci_source;
+        information.pci_source = pci_source;
+        let source_sum: u64 in |numeric_policy|::Wrapping = meta_sum + (pci_source as u64 + |numeric_policy|::Wrapping);
+        let partial: u64 = read_definition(view, information, |pci_interrupt|::byte_count(pci_source), source_sum as - |numeric_policy|::Wrapping);
+        let accumulated: u64 = read_spans(view, information, 0, partial);
         let checksum: u64 in |numeric_policy|::Wrapping = accumulated as + |numeric_policy|::Wrapping;
         transition {
             _ -> copy(view, information, map_size, 0, checksum)
@@ -318,6 +339,43 @@ machine write_spans(
             let word: u64 = spans[i];
             view.uc_mmio[i] = word;
             write_spans(view, spans, i + 1, sum +% word)
+        },
+        false -> sum
+    }
+}
+
+// Only the declared prefix crosses the handoff. Failed discovery publishes
+// zero bytes, including when a physical read left a partial table behind.
+machine write_definition(
+    view: @mutable |handoff_access|::BootHandoffView,
+    bytes: @[u8; 16384],
+    left: u64,
+    sum: u64
+) -> u64
+    terminates by left
+{
+    transition left > 0 && left <= 16384 {
+        true -> {
+            let byte: u8 = bytes[left - 1];
+            view.definition[left - 1] = byte;
+            write_definition(view, bytes, left - 1, sum +% (byte as u64))
+        },
+        false -> sum
+    }
+}
+machine read_definition(
+    view: @|handoff_access|::BootHandoffView,
+    info: @mutable BootInformation,
+    left: u64,
+    sum: u64
+) -> u64
+    terminates by left
+{
+    transition left > 0 && left <= 16384 {
+        true -> {
+            let byte: u8 = view.definition[left - 1];
+            info.definition[left - 1] = byte;
+            read_definition(view, info, left - 1, sum +% (byte as u64))
         },
         false -> sum
     }

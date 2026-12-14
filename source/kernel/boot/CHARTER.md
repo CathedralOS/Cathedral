@@ -13,11 +13,11 @@ provider. Boot composes the machine state promised by the handoff; it does not
 make kernel mechanisms firmware-dependent. The handoff contract remains owned
 by the core side and implemented by boot.
 
-For a unique EDU endpoint, the UEFI ACPI adapter copies the firmware tables
-while Boot Services are active and resolves the PCI interrupt pin using the
-pure ACPI library. It records the source coordinates and GSI in the handoff.
-Post-exit code matches them against its own PCI enumeration before reporting
-the route. [Firmware adapter](uefi/firmware/acpi/q35_irq.omg) · [Packet layout](uefi/handoff/README.md)
+The [firmware compatibility contract](../../../wiki/spec/boot/firmware_compatibility.md)
+keeps AML outside boot and the kernel. The [UEFI adapter](uefi/firmware/acpi/q35_tables.omg)
+can retain a bounded table copy alongside the PCI source observed before
+firmware exit. The [handoff](uefi/handoff/README.md) carries inert bytes.
+Only a separately granted userspace driver evaluates firmware methods.
 
 **Non-goals.** No device drivers (those are `drivers/`), no capability-holding
 service logic. Boot's job ends the moment control transfers to `core/` with the

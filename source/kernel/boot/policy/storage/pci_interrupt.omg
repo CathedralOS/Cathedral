@@ -1,18 +1,18 @@
 // One observed interrupt source on segment zero, bus zero. All bits outside
-// the GSI, PCI coordinates and presence tag are reserved and must be clear.
+// the table length, PCI coordinates and presence tag are reserved and must be clear.
 const PRESENT: u64 = 0x8000000000000000;
-public data Route [copy] {
+public data Snapshot [copy] {
     case Unavailable;
-    case Line(gsi: u32);
+    case Present(length: u32);
 }
 public machine encode(
     device: u8,
     function: u8,
     pin: u8,
-    gsi: u32
+    length: u32
 ) -> u64 {
-    transition device < 32 && function < 8 && pin < 4 {
-        true -> (PRESENT | ((device as u64) << 32) | ((function as u64) << 37) | ((pin as u64) << 40) | (gsi as u64)),
+    transition device < 32 && function < 8 && pin < 4 && length > 36 && length <= 16384 {
+        true -> (PRESENT | ((device as u64) << 32) | ((function as u64) << 37) | ((pin as u64) << 40) | (length as u64)),
         false -> 0
     }
 }
@@ -21,10 +21,22 @@ public machine for_endpoint(
     device: u8,
     function: u8,
     pin: u8
-) -> Route {
-    let gsi: u32 = (word & 0xffffffff) as u32;
-    transition word != 0 && word == encode(device, function, pin, gsi) {
-        true -> Route::Line { gsi: gsi },
-        false -> Route::Unavailable
+) -> Snapshot {
+    let length: u32 = (word & 0xffffffff) as u32;
+    transition word != 0 && word == encode(device, function, pin, length) {
+        true -> Snapshot::Present { length: length },
+        false -> Snapshot::Unavailable
+    }
+}
+
+// Zero is the only absent encoding. The boot consumer checks the complete
+// source word against a fresh PCI observation before exporting any bytes.
+public machine byte_count(
+    word: u64
+) -> u64 {
+    let size: u64 = word & 0xffffffff;
+    match size > 36 && size <= 16384 {
+        true -> size,
+        false -> 0
     }
 }

@@ -1,5 +1,4 @@
 // Cathedral source ownership and layer-boundary dependency law.
-// Mirrors `tools/source-layout/check.py:check_edge` rule for rule.
 
 use bytes.omg as bytes;
 
@@ -11,6 +10,7 @@ public data EdgeError [copy] {
     case UserspaceImportsKernelImplementation;
     case SharedRootImportsImplementation;
     case KernelImportsPlatformImplementation;
+    case BootTableImportsImplementation;
 }
 
 public data EdgeResult [copy] {
@@ -87,14 +87,18 @@ terminates? {
         let dep_is_kern: bool = |bytes|::slice_eq(dep, "kernel");
         let dep_is_shared: bool = |bytes|::slice_eq(dep, "contracts") || |bytes|::slice_eq(dep, "foundation");
 
+        // Boot imports only the fixed table reader. Keep it a leaf so AML
+        // cannot re-enter through a transitive dependency.
+        let boot_table: bool = |bytes|::slice_eq(source, "platform/libraries/acpi/tables");
         let kernel_platform_ok: bool =
             |bytes|::slice_eq(target, "platform/drivers/facts")
             || (|bytes|::slice_eq(source, "kernel/boot/uefi") && |bytes|::slice_eq(target, "platform/drivers/uart_16550"))
             || (|bytes|::slice_eq(source, "kernel/boot/uefi/interrupts") && |bytes|::slice_eq(target, "platform/libraries/pci"))
             || (|bytes|::slice_eq(source, "kernel/boot/uefi/firmware/acpi")
-                && (|bytes|::slice_eq(target, "platform/libraries/acpi") || |bytes|::slice_eq(target, "platform/libraries/acpi/q35_routing")));
+                && |bytes|::slice_eq(target, "platform/libraries/acpi/tables"));
 
         transition {
+            boot_table -> (EdgeResult::Error { kind: EdgeError::BootTableImportsImplementation }),
             dep_is_dist && !owner_is_dist ->
                 (EdgeResult::Error { kind: EdgeError::ReverseDistributionDependency }),
             (owner_is_plat || owner_is_dist) && dep_is_kern && !|bytes|::slice_eq(target, "kernel/contracts") ->
@@ -117,6 +121,7 @@ reaches none {
         EdgeError::ReverseDistributionDependency -> "Reverse distribution dependency: ",
         EdgeError::UserspaceImportsKernelImplementation -> "Userspace imports kernel implementation: ",
         EdgeError::SharedRootImportsImplementation -> "Shared root imports implementation: ",
+        EdgeError::BootTableImportsImplementation -> "Boot ACPI tables must remain a leaf: ",
         EdgeError::KernelImportsPlatformImplementation -> "Kernel imports platform implementation: "
     }
 }

@@ -82,20 +82,73 @@ machine read_row(
         true -> {
             mutable window: [u8; 1024];
             _ = copy(input, @mutable window, 0);
-            // A literal four-field routing row needs one package, four values
-            // and its closing step. Extra nesting cannot yield a valid field.
-            let parsed: |aml|::ValueState = |values|::parse_value(@window, input.length, 0, 0, scope, $space, true, 8);
+            // The row envelope has already been checked by scan. A valid
+            // _PRT row contains exactly four atoms. Build just those objects
+            // in place, without copying a full namespace at every parse step.
+            let span: |aml|::Envelope = |bytes|::envelope_slice(input, input.length, 1);
+            let base: u64 = space.object_count;
             transition {
-                parsed.outcome != |aml|::Outcome::Success -> bad_row(parsed.outcome),
-                parsed.at != input.length -> bad_row(|aml|::Outcome::BadEncoding),
+                span.outcome != |aml|::Outcome::Success || span.end != input.length || span.body >= input.length || input[span.body] != 4 ->
+                    bad_row(|aml|::Outcome::BadEncoding),
+                base > 59 -> bad_row(|aml|::Outcome::Capacity),
                 _ -> {
                     mutable store: |aml|::ObjectStore;
-                    store.space = parsed.space;
-                    |routes|::decode_row(@store, parsed.object, 64)
+                    store.space = $space;
+                    store.space.objects[base] = |aml|::Object {
+                        value: |aml|::Value::Package { first: base + 1, count: 4 },
+                        has_next: false,
+                        next: 0
+                    };
+                    store.space.object_count = base + 5;
+                    let parsed: |aml|::Outcome = fields(@window, input.length, span.body + 1, scope, @mutable store.space, base, 0);
+                    transition parsed == |aml|::Outcome::Success {
+                        true -> |routes|::decode_row(@store, base, 64),
+                        false -> bad_row(parsed)
+                    }
                 }
             }
         },
         false -> bad_row(|aml|::Outcome::Capacity)
+    }
+}
+machine fields(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    scope: |aml|::Path,
+    space: @mutable |aml|::Namespace,
+    base: u64,
+    index: u64
+) -> |aml|::Outcome
+    requires base <= 59 && index <= 4
+    terminates by 4 - index
+{
+    transition {
+        index == 4 ->
+            match at == end {
+                true -> |aml|::Outcome::Success,
+                false -> |aml|::Outcome::BadEncoding
+            },
+        at >= end -> |aml|::Outcome::Truncated,
+        _ -> {
+            let atom: |aml|::ValueRead = |values|::atom(input, end, at, 0, scope, true);
+            transition {
+                atom.outcome != |aml|::Outcome::Success -> atom.outcome,
+                atom.next <= at || atom.next > end -> |aml|::Outcome::BadEncoding,
+                _ -> {
+                    let slot: u64 = base + index + 1;
+                    space.objects[slot] = |aml|::Object {
+                        value: atom.value,
+                        has_next: index < 3,
+                        next: match index < 3 {
+                            true -> slot + 1,
+                            false -> 0
+                        }
+                    };
+                    fields(input, end, atom.next, scope, space, base, index + 1)
+                }
+            }
+        }
     }
 }
 

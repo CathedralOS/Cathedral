@@ -6,6 +6,8 @@
 //   - Drives deferred boot-stack reclamation, admission, and memory operations
 //   - Switches Ring-3 tasks via `X86StaticInterruptScope` (`int 48` / `iretq`)
 
+use firmware_snapshot.omg;
+use edu_discovery.omg;
 use ac97_hw.omg as ac97;
 use address_space.omg as aspace;
 use bundle_v2.omg as bv2;
@@ -444,6 +446,7 @@ machine dispatch_syscall(
     now_us: u64,
     com2_irq_armed: @mutable bool,
     virtio_vq_frame: u64,
+    snapshot: @|firmware_snapshot|::Snapshot,
     virtio_drv: @mutable |vdrv|::VirtioInputDriver,
     ac97_drv: @mutable |ac97|::Ac97Driver,
     empty_w: @|sess|::ReadinessWait
@@ -462,7 +465,24 @@ machine dispatch_syscall(
         |straps|::SyscallFamily::Diagnostics -> do_write(s, pool, pool_base, pml4, slot, a0, a1),
         |straps|::SyscallFamily::Ipc -> do_ipc(s, pool, pool_base, pml4, slot, num, a0, a1, a2, empty_w, now),
         |straps|::SyscallFamily::Devices ->
-            do_devices(s, pool, pool_base, region_table_frame, pml4, slot, num, a0, a1, a2, now, com2_irq_armed, virtio_vq_frame, virtio_drv, ac97_drv),
+            do_devices(
+                s,
+                pool,
+                pool_base,
+                region_table_frame,
+                pml4,
+                slot,
+                num,
+                a0,
+                a1,
+                a2,
+                now,
+                com2_irq_armed,
+                virtio_vq_frame,
+                snapshot,
+                virtio_drv,
+                ac97_drv
+            ),
         |straps|::SyscallFamily::Time -> do_time(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now, now_us),
         |straps|::SyscallFamily::Tasks -> do_tasks(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
         |straps|::SyscallFamily::Memory -> from_outcome(|mdev|::session_memory_op(s, slot, num, a0, a1, a2), 0u64),
@@ -1256,6 +1276,7 @@ machine dispatch_syscall(
         now: u64,
         com2_irq_armed: @mutable bool,
         virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver
     ) -> SyscallDispatchResult
@@ -1274,7 +1295,7 @@ machine dispatch_syscall(
         };
         transition res.action {
             |mdev|::DeviceAction::None -> from_outcome(res.outcome, copyout_va),
-            |mdev|::DeviceAction::ReadReg { device_id, offset } -> exec_dev_read(device_id, offset, ac97_drv),
+            |mdev|::DeviceAction::ReadReg { device_id, offset } -> exec_dev_read(device_id, offset, snapshot, ac97_drv),
             |mdev|::DeviceAction::WriteReg { device_id, offset, value } ->
                 exec_dev_write(device_id, offset, value, ac97_drv, s, pool, pool_base, region_table_frame, slot),
             |mdev|::DeviceAction::ArmIrq { device_id } -> exec_dev_arm(device_id, com2_irq_armed),
@@ -1358,11 +1379,13 @@ machine dispatch_syscall(
         machine exec_dev_read(
             dev_id: u64,
             off: u64,
+            snapshot: @|firmware_snapshot|::Snapshot,
             ac97_drv: @|ac97|::Ac97Driver
         ) -> SyscallDispatchResult
             reaches |assembly|::PortIo
         {
             transition {
+                dev_id == |edu_discovery|::DEVICE_ID_EDU -> from_reg_result(|firmware_snapshot|::read(snapshot, off)),
                 dev_id == |ac97|::DEVICE_ID_AC97 -> from_reg_result(|ac97|::ac97_read(ac97_drv, off)),
                 dev_id == |hw|::DEVICE_ID_COM2 -> from_reg_result(|hw|::com2_read(off)),
                 _ -> dispatch_err(|user|::DENIED)
@@ -1422,6 +1445,7 @@ machine dispatch_syscall(
             reaches |assembly|::PortIo
         {
             transition {
+                dev_id == |edu_discovery|::DEVICE_ID_EDU -> dispatch_ok(0u64),
                 dev_id == |ac97|::DEVICE_ID_AC97 -> reset_ac97(ac97_drv, s, pool),
                 dev_id == |hw|::DEVICE_ID_COM2 -> reset_com2(armed),
                 _ -> dispatch_err(|user|::DENIED)
@@ -1853,6 +1877,7 @@ public machine run_bundle_session(
         state.region_table_frame,
         state.elf_stage_frame,
         state.virtio_vq_frame,
+        @state.snapshot,
         @mutable state.virtio_drv,
         @mutable state.ac97_drv,
         @mutable state.fx_scratch,
@@ -1877,6 +1902,7 @@ machine run_bundle_with_slices(
     region_table_frame: u64,
     elf_stage_frame: u64,
     virtio_vq_frame: u64,
+    snapshot: @|firmware_snapshot|::Snapshot,
     virtio_drv: @mutable |vdrv|::VirtioInputDriver,
     ac97_drv: @mutable |ac97|::Ac97Driver,
     fx_scratch: @mutable |fx|::FxSaveStorage,
@@ -1904,6 +1930,7 @@ machine run_bundle_with_slices(
                 region_table_frame,
                 elf_stage_frame,
                 virtio_vq_frame,
+                snapshot,
                 virtio_drv,
                 ac97_drv,
                 fx_scratch,
@@ -1929,6 +1956,7 @@ machine run_bundle_with_slices(
         region_table_frame: u64,
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
@@ -1954,6 +1982,7 @@ machine run_bundle_with_slices(
             has_fb,
             fb,
             has_ac97,
+            |firmware_snapshot|::size(snapshot),
             bundle,
             task_exec,
             fx_base_frame
@@ -1976,6 +2005,7 @@ machine run_bundle_with_slices(
                     region_table_frame,
                     elf_stage_frame,
                     virtio_vq_frame,
+                    snapshot,
                     virtio_drv,
                     ac97_drv,
                     fx_scratch,
@@ -2001,6 +2031,7 @@ machine run_bundle_with_slices(
         region_table_frame: u64,
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
@@ -2034,6 +2065,7 @@ machine run_bundle_with_slices(
             region_table_frame,
             elf_stage_frame,
             virtio_vq_frame,
+            snapshot,
             virtio_drv,
             ac97_drv,
             fx_scratch,
@@ -2063,6 +2095,7 @@ machine run_bundle_with_slices(
         region_table_frame: u64,
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
@@ -2100,6 +2133,7 @@ machine run_bundle_with_slices(
                     region_table_frame,
                     elf_stage_frame,
                     virtio_vq_frame,
+                    snapshot,
                     virtio_drv,
                     ac97_drv,
                     fx_scratch,
@@ -2131,6 +2165,7 @@ machine run_bundle_with_slices(
         region_table_frame: u64,
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
@@ -2166,6 +2201,7 @@ machine run_bundle_with_slices(
             region_table_frame,
             elf_stage_frame,
             virtio_vq_frame,
+            snapshot,
             virtio_drv,
             ac97_drv,
             fx_scratch,
@@ -2195,6 +2231,7 @@ machine run_bundle_with_slices(
                     region_table_frame,
                     elf_stage_frame,
                     virtio_vq_frame,
+                    snapshot,
                     virtio_drv,
                     ac97_drv,
                     fx_scratch,
@@ -2225,6 +2262,7 @@ machine run_bundle_with_slices(
         region_table_frame: u64,
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
@@ -2254,6 +2292,7 @@ machine run_bundle_with_slices(
                     task_exec,
                     fx_base_frame,
                     virtio_vq_frame,
+                    snapshot,
                     virtio_drv,
                     ac97_drv,
                     fx_scratch,
@@ -2616,6 +2655,7 @@ machine run_bundle_with_slices(
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         fx_base_frame: u64,
         virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
@@ -2657,6 +2697,7 @@ machine run_bundle_with_slices(
             now_us,
             com2_irq_armed,
             virtio_vq_frame,
+            snapshot,
             virtio_drv,
             ac97_drv,
             empty_w
@@ -2751,6 +2792,7 @@ machine run_bundle_with_slices(
             now_us: u64,
             com2_irq_armed: @mutable bool,
             virtio_vq_frame: u64,
+            snapshot: @|firmware_snapshot|::Snapshot,
             virtio_drv: @mutable |vdrv|::VirtioInputDriver,
             ac97_drv: @mutable |ac97|::Ac97Driver,
             empty_w: @|sess|::ReadinessWait
@@ -2776,6 +2818,7 @@ machine run_bundle_with_slices(
                         now_us,
                         com2_irq_armed,
                         virtio_vq_frame,
+                        snapshot,
                         virtio_drv,
                         ac97_drv,
                         empty_w
@@ -2795,6 +2838,7 @@ machine run_bundle_with_slices(
             now_us: u64,
             com2_irq_armed: @mutable bool,
             virtio_vq_frame: u64,
+            snapshot: @|firmware_snapshot|::Snapshot,
             virtio_drv: @mutable |vdrv|::VirtioInputDriver,
             ac97_drv: @mutable |ac97|::Ac97Driver,
             empty_w: @|sess|::ReadinessWait
@@ -2825,6 +2869,7 @@ machine run_bundle_with_slices(
                 now_us,
                 com2_irq_armed,
                 virtio_vq_frame,
+                snapshot,
                 virtio_drv,
                 ac97_drv,
                 empty_w

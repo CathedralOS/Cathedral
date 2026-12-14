@@ -116,10 +116,11 @@ foundation         -> no implementation packages
   user boundary without importing distro code.
 - Pure hardware facts are an explicit kernel dependency on
   `platform/drivers/facts`; they carry no authority and import no kernel code.
-- The Omega UEFI ACPI adapter imports the pure ACPI table and q35 routing
-  packages. Boot owns the firmware session and physical reads. The parser
-  receives a copy of the DSDT and returns a GSI for an enumerated PCI pin.
-  [UEFI adapter](../../source/kernel/boot/uefi/firmware/acpi/q35_irq.omg)
+- The [UEFI adapter](../../source/kernel/boot/uefi/firmware/acpi/q35_tables.omg)
+  may import the pure ACPI table package for fixed data and snapshot validation.
+  The [optional driver](../../source/platform/drivers/firmware/acpi/README.md)
+  owns the AML interpreter and Q35 routing dependency. See the
+  [firmware boundary](../spec/boot/firmware_compatibility.md).
 - Omega's boot-to-core extent-provider edge is a boot wiring dependency, not
   license for userspace to import core.
 

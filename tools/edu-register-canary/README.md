@@ -151,8 +151,8 @@ selected rows and link paths with the independent ACPICA evaluations. Inserting
 and checksum moves the package six bytes. The same full-table command covers
 all rows in the relocated capture.
 
-For a complete DSDT the native canary loads the original `PICF`, `_PIC`
-and `_PRT` declarations into one owned AML Program. The PCI root method
+For a complete DSDT the Q35 resolver loads the original `PICF`, `_PIC`
+and `_PRT` into a private namespace. The PCI root method
 retains its lexical scope. After each call to `_PIC`, the canary reads back
 the named integer and runs the original `_PRT` control flow. At a terminal
 `Return(NameString)` the engine supplies the selected name and AML scope.
@@ -373,19 +373,24 @@ access. The firmware retains its IDT throughout the test.
 
 ## Kernel translation of the selected register page
 
-The `edu-window-test` boot profile asks for device ID 2 and runs the shared
-IPC lab. After activating the kernel page tables, the kernel enumerates the
+The [EDU profile](../boot-harness-rs/profiles/edu-window.json) starts an
+unprivileged supervisor. After activating its page tables, the kernel enumerates the
 root bus and walks the active CR3 for the first page of the unique EDU BAR.
 It checks the identity translation, write permission at every level, a
 supervisor-only leaf, effective execute-disable and reserved bits in huge
 leaves. The witness reads page tables and leaves the register lease to the
 driver. [Page walk](../../source/kernel/boot/uefi/lab/memory/mapping/device_window.omg)
 
-The runner requires both `EDU supervisor translation verified` and the IPC
-lab's final `Returned(0)`. A relocated EDU at 18.0 passed. Without an EDU,
-IPC completed and the missing translation witness failed the device test.
-With two EDU functions, IPC also completed and the kernel emitted no witness.
-[Boot profile](../boot-harness-rs/profiles/edu-window.json)
+With handoff version 6 the kernel retains a bounded DSDT copy and the
+endpoint coordinates. It verifies that all eight candidate Q35 links are
+masked and idle, then checks and restores register liveness. Only then can
+the [userspace driver](../../source/platform/drivers/firmware/acpi/README.md)
+read the snapshot through device ID 2. The supervisor checks an ungranted
+launch and a granted launch of the same program. Only the latter must
+return GSI 16 for the fixture at 19.0. The supervisor then runs the shared
+IPC lab. The runner requires the ordered witnesses and `Returned(0)`.
+A missing or ambiguous device cannot qualify this profile. Ordinary boot
+requires neither the device nor the interpreter.
 
 ## Borrowed state in the installed interrupt work callback
 
@@ -770,8 +775,11 @@ adds host-side positive and negative PAT/MTRR combination checks.
 
 ### Interrupt route after ExitBootServices
 
-Before exiting boot services the kernel checks the XSDT, MADT, FADT and DSDT
-and resolves the unique EDU endpoint's interrupt pin through the q35 routing
+The following results describe the former version 5 kernel. For the current
+split see [userspace routing](#kernel-translation-of-the-selected-register-page).
+
+Before exiting boot services that kernel checked the XSDT, MADT, FADT and DSDT
+and resolved the unique EDU endpoint's interrupt pin through the q35 routing
 package. The checksummed version 5 boot record carries the device, function,
 pin and GSI. After switching page tables the kernel reads PCI configuration
 again and reports the GSI only for the matching endpoint.

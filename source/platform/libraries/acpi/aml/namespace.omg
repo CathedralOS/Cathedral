@@ -117,6 +117,12 @@ public machine locate(
     space: |model|::Namespace,
     path: |model|::Path
 ) -> |model|::Lookup {
+    locate_in(@space, path)
+}
+machine locate_in(
+    space: @|model|::Namespace,
+    path: |model|::Path
+) -> |model|::Lookup {
     let entries: u64 = space.count;
     let objects: u64 = space.object_count;
     transition entries <= 32 && objects <= 64 && path.absolute && path.parents == 0 && |names|::path_valid(path) {
@@ -135,7 +141,7 @@ public machine locate(
             })
     }
     machine scan(
-        space: |model|::Namespace,
+        space: @|model|::Namespace,
         path: |model|::Path
     ) -> |model|::Lookup {
         let initial: |model|::Lookup = |model|::Lookup {
@@ -149,7 +155,7 @@ public machine locate(
     }
 }
 machine locate_loop(
-    space: |model|::Namespace,
+    space: @|model|::Namespace,
     path: |model|::Path,
     index: u64,
     count: u64,
@@ -164,15 +170,13 @@ machine locate_loop(
     }
 }
 machine locate_step(
-    space: |model|::Namespace,
+    space: @|model|::Namespace,
     path: |model|::Path,
     index: u64,
     result: |model|::Lookup
 ) -> |model|::Lookup {
-    let entry: |model|::Entry = entry_at(space, index);
-    let same: bool = |names|::path_equal(entry.path, path);
-    transition index < space.count && same {
-        true -> (|model|::Lookup { outcome: |model|::Outcome::Success, path: path, index: index, object: entry.object }),
+    transition index < space.count && index < 32 && |names|::path_equal(space.entries[index].path, path) {
+        true -> (|model|::Lookup { outcome: |model|::Outcome::Success, path: path, index: index, object: space.entries[index].object }),
         _ -> (result)
     }
 }
@@ -208,14 +212,11 @@ public machine primary_name(
     }
 }
 machine get_absolute(
-    space: |model|::Namespace,
+    space: @|model|::Namespace,
     path: |model|::Path
 ) -> |model|::Lookup {
-    let found: |model|::Lookup = locate(space, path);
-    let entry: |model|::Entry = entry_at(space, found.index);
-    let object: u64 = entry.object;
-    let count: u64 = space.object_count;
-    transition found.outcome == |model|::Outcome::Success && entry.has_object && object < count {
+    let found: |model|::Lookup = locate_in(space, path);
+    transition found.outcome == |model|::Outcome::Success && found.index < 32 && space.entries[found.index].has_object && found.object < space.object_count {
         true -> (found),
         _ -> (|model|::Lookup { outcome: |model|::Outcome::MissingObject, path: path, index: 0, object: 0 })
     }
@@ -597,6 +598,14 @@ public machine get(
     space: |model|::Namespace,
     path: |model|::Path
 ) -> |model|::Lookup {
+    get_in(@space, path)
+}
+// Execution can search several enclosing scopes for one name. Borrow the
+// namespace throughout the search, including each entry comparison.
+public machine get_in(
+    space: @|model|::Namespace,
+    path: |model|::Path
+) -> |model|::Lookup {
     transition path.absolute {
         true -> checked(space, path),
         _ ->
@@ -613,7 +622,7 @@ public machine get(
             })
     }
     machine checked(
-        space: |model|::Namespace,
+        space: @|model|::Namespace,
         path: |model|::Path
     ) -> |model|::Lookup {
         let result: |model|::Lookup = get_absolute(space, path);

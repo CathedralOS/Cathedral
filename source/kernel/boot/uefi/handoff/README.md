@@ -16,11 +16,17 @@ or failed pool release leaves the ranges empty. Version 4 used 65,944 bytes.
 
 [DXE map acquisition](../firmware/gcd/map.omg) · [Range validation](../../../../contracts/uefi/memory/gcd_inventory.omg)
 
-Version 5 appends one checksummed word at byte 65,944. The packet is now
-65,952 bytes. A zero word means the route is unavailable. A present word
-records the root-bus device and function, zero-based PCI interrupt pin and
-32-bit GSI. Boot records the route before sizing the BAR. The consumer matches
-the coordinates against its independent post-exit discovery, rejects reserved
-bits and can distinguish GSI zero from an absent route. Routing an interrupt
-and granting a driver access are separate operations.
+Version 6 replaces the version 5 resolved interrupt with a source word at
+byte 65,944 and up to 16,384 opaque bytes at byte 65,952. The packet occupies
+82,336 bytes. Zero means unavailable. A present word binds the byte count to
+the root-bus device, function and zero-based PCI pin. The checksum covers
+the word and the declared prefix. The remaining capacity never crosses the
+device grant. Version 5 packets are rejected.
+
+The [producer](../firmware/ownership/ownership.omg) checks the source's
+interrupt mode before sizing the BAR. The [consumer](../lab/memory/mapping/device_window.omg)
+checks the coordinates, reserved bits, length and pin mode against independent
+post-exit discovery. Only a matching observation can back a read-only
+[device grant](../interrupts/firmware_snapshot.omg). No interrupt number or
+hardware access rights come from the packet.
 [Encoding and validation](../../policy/storage/pci_interrupt.omg)

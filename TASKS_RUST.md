@@ -11,6 +11,37 @@ supplies a missing mechanism needed by that migration.
 
 Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host tooling.** Every shipping layer of Cathedral — the UEFI x86-64 93-syscall multi-task kernel (`source/kernel/`), all platform services/drivers/libraries (`source/platform/`), the complete desktop distribution (`source/distribution/`: shell, stock and independent matrices, installed apps, probes, and kernel labs), and all host tooling (`tools/boot-harness/harness-cli/`, `tools/boot-harness-rs/harness/`, `tools/omega-user/builder/`, and all 28 pure-Omega tools) — now builds and runs in pure Omega with zero Rust, zero Python, zero shell, and zero PowerShell scripts remaining anywhere in the repository. The entire `source-rs/` workspace, `tools/ports/`, `tools/source-layout/format-rust/`, and all legacy Python/shell host scripts have been deleted. Earlier migration entries below are historical milestones.
 
+### 2026-12-13 — Optional userspace AML
+
+The [firmware decision](wiki/spec/boot/firmware_compatibility.md) keeps AML
+execution out of kernel and bootstrap. The kernel's only ACPI library edge
+is the [table reader](source/platform/libraries/acpi/tables/build.omg).
+Source layout rejects interpreter imports from either side of that edge.
+Version 6 of the [handoff](source/kernel/boot/uefi/handoff/README.md) binds
+a bounded table copy to the observed PCI endpoint. The EDU profile checks
+all eight candidate links and restores register liveness independently.
+
+The [EDU supervisor](source/distribution/lab/edu/native/main.omg) runs the
+same [driver](source/platform/drivers/firmware/acpi/README.md) without and
+with the snapshot grant before the IPC tests. The driver drops the grant
+before interpreting the original Q35 methods. Its answer is diagnostic.
+There is no route installation, Operation Region provider or general AML
+service. The desktop supplies no interpreter. The two unresolved AML Store
+questions concern the compatibility library only.
+
+Windows validation passed the AML method and EDU canaries, storage layout,
+standalone CXE packaging, format check, ABI boundary checks, source layout
+(857 edges) and the layout and QEMU runner self-tests. The rebuilt UEFI
+kernel compiles 304 sources, down from 465. Its dependency manifest contains
+no interpreter, pipeline or Q35 resolver sources.
+
+The QEMU EDU boot returned GSI 16 at 19.0 and passed all five IPC phases.
+Earlier runs exhausted the guest stack when copying interpreter state.
+Frame setup, namespace lookup and four-field row parsing now avoid those
+copies. The test grants 256 stack pages and 144 private pages per driver
+launch. This verifies the fixture only. Broader AML programs may still
+exceed this budget. Desktop and final smoke and UART reruns are pending.
+
 ### 2026-12-13 — Boot Matrix and user session
 
 [Boot Matrix](source/distribution/matrix/boot/README.md) is the initial
@@ -11940,7 +11971,7 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   The boot record also carries the firmware's UC MMIO intervals.
   After switching CR3 the kernel requires an interval covering the entire
   selected register page in the EDU test. [Boot record](source/kernel/boot/uefi/handoff/README.md).
-  The version 5 handoff matches the firmware device, function and pin against
+  The former version 5 handoff matched the firmware device, function and pin against
   post-exit PCI discovery. Five full-kernel IPC boots covered GSI 16 at 19.0,
   GSI 20 at 18.0 and 18.1, absence and duplicate devices.
   [Full kernel route checks](tools/edu-register-canary/README.md#interrupt-route-after-exitbootservices).

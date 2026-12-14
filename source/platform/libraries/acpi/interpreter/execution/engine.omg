@@ -216,59 +216,30 @@ machine execution_entry_frame(
     let entries: u64 = space.space.count;
     let objects: u64 = space.space.object_count;
     transition budget <= 1024 && length <= 1024 && entries <= 32 && objects <= 64 {
-        true -> lookup(length, unit, space, definitions, method_path, arguments, count, size),
-        _ -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::Capacity, frame: |frames|::empty_frame() })
-    }
-    machine lookup(
-        length: u64,
-        unit: u64,
-        space: @|model|::ObjectStore,
-        definitions: @[|model|::MethodDefinition; 64],
-        method_path: |model|::Path,
-        arguments: @[|execution_model|::Operand; 7],
-        count: u64,
-        size: |integers|::IntegerSize
-    ) -> |execution_model|::FrameResult {
-        let found: |model|::Lookup = |execution_names|::execution_lookup(
-            @space.space,
-            method_path,
-            |model|::Path {
-                absolute: true,
-                parents: 0,
-                count: 0,
-                segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        false -> |execution_model|::FrameResult {
+                outcome: |execution_model|::ExecutionOutcome::Capacity,
+                frame: |frames|::empty_frame()
+            },
+        true -> {
+            let found: |model|::Lookup = |execution_names|::execution_lookup(
+                @space.space,
+                method_path,
+                |model|::Path {
+                    absolute: true,
+                    parents: 0,
+                    count: 0,
+                    segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                }
+            );
+            let index: u64 = found.object;
+            transition found.outcome == |model|::Outcome::Success && index < objects && index < 64 {
+                true -> |frames|::observed_frame(space.space.objects[index].value, index, definitions, arguments, count, size, unit, length),
+                false -> |execution_model|::FrameResult {
+                        outcome: |execution_model|::ExecutionOutcome::MissingObject,
+                        frame: |frames|::empty_frame()
+                    }
             }
-        );
-        let index: u64 = found.object;
-        let objects: u64 = space.space.object_count;
-        transition found.outcome == |model|::Outcome::Success && index < objects && index < 64 {
-            true -> frame(length, unit, space, definitions, index, arguments, count, size),
-            _ -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::MissingObject, frame: |frames|::empty_frame() })
         }
-    }
-    machine frame(
-        length: u64,
-        unit: u64,
-        space: @|model|::ObjectStore,
-        definitions: @[|model|::MethodDefinition; 64],
-        index: u64,
-        arguments: @[|execution_model|::Operand; 7],
-        count: u64,
-        size: |integers|::IntegerSize
-    ) -> |execution_model|::FrameResult
-        requires index < 64
-    {
-        let started: |execution_model|::FrameResult = |frames|::observed_frame(
-            space.space.objects[index].value,
-            index,
-            definitions,
-            arguments,
-            count,
-            size,
-            unit,
-            length
-        );
-        started
     }
 }
 public machine run_operands(

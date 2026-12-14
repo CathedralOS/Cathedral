@@ -1,0 +1,89 @@
+// Device reads expose only the PCI coordinates, the little-endian byte
+// count and a validated DSDT prefix. Drop the grant before interpreting it.
+use {runtime}/kernel.omg;
+
+const HANDLE: u64 = 0;
+const READ: u64 = 1;
+const RELEASE: u64 = 5;
+const HEADER: u64 = 5;
+
+data Source [copy] {
+    case NoGrant;
+    case Unavailable;
+    case Present(device: u8, pin: u8, length: u64);
+}
+
+machine load(
+    gate: @|kernel|::Gate,
+    table: @mutable [u8; 16384]
+) -> Source
+    reaches none
+    blocks?
+{
+    let handle: u64 = blocks? |kernel|::Kernel::device_op(gate, HANDLE, 0, 0, 0);
+    transition handle < |kernel|::ERROR_BASE {
+        true -> {
+            let source: Source = blocks? fetch(gate, handle, table);
+            let released: u64 = blocks? |kernel|::Kernel::device_op(gate, RELEASE, handle, 0, 0);
+            match released == 0 {
+                true -> source,
+                false -> Source::Unavailable
+            }
+        },
+        false ->
+            match handle == |kernel|::BAD_HANDLE {
+                true -> Source::NoGrant,
+                false -> Source::Unavailable
+            }
+    }
+}
+
+machine fetch(
+    gate: @|kernel|::Gate,
+    handle: u64,
+    table: @mutable [u8; 16384]
+) -> Source
+    reaches none
+    blocks?
+{
+    let device: u64 = blocks? |kernel|::Kernel::device_op(gate, READ, handle, 0, 0);
+    let function: u64 = blocks? |kernel|::Kernel::device_op(gate, READ, handle, 1, 0);
+    let pin: u64 = blocks? |kernel|::Kernel::device_op(gate, READ, handle, 2, 0);
+    let lo: u64 = blocks? |kernel|::Kernel::device_op(gate, READ, handle, 3, 0);
+    let hi: u64 = blocks? |kernel|::Kernel::device_op(gate, READ, handle, 4, 0);
+    let length: u64 = lo | ((hi & 255) << 8);
+    transition device < 32 && function < 8 && pin < 4 && lo < 256 && hi < 256 && length > 36 && length <= 16384 {
+        true ->
+            match blocks? copy(gate, handle, table, length) {
+                true -> Source::Present { device: device as u8, pin: pin as u8, length: length },
+                false -> Source::Unavailable
+            },
+        false -> Source::Unavailable
+    }
+}
+
+machine copy(
+    gate: @|kernel|::Gate,
+    handle: u64,
+    table: @mutable [u8; 16384],
+    left: u64
+) -> bool
+    requires left <= 16384
+    reaches none
+    blocks?
+    terminates by left
+{
+    transition left > 0 {
+        true -> {
+            let byte: u64 = blocks? |kernel|::Kernel::device_op(gate, READ, handle, HEADER + left - 1, 0);
+            transition byte <= 255 {
+                true -> {
+                    table[left - 1] = byte as u8;
+                    blocks? copy(gate, handle, table, left - 1)
+                },
+                false -> false
+            }
+        },
+        false -> true
+    }
+}

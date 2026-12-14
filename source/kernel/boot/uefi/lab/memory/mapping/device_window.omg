@@ -13,6 +13,7 @@ use {uefi_memory}/gcd_inventory.omg as ranges;
 use lab/memory/bundle_stage.omg as stage;
 use {boot_storage}/pci_interrupt.omg;
 use {bootstrap_interrupts}/bundle_v2.omg;
+use {bootstrap_interrupts}/firmware_snapshot.omg;
 use {bootstrap_interrupts}/edu_discovery.omg as discovery;
 use {bootstrap_interrupts}/pci_interrupt_mode.omg;
 use {bootstrap_interrupts}/serial.omg;
@@ -26,14 +27,16 @@ data LeafCheck [copy] {
     case Valid(pat_index: u64);
 }
 
-// The boot route is issued only after the q35 MADT check identifies this controller.
+// The fixed MADT check identifies the controller. No firmware methods run here.
 const Q35_IO_APIC: u64 = 0xfec00000;
 
 machine qualify(
     root: u64,
     bundle: @|bundle_v2|::ParsedBundle,
     uc_mmio: @[u64; 32],
-    route: u64
+    source: u64,
+    definition: @[u8; 16384],
+    snapshot: @mutable |firmware_snapshot|::Snapshot
 )
     requires address::Bound == 18446744073709551616
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
@@ -43,28 +46,32 @@ machine qualify(
     crashes? Trap
     crashes? Abort
 {
+    snapshot.length = 0;
     transition requested(bundle, 0) {
         true ->
             match |discovery|::root_bus() {
                 |discovery|::Endpoint::Found { device, function, base, pin } -> {
                     let bar_verified: bool = report(root, base, uc_mmio);
-                    let current: |pci_interrupt|::Route = match |pci_interrupt_mode|::on_pin(device, function, pin) {
-                        true -> |pci_interrupt|::for_endpoint(route, device, function, pin),
-                        false -> |pci_interrupt|::Route::Unavailable
+                    let current: |pci_interrupt|::Snapshot = match |pci_interrupt_mode|::on_pin(device, function, pin) {
+                        true -> |pci_interrupt|::for_endpoint(source, device, function, pin),
+                        false -> |pci_interrupt|::Snapshot::Unavailable
                     };
                     match current {
-                        |pci_interrupt|::Route::Line { gsi } -> {
-                            |serial|::serial_slice("EDU firmware interrupt GSI ");
-                            |serial|::serial_u64(gsi as u64);
-                            |serial|::serial_slice("\r\n");
-                            let idle: bool = report_controller(root, uc_mmio, gsi as u32);
-                            match idle && bar_verified && device < 32 && function < 8 {
-                                true -> |edu_liveness|::qualify(base, device, function),
+                        |pci_interrupt|::Snapshot::Present { length } -> {
+                            let idle: bool = report_controller(root, uc_mmio);
+                            match idle && bar_verified && device < 32 && function < 8 && |edu_liveness|::qualify(base, device, function) {
+                                true -> {
+                                    snapshot.device = device;
+                                    snapshot.function = function;
+                                    snapshot.pin = pin;
+                                    snapshot.bytes = $definition;
+                                    snapshot.length = length as u64;
+                                },
                                 false -> {
                                 }
                             };
                         },
-                        _ -> |serial|::serial_slice("EDU firmware interrupt route unavailable\r\n")
+                        _ -> |serial|::serial_slice("EDU firmware snapshot unavailable\r\n")
                     };
                 },
                 _ -> {
@@ -74,12 +81,12 @@ machine qualify(
         }
     }
 }
-// Inspect only the selected entry. The exclusive boot path restores IOREGSEL
+// Check the entire q35 PCI link range before touching the test BAR. A
+// userspace observation never selects a register. Boot restores IOREGSEL
 // after each transfer. All redirection words stay under firmware ownership.
 machine report_controller(
     root: u64,
-    uc_mmio: @[u64; 32],
-    gsi: u32
+    uc_mmio: @[u64; 32]
 ) -> bool
     requires address::Bound == 18446744073709551616
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
@@ -96,7 +103,7 @@ machine report_controller(
             match walk(root, Q35_IO_APIC, 39, false) {
                 LeafCheck::Valid { pat_index } ->
                     match verify_hardware_mtrr_uc(Q35_IO_APIC, pat_index) {
-                        true -> inspect_entry(gsi),
+                        true -> inspect_links(16),
                         false -> {
                             |serial|::serial_slice("EDU I/O APIC cache type unavailable\r\n");
                             false
@@ -113,6 +120,30 @@ machine report_controller(
         }
     }
 }
+machine inspect_links(
+    gsi: u32
+) -> bool
+    requires address::Bound == 18446744073709551616 && gsi >= 16 && gsi <= 23
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
+    invokes |layout|::ResourceProfileSupply<|mmio|::WriteRole>
+    crashes? Trap
+    crashes? Abort
+    terminates by 23u32 - gsi
+{
+    transition {
+        !inspect_entry(gsi) -> {
+            |serial|::serial_slice("EDU I/O APIC entry unavailable\r\n");
+            false
+        },
+        gsi < 23 -> inspect_links(gsi + 1),
+        _ -> {
+            |serial|::serial_slice("EDU I/O APIC links masked and idle\r\n");
+            true
+        }
+    }
+}
+
 machine inspect_entry(
     gsi: u32
 ) -> bool
@@ -144,16 +175,7 @@ machine inspect_entry(
             },
         _ -> false
     };
-    match available {
-        true -> {
-            |serial|::serial_slice("EDU I/O APIC entry masked and idle\r\n");
-            true
-        },
-        false -> {
-            |serial|::serial_slice("EDU I/O APIC entry unavailable\r\n");
-            false
-        }
-    }
+    available
 }
 machine requested(
     bundle: @|bundle_v2|::ParsedBundle,

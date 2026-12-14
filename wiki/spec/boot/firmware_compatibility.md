@@ -4,6 +4,39 @@ Cathedral supports machines that meet a published platform profile. Booting
 through the [standard UEFI entry](uefi_entry_handoff.md) alone does not
 qualify a machine. A new machine can still depend on legacy firmware behavior.
 
+## AML is optional userspace compatibility
+
+The kernel must establish memory management, scheduling, IPC and the initial
+userspace program without an AML interpreter. This includes the firmware
+entry and handoff. A platform that cannot reach this point needs an
+independent bootstrap implementation before Cathedral can support it.
+
+Boot may read fixed ACPI tables, validate table envelopes and retain bounded
+copies for subsequent grants. It must not decode AML declarations, build a
+namespace, evaluate methods or depend on a firmware method result for startup.
+
+The boot composition may include an ACPI compatibility driver as an ordinary
+userspace program. It can arrive in the boot bundle before persistent storage
+is available. The owner selects its image, budgets and explicit grants. A
+profile that needs no AML can omit the program entirely.
+
+- A table copy conveys information only. Firmware addresses, resource
+  declarations and method results never confer hardware authority. Grant
+  access to the minimum required data and operations independently.
+- Operation Region access requires a separately authorized provider or
+  hardware grant. Refuse unsupported operations. No implicit physical memory,
+  port, controller or interrupt access follows from loading a table.
+- Native and compatibility drivers expose the same Cathedral operations to
+  their consumers. Platform clients need no AML paths, method names or
+  interpreter handles. Only the driver boundary handles firmware details.
+- Treat a failed driver or an unsupported method as an unavailable feature.
+  A missing required feature fails qualification for that profile. Keep
+  unsupported optional features isolated and preserve the native boot path.
+  Do not retry in the kernel or broaden authority for compatibility.
+
+The [Q35 example](../../../source/platform/drivers/firmware/acpi/README.md)
+uses a read-only snapshot and returns an interrupt number as an observation.
+
 ## Native ACPI identity
 
 The platform adapter selects the profile before evaluating firmware AML and
