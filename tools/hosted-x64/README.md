@@ -77,6 +77,14 @@ keep their limit of 16 million instructions.
   Each instruction or REP element consumes one step. A slice can yield
   with RUN, stop at INT 80 with TRAP, or fault. Only an explicit reply
   resumes a trap. Discard the machine on fault.
+* [Saturating arithmetic](core/saturating.omg) recognizes two common
+  Omega instruction sequences used in drawing. The interpreter checks
+  every opcode and register, including possible aliasing, before doing
+  the equivalent unsigned arithmetic. It preserves the final SUB flags
+  and charges all four or six steps. Short slices and incomplete fetch
+  windows use ordinary decoding. [Memory moves](core/operands.omg)
+  reuse the fetched selector and keep the same address and permission
+  checks for loads and stores.
 * [Integer switches](core/ladder.omg) can execute consecutive comparisons
   of a register with increasing signed bytes, each followed by a near JE,
   in one pass. A 16-entry cache holds only start addresses and pair
@@ -117,7 +125,8 @@ keep their limit of 16 million instructions.
   protection at both edges of the code range, a partial-copy attempt,
   instruction length and step limits, and arithmetic.
   [Execution tests](block_checks.omg) compare switch results against
-  ordinary decoding at every slice boundary and check a truncated branch,
+  ordinary decoding at every slice boundary. They also exercise arithmetic
+  overflow, aliasing, stack operands, conditional jumps, truncated fetches,
   overlapping copies, partial faults, large repeats and zero-count completion.
   [Mapping tests](limits.omg) cover guard pages, out-of-order publication,
   freeze, stale handles and zeroing on reuse. Each sample starts again

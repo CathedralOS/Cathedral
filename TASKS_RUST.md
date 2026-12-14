@@ -604,6 +604,20 @@ Colors, installed Folio and displayed its two saved files. The updated
 harness self-tests passed on Linux and under Wine. Source layout passed
 with 867 Omega edges and the ABI boundary check passed.
 
+The Folio Preview disk verified 1,267 records. The same Folio executable
+listed its private files after restarting both the saved Windows workspace
+under Wine and a writable QEMU guest. Each retained its own data. A second
+fresh guest with the optimized Chooser booted and launched Folio. The
+second launcher page matched its prior QEMU screenshot pixel for pixel.
+
+Five interleaved Linux runs per build on one CPU measured the standalone
+Chooser picker, launcher, input and resize test. Median user CPU was
+2.570 s before interpreter changes, 2.123 s with the new interpreter and
+1.291 s after also caching caption lengths and pruning interior pixel work.
+These are whole-test times. One click takes only part of that work.
+Interpreter checks compare 330 more cases against the general decoder.
+Monitor includes the current Matrix's staged launcher and wallpaper.
+
 #### Previous desktop baseline
 
 The previous interactive staging test reused the compatibility UEFI kernel

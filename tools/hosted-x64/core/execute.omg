@@ -7,6 +7,7 @@ use arithmetic.omg as alu;
 use control.omg;
 use wide.omg;
 use ladder.omg;
+use saturating.omg;
 
 public machine run(m: @mutable |cpu|::Cpu, fuel: u64) terminates? {
     transition fuel > 0 && m.status == |cpu|::RUN {
@@ -57,11 +58,38 @@ machine window(m: @mutable |cpu|::Cpu, offset: u64, fuel: u64) -> u64 requires o
             let selector: u64 = match rex != 0 { true -> m.ram[offset + 2] as u64, false -> second };
             let n: u64 = match (rex & 8) != 0 { true -> 8, false -> 4 };
             m.next = match rex != 0 { true -> m.pc +% 2, false -> m.pc +% 1 };
+            let group: u64 = match rex >= 0x48 && selector >= 0xc0 && (code == 0x89 || code == 0x39) {
+                true -> |saturating|::run(m, offset, rex, code, selector, fuel),
+                false -> 0
+            };
             transition {
+                group > 0 -> (group),
                 code == 0x83 && selector >= 0xf8 -> |ladder|::compare(m, rex, selector, n, fuel),
                 selector >= 0xc0 && (code == 0x89 || code == 0x8b || code == 0x85
                     || (code < 0x40 && (code & 5) == 1)) -> {
                     registers(m, rex, code, selector, n);
+                    1
+                },
+                selector < 0xc0 && (code == 0x89 || code == 0x8b || code == 0x8d) -> {
+                    |op|::memory_move(m, rex, code, selector, n);
+                    1
+                },
+                code >= 0x70 && code <= 0x7f -> {
+                    let take: bool = |alu|::condition(@m.flags, code);
+                    let delta: u64 = match take { true -> |op|::extend(selector, 1), false -> 0 };
+                    m.next = m.next +% 1 +% delta;
+                    1
+                },
+                code == 0x0f && selector >= 0x80 && selector <= 0x8f -> {
+                    let take: bool = |alu|::condition(@m.flags, selector);
+                    m.next = m.next +% 1;
+                    |control|::branch(m, 4, take);
+                    1
+                },
+                code >= 0xb8 && code <= 0xbf -> {
+                    let index: u64 = (code & 7) | ((rex & 1) << 3);
+                    let v: u64 = |cpu|::take(m, n);
+                    match m.status == |cpu|::RUN { true -> { m.regs[index & 15] = v; }, false -> {} };
                     1
                 },
                 _ -> { dispatch(m, false, false, rex, code, n); 1 }
