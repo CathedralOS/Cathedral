@@ -1302,6 +1302,15 @@ The Field planner now uses the pinned alignment helper across its 64-bit domain.
 
 Normal PCI_Config fields expose their complete, bounded native configuration byte interval and address through the detached Program query. [Pinned field and end-of-function cases](source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-field-locations)
 
+The ACPI-005 native method suite exercises all 13 original region and field
+methods with scripted replies at both AML Integer widths. Eleven reproduce
+the pinned Rust accesses. For two IndexField methods Cathedral follows ACPICA
+on data width and selector repetition. Ordinary execution still stops at the
+unresolved region boundary without a provider.
+[Normal fields](tools/acpi-method-canary/normal_method_fields.omg) ·
+[Banked and indexed fields](tools/acpi-method-canary/indirect_field_traces.omg) ·
+[PCI configuration](tools/acpi-method-canary/pci_method_words.omg)
+
 A method can now load an explicitly supplied OEM definition block by signature, OEM ID and table ID. [Catalog, namespace root and parameter handling](source/platform/libraries/acpi/pipeline/PORT.md#loading-an-oem-definition-block-by-name)
 
 DataTableRegion binds checked SDT identities to their supplied physical ranges during module and method execution. [Memory-map requirements and reference comparisons](source/platform/libraries/acpi/aml/operation-regions.PORT.md#supplying-an-sdt-location)
