@@ -85,11 +85,12 @@ backing. A saved profile can alternate between staged and linked runs
 without converting its on-disk format. Drafts and interpreter memory stay
 out of saved profiles.
 
-The host conservatively tracks possible edits until the guest can answer
-the owner's loss survey. The Save button and F1 both request a save. A
-confirmed write can clear this warning. A denied save, an edit queued
-after a save, or multiple queued write commands can leave it set. Resolve
-the draft inside the app before closing the workspace.
+The Save button and F1 both request a save. A confirmed write can clear
+the draft warning. An edit queued after a save or overlapping requests
+can leave it set. Before closing, the [owner](loss.omg) can ask a parked
+stock app with storage about remaining changes. A dirty answer or an
+unavailable reply keeps the warning. With storage withheld, the owner
+keeps its conservative guard on edits.
 
 ## Verification
 

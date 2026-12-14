@@ -2,6 +2,7 @@
 // the Win32 event pump. Keep native window dispatch covered separately.
 use {system}/console.omg;
 use workspace.omg;
+use loss.omg;
 use action_checks.omg;
 use panes.omg;
 use desk.omg;
@@ -81,6 +82,7 @@ machine entry() blocks? crashes? Trap terminates? {
     match w.library.ready {
         true -> {
             check(|stock_checks|::exercise(@w.library));
+            loss_check(@w.library.images[1]);
             w.library.ready = false;
             |console|::Console::write_line("PASS: launched and saved both stock CXEs, verified isolation and relaunch");
         },
@@ -1075,4 +1077,75 @@ machine shell() blocks? crashes? Trap terminates? {
     verify(|install|::change(@mutable w, @mutable s, @file, 5) in |packages|::Result::Removed
         && w.levels[0].bar.app.entries.count == 4 && !w.io.failed, "FAIL: interpreted catalogue removal");
     |console|::Console::write_line("PASS: interpreted app launch and independent nested Chooser instances");
+}
+
+// Install the same Notes image as an independent app. It receives a
+// private store, an ordinary control peer and no stock-role privileges.
+machine loss_check(app: @|packages|::Package) crashes? Trap terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    let n: u64 = app.length;
+    check(n > 0 && n <= 2097152);
+    match n <= 2097152 {
+        true -> {
+            check(|packages|::install(@mutable w.shelves[0], @app.bytes[0..n], true) in |packages|::Result::Added);
+            check(|packages|::install(@mutable w.shelves[1], @app.bytes[0..n], true) in |packages|::Result::Added);
+        },
+        false -> {}
+    };
+    |workspace|::start(@mutable w, @mutable s);
+    click(@mutable w, @mutable s, 400, 300);
+    key(@mutable w, @mutable s, 5);
+    |workspace|::shortcut(@mutable w, @mutable s, 3);
+    verify(park(@mutable w, @mutable s, 0, 4096), "FAIL: did not park installed Notes");
+    key(@mutable w, @mutable s, 15);
+    verify(!|loss|::branch(@mutable w, 0), "FAIL: cleared an in-flight input");
+    check(park(@mutable w, @mutable s, 0, 4096));
+    let steps: u64 = w.levels[0].guests[0].machine_state.steps;
+    let a: |rect|::Rectangle = |desk|::area(@w.levels[0]);
+    let r: |rect|::Rectangle = |panes|::local(|panes|::frame(w.levels[0].windows.items[5], a), a);
+    click(@mutable w, @mutable s, r.x +| r.width -| 18, r.y +| 18);
+    verify(|workspace|::needs_prompt(@mutable w, @mutable s)
+        && steps == w.levels[0].guests[0].machine_state.steps, "FAIL: surveyed draft changed or closed");
+    |workspace|::confirm(@mutable w, @mutable s, false);
+    key(@mutable w, @mutable s, 6);
+    check(park(@mutable w, @mutable s, 0, 4096));
+    verify(w.shelves[0].items[0].files.count == 1, "FAIL: installed save did not publish");
+    verify(|loss|::branch(@mutable w, 0), "FAIL: saved install reported loss");
+    click(@mutable w, @mutable s, r.x +| r.width -| 18, r.y +| 18);
+    verify(!|workspace|::needs_prompt(@mutable w, @mutable s) && w.levels[0].guests[0].state == |runner|::EMPTY,
+        "FAIL: saved install refused ordinary close");
+    |console|::Console::write_line("PASS: live installed Notes protected changes and closed after save without a prompt");
+    |workspace|::shortcut(@mutable w, @mutable s, 2);
+    |workspace|::shortcut(@mutable w, @mutable s, 3);
+    check(park(@mutable w, @mutable s, 1, 4096));
+    key(@mutable w, @mutable s, 16);
+    check(park(@mutable w, @mutable s, 1, 4096));
+    verify(!|loss|::branch(@mutable w, 0), "FAIL: nested draft escaped the parent survey");
+    let x: u64 = w.levels[0].bar.view.bar.x +| w.levels[0].bar.app.dock.pins
+        +| w.levels[0].bar.app.dock.pitch *| 3 -| 10;
+    click(@mutable w, @mutable s, x, 531);
+    verify(w.depth == 2 && w.live == 2, "FAIL: parent closed child with installed draft");
+    key(@mutable w, @mutable s, 6);
+    check(park(@mutable w, @mutable s, 1, 4096));
+    click(@mutable w, @mutable s, x, 531);
+    verify(w.depth == 1 && w.live == 1 && !w.io.failed, "FAIL: parent did not retire saved child on X");
+    |workspace|::shortcut(@mutable w, @mutable s, 2);
+    |workspace|::shortcut(@mutable w, @mutable s, 3);
+    check(park(@mutable w, @mutable s, 1, 4096));
+    key(@mutable w, @mutable s, 3);
+    check(park(@mutable w, @mutable s, 1, 4096));
+    |workspace|::up(@mutable w, @mutable s);
+    verify(w.live == 2 && w.depth == 1 && |loss|::branch(@mutable w, 0), "FAIL: parked nested save");
+    |workspace|::leave(@mutable w, @mutable s, true);
+    verify(w.depth == 0 && w.live == 0 && w.shelves[1].items[0].files.count == 1, "FAIL: logout lost a private publication");
+    |console|::Console::write_line("PASS: parent logout surveyed a parked child without advancing its installed app");
+}
+machine park(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, i: u64, remaining: u64) -> bool
+requires i < 3 terminates? {
+    transition {
+        w.levels[i].guests[0].state == |runner|::PARKED -> (true),
+        remaining > 0 && |workspace|::pulse(w, s) -> park(w, s, i, remaining -| 1),
+        _ -> (false)
+    }
 }

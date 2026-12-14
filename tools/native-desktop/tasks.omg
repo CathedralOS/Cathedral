@@ -19,6 +19,7 @@ public data Owner {
     maximum: u64;
     protected_notes: bool;
     protected_child: bool;
+    review_child: u64;
     parked: bool;
     no_app_storage: bool;
     changed: bool;
@@ -140,7 +141,10 @@ public machine row(o: @Owner, i: u64) -> [u64; 8] {
 
 // A nested owner includes inactive editors when answering its parent's LOSS.
 public machine safe_to_close(o: @Owner) -> bool {
-    let answer: |control|::LossAnswer = match o.stock_pending[0] || o.stock_pending[1] || o.protected_notes || o.uncertain[0] || o.uncertain[1] {
+    safe_with_clients(o, !o.stock_pending[0] && !o.stock_pending[1] && !o.uncertain[0] && !o.uncertain[1])
+}
+public machine safe_with_clients(o: @Owner, cleared: bool) -> bool {
+    let answer: |control|::LossAnswer = match o.protected_notes || !cleared {
         true -> |control|::LossAnswer::Uncertain, false -> |control|::LossAnswer::NothingToLose
     };
     |control|::decide_close(false, answer) in |control|::CloseDecision::Stop
@@ -150,7 +154,11 @@ public machine close(o: @mutable Owner) -> bool {
     let program: u64 = active(o);
     // The host surveys all descendants before retiring a nested owner.
     transition {
-        program == 0 || (program == MATRIX && o.protected_child) || (program == NOTES && o.protected_notes) -> (false),
+        program == 0 || (program == NOTES && o.protected_notes) -> (false),
+        program == MATRIX && o.protected_child -> {
+            o.review_child = ticket(o, MATRIX);
+            false
+        },
         (program == COLORS && o.stock_pending[0]) || (program == NOTES && o.stock_pending[1])
             || (program == 5 && o.uncertain[0]) || (program == 6 && o.uncertain[1]) -> {
             o.confirm = ticket(o, program);

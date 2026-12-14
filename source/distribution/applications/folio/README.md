@@ -31,10 +31,17 @@ the draft. A failed publication retains the draft and blocks further writes
 until a readback, avoiding duplicate creates after lost replies.
 
 **Session** means the Storage import was unavailable. Saves in this mode
-live only in Folio's memory until the app exits. **Private** means the app
+show **In RAM** and live only in Folio's memory until the app exits.
+**Private** means the app
 uses a granted store. Its lifetime depends on the environment. A fresh CINE
 installation, a scratch preview and a saved installation have different
 lifetimes. In a saved workspace, removing the app removes its private files.
+
+Folio answers the owner's loss survey for the whole directory. A changed
+draft, a pending write or an unconfirmed publication reports work at risk.
+A confirmed private save or successful directory readback resolves the
+publication. Session-only files remain at risk even when a different file
+is selected or the current draft is blank.
 
 ## Build and run
 
@@ -71,6 +78,8 @@ with `build/preview.cxe`.
   240 × 144 view using the distribution [typeface](../../libraries/typography/).
 - [Model check](check/main.omg) covers creation, updates, malformed records,
   stale acknowledgements, pointer selection and raster bounds.
+- [CINE process check](../../../../tools/hosted-folio/README.md) exercises
+  the built executable, including loss surveys with and without Storage.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/folio-check source/distribution/applications/folio/check/build.omg

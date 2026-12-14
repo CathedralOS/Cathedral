@@ -60,6 +60,30 @@ a limit of 256 million instructions. The limit renews on wake and when the
 guest consumes input. The caller controls instruction slices. Ordinary apps
 keep their limit of 16 million instructions.
 
+## Checking for unsaved work
+
+Before closing a task, its owner can call
+[`survey`](core/process.omg) on a parked ordinary application. It asks
+that single instance the distribution's `LOSS` question through the
+[shared.v4 control channel](core/loss.omg). No work runs during a repaint.
+A busy application, pending input, a missing owner wait, an outstanding
+transfer or a Chooser provider returns `Unknown`.
+
+The inquiry runs on a temporary copy of the CPU and RAM with only its
+owner pages mapped. The original remains parked. The copy has a fixed
+virtual clock, no queued input and no storage or display service. It
+can execute up to 65,536 instructions and handle up to 128 traps. The
+first matching reply ends the inquiry. An optional standalone receipt
+acknowledgement may precede it. Every other publication, timeout, fault
+or unrelated service request yields `Unknown`. The copy is discarded
+in all cases, so even a cancelled close leaves the original state intact.
+
+`Clean` and `Dirty` describe the application's own report at that instant.
+A report grants no rights, says nothing about another task and expires
+as soon as the instance advances. Treat `Unknown` as possible unsaved
+work. The [survey checks](loss_checks.omg) repeat inquiries across real
+input and saves, exercise both budgets and corrupt every reply field.
+
 ## Execution and checks
 
 * [Loader and memory](core/state.omg) use the kernel [program decoder](../../source/kernel/core/user_tasks/program.omg) and

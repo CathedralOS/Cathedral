@@ -25,9 +25,17 @@ omega build --target windows_x86_64 --build-dir build/hosted-folio tools/hosted-
 The [check](main.omg) runs the CXE in the [CINE interpreter](../hosted-x64/README.md).
 It checks every pixel of the empty editor's first line, including the caret,
 to catch stray glyphs in blank cells. It then types and saves two files,
-launches a fresh process with the same private
-volume, opens a file by pointer and checks both files' bytes and revisions.
+launches a fresh process with the same private volume, opens a file by
+pointer and checks both files' bytes and revisions.
 It also refuses a write, restores write access and checks that pressing Save
 again cannot replay the failed publication. Finally, it launches without a
 Storage offer and checks that the app still interacts without publishing
-to a volume. Window dispatch and guest kernel execution need separate tests.
+to a volume.
+
+The check sends the owner's LOSS request to the parked app between
+operations. A draft must report changes until saved. An unconfirmed create
+of an empty file must still report risk until the user reloads. With
+Storage withheld, a file saved in memory must keep reporting risk after
+switching to a new file or opening the directory. Each survey must leave
+the live frame and write counts untouched. Window dispatch and guest
+kernel execution need separate tests.

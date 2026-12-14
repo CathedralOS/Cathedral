@@ -20,6 +20,7 @@ use wallpaper.omg;
 use hosted_chooser.omg;
 use launcher.omg;
 use tasks.omg;
+use loss.omg;
 use routing.omg;
 use settings.omg;
 use editor.omg;
@@ -381,6 +382,13 @@ machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, target: u64,
             false -> {}
         };
         let into_child: bool = step(@mutable w.io, @mutable w.levels[i], s, bar, e);
+        match bar && |loss|::child(w, i) {
+            true -> {
+                release(@mutable w.io, @mutable w.levels[i], |tasks|::MATRIX);
+                w.levels[i].bar.refresh = true;
+            },
+            false -> {}
+        };
         launch(w, s, i);
         match revision != w.levels[i].bar.directory.config.revision || notes != w.levels[i].notes.files.writes || colors != w.levels[i].colors.revision {
             true -> publish(w, i),
@@ -622,8 +630,8 @@ machine resume(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |s
         },
         id >= 5 && id <= 6 -> {
             let k: u64 = id - 5;
-            // No LOSS peer in this ABI yet. Preserve an edited task until
-            // explicit user consent or an actual guest exit.
+            // Input marks the instance for an owner LOSS check on close.
+            // Never clear this guard from a save-shaped event alone.
             l.bar.owner.uncertain[k] = l.bar.owner.uncertain[k] || e.kind != 0;
             transition { _ -> |guest|::deliver(@mutable l.guests[k], s, e, focus) }
         },
@@ -670,7 +678,7 @@ machine close(w: @mutable Session, s: @mutable |screen|::Screen, all: bool, disc
     let first: u64 = match all { true -> 0, false -> w.depth -| 1 };
     transition {
         w.depth == 0 -> {},
-        !discard && !can_leave(w, first) -> { w.refused = true; },
+        !discard && !|loss|::branch(w, first) -> { w.refused = true; },
         _ -> {
             w.refused = false;
             retire(w, first);
@@ -793,6 +801,29 @@ requires i < 3 terminates? {
     release(@mutable w.io, @mutable w.levels[i], id);
     refresh(@mutable w.io, @mutable w.levels[i], s);
     transition { _ -> reveal(w, s, i) }
+}
+// A title-bar or Chooser close request reaches this point with a
+// specific ticket. Only the installed instance can clear its own guard.
+public machine needs_prompt(w: @mutable Session, s: @mutable |screen|::Screen) -> bool terminates? {
+    let i: u64 = w.depth -| 1;
+    transition i < 3 && pending_close(w) {
+        true -> {
+            let id: u64 = |tasks|::active(@w.levels[i].bar.owner);
+            transition {
+                w.levels[i].bar.owner.confirm != ticket(w) -> {
+                    w.levels[i].bar.owner.confirm = 0;
+                    false
+                },
+                |loss|::clean(@mutable w.levels[i], id) -> {
+                    w.levels[i].bar.owner.confirm = 0;
+                    finish(w, s, i, id);
+                    false
+                },
+                _ -> (true)
+            }
+        },
+        false -> (false)
+    }
 }
 public machine pending_close(w: @Session) -> bool {
     let i: u64 = w.depth -| 1;
