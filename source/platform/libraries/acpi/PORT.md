@@ -576,6 +576,21 @@ The ACPICA column uses acpiexec 20250404.
 | Implicit cast on Store | 0xffffffff | 0 | 0xffffffff |
 | Existing String extent | 0 | 0 | 0 |
 
+The [native checks](../../../../tools/acpi-method-canary/readme_examples.omg)
+also run the same AML at the 64-bit Integer width. The two true comparisons
+return 0xffffffffffffffff. The original comparisons alone cannot prove what
+the Store wrote. Two controls keep the Store and return its destination.
+Cathedral and ACPICA 20250404 give the following results with iASL `-oa`
+and DSDT revisions 1 and 2.
+
+| Control | 32-bit Integers | 64-bit Integers |
+| --- | --- | --- |
+| Store 0x4f4f46 in the named String TEST, then return TEST | `"004F4F46"` | `"00000000004F4F46"` |
+| Store 321 in Local1 after it held RefOf(Local0), then return Local1 | 321 | 321 |
+
+The original rebinding method separately checks that Local0 stays 123.
+These observations leave the Rust differences above in the comparison record.
+
 The fifth example, `package_outside_of_control_method`, takes a different
 entry point. Its 49-byte DSDT stores a Package in Local0 during module
 initialization and indexes that local into Debug. The pinned Rust test passed.
