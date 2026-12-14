@@ -648,12 +648,13 @@ as Windows and Folio in the preview slot. Fresh and cold desktop and
 recursive runs passed, including the disk guards and 1,604 records on
 the desktop run. Earlier compatibility runs below are historical.
 
-**Next.** Resolve [document visibility](OWNER_QUESTIONS.md) before
-granting an independent guest Files app any default collection. Keep the
-guest's ordinary no-document launch available. Exercise the update picker
-and focus on native Windows and measure interaction latency independently
-of interpreter CPU checks. The Store and external agent services remain
-deferred.
+**Next.** Implement the [Files role](wiki/spec/human_surface/compositor_and_seat.md#files-role)
+for a replaceable guest app. Test that a replacement can query the same
+metadata and request launches while previews, content reads and deletion
+require separate authority. Keep the guest's ordinary no-document launch
+available. Exercise the update picker and focus on native Windows and
+measure interaction latency independently of interpreter CPU checks.
+The Store and external agent services remain deferred.
 
 The [Chooser bar](source/distribution/applications/chooser/README.md)
 uses icons in both compact and expanded views. Each Matrix centers Ask

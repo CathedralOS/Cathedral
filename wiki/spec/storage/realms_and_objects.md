@@ -45,6 +45,11 @@ authorized view without promising latency bounds, an index layout, or a query
 language. Query results and counts must obey metadata visibility; indexes must
 never let callers enumerate other realms.
 
+Enumeration, preview and content reads are separate permissions. A bulk
+listing omits entries marked `private` unless its grant includes private
+enumeration. A direct grant for one entry need not expose its siblings.
+These rules apply equally to the [Files role](../human_surface/compositor_and_seat.md#files-role).
+
 Filename extensions are conventions, not the source of truth for declared type.
 Importers, downloaders, and explorers may infer a type from an extension or
 content and write metadata when authorized. Keeping extensions and type metadata

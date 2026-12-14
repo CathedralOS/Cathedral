@@ -195,6 +195,21 @@ in-memory key material or that an authorized caller cannot misuse an allowed
 operation within its limits. Unlocking a realm grants content access without
 handing its encryption key to the matrix.
 
+### Capability requests
+
+Programs declare the capabilities they anticipate requesting. The host
+evaluates additional requests separately from the program's role grants
+and the launcher's own permissions. A declaration grants no authority. A required
+launch import must still be satisfied before startup. An optional feature
+can wait until use to request access through a supplied interface.
+
+The host may decide at launch or at runtime within its delegated authority.
+It can deny, mediate, supply a service or forward a request to its owner.
+A request alone cannot force a prompt. When seeking confirmation, the
+trusted surface must identify the actual operation, target and scope.
+A one-time grant may be redeemed only once for the approved request.
+Prompt timing and presentation are host policy.
+
 ### Storage access is demand-driven
 
 Parents must not send automatic storage requests through a child's binding to
