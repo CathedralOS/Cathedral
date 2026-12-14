@@ -1,5 +1,6 @@
 // The owner holds the document and decides whether to publish. This
 // fixture runs the real editor without giving it a Storage connection.
+use {delivery}/consent.omg;
 use {delivery}/edit.omg;
 use {delivery}/transfer.omg;
 use {engine}/process.omg as runner;
@@ -55,7 +56,7 @@ machine copy_only(p: @mutable |runner|::Process, image: @[u8]) -> bool terminate
                 && |main|::key(p, 6) && |main|::loss(p, true)
                 && |main|::key(p, 52) && |main|::loss(p, true)
                 && |main|::key(p, 52) && |main|::loss(p, false)
-                && !p.session.edit.enabled && p.session.edit.sequence == 0
+                && !p.session.edit.enabled && p.session.edit.request.serial == 0
                 && !p.session.storage.scope.bound && p.session.storage.scope.volume.writes == 0 && !p.view.refused
         },
         false -> (false)
@@ -81,15 +82,15 @@ public machine verify(p: @mutable |runner|::Process, image: @[u8]) -> bool termi
         && proposal(p, 2) && resolve(p, |edit|::SAVED, 10)
         && |main|::loss(p, false) && p.session.edit.revision == 10;
     let conflict: bool = saved && |main|::key(p, 18) && |main|::key(p, 6)
-        && p.session.edit.pending && p.session.edit.sequence == 3 && p.session.edit.candidate.length == 8
+        && p.session.edit.request.pending && p.session.edit.request.serial == 3 && p.session.edit.candidate.length == 8
         && p.session.edit.candidate.bytes[7] == 100 && resolve(p, |edit|::CONFLICT, 0)
-        && |main|::key(p, 6) && !p.session.edit.pending && p.session.edit.sequence == 3
+        && |main|::key(p, 6) && !p.session.edit.request.pending && p.session.edit.request.serial == 3
         && |main|::loss(p, true);
     // A receipt confirms exactly the submitted bytes, not later input.
     let typed: bool = conflict && start(p, image, true, true) && |main|::key(p, 17) && |main|::key(p, 6)
         && proposal(p, 1) && |main|::key(p, 18) && proposal(p, 1)
         && resolve(p, |edit|::SAVED, 10) && |main|::loss(p, true)
-        && |main|::key(p, 6) && p.session.edit.pending && p.session.edit.sequence == 2
+        && |main|::key(p, 6) && p.session.edit.request.pending && p.session.edit.request.serial == 2
         && p.session.edit.candidate.length == 8 && p.session.edit.candidate.bytes[7] == 100
         && resolve(p, |edit|::SAVED, 11) && |main|::loss(p, false);
     let revoked: bool = typed && start(p, image, true, true) && |main|::key(p, 17)
@@ -123,9 +124,9 @@ machine start(p: @mutable |runner|::Process, image: @[u8], approved: bool, copy:
             match approved { true -> |edit|::open(@mutable p.session.edit, 9), false -> {} };
             let parked: bool = |main|::idle(p, 1000);
             !p.session.storage.scope.bound && !p.view.refused && p.session.offered_copy.length == 0 && match approved {
-                true -> parked && p.view.painted && p.session.edit.sequence == 0 && p.session.edit.outcome == |edit|::READY,
+                true -> parked && p.view.painted && p.session.edit.request.serial == 0 && p.session.edit.outcome == |edit|::READY,
                 false -> p.state == |runner|::EXITED && p.machine_state.regs[7] == |protocol|::IO_ERROR
-                    && !p.view.painted && !p.session.edit.enabled && p.session.edit.sequence == 0
+                    && !p.view.painted && !p.session.edit.enabled && p.session.edit.request.serial == 0
             }
         },
         false -> (false)
@@ -134,21 +135,23 @@ machine start(p: @mutable |runner|::Process, image: @[u8], approved: bool, copy:
 
 machine proposal(p: @|runner|::Process, sequence: u64) -> bool {
     let s: @|edit|::Session = @p.session.edit;
-    s.pending && s.sequence == sequence && s.revision == 9 && s.candidate.length == 7
+    s.request.pending && s.request.serial == sequence && s.revision == 9 && s.candidate.length == 7
         && s.candidate.bytes[4] == 97 && s.candidate.bytes[5] == 98 && s.candidate.bytes[6] == 99
 }
 
 machine resolve(p: @mutable |runner|::Process, outcome: u64, revision: u64) -> bool terminates? {
-    |edit|::finish(@mutable p.session.edit, outcome, revision)
+    let serial: u64 = p.session.edit.request.serial;
+    (outcome != |edit|::SAVED || |consent|::redeem(@mutable p.session.edit.request, serial))
+        && |edit|::finish(@mutable p.session.edit, outcome, revision)
         && !|edit|::finish(@mutable p.session.edit, outcome, revision)
-        && !p.session.edit.pending && p.session.edit.candidate.length == 0 && p.view.count == 0
+        && !p.session.edit.request.pending && p.session.edit.candidate.length == 0 && p.view.count == 0
         && |runner|::wake(p) && p.view.count == 0 && |main|::idle(p, 1000)
         && !p.session.storage.scope.bound && p.session.storage.scope.volume.writes == 0
 }
 
 machine revoke(p: @mutable |runner|::Process) -> bool terminates? {
     |edit|::revoke(@mutable p.session.edit);
-    !p.session.edit.pending && p.session.edit.candidate.length == 0 && |runner|::wake(p)
+    !p.session.edit.request.pending && p.session.edit.candidate.length == 0 && |runner|::wake(p)
         && |main|::idle(p, 1000) && |main|::loss(p, true)
-        && |main|::key(p, 6) && !p.session.edit.pending && p.session.edit.sequence == 1
+        && |main|::key(p, 6) && !p.session.edit.request.pending && p.session.edit.request.serial == 1
 }

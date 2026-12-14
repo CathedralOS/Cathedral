@@ -1,6 +1,8 @@
 // Only explicit host input reaches these operations. IDs are meaningful
 // in the currently visible Matrix and nowhere else.
 use packages.omg;
+use import_file.omg;
+use objects.omg;
 use panes.omg;
 use {matrix}/children/configuration/placement.omg as place;
 use workspace.omg;
@@ -140,7 +142,11 @@ public machine busy(w: @|workspace|::Session, target: u64) -> bool {
         || (w.levels[i].files.provider == target && w.levels[i].files.process.state != |runner|::EMPTY))
 }
 
-data Action [copy] { case Add; case Remove; case Review; case Update; }
+data Action [copy] { case Add; case File; case Remove; case Review; case Update; }
+public machine file(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
+    source: @|packages|::Source) -> |packages|::Result terminates? {
+    transition { _ -> apply(w, s, source, 0, Action::File) }
+}
 public machine change(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
     source: @|packages|::Source, remove: u64) -> |packages|::Result terminates? {
     let action: Action = match remove == 0 { true -> Action::Add, false -> Action::Remove };
@@ -164,7 +170,17 @@ machine apply(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
                 true -> match w.shelves[realm].items[0].length == 0 { true -> 5, false -> 6 },
                 false -> target
             };
+            let full: bool = w.shelves[realm].items[0].length != 0 && w.shelves[realm].items[1].length != 0;
             let result: |packages|::Result = match {
+                action in Action::Add && source.length > 0 && source.length <= 2097152 && storage
+                    && |objects|::find(@w.objects[realm], @source.bytes[0..source.length]) != 0 -> |packages|::Result::Exists,
+                (action in Action::File || (full && action in Action::Add)) && source.length > 0 && source.length <= 4194304 ->
+                    match {
+                        !storage || w.seat.withheld_at != 0 -> |packages|::Result::Denied,
+                        action in Action::Add && |packages|::find(@w.shelves[realm], @source.bytes[0..source.length]) < 2 -> |packages|::Result::Exists,
+                        !w.library.files_ready && w.cabinets[realm].role == 0 -> |packages|::Result::Unsupported,
+                        _ -> |import_file|::store(@mutable w.cabinets[realm], @mutable w.objects[realm], @source.bytes[0..source.length])
+                    },
                 action in Action::Add && source.length > 0 && source.length <= 4194304 ->
                     |packages|::install(@mutable w.shelves[realm], @source.bytes[0..source.length], storage),
                 target >= 5 && slot < 2 && w.shelves[realm].items[slot].length != 0 -> match {
@@ -180,6 +196,13 @@ machine apply(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
                     _ -> |packages|::Result::Invalid
                 },
                 _ -> |packages|::Result::Invalid
+            };
+            match result in |packages|::Result::Filed {
+                true -> {
+                    w.changed = true;
+                    |workspace|::hotkey(w, s, 7);
+                },
+                false -> {}
             };
             match result in |packages|::Result::Added || result in |packages|::Result::Removed || result in |packages|::Result::Updated {
                 true -> {

@@ -28,6 +28,7 @@ Offsets and lengths count bytes, including the four-byte NTS1 header.
 | `[STATUS, 0, 0, 0, 0, 0, 0, 0]` | Read the current decision without consuming it. |
 | `[WRITE, length, offset, data0, …, data4]` | Append the next 40 bytes or the remaining tail. Start at zero. Use little-endian words and zero padding. |
 | `[PUBLISH, expected_revision, next_sequence, 0, 0, 0, 0, 0]` | Freeze the complete candidate for owner review. |
+| `[WITHDRAW, sequence, 0, 0, 0, 0, 0, 0]` | [Withdraw](README.md#one-use-requests) that pending proposal before redemption. A successful withdrawal discards the upload and returns `DENIED`. |
 
 A successful reply is
 `[0, outcome, revision, sequence, uploaded, 0, 0, 0]`.
@@ -41,8 +42,9 @@ leave the pending bytes intact.
 ## Decision and recovery
 
 The owner checks the document codec, current grant, editor instance,
-target, revision and exact candidate when processing a decision. Only a
-successful conditional update can produce `SAVED`. The owner signals
+target, revision and exact candidate when processing a decision. The
+owner redeems that sequence once before publishing. Only a successful
+conditional update for the redeemed sequence can produce `SAVED`. The owner signals
 the editor to read status when the decision changes.
 
 | Outcome | Editor behavior |

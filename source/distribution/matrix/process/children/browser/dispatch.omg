@@ -10,6 +10,7 @@ use {connections}/presentation.omg;
 use {connections}/listing.omg;
 use {world}/geometry.omg;
 use {world}/layout.omg;
+use {delivery}/consent.omg;
 use {delivery}/browser.omg;
 use launch/authority.omg;
 use launch/launch.omg;
@@ -40,9 +41,12 @@ public machine request(
         |review|::handles(words[0]) -> blocks? |review|::request(gate, context, now, slot, incarnation, words),
         words[0] == |browser|::OPEN_FILES -> blocks? open(gate, context, now, slot, incarnation, words),
         !|authority|::browser_bound(context, slot, incarnation) -> denied(),
-        words[0] == |browser|::LIST && (!|geometry|::zeros_from(words, 1) || context.browser_session.pending) -> denied(),
+        words[0] == |browser|::LIST && (!|geometry|::zeros_from(words, 1) || context.browser_session.request.pending) -> denied(),
         words[0] == |browser|::STATUS && context.browser_session.outcome == 0 -> denied(),
-        words[0] == |browser|::LIST -> {
+        words[0] == |browser|::REQUEST && (context.browser_session.request.pending || words[1] != context.browser_session.catalogue.epoch || !|browser|::supports(context.browser_session.catalogue.flags, words[2])) ->
+            denied(),
+        // Resolve the current directory before accepting a stored selection.
+        words[0] == |browser|::LIST || words[0] == |browser|::REQUEST -> {
             let ready: bool = blocks? |catalogue|::list(gate, context, now);
             transition ready {
                 true -> serve(gate, context, slot, incarnation, words),
@@ -116,11 +120,18 @@ machine serve(
     let reply: [u64; 8] = |browser|::serve(@mutable context.browser_session, words, |kernel|::DENIED);
     let item: |browser|::Entry = |browser|::find(@context.browser_session.catalogue, words[3]);
     transition {
+        words[0] == |browser|::WITHDRAW && reply[0] == 0 -> {
+            |review|::withdraw(context, slot, incarnation, words[1]);
+            |presentation|::Submission::Answer { words: reply }
+        },
         words[0] != |browser|::REQUEST || reply[0] != 0 -> (|presentation|::Submission::Answer { words: reply }),
         item.kind != |browser|::PROGRAM -> {
             |review|::propose(context, slot, incarnation, item);
             |presentation|::Submission::Answer { words: reply }
         },
+        // The assigned role already includes sibling launch. Consume the
+        // request before any asynchronous launch work can start.
+        !|consent|::redeem(@mutable context.browser_session.request, reply[1]) -> denied(),
         _ -> {
             let intent: |browser|::Intent = context.browser_session.intent;
             let purpose: |files|::Purpose = |files|::Purpose {

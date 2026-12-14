@@ -19,6 +19,7 @@ use {matrix}/children/configuration/placement.omg as rect;
 use stock.omg;
 use ink_checks.omg;
 use utility_checks.omg;
+use object_checks.omg;
 use stock_checks.omg;
 use resume.omg;
 use screen.omg;
@@ -80,6 +81,7 @@ machine entry() blocks? crashes? Trap terminates? {
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
     verify(|ink_checks|::verify(@mutable s), "FAIL: desktop font and app icons");
+    verify(|object_checks|::verify(@mutable w.objects[8]), "FAIL: program storage");
     verify(|utility_checks|::verify(), "FAIL: Files, copy approval, settings or Tasks");
     verify(|action_checks|::verify(), "FAIL: command matching or approval");
     verify(|stock_checks|::verify(), "FAIL: stock presentation");
@@ -1526,8 +1528,16 @@ machine files_workflow() blocks? crashes? Trap terminates? {
     key(@mutable w, @mutable s, 17);
     key(@mutable w, @mutable s, 6);
     check(idle(@mutable w, @mutable s, 1000));
+    let withdrawn: |broker|::Review = |broker|::review(@w);
+    |workspace|::toggle(@mutable w, false);
+    |workspace|::toggle(@mutable w, false);
+    verify(withdrawn.source == 5 && withdrawn.prompt.length != 0 && !|broker|::resolve(@mutable w, @mutable s, @withdrawn, 1)
+        && idle(@mutable w, @mutable s, 1000) && w.levels[0].guests[0].session.edit.outcome == |editing|::DENIED
+        && w.cabinets[0].items[1].record.length == 4, "FAIL: restored permission revived an earlier approval");
+    key(@mutable w, @mutable s, 6);
+    check(idle(@mutable w, @mutable s, 1000));
     let denied: |broker|::Review = |broker|::review(@w);
-    verify(denied.source == 5 && denied.prompt.length != 0 && !|broker|::resolve(@mutable w, @mutable s, @denied, 0)
+    verify(denied.serial != withdrawn.serial && denied.source == 5 && denied.prompt.length != 0 && !|broker|::resolve(@mutable w, @mutable s, @denied, 0)
         && w.cabinets[0].items[1].record.length == 4 && idle(@mutable w, @mutable s, 1000)
         && w.levels[0].guests[0].session.edit.outcome == |editing|::DENIED, "FAIL: preserve draft on denial");
     key(@mutable w, @mutable s, 6);
@@ -1604,7 +1614,97 @@ machine files_workflow() blocks? crashes? Trap terminates? {
             && w.levels[0].files.process.session.browser.catalogue.epoch != 0,
             "FAIL: granted browse by program identity");
         |console|::Console::write_line("PASS: replacement Files, permission loss during approval and simultaneous ordinary launch");
+        match w.library.ready { true -> programs(w, s, @mutable file), false -> {} };
     }
+    machine programs(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, file: @mutable |packages|::Source)
+    crashes? Trap terminates? {
+        file.length = w.library.images[1].length;
+        copy_file(file, @w.library.images[1], 0);
+        |workspace|::toggle(w, false);
+        verify(|install|::change(w, s, file, 0) in |packages|::Result::Denied && w.objects[0].used == 0,
+            "FAIL: imported under a read-only owner");
+        |workspace|::toggle(w, false);
+        verify(|install|::change(w, s, file, 0) in |packages|::Result::Filed && idle(w, s, 1000)
+            && w.objects[0].used == file.length && w.objects[1].used == 0
+            && w.levels[0].windows.focus == 7 && w.cabinets[0].items[2].executable
+            && w.levels[0].files.process.session.browser.catalogue.items[2].kind == |listing|::EXECUTABLE,
+            "FAIL: third CXE as a discoverable file");
+        key(w, s, 4);
+        key(w, s, 5);
+        check(idle(w, s, 1000));
+        let open: |broker|::Review = |broker|::review(w);
+        verify(open.source == 7 && open.prompt.length > 0 && open.intent.id == 3
+            && open.intent.verb == |listing|::OPEN && |broker|::resolve(w, s, @open, 1)
+            && !|broker|::resolve(w, s, @open, 1) && idle(w, s, 1000)
+            && w.levels[0].windows.focus == 11 && w.levels[0].sources[0] == 3
+            && w.levels[0].programs[0].state == |runner|::PARKED
+            && w.levels[0].programs[0].session.storage.enabled
+            && w.levels[0].programs[0].session.browser.catalogue.epoch == 0
+            && !w.levels[0].programs[0].session.edit.enabled, "FAIL: launch from a reviewed ordinary file");
+        let original: u64 = |tasks|::ticket(@w.levels[0].bar.owner, 11);
+        key(w, s, 15);
+        key(w, s, 6);
+        verify(idle(w, s, 1000) && w.objects[0].items[2].files.count == 1 && w.levels[0].notes.files.count == 0
+            && w.objects[1].items[2].files.count == 0, "FAIL: redirected file-backed Notes writes");
+        |console|::Console::write_line("PASS: Files launched a third CXE with its own Notes storage and no inherited role");
+        verify(|install|::file(w, s, file) in |packages|::Result::Filed && idle(w, s, 1000)
+            && !|workspace|::open_file(w, s, 4, open.intent.revision), "FAIL: file edition or second import");
+        key(w, s, 4);
+        key(w, s, 2);
+        key(w, s, 5);
+        check(idle(w, s, 1000));
+        let second: |broker|::Review = |broker|::review(w);
+        verify(second.intent.id == 4 && |broker|::resolve(w, s, @second, 1) && idle(w, s, 1000)
+            && w.levels[0].windows.focus == 12 && w.levels[0].sources[1] == 4
+            && w.levels[0].programs[1].state == |runner|::PARKED && w.objects[0].items[3].files.count == 0
+            && |tasks|::ticket(@w.levels[0].bar.owner, 11) == original && original != 0,
+            "FAIL: concurrent imports or private data separation");
+        let pane: |rect|::Rectangle = |panes|::frame(w.levels[0].windows.items[12], |desk|::area(@w.levels[0]));
+        let area: |rect|::Rectangle = |desk|::area(@w.levels[0]);
+        click(w, s, area.x +| pane.x +| pane.width -| 18, area.y +| pane.y +| 17);
+        verify(idle(w, s, 1000) && w.levels[0].sources[1] == 0 && w.levels[0].windows.items[12].ticket == 0
+            && |tasks|::ticket(@w.levels[0].bar.owner, 11) == original, "FAIL: close and release just one instance");
+        |workspace|::hotkey(w, s, 7);
+        verify(|workspace|::open_file(w, s, 3, open.intent.revision) && original == |tasks|::ticket(@w.levels[0].bar.owner, 11)
+            && w.levels[0].windows.focus == 12 && w.levels[0].sources[1] == 3 && idle(w, s, 1000)
+            && w.levels[0].programs[1].session.storage.scope.volume.count == 1,
+            "FAIL: new instance of the same file did not share its committed volume");
+        |console|::Console::write_line("PASS: distinct Notes files, title-bar close and two instances sharing one file volume");
+        |workspace|::discard_subtree(w, s);
+        click(w, s, 324, 300);
+        verify(w.depth == 1 && w.user == 1 && fill(w, s, open.intent.revision, 0) && idle(w, s, 2000)
+            && w.levels[0].programs[7].state == |runner|::PARKED && w.levels[0].programs[7].view.painted,
+            "FAIL: eight file windows without reserved pins");
+        let last: u64 = |tasks|::ticket(@w.levels[0].bar.owner, 18);
+        |workspace|::hotkey(w, s, 7);
+        verify(last != 0 && !|workspace|::open_file(w, s, 3, open.intent.revision)
+            && w.levels[0].windows.focus == 7 && |tasks|::ticket(@w.levels[0].bar.owner, 18) == last,
+            "FAIL: refusal changed a live app or the foreground window");
+        |workspace|::hotkey(w, s, 9);
+        choose_last(w, s, 7);
+        key(w, s, 5);
+        verify(w.levels[0].windows.focus == 18 && !w.levels[0].prompt.visible, "FAIL: final task selection");
+        |console|::Console::write_line("PASS: eight file-backed windows, refusal without focus loss and last-page task selection");
+    }
+    machine fill(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, revision: u64, k: u64) -> bool terminates? {
+        transition k < 8 {
+            true -> {
+                |workspace|::hotkey(w, s, 7);
+                transition |workspace|::open_file(w, s, 3, revision) && w.levels[0].windows.focus == 11 + k {
+                    true -> fill(w, s, revision, k + 1),
+                    false -> (false)
+                }
+            },
+            false -> (true)
+        }
+    }
+    machine choose_last(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, n: u64) terminates? {
+        transition n > 0 {
+            true -> { key(w, s, 2); transition { _ -> choose_last(w, s, n - 1) } },
+            false -> {}
+        }
+    }
+
     machine copy_file(dst: @mutable |packages|::Source, app: @|packages|::Package, i: u64) terminates? {
         transition i < app.length && i < 2097152 {
             true -> { dst.bytes[i] = app.bytes[i]; transition { _ -> copy_file(dst, app, i + 1) } },

@@ -7,6 +7,8 @@ use snapshot.omg;
 use archive.omg;
 use cabinet.omg;
 use cabinet_archive.omg;
+use objects.omg;
+use object_archive.omg;
 use window_archive.omg;
 use packages.omg;
 use {engine}/volume.omg;
@@ -27,7 +29,7 @@ public boundary trait Disk {
             |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation blocks?;
     machine length(file: i64, size: @mutable i64) -> i32 reaches |fs|::FilesystemMetadataQuery blocks?;
     machine seek(file: i64, distance: i64, at: @mutable i64, origin: u32) -> i32
-        requires origin == 0 && distance >= 0 && distance <= 76685312
+        requires origin == 0 && distance >= 0 && distance <= 153657344
         reaches |fs|::FilesystemMetadataQuery blocks?;
     machine read(file: i64, bytes: @mutable [u8; 20480], count: u32, done: @mutable u32, async_ptr: u64) -> i32
         requires count == 20480 && async_ptr == 0 reaches |fs|::FilesystemContentRead blocks?;
@@ -37,6 +39,10 @@ public boundary trait Disk {
         requires count <= 2097152 && async_ptr == 0 reaches |fs|::FilesystemContentRead blocks?;
     machine write_program(file: i64, bytes: @[u8; 2097152], count: u32, done: @mutable u32, async_ptr: u64) -> i32
         requires count <= 2097152 && async_ptr == 0 reaches |fs|::FilesystemContentWrite blocks?;
+    machine read_arena(file: i64, bytes: @mutable [u8; 4194304], count: u32, done: @mutable u32, async_ptr: u64) -> i32
+        requires count <= 4194304 && async_ptr == 0 reaches |fs|::FilesystemContentRead blocks?;
+    machine write_arena(file: i64, bytes: @[u8; 4194304], count: u32, done: @mutable u32, async_ptr: u64) -> i32
+        requires count <= 4194304 && async_ptr == 0 reaches |fs|::FilesystemContentWrite blocks?;
     machine flush(file: i64) -> i32 reaches |fs|::FilesystemContentWrite blocks?;
     machine close(file: i64) -> i32 reaches none blocks?;
 }
@@ -88,7 +94,7 @@ machine load(store: @mutable Store, w: @mutable |workspace|::Session) -> bool bl
     mutable n: i64;
     let ok: i32 = blocks? Disk::length(store.file, @mutable n);
     transition {
-        ok == 0 || n < 0 || n > 76685312 -> (false),
+        ok == 0 || n < 0 || n > 153657344 -> (false),
         n == 0 -> (true),
         n < 20480 -> (false),
         _ -> blocks? choose(store, w, n)
@@ -121,9 +127,16 @@ machine unused(image: @|snapshot|::Image, i: u64) -> bool terminates? {
     }
 }
 machine first_extent(root: @|snapshot|::Image) -> u64 terminates? {
-    transition |snapshot|::word(root, 40) != 0 {
-        true -> (76664832),
-        false -> directory(root, 9)
+    transition { _ -> arena(root, 9) }
+    machine arena(root: @|snapshot|::Image, remaining: u64) -> u64 terminates? {
+        let i: u64 = remaining -| 1;
+        let n: u64 = |snapshot|::word(root, |object_archive|::base(i));
+        transition {
+            remaining != 0 && n != 0 -> (arena_offset(1, i) +| 81920 +| n),
+            remaining != 0 -> arena(root, i),
+            |snapshot|::word(root, 40) != 0 -> (76664832),
+            _ -> directory(root, 9)
+        }
     }
     machine directory(root: @|snapshot|::Image, remaining: u64) -> u64 terminates? {
         let i: u64 = remaining -| 1;
@@ -168,6 +181,7 @@ machine update(store: @mutable Store, w: @mutable |workspace|::Session) -> bool 
     // Complete the other bank before publishing any references to it.
     let ready: bool = (blocks? write_programs(store.file, w, next, 0))
         && (blocks? write_cabinets(store.file, w, next, 0))
+        && (blocks? write_objects(store.file, w, next, 0))
         && (|snapshot|::word(@image, 40) == 0 || (blocks? write_windows(store.file, w, next)));
     let moved: i32 = blocks? Disk::seek(store.file, offset, @mutable at, 0);
     transition ready && moved != 0 && at == offset && (blocks? write_slot(store.file, @image)) {
@@ -209,6 +223,7 @@ machine restore(store: @mutable Store, w: @mutable |workspace|::Session, root: @
     -> bool blocks? terminates? {
     transition |snapshot|::restore(w, root) && (blocks? read_programs(store.file, w, root, serial, 0))
         && (blocks? read_cabinets(store.file, w, root, serial, 0))
+        && (blocks? read_objects(store.file, w, root, serial, 0))
         && (blocks? read_windows(store.file, w, root, serial)) {
         true -> { store.serial = serial; true },
         false -> (false)
@@ -359,6 +374,90 @@ machine read_windows(file: i64, w: @mutable |workspace|::Session, root: @|snapsh
             (blocks? seek_page(file, serial, 9))
                 && (blocks? Disk::read(file, @mutable page.bytes, 20480, @mutable done, 0)) != 0 && done == 20480
                 && |window_archive|::restore(@mutable w.placements, @page, root)
+        }
+    }
+}
+
+// Arena pairs start after the window pages. Each bank holds four 20 KiB
+// metadata pages followed by up to 4 MiB of packed CXE bytes.
+machine arena_offset(serial: u64, realm: u64) -> u64 {
+    let bank: u64 = (serial +% 1) % 2;
+    76685312 +| (realm *| 2 +| bank) *| 4276224
+}
+machine seek_arena(file: i64, serial: u64, realm: u64) -> bool blocks? {
+    let distance: u64 = arena_offset(serial, realm);
+    mutable at: i64;
+    transition realm < 9 && distance >= 76685312 && distance <= 149381120 {
+        true -> {
+            let offset: i64 = distance as i64;
+            transition offset >= 0 && offset <= 153657344 {
+                true -> ((blocks? Disk::seek(file, offset, @mutable at, 0)) != 0 && at == offset),
+                false -> (false)
+            }
+        },
+        false -> (false)
+    }
+}
+
+machine write_objects(file: i64, w: @|workspace|::Session, serial: u64, i: u64) -> bool blocks? terminates? {
+    transition i < 9 {
+        true -> {
+            let n: u64 = w.objects[i].used;
+            transition |objects|::valid(@w.cabinets[i], @w.objects[i]) && (n == 0 ||
+                (i < w.picker.directory.users *| 3 && w.cabinets[i].revision != 0 && n <= 4194304
+                && (blocks? seek_arena(file, serial, i))
+                && (blocks? write_arena(file, @w.objects[i], serial, i)))) {
+                true -> blocks? write_objects(file, w, serial, i + 1),
+                false -> (false)
+            }
+        },
+        false -> (true)
+    }
+    machine write_arena(file: i64, a: @|objects|::Arena, serial: u64, realm: u64) -> bool blocks? terminates? {
+        mutable index: |object_archive|::Index;
+        mutable done: u32;
+        let n: u64 = a.used;
+        |object_archive|::pack(@mutable index, a, realm, serial);
+        n > 0 && n <= 4194304 && (blocks? write_index(file, @index, 0))
+            && (blocks? Disk::write_arena(file, @a.bytes, n as u32, @mutable done, 0)) != 0 && done == n as u32
+    }
+    machine write_index(file: i64, index: @|object_archive|::Index, i: u64) -> bool blocks? terminates? {
+        mutable done: u32;
+        transition {
+            i == 4 -> (true),
+            i < 4 && (blocks? Disk::write(file, @index.pages[i].bytes, 20480, @mutable done, 0)) != 0
+                && done == 20480 -> blocks? write_index(file, index, i + 1),
+            _ -> (false)
+        }
+    }
+}
+
+machine read_objects(file: i64, w: @mutable |workspace|::Session, root: @|snapshot|::Image, serial: u64,
+    i: u64) -> bool blocks? terminates? {
+    transition i < 9 {
+        true -> {
+            let n: u64 = |snapshot|::word(root, |object_archive|::base(i));
+            mutable index: |object_archive|::Index;
+            mutable done: u32;
+            let loaded: bool = n == 0 || (i < w.picker.directory.users *| 3 && w.cabinets[i].revision != 0
+                && n <= 4194304 && (blocks? seek_arena(file, serial, i))
+                && (blocks? read_index(file, @mutable index, 0))
+                && (blocks? Disk::read_arena(file, @mutable w.objects[i].bytes, n as u32, @mutable done, 0)) != 0
+                && done == n as u32);
+            transition loaded && |object_archive|::restore(@w.cabinets[i], @mutable w.objects[i], @index, root, i) {
+                true -> blocks? read_objects(file, w, root, serial, i + 1),
+                false -> (false)
+            }
+        },
+        false -> (true)
+    }
+    machine read_index(file: i64, index: @mutable |object_archive|::Index, i: u64) -> bool blocks? terminates? {
+        mutable done: u32;
+        transition {
+            i == 4 -> (true),
+            i < 4 && (blocks? Disk::read(file, @mutable index.pages[i].bytes, 20480, @mutable done, 0)) != 0
+                && done == 20480 -> blocks? read_index(file, index, i + 1),
+            _ -> (false)
         }
     }
 }

@@ -8,8 +8,8 @@ These tools are windows in the active Matrix. They share the user's current work
 | **Published Notes** | Press **Ctrl+D**. Save a note with **F1** in Notes, then open **Documents** and click the first line to preview the saved revision. Scroll with **Up** and **Down**. **Backspace** returns to the list. **Open Notes** launches or focuses the editor, preserving its current draft and selection. |
 | **Files → Applications** | Select a bundled or installed app and choose **Open**. **Left** and **Right** change tabs, **Up** and **Down** select a row, and **Enter** activates it. An unavailable package can still have a title and icon. |
 | **Settings** | Select outer margin or bar height and use **−** or **+** to adjust it. The arrow keys also work. **Defaults** requests the stock values for both settings. A compact window may temporarily use smaller margins and bar height to leave space for apps. |
-| **Tasks** | Click a running app to return to it, or select it with **Up** or **Down** and press **Enter**. **Monitor** opens the counters. |
-| **Monitor** | View guest steps and completed frames in this Matrix, including the staged bar and background, available storage rights and, with room, slot and saved note counts. Use **Tasks** or **Enter** to return to the list. |
+| **Tasks** | Click a running app to return to it, or select it with **Up** or **Down** and press **Enter**. Use the page arrows when the list is taller than its window. **Monitor** opens the counters. |
+| **Monitor** | View guest steps and completed frames in this Matrix, including the staged bar and background, available storage rights and, with room, [reserved app memory](ADMISSION.md) and saved note count. Use **Tasks** or **Enter** to return to the list. |
 
 Enlarge a window if the client area is smaller than 350 × 230. Below this size the controls are inactive.
 

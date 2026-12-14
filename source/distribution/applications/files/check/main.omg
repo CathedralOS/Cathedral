@@ -11,6 +11,7 @@ machine entry()
     crashes? Trap
     terminates?
 {
+    executable_file();
     mutable b: |model|::State;
     mutable owner: |api|::Session;
     mutable p: |page|::Page;
@@ -46,7 +47,7 @@ machine entry()
     check(create[3] == 42 && create[4] == 17 && create[5] == 97 && create[6] == 0);
     owner.catalogue.epoch = 10;
     let denied: [u64; 8] = |api|::serve(@mutable owner, @create, 1);
-    check(denied[0] != 0 && !owner.pending);
+    check(denied[0] != 0 && !owner.request.pending);
     |model|::publish(@mutable b, @owner.catalogue);
     check(b.result == |model|::CHANGED && b.form == 0 && b.target.id == 0 && b.used == 0);
     check(key(@mutable b, 12) == 0 && b.form == |api|::MOVE && b.count == 1);
@@ -60,6 +61,37 @@ machine entry()
     check(key(@mutable b, 52) == 0 && b.folder == 42 && key(@mutable b, 52) == 0 && b.folder == 0);
     raster(@mutable b);
     |console|::Console::write_line("PASS: Files filtering, request identity, pending input, stale forms, move and raster");
+}
+
+machine executable_file()
+    crashes? Trap
+    terminates?
+{
+    mutable b: |model|::State;
+    mutable owner: |api|::Session;
+    owner.catalogue.flags = 254;
+    owner.catalogue.epoch = 1;
+    owner.catalogue.count = 3;
+    owner.catalogue.items[0] = row(1, |api|::FOLDER, 0, 70);
+    owner.catalogue.items[1] = row(2, |api|::EXECUTABLE, 1, 65);
+    owner.catalogue.items[2] = row(3, |api|::PROGRAM, 0, 66);
+    |model|::publish(@mutable b, @owner.catalogue);
+    check(b.count == 1 && key(@mutable b, 4) == 0 && b.apps && b.count == 2);
+    check(!|model|::can(@b, |api|::COPY) && !|model|::can(@b, |api|::DELETE));
+    check(key(@mutable b, 5) == |api|::OPEN && b.target.id == 2);
+    let open: [u64; 8] = |model|::request(@b, |api|::OPEN);
+    let pending: [u64; 8] = |api|::serve(@mutable owner, @open, 1);
+    check(pending[0] == 0 && pending[1] == 1);
+    let cancel: [u64; 8] = [|api|::WITHDRAW, pending[1], 0, 0, 0, 0, 0, 0];
+    let reply: [u64; 8] = |api|::serve(@mutable owner, @cancel, 1);
+    check(reply[0] == 0 && reply[1] == |api|::REFUSED && !owner.request.pending);
+    check(key(@mutable b, 3) == 0 && key(@mutable b, 5) == 0 && b.folder == 1 && b.count == 1);
+    check(|model|::can(@b, |api|::RENAME) && |model|::can(@b, |api|::MOVE) && |model|::can(@b, |api|::DELETE));
+    check(key(@mutable b, 11) == 0 && key(@mutable b, 17) == 0 && key(@mutable b, 5) == |api|::COPY);
+    let copy: [u64; 8] = |model|::request(@b, |api|::COPY);
+    let receipt: [u64; 8] = |api|::serve(@mutable owner, @copy, 1);
+    check(copy[3] == 2 && copy[4] == 17 && receipt[0] == 0 && receipt[1] == 2);
+    |console|::Console::write_line("PASS: one executable in both views, folder operations, withdrawn launch and fresh copy");
 }
 
 machine raster(

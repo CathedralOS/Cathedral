@@ -6,6 +6,7 @@ use {protocol}/services.omg;
 use {shared}/state.omg as desktop;
 use {connections}/presentation.omg;
 use {connections}/listing.omg;
+use {delivery}/consent.omg;
 use {delivery}/browser.omg;
 use {delivery}/edit.omg;
 use {delivery}/transfer.omg;
@@ -68,15 +69,33 @@ public machine propose(
 ) {
     let a: |browser|::Intent = s.browser_session.intent;
     let asked: bool = match {
-        a.verb == |browser|::CREATE && a.id == 0 && s.documents_root != 0 ->
-            |documents|::ask(@mutable s.review, slot, holder, |documents|::CREATE, a.name, a.length),
+        a.verb == |browser|::CREATE && a.id == 0 && s.directories.documents != 0 ->
+            |documents|::ask(@mutable s.review, slot, holder, |documents|::CREATE, s.browser_session.request.serial, a.name, a.length),
         a.verb == |browser|::OPEN && item.kind == |browser|::TEXT && s.editor.slot == 0 ->
-            |documents|::ask(@mutable s.review, slot, holder, |documents|::EDIT, item.name, item.length),
+            |documents|::ask(@mutable s.review, slot, holder, |documents|::EDIT, s.browser_session.request.serial, item.name, item.length),
         _ -> false
     };
     match asked {
         true -> |level|::notify(@mutable s.world, 0),
         false -> |browser|::finish(@mutable s.browser_session, false)
+    };
+}
+
+// Called only after the bound session accepted a matching withdrawal.
+// A review belonging to a different peer must remain undisturbed.
+public machine withdraw(
+    s: @mutable |desktop|::State,
+    slot: u64,
+    holder: u64,
+    request: u64
+) {
+    match s.review.action != 0 && s.review.slot == slot && s.review.holder == holder && s.review.request == request {
+        true -> {
+            |documents|::clear(@mutable s.review);
+            |level|::notify(@mutable s.world, 0);
+        },
+        false -> {
+        }
     };
 }
 
@@ -97,10 +116,23 @@ machine editor(
         },
         _ -> {
             let reply: [u64; 8] = |edit|::handle(@mutable s.editor.session, words, |kernel|::DENIED);
-            match words[0] == |edit|::PUBLISH && reply[0] == 0 && s.editor.session.pending {
+            match words[0] == |edit|::WITHDRAW && reply[0] == 0 {
+                true -> withdraw(s, slot, holder, words[1]),
+                false -> {
+                }
+            };
+            match words[0] == |edit|::PUBLISH && reply[0] == 0 && s.editor.session.request.pending {
                 true -> {
                     let e: |browser|::Entry = s.editor.file;
-                    match |disk|::valid(@s.editor.session.candidate) && |documents|::ask(@mutable s.review, slot, holder, |documents|::SAVE, e.name, e.length) {
+                    match |disk|::valid(@s.editor.session.candidate) && |documents|::ask(
+                            @mutable s.review,
+                            slot,
+                            holder,
+                            |documents|::SAVE,
+                            s.editor.session.request.serial,
+                            e.name,
+                            e.length
+                        ) {
                         true -> |level|::notify(@mutable s.world, 0),
                         false -> {
                             _ = |edit|::finish(@mutable s.editor.session, |edit|::DENIED, 0);
@@ -152,10 +184,16 @@ machine current(
     let live: bool = s.slots[slot].live && !s.retire_after_present[slot] && s.slots[slot].listener.incarnation == holder;
     transition {
         !live -> denied(),
-        s.review.action == |documents|::SAVE && s.editor.slot == slot && s.editor.incarnation == holder && s.editor.session.pending ->
-            blocks? publish(gate, s, now, slot, approve),
-        s.review.action == |documents|::SAVE || !|authority|::browser_bound(s, slot, holder) || !s.browser_session.pending -> denied(),
+        s.review.action == |documents|::SAVE && s.editor.slot == slot && s.editor.incarnation == holder && |consent|::available(@s.editor.session.request, s.review.request) -> {
+            let allowed: bool = approve && |consent|::redeem(@mutable s.editor.session.request, s.review.request);
+            transition {
+                _ -> blocks? publish(gate, s, now, slot, allowed)
+            }
+        },
+        s.review.action == |documents|::SAVE || !|authority|::browser_bound(s, slot, holder) || !|consent|::available(@s.browser_session.request, s.review.request) ->
+            denied(),
         !approve || !(blocks? |catalogue|::list(gate, s, now)) || !|browser|::valid(@s.browser_session.catalogue, s.browser_session.intent) -> done(s, false),
+        !|consent|::redeem(@mutable s.browser_session.request, s.review.request) -> done(s, false),
         s.review.action == |documents|::CREATE -> {
             let ok: bool = blocks? |disk|::create(gate, s, now);
             transition {
@@ -272,7 +310,7 @@ public machine install(
     let file: |browser|::Entry = |browser|::find(@s.browser_session.catalogue, s.browser_session.intent.id);
     s.editor.slot = slot;
     s.editor.incarnation = s.slots[slot].listener.incarnation;
-    s.editor.root = s.documents_root;
+    s.editor.root = s.directories.documents;
     s.editor.file = file;
     s.editor.copy.length = s.invitation.length;
     s.editor.copy.bytes = s.invitation.bytes;

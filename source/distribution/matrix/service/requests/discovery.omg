@@ -1,0 +1,68 @@
+// Distribution policy for Files. Only a direct, uniquely named folder
+// with the storage folder media type may extend the realm listing. An
+// executable can itself have descendants (its private storage).
+public data Area [copy] {
+    case Realm;
+    case Applications;
+    case Documents;
+}
+public data Candidate [copy] {
+    case Skip;
+    case Program;
+    case Text;
+}
+public data Directories [copy] {
+    applications: u64;
+    documents: u64;
+    seen_applications: bool;
+    seen_documents: bool;
+}
+
+public machine classify(
+    directories: @mutable Directories,
+    area: Area,
+    header: @[u64; 8],
+    media: @[u64; 8]
+) -> Candidate {
+    // application/x-executable and text/plain, including zero padding.
+    let executable: bool = media[0] == 0x746163696c707061 && media[1] == 0x78652d782f6e6f69 && media[2] == 0x656c626174756365 && media[3] == 0;
+    let text: bool = media[0] == 0x616c702f74786574 && media[1] == 0x6e69 && media[2] == 0 && media[3] == 0;
+    let folder: bool = media[0] == 0 && media[1] == 0 && media[2] == 0 && media[3] == 0;
+    transition {
+        header[0] == 0 || header[1] == 0 || header[5] != 0 -> (Candidate::Skip),
+        area in Area::Documents && text -> (Candidate::Text),
+        area in Area::Documents -> (Candidate::Skip),
+        executable -> (Candidate::Program),
+        area in Area::Realm && folder && header[4] == 0 -> {
+            remember(directories, header);
+            Candidate::Skip
+        },
+        _ -> (Candidate::Skip)
+    }
+}
+
+// A second match makes the directory ambiguous until the next scan.
+// In particular, a third match must not silently become the winner.
+machine remember(
+    d: @mutable Directories,
+    h: @[u64; 8]
+) {
+    match {
+        h[2] == 0x746163696c707041 && h[3] == 0x736e6f69 -> {
+            d.applications = match d.seen_applications {
+                false -> h[0],
+                true -> 0
+            };
+            d.seen_applications = true;
+        },
+        h[2] == 0x746e656d75636f44 && h[3] == 0x73 -> {
+            d.documents = match d.seen_documents {
+                false -> h[0],
+                true -> 0
+            };
+            d.seen_documents = true;
+        },
+        _ -> {
+        }
+    };
+}

@@ -40,6 +40,7 @@ public data Launcher {
     app: |local_state|::State;
     p: |op|::Exchange;
     owner: |tasks|::Owner;
+    dynamic: [|packages|::Card; 8];
     catalogue_revision: u64;
     directory: |directory|::Directory;
     view: |settings|::Layout;
@@ -207,7 +208,10 @@ machine interaction(l: @mutable Launcher, s: @mutable |screen|::Screen, e: |scre
 public machine owner_command(l: @mutable Launcher, f: @[u64; 8]) {
     transition f[0] {
         14 -> {
-            let ticket: u64 = |tasks|::open(@mutable l.owner, f[1]);
+            let ticket: u64 = match f[1] >= 2 && f[1] <= 6 {
+                true -> |tasks|::open(@mutable l.owner, f[1]),
+                false -> 0
+            };
             match ticket != 0 {
                 true -> { l.p.frame[2] = ticket; },
                 false -> { l.p.frame[0] = |protocol|::DENIED; }
@@ -228,7 +232,7 @@ public machine owner_command(l: @mutable Launcher, f: @[u64; 8]) {
         |matrix|::LAUNCH_STATUS -> { l.p.frame[1] = |tasks|::status(@l.owner, f[1]); },
         |matrix|::MANAGED_TASK -> {},
         21 -> {},
-        23 -> { l.p.frame = |tasks|::row(@l.owner, f[1]); },
+        23 -> { l.p.frame = dock_row(@l.owner, f[1]); },
         24 -> {
             let selected: bool = |tasks|::select(@mutable l.owner, f[1]);
             // The selected ticket can still be covered by an owner panel
@@ -236,6 +240,20 @@ public machine owner_command(l: @mutable Launcher, f: @[u64; 8]) {
             match selected { true -> { l.owner.changed = true; }, false -> { l.p.frame[0] = |protocol|::DENIED; } };
         },
         _ -> { l.p.frame[0] = |protocol|::DENIED; }
+    }
+}
+// Chooser requests three rows. Compact vacancies and keep the active ticket
+// visible even when its catalogue position falls beyond the first three.
+machine dock_row(o: @|tasks|::Owner, index: u64) -> [u64; 8] {
+    let live: |tasks|::Listing = |tasks|::list(o);
+    let k: u64 = match index == 2 && live.selected > 3 { true -> live.selected -| 1, false -> index };
+    transition {
+        index >= 3 -> ([|protocol|::DENIED,0,0,0,0,0,0,0]),
+        k < live.count && k < 9 -> {
+            let slot: u64 = |tasks|::position(o, live.programs[k]);
+            transition { _ -> |tasks|::row(o, slot -| 1) }
+        },
+        _ -> ([0,0,0,0,0,0,0,0])
     }
 }
 machine stage(l: @Launcher, s: @mutable |screen|::Screen, at: u64, i: u64) terminates? {

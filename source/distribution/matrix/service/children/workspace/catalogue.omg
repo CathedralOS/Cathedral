@@ -1,5 +1,6 @@
 use {omega}/language/core/math/nat.omg;
-// Three stock app positions; chrome/background never enter this catalogue.
+// The installed Matrix has three positions. Larger owners may reserve more.
+// Chrome and background never enter this catalogue.
 // Instance tickets are monotonic local names, not authority over host tasks.
 public const LAST_TICKET: u64 = 18446744073709551615u64;
 
@@ -13,10 +14,13 @@ public data Position [copy] {
     case App(slot: u64);
 }
 
+public const MAX_INSTANCES: u64 = 9;
+
 public data Catalogue {
     last_ticket: u64;
     selected: Position;
-    instances: [Instance; 3];
+    positions: u64;
+    instances: [Instance; 9];
 }
 
 public data Entry [copy] {
@@ -32,104 +36,177 @@ public data Selection [copy] {
     case Switch(slot: u64);
 }
 
-public machine publish(catalogue: @mutable Catalogue, slot: u64, program: u64) -> bool {
-    transition slot >= 1u64 && slot <= 3u64 && catalogue.last_ticket < LAST_TICKET {
+machine extent(
+    catalogue: @Catalogue
+) -> u64 {
+    match catalogue.positions > 0 && catalogue.positions <= MAX_INSTANCES {
+        true -> catalogue.positions,
+        false -> 3
+    }
+}
+
+public machine publish(
+    catalogue: @mutable Catalogue,
+    slot: u64,
+    program: u64
+) -> bool {
+    transition slot >= 1u64 && slot <= MAX_INSTANCES && slot <= extent(catalogue) && catalogue.last_ticket < LAST_TICKET {
         true -> vacant(catalogue, slot, program),
         _ -> (false)
     }
-    machine vacant(catalogue: @mutable Catalogue, slot: u64, program: u64) -> bool
-        requires slot >= 1u64 && slot <= 3u64 && catalogue.last_ticket < LAST_TICKET {
+    machine vacant(
+        catalogue: @mutable Catalogue,
+        slot: u64,
+        program: u64
+    ) -> bool
+        requires slot >= 1u64 && slot <= MAX_INSTANCES && catalogue.last_ticket < LAST_TICKET
+    {
         transition catalogue.instances[slot - 1u64] {
             Instance::Empty -> install(catalogue, slot, program),
             _ -> (false)
         }
     }
-    machine install(catalogue: @mutable Catalogue, slot: u64, program: u64) -> bool
-        requires slot >= 1u64 && slot <= 3u64 && catalogue.last_ticket < LAST_TICKET {
+    machine install(
+        catalogue: @mutable Catalogue,
+        slot: u64,
+        program: u64
+    ) -> bool
+        requires slot >= 1u64 && slot <= MAX_INSTANCES && catalogue.last_ticket < LAST_TICKET
+    {
         catalogue.last_ticket = catalogue.last_ticket + 1u64;
-        catalogue.instances[slot - 1u64] = Instance::Published {
-            ticket: catalogue.last_ticket, program: program
-        };
+        catalogue.instances[slot - 1u64] = Instance::Published { ticket: catalogue.last_ticket, program: program };
         true
     }
 }
 
-public machine retire(catalogue: @mutable Catalogue, slot: u64) -> bool {
-    transition slot >= 1u64 && slot <= 3u64 {
+public machine retire(
+    catalogue: @mutable Catalogue,
+    slot: u64
+) -> bool {
+    transition slot >= 1u64 && slot <= MAX_INSTANCES && slot <= extent(catalogue) {
         true -> remove(catalogue, slot),
         _ -> (false)
     }
-    machine remove(catalogue: @mutable Catalogue, slot: u64) -> bool requires slot >= 1u64 && slot <= 3u64 {
+    machine remove(
+        catalogue: @mutable Catalogue,
+        slot: u64
+    ) -> bool
+        requires slot >= 1u64 && slot <= MAX_INSTANCES
+    {
         catalogue.instances[slot - 1u64] = Instance::Empty;
         transition is_selected(catalogue, slot) {
             true -> clear(catalogue),
             _ -> (true)
         }
     }
-    machine clear(catalogue: @mutable Catalogue) -> bool {
+    machine clear(
+        catalogue: @mutable Catalogue
+    ) -> bool {
         catalogue.selected = Position::None;
         true
     }
 }
 
-public machine activate(catalogue: @mutable Catalogue, slot: u64) -> bool {
-    transition slot >= 1u64 && slot <= 3u64 {
+public machine activate(
+    catalogue: @mutable Catalogue,
+    slot: u64
+) -> bool {
+    transition slot >= 1u64 && slot <= MAX_INSTANCES && slot <= extent(catalogue) {
         true -> occupied(catalogue, slot),
         _ -> (false)
     }
-    machine occupied(catalogue: @mutable Catalogue, slot: u64) -> bool requires slot >= 1u64 && slot <= 3u64 {
+    machine occupied(
+        catalogue: @mutable Catalogue,
+        slot: u64
+    ) -> bool
+        requires slot >= 1u64 && slot <= MAX_INSTANCES
+    {
         transition catalogue.instances[slot - 1u64] {
             Instance::Published -> commit(catalogue, slot),
             _ -> (false)
         }
     }
-    machine commit(catalogue: @mutable Catalogue, slot: u64) -> bool {
+    machine commit(
+        catalogue: @mutable Catalogue,
+        slot: u64
+    ) -> bool {
         catalogue.selected = Position::App { slot: slot };
         true
     }
 }
 
-public machine entry(catalogue: @Catalogue, index: u64) -> Entry {
-    transition index < 3u64 {
+public machine entry(
+    catalogue: @Catalogue,
+    index: u64
+) -> Entry {
+    transition index < MAX_INSTANCES && index < extent(catalogue) {
         true -> row(catalogue, index),
         _ -> (Entry::Outside)
     }
-    machine row(catalogue: @Catalogue, index: u64) -> Entry requires index < 3u64 {
+    machine row(
+        catalogue: @Catalogue,
+        index: u64
+    ) -> Entry
+        requires index < MAX_INSTANCES
+    {
         let instance: Instance = catalogue.instances[index];
         transition instance {
-            Instance::Published { ticket, program } -> (Entry::Present {
-                ticket: ticket, program: program, selected: is_selected(catalogue, index + 1u64)
-            }),
+            Instance::Published { ticket, program } -> (Entry::Present { ticket: ticket, program: program, selected: is_selected(catalogue, index + 1u64) }),
             Instance::Empty -> (Entry::Empty)
         }
     }
 }
 
-public machine select(catalogue: @Catalogue, ticket: u64, busy: bool) -> Selection {
+public machine select(
+    catalogue: @Catalogue,
+    ticket: u64,
+    busy: bool
+) -> Selection {
     transition ticket != 0u64 {
         true -> scan(catalogue, ticket, busy, 1u64),
         _ -> (Selection::Missing)
     }
-    machine scan(catalogue: @Catalogue, ticket: u64, busy: bool, slot: u64) -> Selection terminates by slot -> |nat|::Nat::IncreasingTo(4u64) {
-        transition slot >= 1u64 && slot <= 3u64 {
+    machine scan(
+        catalogue: @Catalogue,
+        ticket: u64,
+        busy: bool,
+        slot: u64
+    ) -> Selection
+        terminates by slot -> |nat|::Nat::IncreasingTo(10u64)
+    {
+        transition slot >= 1u64 && slot <= MAX_INSTANCES && slot <= extent(catalogue) {
             true -> row(catalogue, ticket, busy, slot),
             _ -> (Selection::Missing)
         }
     }
-    machine row(catalogue: @Catalogue, ticket: u64, busy: bool, slot: u64) -> Selection
-        requires slot >= 1u64 && slot <= 3u64 terminates by slot -> |nat|::Nat::IncreasingTo(4u64) {
+    machine row(
+        catalogue: @Catalogue,
+        ticket: u64,
+        busy: bool,
+        slot: u64
+    ) -> Selection
+        requires slot >= 1u64 && slot <= MAX_INSTANCES
+        terminates by slot -> |nat|::Nat::IncreasingTo(10u64)
+    {
         transition matches(catalogue.instances[slot - 1u64], ticket) {
             true -> found(catalogue, busy, slot),
             _ -> scan(catalogue, ticket, busy, slot + 1u64)
         }
     }
-    machine found(catalogue: @Catalogue, busy: bool, slot: u64) -> Selection {
+    machine found(
+        catalogue: @Catalogue,
+        busy: bool,
+        slot: u64
+    ) -> Selection {
         transition busy {
             true -> (Selection::Busy { slot: slot }),
             _ -> ready(catalogue, slot)
         }
     }
-    machine ready(catalogue: @Catalogue, slot: u64) -> Selection {
+    machine ready(
+        catalogue: @Catalogue,
+        slot: u64
+    ) -> Selection {
         transition is_selected(catalogue, slot) {
             true -> (Selection::Current { slot: slot }),
             _ -> (Selection::Switch { slot: slot })
@@ -137,18 +214,31 @@ public machine select(catalogue: @Catalogue, ticket: u64, busy: bool) -> Selecti
     }
 }
 
-public machine fallback(catalogue: @Catalogue) -> Position {
+public machine fallback(
+    catalogue: @Catalogue
+) -> Position {
     transition catalogue.selected {
         Position::None -> scan(catalogue, 1u64),
         _ -> (Position::None)
     }
-    machine scan(catalogue: @Catalogue, slot: u64) -> Position terminates by slot -> |nat|::Nat::IncreasingTo(4u64) {
-        transition slot >= 1u64 && slot <= 3u64 {
+    machine scan(
+        catalogue: @Catalogue,
+        slot: u64
+    ) -> Position
+        terminates by slot -> |nat|::Nat::IncreasingTo(10u64)
+    {
+        transition slot >= 1u64 && slot <= MAX_INSTANCES && slot <= extent(catalogue) {
             true -> row(catalogue, slot),
             _ -> (Position::None)
         }
     }
-    machine row(catalogue: @Catalogue, slot: u64) -> Position requires slot >= 1u64 && slot <= 3u64 terminates by slot -> |nat|::Nat::IncreasingTo(4u64) {
+    machine row(
+        catalogue: @Catalogue,
+        slot: u64
+    ) -> Position
+        requires slot >= 1u64 && slot <= MAX_INSTANCES
+        terminates by slot -> |nat|::Nat::IncreasingTo(10u64)
+    {
         transition catalogue.instances[slot - 1u64] {
             Instance::Published -> (Position::App { slot: slot }),
             _ -> scan(catalogue, slot + 1u64)
@@ -156,18 +246,26 @@ public machine fallback(catalogue: @Catalogue) -> Position {
     }
 }
 
-public machine has_ticket_capacity(catalogue: @Catalogue) -> bool {
+public machine has_ticket_capacity(
+    catalogue: @Catalogue
+) -> bool {
     catalogue.last_ticket < LAST_TICKET
 }
 
-machine is_selected(catalogue: @Catalogue, wanted: u64) -> bool {
+machine is_selected(
+    catalogue: @Catalogue,
+    wanted: u64
+) -> bool {
     transition catalogue.selected {
         Position::App { slot } -> (slot == wanted),
         Position::None -> (false)
     }
 }
 
-machine matches(instance: Instance, wanted: u64) -> bool {
+machine matches(
+    instance: Instance,
+    wanted: u64
+) -> bool {
     transition instance {
         Instance::Published { ticket, program } -> (ticket == wanted),
         Instance::Empty -> (false)

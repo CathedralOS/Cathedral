@@ -185,13 +185,14 @@ the left open Chooser's layout editor.
 
 A light line marks a live task. Select its icon to bring it forward or its
 X to request ordinary close. The **Apps** grid refreshes the directory and widens
-the cells. Choosing there asks the owner for a launch. The Windows owner
-keeps one instance per program. The installed owner can admit several.
+the cells. Choosing there asks the owner for a launch. Selecting a pin switches to its existing instance. For another window,
+open a workspace executable through Files and approve a fresh launch.
 Click **Apps** again to return to task switching.
 
 The Windows presentation adapter samples [Dusk](../../source/distribution/applications/background/app/dusk.omg)
 inside the empty app pane after Background's paint succeeds. The installed
 Background uses its existing solid paint. Both use the distribution's Chooser.
+
 ## Install a Cathedral app
 
 1. Download or build a **trusted Cathedral x86-64 executable**. For a local
@@ -205,17 +206,21 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
    have room for the keyboard shortcut. Choose a file in the Windows picker.
    If you already inspected it with F6 and F8, press **Insert** in the
    inspector to install the exact snapshot you reviewed.
-3. Click the new tile. The [guest adapter](guest.omg) starts the saved
+3. **Insert** fills an empty pin first. With both pins occupied, a CXE
+   goes into Files instead. **Ctrl+Insert** imports a CXE directly into
+   Files even with a vacant pin. Select **Applications** in Files (Right
+   arrow), select the file, press Enter and confirm. For a pin, click
+   its tile. The [guest adapter](guest.omg) starts the saved
    bytes with a private x86-64 interpreter, a fresh view, a local instance
-   ticket and the services available here. Switch apps or open **Nested**
-   to pause it. Re-select the tile to resume the same instance. The other
-   Matrix has its own installs. To run there, install another copy there.
+   ticket and the services available here. Press **Ctrl+T** to switch
+   to a running instance. A nested Matrix has its own files and pins.
 4. Close using the X on the task. After input, the owner checks for
    unsaved work. A saved, responsive guest can close immediately. If it
    reports changes, is still processing input or cannot answer, the
    desktop asks before discarding the instance. Cancel is the default.
-   Right-click the closed app on the active bar and choose **Remove**
-   to delete that installation and its private files.
+   To delete a program and its private files, close all its windows.
+   For a pin, right-click and choose **Remove**. For a file, select
+   **Documents** in Files, find it in its folder and press Delete.
 
 New profiles created with the [staged desktop](STOCK.md) have [Folio](../../source/distribution/applications/folio/README.md) in the first install slot. Existing profiles can install `build/apps/Folio.cxe` with **Insert**. Launch it from the bar for a small
 file editor that runs as an independent CXE. Save two files and press F4
@@ -225,13 +230,24 @@ the app deletes that volume.
 The Windows picker only supplies bytes on explicit host input. No app
 gets a Windows path, network authority or file handle. The
 [installer](install.omg) requires a writable Matrix outside Settings.
-It accepts up to two distinct snapshots of at most 2 MiB each per Matrix.
-Same bytes are a duplicate. A matching title or icon grants nothing.
-[Package discovery](packages.omg) exposes passive title and icon records
-through the Chooser directory, with a generic label for missing metadata.
-No app starts during installation, catalogue refresh or session restore.
-The existing three concurrent task slots include Nested and linked apps.
-Close a task to free a slot.
+Each image may use up to 2 MiB. Two pinned snapshots retain the older
+profile layout, support legacy images and are eligible for Files role
+selection and Open with. **Insert** checks for identical bytes first.
+The [file importer](import_file.omg) places validated CXE bytes under
+a local name in Home, resolving name collisions with numbered suffixes.
+**Ctrl+Insert** can explicitly create a separate copy. The
+[workspace](CABINET.md) charges actual bytes against a 4 MiB allowance
+and shares 32 directory entries between documents, folders and programs.
+No app starts during import, catalogue refresh or session restore.
+
+Each approved **Open** of an executable file creates a fresh instance.
+Multiple windows of that file see the same private records. Copying a
+file gives the copy its own empty private volume. Moving or renaming a
+file preserves the volume. The owner rechecks the object and edition
+at launch. Titles, icons and filenames grant no rights. Only an explicit
+role launch receives a listing. See [running-app budgets](ADMISSION.md)
+for interpreter, surface and instruction charges. Use **Ctrl+M** to see
+the current reservations and **Ctrl+T** to select a minimized task.
 
 The [import resolver](requirements.omg) requires an Interaction binding.
 Storage may be required, optional or absent. A missing required contract
@@ -356,6 +372,11 @@ The host keeps its own shortcuts and controls so you can always return.
   still works. Open a nested Matrix, choose Notes and try typing.
   A child cannot widen the grant. Its inspector shows **Denied by parent**.
 
+Changing either switch cancels any Files or shared editor request
+awaiting approval in this Matrix and its descendants. Restoring the
+switch does not approve an old operation. The draft survives and a
+fresh Save makes a [new request](../../source/distribution/desktop/documents/README.md#one-use-requests).
+
 Close the restricted level to retire its switches or toggle them back
 at the level that set them. The switches are temporary, including in
 a saved workspace. These tests exercise Cathedral's local input grants
@@ -478,11 +499,11 @@ Drafts and running tasks stay in memory. The file contains plaintext developer d
 It is independent of the QEMU disk. Keep a copy outside `build/` before
 cleaning build products if you want to keep the data.
 
-After a change the host writes the programs, [private records](archive.omg),
-directories and placement preferences into the alternate bank, then
+After a change the host writes the pinned programs, [private records](archive.omg),
+[executable objects](object_archive.omg), directories and placement preferences into the alternate bank, then
 publishes and flushes the corresponding 20 KiB checkpoint. The two original
 checkpoint slots are still at the beginning of the file. Both generations
-fit in 76,685,312 bytes (about 73 MiB). Older workspaces keep their existing
+fit in 153,657,344 bytes (about 147 MiB). Older workspaces keep their existing
 records and start with defaults for any missing features.
 Back up before switching versions, since
 older builds cannot open the extended file. Removal is logical and
