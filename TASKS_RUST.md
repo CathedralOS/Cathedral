@@ -26,8 +26,16 @@ same [driver](source/platform/drivers/firmware/acpi/README.md) without and
 with the snapshot grant before the IPC tests. The driver drops the grant
 before interpreting the original Q35 methods. Its answer is diagnostic.
 There is no route installation, Operation Region provider or general AML
-service. The desktop supplies no interpreter. The two unresolved AML Store
-questions concern the compatibility library only.
+service. The desktop supplies no interpreter.
+
+The [AML compatibility policy](wiki/spec/boot/firmware_compatibility.md#resolving-aml-compatibility-questions)
+uses ACPICA to settle ambiguous behavior within existing authority and
+resource limits. Both named Buffer Store decisions are implemented. The
+Windows [method suite](tools/acpi-method-canary/named_buffer_store.omg)
+passed at both integer widths, including alias and SizeOf checks. Direct
+checks cover self-copy, a full arena and rejection without mutation. The
+expected bytes come from recorded ACPICA 20250404 observations. QEMU EDU
+again returned GSI 16 and passed all five IPC phases.
 
 Windows validation passed the AML method and EDU canaries, storage layout,
 standalone CXE packaging, format check, ABI boundary checks, source layout

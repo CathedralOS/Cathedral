@@ -1,12 +1,12 @@
-# Positive-extent Buffer value preparation
+# Named Buffer value preparation
 
-The later [zero-length Buffer conversion extension](zero-buffer-store.PORT.md)
-admits Integer/String stores into existing empty Buffers. The profile and
-source-bound receipts below record this earlier milestone, before that extension.
+The [current helper](buffer_target_values.omg) fits validated Integer,
+String and Buffer sources to the destination according to the
+[named Store rules](../../../../../wiki/spec/boot/firmware_compatibility.md#store-into-an-ordinary-named-buffer).
+The implementation accepts extents from 0 through 256 and validates source
+backing even for bytes outside the output prefix.
 
-Same-type Buffer copying is now handled by the separate
-[equal-extent named Store branch](named-buffer-store.PORT.md). This conversion
-helper and its original Integer/String profile remain unchanged.
+## Historical positive-extent milestone
 
 Status: tested. Final repository-path replay passed 204 checked behavior/control
 pairs, three constant pairs and 54 public observations; current receipts verified.
@@ -45,12 +45,9 @@ a prefix could fit. Empty is returned only after complete valid storage admissio
 Integer and Owned sources ignore irrelevant source-input metadata. No failure
 publishes partial bytes; default canonical ImplicitResult remains Failure(InvalidState).
 
-Zero extent and empty String errors are **local profile exclusions**, not claims
-that ACPI Store must fail for these values. Same-type Buffer source handling is
-also outside this partial API. Table 19.7 lacks a Buffer-to-Buffer row, and its empty
-String sentence needs an explicit destination-policy interpretation alongside
-existing-extent rules. Those policies remain separately pending. This helper is
-not a generic conversion dispatcher: existing `implicit_conversions::convert`
+The original helper excluded empty Strings, zero extents and Buffer sources.
+The current helper handles all three for named Store. The separate
+`implicit_conversions::convert`
 produces a new result without destination geometry. Explicit conversion operators
 must not be routed through this helper merely because they have a Buffer target;
 [implicit result conversion](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#implicit-result-object-conversion)

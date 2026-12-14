@@ -19,7 +19,7 @@ backing owners, capacity, bounds or encoding are errors, and preserve the entire
 store. Unsupported wrappers now reach UnsupportedValue at zero extent instead of
 the former blanket Bounds exclusion. The scalar API has no source ID to validate.
 
-## Primary evidence and remaining decisions
+## Conversion precedence
 
 [ACPI 6.6 Table 19.7](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#data-type-conversion-rules)
 expressly fits Integer/String conversion to an existing Buffer's extent;
@@ -28,21 +28,12 @@ permit zero-length objects. Applying those rules truncates to zero for an
 already-present zero-length target. The empty-String special case also produces
 zero length here, so it gives the same result.
 
-For an empty String and a **positive-length** existing Buffer, the same conversion
-row's special zero-length result and its general existing-target padding rule
-need a precedence decision. That case remains the local Empty exclusion after
-complete source admission. Explicit ToBuffer replacement does not decide named
-Store destination policy. Historical
-[ACPI 3.0a Table 17-8, printed page 446](https://www.intel.com/content/dam/www/public/us/en/documents/articles/acpi-config-power-interface-spec.pdf)
-contains the existing-extent wording, before the explicit empty-String sentence;
-it does not resolve the current precedence question. This narrow design decision
-leaves other ACPI-005 work available.
+For a positive-length destination, [named Store](../../../../../wiki/spec/boot/firmware_compatibility.md#store-into-an-ordinary-named-buffer)
+uses the existing length even when the String is empty. The result contains
+only zeros. Explicit ToBuffer keeps its separate conversion semantics.
+An empty destination grows only for a [Buffer source](named-buffer-store.PORT.md).
 
-[Unequal same-type Buffer extents](named-buffer-store.PORT.md#extent-decision-still-open)
-remain a separate compatibility decision. Equal Buffer copies, including empty
-self-store, retain the preceding milestone's behavior.
-
-## Scope and evidence
+## Historical scope and evidence
 
 The focused suite has 86 behavior/control pairs: 75 use the existing full-store
 comparator, and 11 call preparation directly with complete byte comparisons.

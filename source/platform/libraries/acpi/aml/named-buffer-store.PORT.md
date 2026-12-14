@@ -1,4 +1,14 @@
-# Equal-extent named Buffer Store
+# Named Buffer Store
+
+The [firmware contract](../../../../../wiki/spec/boot/firmware_compatibility.md#store-into-an-ordinary-named-buffer)
+defines the current behavior. The [preparation helper](buffer_target_values.omg)
+fits the fully validated source to the destination before the
+[Store publisher](named_value_store.omg) commits the result. A nonempty
+destination retains its length. An empty destination takes a Buffer source's
+length. The [native test](../../../../../tools/acpi-method-canary/named_buffer_store.omg)
+checks both widths, alias visibility, zero padding, truncation and failure atomicity.
+
+## Historical equal-length milestone
 
 The later [zero-length Buffer conversion extension](zero-buffer-store.PORT.md)
 admits Integer/String stores into existing empty Buffers. The profile and
@@ -19,7 +29,7 @@ MIT OR Apache-2.0, copyright 2018 Isaac Woods, with notices retained in
 [inventory](named-buffer-store-inventory.json) retains all 158 aggregate anchors
 as pending; it does not claim whole Store completion.
 
-## Supported behavior
+## Original checkpoint behavior
 
 An admitted direct Buffer destination now accepts a direct Buffer source with
 the same admitted logical length, from zero through 256 bytes. Both Source and
@@ -36,15 +46,9 @@ Self-store therefore normalizes the destination's unused storage without losing
 its logical bytes. Object links, all bindings and every other object/byte block
 remain unchanged; all failures preserve the complete store.
 
-Unequal lengths retain the previous profile errors: Bounds for an empty
-destination with nonempty source, UnsupportedValue for other unequal lengths.
-These are local exclusions, not normative AML errors. Malformed source backing
-is now reported before this length comparison. Existing Integer/nonempty String
-conversion rules, their positive target extents, and empty String exclusions are
-unchanged. The standalone `buffer_target_values::prepare_buffer_extent` remains
-an Integer/String conversion helper.
+The checkpoint rejected unequal lengths. Those exclusions have been retired.
 
-## Extent decision still open
+## Why the destination length matters
 
 [ACPI 6.6 named-object rules](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#named-objects)
 require copying with type matching. The
@@ -61,12 +65,11 @@ declaration wording.
 The pin replaces a Buffer with the source's exact length. In contrast,
 [ACPICA's public implementation](https://github.com/acpica/acpica/blob/master/source/components/executer/exstorob.c)
 retains a nonzero dynamic target's length, truncating or padding the source, and
-grows a zero-length or static target. Equal extents avoid this disagreement.
-Selecting unequal-extent compatibility is the narrow high-level decision still
-needed; this does not block other ACPI-005 work. No resize or fixed-extent rule is
-claimed to follow merely from the word “copy.”
+grows a zero-length or static target. Cathedral follows the ordinary dynamic
+target rule. Source-backed bytes are an internal storage choice and do not
+change the logical result.
 
-## Evidence
+## Historical evidence
 
 The new suite has 97 behavior/control pairs. It checks both integer widths,
 Source/Owned combinations, empty and maximum lengths, all logical byte values,

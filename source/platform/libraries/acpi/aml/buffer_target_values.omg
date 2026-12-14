@@ -10,8 +10,8 @@ use {integer_helpers}/integers.omg;
 use {integer_helpers}/conversions.omg;
 
 // extent 0..256 is ordinary caller-supplied geometry, not evidence of a target.
-// ID/count -> extent -> source type -> full String admission -> preparation.
-// Empty String at a positive extent remains a local profile exclusion.
+// Validate the entire source before truncating, even for an empty target.
+// Named Store follows wiki/spec/boot/firmware_compatibility.md.
 // No lookup, allocation, reference evaluation, target mutation or Store execution.
 public machine prepare_buffer_extent(
     input: @[u8; 1024],
@@ -56,7 +56,8 @@ public machine prepare_buffer_extent(
     {
         transition store.space.objects[source].value {
             |model|::Value::Integer { number } -> integer(number, size, extent),
-            |model|::Value::String { string_storage } -> string(input, length, unit, store, source, extent),
+            |model|::Value::String { string_storage } -> byte_value(input, length, unit, store, source, extent),
+            |model|::Value::Buffer { buffer_storage } -> byte_value(input, length, unit, store, source, extent),
             _ -> (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::UnsupportedValue })
         }
     }
@@ -73,7 +74,7 @@ public machine prepare_buffer_extent(
             _ -> (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
         }
     }
-    machine string(
+    machine byte_value(
         input: @[u8; 1024],
         length: u64,
         unit: u64,
@@ -82,29 +83,12 @@ public machine prepare_buffer_extent(
         extent: u64
     ) -> |implicit_conversions|::ImplicitResult {
         let bytes: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, store, source);
-        let failure: |implicit_conversions|::ImplicitResult = storage_failure(bytes.outcome);
-        transition bytes.outcome == |byte_storage|::ByteOutcome::Success {
-            true -> nonempty(bytes, extent),
-            _ -> (failure)
+        transition {
+            bytes.outcome != |byte_storage|::ByteOutcome::Success -> storage_failure(bytes.outcome),
+            // Only a Buffer source can grow an empty named Buffer.
+            bytes.kind == |byte_storage|::ByteKind::Buffer && extent == 0 -> fit(@bytes.bytes, bytes.length, bytes.length),
+            _ -> fit(@bytes.bytes, bytes.length, extent)
         }
-    }
-    machine nonempty(
-        bytes: |byte_storage|::ByteRead,
-        extent: u64
-    ) -> |implicit_conversions|::ImplicitResult {
-        let count: u64 = bytes.length;
-        transition count > 0 || extent == 0 {
-            true -> string_value(bytes, count, extent),
-            _ -> (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Empty })
-        }
-    }
-    machine string_value(
-        bytes: |byte_storage|::ByteRead,
-        count: u64,
-        extent: u64
-    ) -> |implicit_conversions|::ImplicitResult {
-        let result: |implicit_conversions|::ImplicitResult = fit(@bytes.bytes, count, extent);
-        result
     }
 }
 // Initialized zeros provide String termination when it fits, full-target padding,

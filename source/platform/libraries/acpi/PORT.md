@@ -427,13 +427,12 @@ All 97 checked pairs and three constant pairs pass, including scope validation,
 error precedence and all initialized path segments. Target evaluation, reference
 policy and full DerefOf execution remain pending; aggregate counts are unchanged.
 
-[Positive-extent Buffer preparation](aml/buffer-target-values.PORT.md) prepares Integer/nonempty String bytes for a caller-supplied
+[Positive-extent Buffer preparation](aml/buffer-target-values.PORT.md) originally prepared Integer/nonempty String bytes for a caller-supplied
 Buffer extent, preserving that extent through truncation and zero padding. All
 204 checked pairs, three constant pairs and 54 public replacement observations
 pass; the public record distinguishes seven agreements, 25 differences and 22
-excluded-policy observations. Zero extent, empty String and Buffer sources remain
-outside this profile. Target provenance, mutation and Store execution are pending;
-aggregate source counts are unchanged.
+excluded-policy observations. The [current named Store rules](../../../../wiki/spec/boot/firmware_compatibility.md#store-into-an-ordinary-named-buffer)
+also cover empty Strings, zero-length targets and Buffer sources.
 
 [Direct logical results](aml/object-logic.PORT.md) compose primary Integer truth conversion and
 left-directed relational comparison over canonical basic values. All 346 checked
@@ -516,16 +515,15 @@ and source padding. All 97 new and 504 retained complete-state behavior/control
 pairs pass in the recorded isolated worktree, with 12 public Rust observations.
 Those exact production and fixture hashes match the integrated source at
 `ea4557d`; this is retained worktree evidence, not a canonical-path rerun.
-Unequal Buffer extents need a narrow compatibility choice between resize and
-fixed-extent behavior; this does not block other ACPI-005 implementation work.
+The subsequent [named Store rules](../../../../wiki/spec/boot/firmware_compatibility.md#store-into-an-ordinary-named-buffer)
+preserve a nonempty target's length and let an empty Buffer adopt a Buffer source's length.
 Aggregate source anchors remain pending.
 
 [Zero-length Buffer destination conversion](aml/zero-buffer-store.PORT.md) retains zero extent for Integer and fully admitted String sources. The 86
 focused checked behavior/control pairs and six public Rust observations remain
 bound to their isolated worktree. Their production and fixture hashes match the
-integrated source at `3a74b52`. Positive-target empty String precedence and
-unequal Buffer extents remain the two narrow compatibility decisions; other
-ACPI-005 work continues.
+integrated source at `3a74b52`. Storing an empty String now clears a nonempty
+Buffer and preserves its length.
 
 [Returned object graph quotas](aml/result-graph.PORT.md) share one object/byte budget across the public Program result, validate nested
 backing and preserve reference identity. The recorded isolated worktree passed

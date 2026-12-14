@@ -60,13 +60,10 @@ write are not rolled back by a later failure.
 
 ## Explicit remaining work
 
-The original checkpoint admitted positive Buffer extents and Integer/nonempty
-String sources. The subsequent [equal-extent Buffer slice](../../aml/named-buffer-store.PORT.md)
-adds same-length Buffer copying, including zero. Unequal Buffer extents need the
-narrow compatibility decision documented there. The [zero-length destination extension](../../aml/zero-buffer-store.PORT.md)
-admits Integer and fully validated String conversion into empty Buffers. Empty
-String conversion into a positive-length Buffer remains a separate, documented
-precedence decision.
+The [named Store rules](../../../../../../wiki/spec/boot/firmware_compatibility.md#store-into-an-ordinary-named-buffer)
+cover unequal Buffer lengths and empty Strings. The
+[method tests](../../../../../../tools/acpi-method-canary/named_buffer_store.omg)
+exercise these cases through the interpreter.
 Other source conversions, dynamic literals, Field/BufferField target dispatch,
 RefOf/DerefOf/Index bytecodes and complete package cloning remain ordinary
 implementation work. The bounded Program resource profile is recorded separately
