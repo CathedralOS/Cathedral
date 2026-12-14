@@ -1,0 +1,111 @@
+// The first 24 unused bytes of each realm identify its Files directory
+// page and handler. Earlier checkpoints zeroed these bytes. Every page
+// belongs to one realm and generation, independently of both app stores.
+use cabinet.omg;
+use snapshot.omg;
+use packages.omg;
+use explorer.omg;
+
+const MAGIC: u64 = 0x3130464348544143; // CATHCF01
+const BASIS: u64 = 14695981039346656037;
+
+public machine base(realm: u64) -> u64 { 64 +| realm *| 2240 +| 2200 }
+
+public machine reference(root: @mutable |snapshot|::Image, c: @|cabinet|::Cabinet, realm: u64) terminates? {
+    let at: u64 = base(realm);
+    |snapshot|::put(root, at +| 16, c.role, 0);
+    transition c.revision > 0 {
+        true -> {
+            mutable page: |snapshot|::Image;
+            pack(@mutable page, c, realm, |snapshot|::word(root, 16));
+            let sum: u64 = |snapshot|::checksum(@page, 0, BASIS);
+            |snapshot|::put(root, at, c.revision, 0);
+            |snapshot|::put(root, at +| 8, sum, 0);
+        },
+        false -> {}
+    }
+}
+
+// Resolve only after the same generation's package bank passed validation.
+// A missing or unusable local selection falls back to the built-in panel.
+// This restores a preference. Actual launches still require current grants.
+public machine handler(root: @|snapshot|::Image, realm: u64, shelf: @|packages|::Shelf) -> u64 terminates? {
+    let role: u64 = |snapshot|::word(root, base(realm) +| 16);
+    let slot: u64 = role -| 5;
+    transition role >= 5 && slot < 2 && |explorer|::compatible(@shelf.items[slot]) {
+        true -> (role),
+        false -> (0)
+    }
+}
+
+public machine pack(page: @mutable |snapshot|::Image, c: @|cabinet|::Cabinet, realm: u64, serial: u64) terminates? {
+    let empty: |snapshot|::Image;
+    $page = empty;
+    |snapshot|::put(page, 0, MAGIC, 0);
+    |snapshot|::put(page, 8, realm, 0);
+    |snapshot|::put(page, 16, serial, 0);
+    |snapshot|::put(page, 24, c.revision, 0);
+    transition { _ -> entries(page, c, 0) }
+    machine entries(page: @mutable |snapshot|::Image, c: @|cabinet|::Cabinet, i: u64) terminates? {
+        transition i < 32 {
+            true -> {
+                let at: u64 = 64 + i * 320;
+                let e: |cabinet|::Entry = c.items[i];
+                match e.revision != 0 {
+                    true -> {
+                        |snapshot|::put(page, at, e.revision, 0);
+                        |snapshot|::put(page, at + 8, e.parent, 0);
+                        |snapshot|::put(page, at + 16, match e.folder { true -> 1, false -> 0 }, 0);
+                        |snapshot|::put(page, at + 24, e.length, 0);
+                        |snapshot|::copy_in(page, at + 32, @e.name[..], e.length, 0);
+                        |snapshot|::put(page, at + 56, e.record.length, 0);
+                        |snapshot|::copy_in(page, at + 64, @e.record.bytes[..], e.record.length, 0);
+                    },
+                    false -> {}
+                };
+                transition { _ -> entries(page, c, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine restore(c: @mutable |cabinet|::Cabinet, page: @|snapshot|::Image, root: @|snapshot|::Image, realm: u64)
+-> bool terminates? {
+    let at: u64 = base(realm);
+    let expected: u64 = |snapshot|::word(root, at +| 8);
+    mutable restored: |cabinet|::Cabinet;
+    restored.revision = |snapshot|::word(root, at);
+    transition realm < 9 && restored.revision > 0 && |snapshot|::word(page, 0) == MAGIC
+        && |snapshot|::word(page, 8) == realm && |snapshot|::word(page, 16) == |snapshot|::word(root, 16)
+        && |snapshot|::word(page, 24) == restored.revision && |snapshot|::checksum(page, 0, BASIS) == expected
+        && decode(@mutable restored, page, 0) && |cabinet|::valid(@restored) {
+        true -> { $c = restored; true },
+        false -> (false)
+    }
+    machine decode(c: @mutable |cabinet|::Cabinet, page: @|snapshot|::Image, i: u64) -> bool terminates? {
+        let at: u64 = 64 +| i *| 320;
+        transition {
+            i >= 32 -> (true),
+            |snapshot|::word(page, at) == 0 -> decode(c, page, i +| 1),
+            _ -> {
+                let folder: u64 = |snapshot|::word(page, at +| 16);
+                mutable e: |cabinet|::Entry;
+                e.revision = |snapshot|::word(page, at);
+                e.parent = |snapshot|::word(page, at +| 8);
+                e.folder = folder == 1;
+                e.length = |snapshot|::word(page, at +| 24);
+                e.record.length = |snapshot|::word(page, at +| 56);
+                transition folder <= 1 && e.length <= 24 && e.record.length <= 244 {
+                    true -> {
+                        |snapshot|::copy_out(page, at +| 32, @mutable e.name[..], e.length, 0);
+                        |snapshot|::copy_out(page, at +| 64, @mutable e.record.bytes[..], e.record.length, 0);
+                        c.items[i] = e;
+                        transition { _ -> decode(c, page, i + 1) }
+                    },
+                    false -> (false)
+                }
+            }
+        }
+    }
+}

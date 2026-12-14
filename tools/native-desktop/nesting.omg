@@ -1,0 +1,150 @@
+// The parent owns the frame. The child receives only the client
+// rectangle, including enough room to lay out its own Chooser.
+use {matrix}/children/configuration/placement.omg as place;
+use panes.omg;
+use ink.omg;
+use screen.omg;
+
+public data Window {
+    floating: bool;
+    normal: |place|::Rectangle;
+    drag: u64;
+    down_x: u64;
+    down_y: u64;
+    original: |place|::Rectangle;
+    preview: |place|::Rectangle;
+}
+
+// 384 client rows leave 168 even below another maximum-height layout.
+// Keep the requested placement across a temporary small-view fallback.
+const TITLE: u64 = 36;
+const EDGE: u64 = 6;
+const FOOT: u64 = 12;
+const MIN_WIDTH: u64 = 592;
+const MIN_HEIGHT: u64 = 432;
+public machine usable(a: |place|::Rectangle) -> bool {
+    a.width >= MIN_WIDTH +| 24 && a.height >= MIN_HEIGHT +| 24
+}
+public machine shown(n: @Window, a: |place|::Rectangle) -> bool {
+    n.floating && usable(a)
+}
+machine fit(r: |place|::Rectangle, a: |place|::Rectangle) -> |place|::Rectangle {
+    let w: u64 = |panes|::min(a.width, match r.width < MIN_WIDTH { true -> MIN_WIDTH, false -> r.width });
+    let h: u64 = |panes|::min(a.height, match r.height < MIN_HEIGHT { true -> MIN_HEIGHT, false -> r.height });
+    |panes|::rect(|panes|::min(r.x, a.width -| w), |panes|::min(r.y, a.height -| h), w, h)
+}
+public machine frame(n: @Window, a: |place|::Rectangle) -> |place|::Rectangle {
+    transition n.normal.width != 0 {
+        true -> fit(n.normal, a),
+        false -> {
+            let r: |place|::Rectangle = fit(|panes|::rect(0, 0, a.width *| 4 / 5, a.height *| 4 / 5), a);
+            transition { _ -> |panes|::rect((a.width -| r.width) / 2, (a.height -| r.height) / 2, r.width, r.height) }
+        }
+    }
+}
+// Pass a local app rectangle for World, an absolute one for composition.
+public machine client(n: @Window, a: |place|::Rectangle) -> |place|::Rectangle {
+    transition shown(n, a) {
+        true -> {
+            let r: |place|::Rectangle = frame(n, a);
+            transition { _ -> |panes|::rect(a.x +| r.x +| EDGE, a.y +| r.y +| TITLE,
+                r.width -| EDGE -| EDGE, r.height -| TITLE -| FOOT) }
+        },
+        false -> (a)
+    }
+}
+
+// Only decorations outside the child's exact grant can start a drag.
+public machine begin(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u64) -> bool {
+    let r: |place|::Rectangle = frame(n, a);
+    let x: u64 = px -| a.x;
+    let y: u64 = py -| a.y;
+    transition shown(n, a) && |panes|::inside(a, px, py) && |panes|::inside(r, x, y)
+        && !|panes|::inside(client(n, a), px, py) {
+        true -> {
+            n.down_x = px;
+            n.down_y = py;
+            n.original = r;
+            n.preview = r;
+            n.drag = match {
+                y < r.y +| TITLE && x >= r.x +| r.width -| 44 -> |panes|::ZOOM,
+                y < r.y +| TITLE || x < r.x +| EDGE -> |panes|::MOVE,
+                _ -> |panes|::SIZE
+            };
+            true
+        },
+        false -> (false)
+    }
+}
+public machine motion(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u64) {
+    let r: |place|::Rectangle = n.original;
+    match n.drag {
+        |panes|::MOVE -> {
+            n.preview = fit(|panes|::rect(r.x +| px -| n.down_x, r.y +| py -| n.down_y, r.width, r.height), a);
+        },
+        |panes|::SIZE -> {
+            let w: u64 = |panes|::min(r.width +| px -| n.down_x, a.width -| r.x);
+            let h: u64 = |panes|::min(r.height +| py -| n.down_y, a.height -| r.y);
+            n.preview = fit(|panes|::rect(r.x, r.y, w, h), a);
+        },
+        _ -> {}
+    }
+}
+public machine finish(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u64) {
+    motion(n, a, px, py);
+    let r: |place|::Rectangle = n.original;
+    match n.drag {
+        |panes|::ZOOM -> {
+            let button: |place|::Rectangle = |panes|::rect(a.x +| r.x +| r.width -| 44, a.y +| r.y, 44, TITLE);
+            match |panes|::inside(button, px, py) { true -> { n.floating = false; }, false -> {} };
+        },
+        _ -> { n.normal = n.preview; }
+    };
+    n.drag = 0;
+}
+
+// Draw once before the child's own wallpaper and bar, in the parent
+// application's clip. The title has a grab mark and a maximize button.
+public machine decorate(s: @mutable |screen|::Screen, n: @Window, a: |place|::Rectangle) terminates? {
+    let r: |place|::Rectangle = frame(n, a);
+    let x: u64 = r.x;
+    let y: u64 = r.y;
+    let w: u64 = r.width;
+    let h: u64 = r.height;
+    s.area = a;
+    |ink|::shadow(s, x, y, w, h, 10);
+    |ink|::round(s, x, y, w, h, 10, 0x5898ac);
+    |ink|::round(s, x +| 1, y +| 1, w -| 2, h -| 2, 9, 0x233850);
+    |ink|::round(s, x +| w / 2 -| 30, y +| 16, 60, 4, 2, 0x8fb4c6);
+    |ink|::round(s, x +| w -| 36, y +| 6, 26, 24, 6, 0x334b65);
+    |screen|::fill(s, x +| w -| 29, y +| 12, 12, 11, 0xdceafa);
+    |screen|::fill(s, x +| w -| 27, y +| 14, 8, 7, 0x334b65);
+    |screen|::fill(s, x +| w -| 21, y +| h -| 9, 15, 2, 0x79ead2);
+    |screen|::fill(s, x +| w -| 15, y +| h -| 5, 9, 2, 0x79ead2);
+}
+
+// Draw a reversible outline on the composed frame immediately around
+// presentation. No saved screen pixels or guest execution during drag.
+public machine outline(s: @mutable |screen|::Screen, n: @Window, a: |place|::Rectangle) terminates? {
+    transition (n.drag == |panes|::MOVE || n.drag == |panes|::SIZE) && shown(n, a) {
+        true -> {
+            let r: |place|::Rectangle = |panes|::local(fit(n.preview, a), a);
+            let stride: u64 = s.size.width;
+            let start: u64 = r.y *| stride +| r.x;
+            stroke(s, start, 1, r.width);
+            stroke(s, start +| (r.height -| 1) *| stride, 1, r.width);
+            stroke(s, start +| stride, stride, r.height -| 2);
+            stroke(s, start +| stride +| r.width -| 1, stride, r.height -| 2);
+        },
+        false -> {}
+    }
+    machine stroke(s: @mutable |screen|::Screen, at: u64, step: u64, left: u64) terminates? {
+        transition left > 0 && at < 9601024 && at < s.size.width *| s.size.height {
+            true -> {
+                s.pixels[at] = s.pixels[at] ^ 0xffffffu32;
+                transition { _ -> stroke(s, at +| step, step, left - 1) }
+            },
+            false -> {}
+        }
+    }
+}

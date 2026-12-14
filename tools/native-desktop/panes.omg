@@ -4,6 +4,7 @@
 use {matrix}/children/configuration/placement.omg as place;
 use {omega}/language/core/math/nat.omg;
 use guest.omg;
+use window_memory.omg as memory;
 use {matrix}/children/workspace/windows.omg as layout;
 
 public const BODY: u64 = 1;
@@ -27,6 +28,7 @@ public data Panel [copy] {
 }
 public data Stack {
     items: [Panel; 11];
+    plan: |memory|::Plan;
     focus: u64;
     tiled: bool;
     reflow: bool;
@@ -113,9 +115,11 @@ public machine show(z: @mutable Stack, id: u64, ticket: u64, a: |place|::Rectang
             let added: bool = z.items[id].ticket != ticket || z.items[id].hidden;
             match z.items[id].ticket != ticket {
                 true -> {
-                    z.items[id].normal = initial(id, a);
+                    let saved: |memory|::Shape = z.plan.items[id];
+                    let known: bool = |memory|::usable(id, saved);
+                    z.items[id].normal = match known { true -> fit(saved.normal, a), false -> initial(id, a) };
                     z.items[id].ticket = ticket;
-                    z.items[id].mode = 0;
+                    z.items[id].mode = match known { true -> saved.mode, false -> 0 };
                     z.items[id].double_size = false;
                 },
                 false -> {}
@@ -128,6 +132,29 @@ public machine show(z: @mutable Stack, id: u64, ticket: u64, a: |place|::Rectang
             match added && z.tiled && id <= 6 { true -> arrange(z, true), false -> {} };
         },
         false -> {}
+    }
+}
+// Only owner gestures update the plan. Automatic reflows and viewport
+// changes use the live grant without shrinking the remembered rectangle.
+public machine remember(z: @mutable Stack, id: u64) {
+    match {
+        id == 0 -> {
+            z.plan.tiled = z.tiled;
+            match !z.tiled {
+                true -> { save(z, 2); save(z, 3); save(z, 5); save(z, 6); },
+                false -> {}
+            };
+        },
+        id < 11 -> save(z, id),
+        _ -> {}
+    };
+    machine save(z: @mutable Stack, id: u64) requires id < 11 {
+        let p: Panel = z.items[id];
+        let shape: |memory|::Shape = |memory|::Shape { normal: p.normal, mode: p.mode };
+        match p.ticket != 0 && |memory|::usable(id, shape) {
+            true -> { z.plan.items[id] = shape; },
+            false -> {}
+        };
     }
 }
 public machine remove(z: @mutable Stack, id: u64, hide: bool) {

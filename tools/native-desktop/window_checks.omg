@@ -1,0 +1,77 @@
+// Continue the live drag/resize fixture in check.omg. Files is focused,
+// Notes has closed, and no other profile or level has been entered.
+use {system}/console.omg;
+use {matrix}/children/configuration/placement.omg as place;
+use desk.omg;
+use panes.omg;
+use screen.omg;
+use snapshot.omg;
+use window_memory.omg as memory;
+use window_archive.omg as archive;
+use workspace.omg;
+
+public machine verify(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) -> bool terminates? {
+    let area: |place|::Rectangle = |desk|::area(@w.levels[0]);
+    let width: u64 = area.width / 2 +| 70;
+    let frame: |place|::Rectangle = |panes|::local(|panes|::frame(w.levels[0].windows.items[7], area), area);
+    let live: bool = w.placements.realms[0].items[7].normal.width == width
+        && w.placements.realms[1].items[7].normal.width == 0 && w.placements.realms[3].items[7].normal.width == 0;
+    w.changed = false;
+    |workspace|::toggle(w, false);
+    click(w, s, frame.x +| frame.width -| 53, frame.y +| 18);
+    let locked: bool = w.levels[0].windows.items[7].mode == 1 && w.placements.realms[0].items[7].mode == 0 && !w.changed;
+    click(w, s, area.x +| area.width -| 18, area.y +| 18);
+    let closed: bool = w.levels[0].windows.items[7].ticket == 0;
+    |workspace|::toggle(w, false);
+    |workspace|::hotkey(w, s, 7);
+    transition live && locked && closed && !w.io.failed && w.levels[0].windows.focus == 7
+        && w.levels[0].windows.items[7].normal.width == width && w.levels[0].windows.items[7].mode == 0
+        && roundtrip(w, width) && separate() {
+        true -> {
+            |console|::Console::write_line("PASS: saved window geometry, read-only relaunch, fresh tickets and tiled layouts");
+            true
+        },
+        false -> (false)
+    }
+    machine click(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, x: u64, y: u64) terminates? {
+        |workspace|::input(w, s, |screen|::Event { kind: 0x100000101, a: x, b: y });
+        transition { _ -> |workspace|::input(w, s, |screen|::Event { kind: 0x100000001, a: x, b: y }) }
+    }
+}
+machine roundtrip(w: @|workspace|::Session, width: u64) -> bool terminates? {
+    mutable root: |snapshot|::Image;
+    mutable page: |snapshot|::Image;
+    mutable restored: |memory|::Book;
+    |snapshot|::encode(w, @mutable root, 9);
+    |archive|::pack(@mutable page, @w.placements, 9);
+    let ok: bool = |snapshot|::sequence(@root) == 9 && |archive|::restore(@mutable restored, @page, @root)
+        && restored.realms[0].items[7].normal.width == width && restored.realms[1].items[7].normal.width == 0;
+    |snapshot|::put(@mutable root, 16, 10, 0);
+    let stale: bool = !|archive|::restore(@mutable restored, @page, @root);
+    |snapshot|::put(@mutable root, 16, 9, 0);
+    |snapshot|::put(@mutable page, 64 + 7 * 40 + 16, 8192, 0);
+    let corrupt: bool = !|archive|::restore(@mutable restored, @page, @root);
+    let sum: u64 = |snapshot|::checksum(@page, 0, 14695981039346656037);
+    |snapshot|::put(@mutable root, 48, sum, 0);
+    ok && stale && corrupt && !|archive|::restore(@mutable restored, @page, @root)
+        && restored.realms[0].items[7].normal.width == width
+}
+machine separate() -> bool terminates? {
+    mutable first: |panes|::Stack;
+    let wide: |place|::Rectangle = |panes|::rect(0, 0, 1800, 900);
+    |panes|::show(@mutable first, 6, 18, wide);
+    first.items[6].double_size = true;
+    first.items[6].mode = 3;
+    |panes|::remember(@mutable first, 6);
+    |panes|::arrange(@mutable first, true);
+    |panes|::remember(@mutable first, 0);
+    mutable restored: |panes|::Stack;
+    restored.plan = first.plan;
+    let small: |place|::Rectangle = |panes|::rect(10, 10, 380, 290);
+    |panes|::show(@mutable restored, 6, 29, small);
+    let bounds: |place|::Rectangle = |panes|::frame(restored.items[6], small);
+    let fit: bool = bounds.x +| bounds.width <= small.width && bounds.y +| bounds.height <= small.height
+        && restored.items[6].ticket == 29 && !restored.items[6].double_size && restored.items[6].mode == 3;
+    |memory|::forget(@mutable restored.plan, 6);
+    fit && restored.plan.items[6].normal.width == 0 && first.plan.tiled && first.plan.items[6].mode == 3
+}

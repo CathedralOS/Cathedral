@@ -11,6 +11,8 @@ use {engine}/volume.omg;
 use {engine}/process.omg as runner;
 use ink.omg;
 use settings.omg;
+use explorer.omg;
+use window_memory.omg as memory;
 
 public machine hit(w: @|workspace|::Session, x: u64, y: u64, manage: bool) -> u64 {
     let i: u64 = w.depth -| 1;
@@ -46,6 +48,7 @@ public data Menu [copy] {
     user: u64;
     depth: u64;
     revision: u64;
+    assigned: bool;
     bounds: |place|::Rectangle;
 }
 public machine menu(w: @|workspace|::Session, x: u64, y: u64) -> Menu {
@@ -56,9 +59,12 @@ public machine menu(w: @|workspace|::Session, x: u64, y: u64) -> Menu {
         true -> {
             let view: |settings|::Layout = w.levels[i].bar.view;
             let a: |place|::Rectangle = |settings|::absolute(view, view.app);
-            let left: u64 = |panes|::min(x -| a.x -| 112, a.width -| 224);
-            let r: |place|::Rectangle = |panes|::rect(a.x +| left, a.y +| a.height -| 56, 224, 52);
-            Menu { target: id, user: w.user, depth: w.depth, revision: w.levels[i].bar.catalogue_revision, bounds: r }
+            let realm: u64 = (w.user -| 1) *| 3 +| i;
+            let assigned: bool = realm < 9 && w.cabinets[realm].role == id;
+            let wide: u64 = match a.width >= 368 { true -> 368, false -> 224 };
+            let left: u64 = |panes|::min(x -| a.x -| wide / 2, a.width -| wide);
+            let r: |place|::Rectangle = |panes|::rect(a.x +| left, a.y +| a.height -| 56, wide, 52);
+            Menu { target: id, assigned: assigned, user: w.user, depth: w.depth, revision: w.levels[i].bar.catalogue_revision, bounds: r }
         },
         false -> (blank)
     }
@@ -66,6 +72,9 @@ public machine menu(w: @|workspace|::Session, x: u64, y: u64) -> Menu {
 machine choice(m: Menu, remove: bool) -> |place|::Rectangle {
     let offset: u64 = match remove { true -> 128, false -> 32 };
     |panes|::rect(m.bounds.x +| offset, m.bounds.y +| 8, 88, 36)
+}
+machine role_button(m: Menu) -> |place|::Rectangle {
+    |panes|::rect(m.bounds.x +| 224, m.bounds.y +| 8, 136, 36)
 }
 public machine draw(m: Menu, s: @mutable |screen|::Screen) terminates? {
     let r: |place|::Rectangle = m.bounds;
@@ -75,13 +84,16 @@ public machine draw(m: Menu, s: @mutable |screen|::Screen) terminates? {
     // Use the same owner-assigned slot number as Files and Ask.
     |ink|::text(s, r.x +| 12, r.y +| 18, match m.target == 5 { true -> "1", false -> "2" }, 0xa9bdd5);
     action(s, choice(m, false), "Update", 0x1d413f, 0x8ef3da);
-    action(s, choice(m, true), "Remove", 0x403041, 0xffbec4)
+    action(s, choice(m, true), "Remove", 0x403041, 0xffbec4);
+    match r.width == 368 {
+        true -> action(s, role_button(m), match m.assigned { true -> "Reset Files", false -> "Use as Files" }, 0x233b57, 0xb5ddff), false -> {}
+    }
     machine action(s: @mutable |screen|::Screen, r: |place|::Rectangle, label: @[u8], bg: u64, color: u64) terminates? {
         |ink|::round(s, r.x, r.y, r.width, r.height, 9, bg);
         |ink|::text(s, r.x +| 20, r.y +| 10, label, color)
     }
 }
-public data Pick [copy] { case Update; case Remove; case Cancel; }
+public data Pick [copy] { case Update; case Remove; case Role; case Cancel; }
 public machine pick(w: @|workspace|::Session, m: Menu, x: u64, y: u64) -> Pick {
     let i: u64 = w.depth -| 1;
     match {
@@ -89,7 +101,32 @@ public machine pick(w: @|workspace|::Session, m: Menu, x: u64, y: u64) -> Pick {
             || i >= 3 || w.levels[i].bar.catalogue_revision != m.revision -> Pick::Cancel,
         |panes|::inside(choice(m, false), x, y) -> Pick::Update,
         |panes|::inside(choice(m, true), x, y) -> Pick::Remove,
+        m.bounds.width == 368 && |panes|::inside(role_button(m), x, y) -> Pick::Role,
         _ -> Pick::Cancel
+    }
+}
+
+// A replacement receives catalogue access on its separate role launch
+// only. Revoke the old role before handing over the window.
+public machine assign(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, m: Menu) -> bool terminates? {
+    let i: u64 = w.depth -| 1;
+    let realm: u64 = (w.user -| 1) *| 3 +| i;
+    let k: u64 = m.target -| 5;
+    transition {
+        w.user == 0 || w.depth == 0 || w.depth != m.depth || w.user != m.user || i >= 3 || realm >= 9
+            || m.target < 5 || k >= 2 || w.io.failed || w.seat.withheld_at != 0 || |workspace|::modal(w) -> (false),
+        w.levels[i].bar.catalogue_revision != m.revision || w.levels[i].bar.directory.read_only
+            || w.levels[i].bar.owner.no_app_storage || w.levels[i].bar.app.expanded || w.levels[i].bar.app.editing
+            || (w.cabinets[realm].role == m.target) != m.assigned -> (false),
+        !m.assigned && (busy(w, m.target) || !w.levels[i].bar.owner.offered[k]
+            || !|explorer|::compatible(@w.shelves[realm].items[k])) -> (false),
+        _ -> {
+            |explorer|::stop(@mutable w.levels[i].files);
+            w.cabinets[realm].role = match m.assigned { true -> 0, false -> m.target };
+            w.changed = true;
+            |workspace|::hotkey(w, s, 7);
+            true
+        }
     }
 }
 
@@ -99,7 +136,8 @@ public machine busy(w: @|workspace|::Session, target: u64) -> bool {
     let i: u64 = w.depth -| 1;
     let slot: u64 = target -| 5;
     w.depth > 0 && i < 3 && target >= 5 && slot < 2 && (|tasks|::position(@w.levels[i].bar.owner, target) != 0
-        || w.levels[i].guests[slot].state != |runner|::EMPTY)
+        || w.levels[i].guests[slot].state != |runner|::EMPTY
+        || (w.levels[i].files.provider == target && w.levels[i].files.process.state != |runner|::EMPTY))
 }
 
 data Action [copy] { case Add; case Remove; case Review; case Update; }
@@ -122,6 +160,10 @@ machine apply(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
         && !w.io.failed && !w.levels[i].bar.app.editing && !|workspace|::modal(w) && !|workspace|::pending_close(w) {
         true -> {
             let storage: bool = !w.levels[i].bar.owner.no_app_storage;
+            let changed: u64 = match action in Action::Add {
+                true -> match w.shelves[realm].items[0].length == 0 { true -> 5, false -> 6 },
+                false -> target
+            };
             let result: |packages|::Result = match {
                 action in Action::Add && source.length > 0 && source.length <= 4194304 ->
                     |packages|::install(@mutable w.shelves[realm], @source.bytes[0..source.length], storage),
@@ -142,6 +184,13 @@ machine apply(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
             match result in |packages|::Result::Added || result in |packages|::Result::Removed || result in |packages|::Result::Updated {
                 true -> {
                     w.changed = true;
+                    |memory|::forget(@mutable w.placements.realms[realm], changed);
+                    |memory|::forget(@mutable w.levels[i].windows.plan, changed);
+                    match target >= 5 && slot < 2 && w.cabinets[realm].role == target
+                        && !|explorer|::compatible(@w.shelves[realm].items[slot]) {
+                        true -> { w.cabinets[realm].role = 0; },
+                        false -> {}
+                    };
                     |launcher|::discover(@mutable w.levels[i].bar, @w.shelves[realm]);
                     w.levels[i].bar.refresh = true;
                     w.levels[i].bar.relist = w.levels[i].bar.interpreted;
