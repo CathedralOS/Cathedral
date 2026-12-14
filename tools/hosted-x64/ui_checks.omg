@@ -1,0 +1,57 @@
+// Exercise an independent, shipped Omega UI program through the ordinary
+// provider. No storage, chooser role or extra instruction budget.
+use {system}/arguments.omg as args;
+use {system}/console.omg;
+use {engine}/process.omg as runner;
+use {engine}/presentation.omg as scene;
+use main.omg;
+
+public machine selected() -> bool {
+    mutable f: [u8; 5];
+    transition |args|::ProcessArgumentReader::read_argument(1, @mutable f[..]) {
+        |args|::ArgumentRead::Ok { length } -> (length == 4 && f[0] == 45 && f[1] == 45 && f[2] == 117 && f[3] == 105),
+        _ -> (false)
+    }
+}
+
+public machine verify(p: @mutable |runner|::Process) -> bool terminates? {
+    |runner|::start(p, 800, 600);
+    |main|::drive(p, 1000);
+    |main|::show(p);
+    let color: u64 = p.view.color;
+    let first: bool = ready(p) && p.view.images == 6 && p.view.frames == 1 && p.view.surfaces == 7;
+    // The app owns a centered 360x336 canvas, with origin (220,132).
+    let theme: bool = first && |main|::click(p, 272, 232) && ready(p) && p.view.color != color;
+    let hidden: bool = theme && |main|::click(p, 525, 280) && ready(p) && p.view.layers[6].width == 0;
+    let shown: bool = hidden && |main|::click(p, 525, 280) && ready(p) && p.view.layers[6].width != 0;
+    let focused: bool = shown && |main|::click(p, 266, 402) && ready(p);
+    let before: u64 = |main|::hash(@p.view.layers[6], 0, 0);
+    let edited: bool = focused && |main|::key(p, 15) && ready(p) && before != |main|::hash(@p.view.layers[6], 0, 0);
+    let resized: bool = edited && resize(p);
+    let closed: bool = resized && |main|::click(p, 312, 48) && p.state == |runner|::EXITED && p.session.closing;
+    match {
+        !first -> |console|::Console::write_line("FAIL: expected Omega UI and six widget regions"),
+        !theme -> |console|::Console::write_line("FAIL: theme button"),
+        !hidden || !shown -> |console|::Console::write_line("FAIL: conditional slider"),
+        !edited -> |console|::Console::write_line("FAIL: editable text region"),
+        !resized -> |console|::Console::write_line("FAIL: new epoch"),
+        !closed -> |console|::Console::write_line("FAIL: close button"),
+        _ -> |main|::show(p)
+    };
+    closed
+}
+
+machine ready(p: @|runner|::Process) -> bool {
+    p.state == |runner|::PARKED && p.view.count == 0 && p.view.painted && p.view.revision != 0
+        && !p.view.batch.active && p.session.object.pages == 0 && !p.session.storage.enabled
+}
+
+machine resize(p: @mutable |runner|::Process) -> bool terminates? {
+    let last: u64 = p.view.frames;
+    let before: u64 = p.view.layers[6].x;
+    |scene|::resize(@mutable p.view, 360, 336);
+    let clean: bool = !p.view.painted && p.view.layers[6].width == 0 && p.view.surfaces == 0;
+    let sent: bool = |runner|::input(p, 0x100000003, 0, 0);
+    |main|::drive(p, 1000);
+    clean && sent && ready(p) && p.view.frames > last && p.view.surfaces == 7 && p.view.layers[6].x +| 220 == before
+}

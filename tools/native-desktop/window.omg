@@ -43,6 +43,17 @@ public boundary trait Messages {
     reaches |presentation|::WindowManagement + |presentation|::WindowEventDispatch blocks?;
 }
 
+// Complete only this window's pending WM_PAINT before restoring the
+// desktop behind a modal prompt. PM_NOREMOVE keeps WM_QUIT in the queue.
+public machine paint_pending(window: u64) {
+    mutable m: |gui|::WindowsMessage;
+    let ready: i32 = Messages::peek_message(@mutable m, window, 15, 15, 0);
+    match ready != 0 && |gui|::windows_message_window(@m) == window && |gui|::windows_message_kind(@m) == 15 {
+        true -> { _ = Messages::dispatch_message(@m); },
+        false -> {}
+    }
+}
+
 public machine receive(window: u64, message: @mutable |gui|::WindowsMessage) -> bool {
     let received: i32 = Messages::peek_message(message, 0, 0, 0, 1);
     transition received != 0 {
@@ -99,10 +110,26 @@ public machine remove_app(window: u64) -> bool blocks? {
 }
 
 public machine explain(window: u64, text: @[u8]) blocks? terminates? {
+    _ = blocks? notice(window, text, 0x40);
+}
+
+public machine approve_update(window: u64, target: u64, files: bool) -> bool blocks? terminates? {
+    // MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2. No package-supplied
+    // text enters the decision. A failed dialog cannot authorize a grant.
+    let question: @[u8] = match {
+        files && target == 5 -> "Replace app 1 and let the selected CXE read and change its private files? Only approve a trusted, compatible build.",
+        files -> "Replace app 2 and let the selected CXE read and change its private files? Only approve a trusted, compatible build.",
+        target == 5 -> "Replace app 1 with the selected CXE? Only approve a trusted, compatible build.",
+        _ -> "Replace app 2 with the selected CXE? Only approve a trusted, compatible build."
+    };
+    (target == 5 || target == 6) && (blocks? notice(window, question, 0x131)) == 1
+}
+
+machine notice(window: u64, text: @[u8], flags: u32) -> i32 blocks? terminates? {
     mutable message: [u8; 123];
     copy_text(@mutable message, text, 0);
     let title: [u8; 10] = [67,97,116,104,101,100,114,97,108,0];
-    _ = blocks? Messages::notice(window, @message, @title, 0x40);
+    transition { _ -> blocks? Messages::notice(window, @message, @title, flags) }
     machine copy_text(out: @mutable [u8; 123], text: @[u8], i: u64) terminates? {
         transition i < 122 && i < text.length {
             true -> { out[i] = text[i]; transition { _ -> copy_text(out, text, i + 1) } },

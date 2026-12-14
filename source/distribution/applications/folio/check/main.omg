@@ -49,6 +49,7 @@ machine entry()
     bad.object = 503;
     bad.record.bytes[0] = 0;
     check(!|files|::append(@mutable b.shelf, bad));
+    editing();
     |console|::Console::write_line("PASS: Folio files, revision guards, selection, editing and display");
 }
 
@@ -100,5 +101,132 @@ machine request(
         |op|::Command::Publish { object, realm, revision, record } ->
             (object == id && revision == rev && scope == realm && record.length == b.editor.length +| 4),
         _ -> (false)
+    }
+}
+
+// A 640 x 480 pane places the first text cell at (200, 200).
+machine editing()
+    crashes? Trap
+    terminates?
+{
+    mutable b: |files|::Cabinet;
+    mutable p: |page|::Page;
+    mutable words: [u64; 1024];
+    b.editor.width = 640;
+    b.editor.height = 480;
+    check(key(@mutable b, 15) == 0 && key(@mutable b, 16) == 0 && key(@mutable b, 5) == 0);
+    check(key(@mutable b, 17) == 0 && key(@mutable b, 18) == 0);
+    check(|files|::saved(@mutable b, 9, 2));
+
+    point(@mutable b, 1, 439, 208);
+    point(@mutable b, 0, 439, 208);
+    check(b.editor.cursor == 2 && b.anchor == 2);
+    // Select "b\nc" backwards, including the hard break. Only the
+    // initiating pointer may complete a selection.
+    point(@mutable b, 1, 208, 224);
+    check(|input|::event(@mutable b, |op|::Input::Pointer { channel: 2, group: 1, buttons: 0, x: 200, y: 208 }) == 0);
+    check(b.dragging && b.editor.cursor == 4 && b.anchor == 4);
+    point(@mutable b, 0, 208, 208);
+    check(!b.dragging && b.anchor == 4 && b.editor.cursor == 1 && !|files|::changed(@b));
+    |page|::compose(@mutable p, @b);
+    check(p.cells[60] == 97 && p.cells[61] == 0x962 && p.cells[62] == 0x900);
+    check(p.cells[90] == 0x963 && p.cells[91] == 100);
+    |raster|::chunk(@mutable words, @p, 32, 0);
+    check(words[4] == 0x003866a7003866a7 && words[8] == words[4]);
+    |raster|::chunk(@mutable words, @p, 128, 0);
+    check(words[0] == 0x00111d2d00111d2d && words[125] == 0x0030557f0030557f);
+
+    // A replacement is one edit. Undo after saving must retain the new
+    // revision and compare against the newly acknowledged contents.
+    check(key(@mutable b, 19) == 0 && b.editor.length == 3 && b.editor.cursor == 2);
+    check(b.editor.draft[0] == 97 && b.editor.draft[1] == 101 && b.editor.draft[2] == 100);
+    check(|files|::saved(@mutable b, 9, 3));
+    footer(@mutable b, 220);
+    check(b.anchor == 4 && b.editor.cursor == 1 && b.editor.length == 5 && b.editor.draft[2] == 10);
+    check(request(@b, 9, 3, 0));
+    footer(@mutable b, 280);
+    check(b.editor.length == 3 && b.anchor == 2 && b.editor.cursor == 2 && !|files|::changed(@b));
+
+    // Selection deletion at the left boundary does not backspace twice.
+    footer(@mutable b, 360);
+    check(b.editor.cursor == 3 && b.anchor == 0);
+    check(key(@mutable b, 52) == 0 && b.editor.length == 0);
+    footer(@mutable b, 220);
+    check(b.editor.length == 3 && b.anchor == 0 && b.editor.cursor == 3);
+    check(key(@mutable b, 3) == 0 && b.anchor == 0 && b.editor.cursor == 0);
+    check(key(@mutable b, 52) == 0 && b.editor.length == 3);
+    footer(@mutable b, 280);
+    check(b.editor.length == 0);
+    footer(@mutable b, 220);
+    check(key(@mutable b, 3) == 0 && key(@mutable b, 20) == 0 && b.editor.length == 4);
+    footer(@mutable b, 280);
+    check(b.editor.length == 4);
+    footer(@mutable b, 220);
+    check(!|files|::changed(@b) && key(@mutable b, 9) == 0);
+    footer(@mutable b, 220);
+    footer(@mutable b, 280);
+    check(b.editor.length == 0 && b.editor.cursor == 0);
+
+    // An overfull insert is a no-op. Replacing the selection still works
+    // on the last byte, and Undo restores all 240 bytes and the selection.
+    fill(@mutable b, 0);
+    check(b.editor.length == 240 && |input|::scroll(@b) == 90);
+    check(key(@mutable b, 21) == 0 && b.editor.length == 240);
+    footer(@mutable b, 220);
+    check(b.editor.length == 239);
+    footer(@mutable b, 280);
+    point(@mutable b, 1, 200, 208);
+    check(b.anchor == 90 && |input|::scroll(@b) == 90);
+    point(@mutable b, 0, 208, 224);
+    check(b.editor.cursor == 121 && b.anchor == 90);
+    footer(@mutable b, 360);
+    check(key(@mutable b, 21) == 0 && b.editor.length == 1 && b.editor.draft[0] == 103);
+    footer(@mutable b, 220);
+    check(b.editor.length == 240 && b.editor.draft[239] == 97 && b.editor.cursor == 240 && b.anchor == 0);
+    check(key(@mutable b, 7) == 0 && b.confirming);
+    footer(@mutable b, 280);
+    check(b.editor.length == 240 && b.confirming);
+    |files|::failed(@mutable b);
+    footer(@mutable b, 280);
+    check(b.blocked && b.editor.length == 240);
+}
+
+machine point(
+    b: @mutable |files|::Cabinet,
+    buttons: u64,
+    x: u64,
+    y: u64
+)
+    crashes? Trap
+    terminates?
+{
+    check(|input|::event(b, |op|::Input::Pointer { channel: 1, group: 1, buttons: buttons, x: x, y: y }) == 0);
+}
+machine footer(
+    b: @mutable |files|::Cabinet,
+    x: u64
+)
+    crashes? Trap
+    terminates?
+{
+    point(b, 1, x, 304);
+    point(b, 0, x, 304);
+}
+machine fill(
+    b: @mutable |files|::Cabinet,
+    i: u64
+)
+    crashes? Trap
+    terminates?
+{
+    transition i < 240 {
+        true -> {
+            check(key(b, 15) == 0);
+            transition {
+                _ -> fill(b, i + 1)
+            }
+        },
+        false -> {
+        }
     }
 }

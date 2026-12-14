@@ -2,7 +2,7 @@
 
 Folio is an independent Cathedral app for small private text files. Install
 its CXE in a Windows Matrix or stage the same image as a QEMU preview.
-It starts in a blank file the first time. Once files exist it opens the
+A normal launch starts in a blank file the first time. Once files exist it opens the
 directory. A file's first line is its title.
 
 [Files](../../../../tools/native-desktop/UTILITIES.md) is the desktop owner's
@@ -12,6 +12,11 @@ reader for published Notes and the launch catalogue. Folio has its own
 its instance. It has no host path picker, authority to enumerate another
 app's private store or access to the owner's Files window.
 
+On Windows the [Files panel](../../../../tools/native-desktop/UTILITIES.md#open-a-copy)
+can start a closed Folio with a copy of one saved note. The received text
+starts in a new draft. Save creates a file in Folio's own collection.
+The original stays in Notes. Leave one of the eight file slots free.
+
 ## Try it
 
 1. Type `garden`, press Enter and add a second line. Click **Save** or press
@@ -19,9 +24,16 @@ app's private store or access to the owner's Files window.
 2. Click **New** or press **F3**, type `shopping` and save. Click **Files**
    or press **F4**. Click a row or use **Up**, **Down** and **Enter** to
    reopen a file. The row shows its text length in bytes.
-3. Click in the text to move the caret. The arrow keys and Backspace work
-   in the editor. Save, then close and reopen the installed app in the same
-   Matrix to check the new revision.
+3. Click in the text to move the caret. Drag across part of one or more
+   lines, or click **Select all**. Release inside the editor. Type to replace
+   the highlighted bytes or press Backspace to delete them. Left and Right
+   collapse the selection to its start or end.
+4. Click **Undo** and **Redo** to move through the last eight edits to the
+   current file. Each replacement takes one step. Saving preserves history.
+   Undo after a save changes the draft. Save again to publish that change.
+   Opening a file, starting a new one or reloading clears the history.
+5. Save, then close and reopen the installed app in the same Matrix to
+   check the new revision.
 
 Folio holds up to eight files of 240 text bytes each. It uses the stock
 editor alphabet of lowercase letters, digits, spaces and line breaks.
@@ -74,11 +86,15 @@ keep any existing preview elsewhere and copy the same file to `build/preview.cxe
   replacing the directory. A save names the selected object and revision,
   or uses the bound realm to publish a new object.
 - [File model](app/files.omg) shares the NTS1 codec and editor operations
-  with Notes. [Input](app/input.omg) handles page selection and edit guards.
+  with Notes. [Input](app/input.omg) handles pointer capture, viewport
+  coordinates and edit guards. [Editing](app/editing.omg) uses Omega UI's
+  [selection history](../../libraries/omega-ui/src/text_history.omg) for
+  the draft. The undo ring contains no object numbers or saved revisions.
   [Presentation](process/view.omg) repaints changed strips of the centered
   240 × 144 view using the distribution [typeface](../../libraries/typography/).
 - [Model check](check/main.omg) covers creation, updates, malformed records,
-  stale acknowledgements, pointer selection and raster bounds.
+  stale acknowledgements, cross-line selections, replacement at capacity,
+  undo across saves, history reset, and raster bounds.
 - [CINE process check](../../../../tools/hosted-folio/README.md) exercises
   the built executable, including loss surveys with and without Storage.
 

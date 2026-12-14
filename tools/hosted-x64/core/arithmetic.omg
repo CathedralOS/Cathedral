@@ -56,17 +56,25 @@ public machine shift(m: @mutable |cpu|::Cpu, p: |op|::Pair, n: u64, count: u64) 
     let c: u64 = count & (match n == 8 { true -> 63, false -> 31 });
     let width: u64 = n *| 8;
     let left: bool = p.extension == 4;
+    let signed: bool = p.extension == 7;
     let x: u64 = |op|::get(m, p.rm, n);
     transition {
-        !left && p.extension != 5 -> |cpu|::unsupported(m),
+        !left && !signed && p.extension != 5 -> |cpu|::unsupported(m),
         c == 0 -> {},
         _ -> {
-            let y: u64 = match left { true -> (x <<% (c & 63)) & |op|::mask(n), false -> x >> (c & 63) };
+            let y: u64 = match {
+                left -> (x <<% (c & 63)) & |op|::mask(n),
+                signed -> |op|::arithmetic_right(x, n, c),
+                _ -> x >> (c & 63)
+            };
             let last: u64 = match left { true -> width -| c, false -> c -| 1 };
-            m.flags.carry = c <= width && ((x >> (last & 63)) & 1) != 0;
+            m.flags.carry = match c <= width {
+                true -> ((x >> (last & 63)) & 1) != 0,
+                false -> signed && (x & |op|::sign(n)) != 0
+            };
             flags(@mutable m.flags, y, n);
             m.flags.overflow = match left {
-                true -> m.flags.sign != m.flags.carry, false -> (x & |op|::sign(n)) != 0
+                true -> m.flags.sign != m.flags.carry, false -> !signed && (x & |op|::sign(n)) != 0
             };
             transition { _ -> |op|::put(m, p.rm, n, y) }
         }

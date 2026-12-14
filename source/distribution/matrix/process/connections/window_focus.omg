@@ -1,0 +1,76 @@
+// World already owns hit testing and per-group keyboard focus. Reflect a
+// fresh routed press in the desktop catalogue, so a later collapse keeps
+// that exact app and chrome management cannot act on the old selection.
+use {omega}/language/core/math/nat.omg;
+use {shared}/state.omg as shared_state;
+use {policy}/children/workspace/catalogue.omg;
+use {protocol}/main.omg;
+use {world}/layout.omg;
+use {world}/level.omg;
+use {world}/management.omg;
+use {world}/names.omg;
+
+public machine pressing(
+    context: @|shared_state|::State,
+    snapshot: @[u64; 8]
+) -> bool {
+    context.tiled && context.desktop && (snapshot[5] & 255) == |main|::POINTER && ((snapshot[5] >> 8) & 7) != 0 && captured(
+        context,
+        |names|::upstream(snapshot[5] >> 32),
+        0
+    ) == 0
+}
+
+machine captured(
+    context: @|shared_state|::State,
+    channel: |names|::Name,
+    i: u64
+) -> u64
+    terminates by i -> |nat|::Nat::IncreasingTo(4u64)
+{
+    transition {
+        i >= 4 -> (0),
+        |names|::same(context.world.input.streams[i].id, channel) -> (context.world.input.streams[i].capture),
+        _ -> captured(context, channel, i + 1)
+    }
+}
+
+public machine routed(
+    context: @mutable |shared_state|::State,
+    channel: u64
+) {
+    let target: u64 = captured(context, |names|::upstream(channel), 0);
+    let incarnation: u64 = context.slots[0].listener.incarnation;
+    transition target >= 2 && target <= 4 && context.slots[0].live && |layout|::placement(@context.world, 0, incarnation).captured {
+        true -> focus(context, target -1, incarnation),
+        false -> {
+        }
+    }
+    machine focus(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64
+    )
+        requires slot >= 1 && slot <= 3
+    {
+        let current: bool = match |catalogue|::entry(@context.catalogue, slot - 1) {
+            |catalogue|::Entry::Present { ticket, program, selected } -> selected,
+            _ -> false
+        };
+        match !current && context.slots[slot].live && !context.retire_after_present[slot] && !context.world.children[slot].hidden {
+            true -> {
+                let activated: bool = |catalogue|::activate(@mutable context.catalogue, slot);
+                match activated {
+                    true -> {
+                        let grant: u64 = |management|::grant(@mutable context.managers, 0, incarnation, slot, 5);
+                        |level|::notify(@mutable context.world, 0);
+                    },
+                    false -> {
+                    }
+                };
+            },
+            false -> {
+            }
+        };
+    }
+}

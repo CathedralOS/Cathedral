@@ -26,6 +26,18 @@ file, writes diagnostics to the console and exits with a failing status on
 load failure, an unexpected trap or a failed check. A different app may
 legitimately have a different startup sequence.
 
+## Independent Omega UI
+
+Package the [Omega UI demo](../../source/distribution/applications/omega-ui)
+as `build/preview.cxe` and run `build/hosted-x64/omega-program --ui`.
+The [UI check](ui_checks.omg) exercises the ordinary application path,
+with interaction only. It starts the unmodified program, clicks Theme,
+removes and restores a widget, edits text, resizes the view and clicks
+Close. No extra instruction budget or special provider is involved.
+For interactive testing, install the app and launch it inside a Matrix
+with at least 360 × 336 logical pixels. The separate `--preview` pane
+offers only 320 × 200.
+
 ## Chooser provider
 
 Build [Chooser](../../source/distribution/applications/chooser/README.md) as a CXE
@@ -96,8 +108,14 @@ input and saves, exercise both budgets and corrupt every reply field.
   Scalar loads and stores touch exactly the requested bytes.
   The cache in the last 2 KiB is established by the guest startup.
 * [Execution](core/execute.omg) decodes a subset of the instructions
-  emitted for these programs. The checker compares 32- and 64-bit register
+  emitted for these programs. Signed integer support includes MOVSX,
+  MOVSXD, SAR, SARX, CQO, IMUL and IDIV. [Wide division](core/wide.omg)
+  checks both signs and the quotient range before publishing either
+  result register. The checker compares 32- and 64-bit register
   operations against the general decoder with the fast path disabled.
+  Register MOVSXD and CMOVcc can use a single checked fetch. Memory
+  CMOVcc still reads its source even when the condition is false.
+  Direct calls, returns and jumps use the usual stack and target checks.
   Each instruction or REP element consumes one step. A slice can yield
   with RUN, stop at INT 80 with TRAP, or fault. Only an explicit reply
   resumes a trap. Discard the machine on fault.
@@ -134,10 +152,18 @@ input and saves, exercise both budgets and corrupt every reply field.
 * Each shared page has a separate address in the kernel mapping geometry.
   Replies are guest read-only. The [mailbox](core/mail.omg) checks sequence,
   acknowledgement and attachment correlation. Service selection uses the
-  platform contract. The view accepts a background, a pair of packed
-  rectangles and four retained image layers. [Staging](core/objects.omg)
+  platform contract. The [view](core/presentation.omg) has eight ranks,
+  a full-view background and a packed rectangle pair. Each rank can
+  retain an image of up to 16,384 pixels. [Staging](core/objects.omg)
   permits one allocation of up to 16 pages. Freezing it removes guest
-  access before its pixels can be transferred to the host-owned layers.
+  access before the host copies pixels. The committed layers and the
+  pending layers reserve 512 KiB each.
+* A presentation batch follows the [World rules](../../source/platform/libraries/matrix/world/batch.omg).
+  A new image, paint or erasure remains invisible until the whole batch
+  commits. Aborting drops staged changes. Erasing a surface frees the
+  rank and invalidates its name. A new epoch clears all ranks and pending
+  changes. The [scene checks](presentation_checks.omg) cover reuse,
+  duplicate updates, aborts, repeated commits and a full 64 KiB image.
 * The optional [storage connection](core/storage.omg) uses two brokered
   endpoints and its own handshake, page pair and notification. Each
   [volume](core/volume.omg) supports bind, list, head, small reads,

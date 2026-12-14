@@ -1,0 +1,205 @@
+// An enclosing Matrix can resize this entire desktop just like any other
+// view. World first invalidates the old epoch, including captures and names.
+// As local owner, reissue only previously placed, still-bound views on an
+// uninterrupted size change. Never rebuild authority across a lost grant,
+// a changed input mask or a different rank allowance.
+use {omega}/language/core/math/nat.omg;
+use {shared}/state.omg as shared_state;
+use {policy}/children/configuration/placement.omg;
+use {policy}/children/workspace/windows.omg;
+use {world}/children.omg;
+use {world}/geometry.omg;
+use {world}/layout.omg;
+use {world}/level.omg;
+use {world}/surfaces.omg;
+use {world}/upstream.omg;
+
+public machine adopt(
+    context: @mutable |shared_state|::State,
+    snapshot: @[u64; 8]
+) -> |geometry|::Grant {
+    let old: |geometry|::Grant = context.world.parent;
+    let resize: bool = snapshot[0] == 0 && snapshot[1] != old.epoch && (old.width != snapshot[2] || old.height != snapshot[3]);
+    transition resize && |geometry|::valid_grant(old) && context.hosted && (context.login || (context.desktop && context.saved.valid)) {
+        true -> resized(context, snapshot, old.keys),
+        false -> (|upstream|::inherit_poll(@mutable context.world, snapshot))
+    }
+}
+
+data View [copy] {
+    count: u64;
+    keys: u64;
+}
+
+machine capture(
+    context: @|shared_state|::State,
+    slot: u64
+) -> View
+    requires slot <= 4
+{
+    let empty: View;
+    let incarnation: u64 = context.slots[slot].listener.incarnation;
+    transition context.slots[slot].live && !context.retire_after_present[slot] && context.world.children[slot].placed && |level|::binding_matches(
+            @context.world,
+            slot,
+            incarnation,
+            context.world.children[slot].grant.epoch
+        ) {
+        true -> (View { count: |children|::surface_count(context.world.children[slot].surface_limit), keys: context.world.children[slot].grant.keys }),
+        false -> (empty)
+    }
+}
+
+machine resized(
+    context: @mutable |shared_state|::State,
+    snapshot: @[u64; 8],
+    keys: u64
+) -> |geometry|::Grant {
+    let allowance: u64 = context.world.allowance;
+    let controller: bool = |layout|::allowed(@context.world, 0, context.slots[0].listener.incarnation, context.world.children[0].grant.epoch);
+    let views: [View; 5] = [
+        capture(context, 0),
+        capture(context, 1),
+        capture(context, 2),
+        capture(context, 3),
+        capture(context, 4)
+    ];
+    let grant: |geometry|::Grant = |upstream|::inherit_poll(@mutable context.world, snapshot);
+    let whole: |geometry|::Rect = |geometry|::Rect { x: 0, y: 0, width: grant.width, height: grant.height };
+    match |geometry|::valid_grant(grant) && grant.keys == keys && context.world.allowance == allowance {
+        true -> {
+            match context.desktop {
+                true -> desktop(context, @views, whole, controller),
+                false -> {
+                    // Login shows either its local picker or its chosen user.
+                    standing(context, 1, whole);
+                    issue(context, 0, views[0], whole);
+                    issue(context, 1, views[1], whole);
+                }
+            };
+        },
+        false -> {
+        }
+    };
+    grant
+}
+
+machine desktop(
+    context: @mutable |shared_state|::State,
+    views: @[View; 5],
+    whole: |geometry|::Rect,
+    controller: bool
+) {
+    let bar: |geometry|::Rect = context.saved.chrome;
+    let area: |geometry|::Rect = context.saved.workspace;
+    let style: |placement|::Geometry = |placement|::Geometry {
+        margin: area.x,
+        bar_height: bar.height,
+        gap: bar.y -| area.y -| area.height
+    };
+    let extent: |placement|::Extent = |placement|::Extent { width: whole.width, height: whole.height };
+    let plan: |placement|::Placement = |placement|::place(@style, @extent);
+    transition plan {
+        |placement|::Placement::Placed { chrome, workspace } -> {
+            context.saved.chrome = rect(chrome);
+            context.saved.workspace = rect(workspace);
+            issue(context, 0, views[0], rect(chrome));
+            issue(context, 4, views[4], whole);
+            let mask: u64 = match context.tiled {
+                true -> |windows|::mask(@context.catalogue),
+                false -> 0
+            };
+            apps(context, views, rect(workspace), mask, 1);
+            match controller && context.world.children[0].placed {
+                true -> {
+                    let incarnation: u64 = context.slots[0].listener.incarnation;
+                    let renewed: u64 = |layout|::grant(@mutable context.world, 0, incarnation);
+                },
+                false -> {
+                }
+            };
+        },
+        _ -> {
+        }
+    }
+}
+
+machine rect(
+    r: |placement|::Rectangle
+) -> |geometry|::Rect {
+    |geometry|::Rect { x: r.x, y: r.y, width: r.width, height: r.height }
+}
+
+machine apps(
+    context: @mutable |shared_state|::State,
+    views: @[View; 5],
+    area: |geometry|::Rect,
+    mask: u64,
+    slot: u64
+)
+    requires slot >= 1 && slot <= 4
+    terminates by slot -> |nat|::Nat::IncreasingTo(4u64)
+{
+    transition slot < 4 {
+        true -> {
+            standing(context, slot, area);
+            let p: |windows|::Pane = |windows|::position(area.width, area.height, mask, slot);
+            let place: |geometry|::Rect = |geometry|::Rect {
+                x: area.x +| p.x,
+                y: area.y +| p.y,
+                width: p.width,
+                height: p.height
+            };
+            issue(context, slot, views[slot], place);
+            transition {
+                _ -> apps(context, views, area, mask, slot + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}
+
+machine standing(
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    place: |geometry|::Rect
+)
+    requires slot <= 4
+{
+    match context.policies[slot].standing && context.policies[slot].placed {
+        true -> {
+            context.policies[slot].x = place.x;
+            context.policies[slot].y = place.y;
+            context.policies[slot].width = place.width;
+            context.policies[slot].height = place.height;
+        },
+        false -> {
+        }
+    };
+}
+
+machine issue(
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    view: View,
+    place: |geometry|::Rect
+)
+    requires slot <= 4
+{
+    match view.count > 0 && |geometry|::valid_rect(place) {
+        true -> {
+            let base: u64 = |children|::surface_count(context.world.children[slot].surface_base);
+            let ranged: u64 = |surfaces|::range(@mutable context.world, slot, base, view.count);
+            match ranged == 0 {
+                true -> {
+                    let placed: u64 = |level|::place(@mutable context.world, slot, place, view.keys);
+                },
+                false -> {
+                }
+            };
+        },
+        false -> {
+        }
+    };
+}

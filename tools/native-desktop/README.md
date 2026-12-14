@@ -31,6 +31,14 @@ needs at least 708 pixels across the work area. The three buttons on the
 right minimize, maximize or restore, and close. Choose a minimized app
 on the bar to bring it back. The same shortcut or button reopens a tool.
 
+To arrange open apps side by side, click the four-square grid and press
+**T** or choose the split rectangle. Press **S** with the grid open or
+choose the single rectangle to maximize the apps again. The controls appear
+when there's room in the expanded bar. Click a pane to focus it. The layout
+belongs to the active Matrix and lasts for this session. Owner tools such as
+Files float above the apps. On Windows the nested desktop still uses the
+parent's work area when selected. On QEMU a nested desktop can occupy a pane.
+
 For larger text and controls in an installed app, click **1x** in its title
 bar. Click **2x** to switch back. This also works for staged Notes and
 Colors. The app sees half the client dimensions, rounded up, and each
@@ -50,7 +58,7 @@ session. Saving an install keeps committed records and preferences.
 | Shortcut | What opens |
 | --- | --- |
 | Ctrl+E | Files, with published notes and the local app catalogue |
-| Ctrl+, | Settings for this Matrix, also labeled Layout on the bar |
+| Ctrl+, | Settings for this Matrix |
 | Ctrl+T | Tasks, with the current catalogue of running apps |
 | Ctrl+M | Monitor, with interpreter and storage counters |
 | Ctrl+Space | Ask, with local commands and a confirmation step |
@@ -197,8 +205,8 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
    unsaved work. A saved, responsive guest can close immediately. If it
    reports changes, is still processing input or cannot answer, the
    desktop asks before discarding the instance. Cancel is the default.
-   Right-click a closed install on the active bar to remove it and its
-   private files. Install another build separately to try it.
+   Right-click the closed app on the active bar and choose **Remove**
+   to delete that installation and its private files.
 
 Try [Folio](../../source/distribution/applications/folio/README.md) for a small
 file editor that runs as an independent CXE. Save two files and press F4
@@ -229,6 +237,30 @@ instructions, traps and exhausted budgets stop that task. The host
 never executes guest code natively and never forwards an unknown call
 to Windows. These are in-process development checks. Use the guest
 kernel for full syscall coverage and hardware tests.
+
+### Update an installed CXE
+
+Close the app, right-click its icon in the current Matrix and choose
+**Update**. The number identifies the same installation slot as in Ask
+and Files. Pick a trusted, compatible CXE in the Windows dialog.
+Check the confirmation before approving. For an app with Storage, approval
+lets the selected code read and change **all of this installation’s private
+files** on launch. Cancel is the default. Press Escape or click outside the
+menu to dismiss it before choosing a file.
+
+The host reviews the selected snapshot and uses the same bytes on approval.
+It checks both CXE images, the unchanged service and resource declaration,
+the current Matrix’s write and app storage permissions, and that the target
+is still closed. A refused update leaves the old build and files in place.
+An accepted update works even when both slots are full. Click the icon to
+launch it. In a saved workspace, the next checkpoint pairs the new bytes
+with the existing records. A save warning means the disk write remains
+unconfirmed.
+
+No publisher signature or file-format migration is available. A name or
+icon match proves nothing about compatibility. To try a different app or
+changed service declaration with its own empty storage, install it separately.
+Back up important data before granting a replacement access to it.
 
 ## Adjust a workspace
 

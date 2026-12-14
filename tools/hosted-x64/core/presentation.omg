@@ -1,0 +1,198 @@
+// Atomic batches use the same revision and duplicate-surface decisions
+// as an installed Matrix. Only frozen, copied pixels cross the mailbox.
+// An incomplete revision has no visible effect, even across a slice yield.
+use {protocol}/main.omg as protocol;
+use {protocol}/matrix.omg;
+use {world}/batch.omg;
+use {world}/geometry.omg;
+use {omega}/language/core/math/nat.omg;
+use state.omg as cpu;
+use mail.omg;
+use objects.omg;
+
+// The host changes grants only at a safe point. A previous occupant's
+// layers and unpublished batch cannot outlive their presentation epoch.
+public machine resize(v: @mutable |mail|::View, width: u64, height: u64) {
+    v.width = width;
+    v.height = height;
+    v.epoch = v.epoch +| 1;
+    v.surfaces = 0;
+    v.issued = 0;
+    v.ticket = 0;
+    v.painted = false;
+    v.revision = 0;
+    v.indicator.width = 0;
+    |batch|::reset(@mutable v.batch);
+    hide(v, 0)
+    machine hide(v: @mutable |mail|::View, rank: u64)
+    terminates by rank -> |nat|::Nat::IncreasingTo(8u64) {
+        transition rank < 8 {
+            true -> {
+                v.layers[rank].width = 0;
+                v.names[rank] = 0;
+                transition { _ -> hide(v, rank + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine request(v: @mutable |mail|::View, m: @|cpu|::Cpu, o: @|objects|::Object, f: @[u64; 8]) -> [u64; 8] {
+    // A View belongs to a single Process and its lifetime ends on start().
+    let epoch: u64 = v.epoch;
+    |batch|::bind(@mutable v.batch, 1, epoch);
+    transition {
+        epoch == 0 || f[1] != epoch -> |geometry|::error(|protocol|::DENIED),
+        f[0] == |protocol|::SURFACE_CREATE -> create(v, f),
+        f[0] == |protocol|::SURFACE_IMAGE || f[0] == |protocol|::MATRIX_PAINT
+            || f[0] == |matrix|::MATRIX_ERASE -> |geometry|::error(update(v, m, o, f)),
+        f[0] == |protocol|::PRESENT_RECTS -> rectangles(v, f),
+        !|geometry|::zeros_from(f, 3) -> |geometry|::error(|protocol|::DENIED),
+        f[0] == |matrix|::PRESENT_BEGIN -> |geometry|::error(|batch|::begin(@mutable v.batch, f[2])),
+        f[0] == |matrix|::PRESENT_ABORT -> |geometry|::error(|batch|::abort(@mutable v.batch, f[2])),
+        f[0] == |matrix|::PRESENT_COMMIT -> commit(v, f[2]),
+        _ -> |geometry|::error(|protocol|::DENIED)
+    }
+}
+
+// A rank can be recreated after ERASE. Issue a fresh local name so an
+// old update can never address the new allocation in the same epoch.
+machine create(v: @mutable |mail|::View, f: @[u64; 8]) -> [u64; 8] {
+    let rank: u64 = f[2];
+    transition {
+        v.batch.active -> {
+            |batch|::poison(@mutable v.batch, |protocol|::DENIED);
+            transition { _ -> |geometry|::error(|protocol|::DENIED) }
+        },
+        rank >= 8 || v.issued == 0xffffffffffffffff || !|geometry|::zeros_from(f, 3) -> |geometry|::error(|protocol|::DENIED),
+        v.names[rank] != 0 -> |geometry|::error(|protocol|::BUSY),
+        _ -> {
+            v.issued = v.issued +| 1;
+            v.names[rank] = v.issued;
+            v.surfaces = v.surfaces +| 1;
+            [0, v.issued, 0, 0, 0, 0, 0, 0]
+        }
+    }
+}
+
+machine rank_of(v: @|mail|::View, name: u64, i: u64) -> u64
+terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+    transition {
+        i >= 8 || name == 0 -> (8),
+        v.names[i] == name -> (i),
+        _ -> rank_of(v, name, i + 1)
+    }
+}
+
+machine update(v: @mutable |mail|::View, m: @|cpu|::Cpu, o: @|objects|::Object, f: @[u64; 8]) -> u64 {
+    let rank: u64 = rank_of(v, f[2], 0);
+    let image: bool = f[0] == |protocol|::SURFACE_IMAGE;
+    let valid: bool = match {
+        f[0] == |matrix|::MATRIX_ERASE -> |geometry|::zeros_from(f, 3),
+        image -> f[3] < v.width && f[4] < v.height
+            && f[5] <= |protocol|::MAX_EXTENT && f[6] <= |protocol|::MAX_EXTENT,
+        _ -> rank == 0 && f[3] == 0 && f[4] == 0 && f[5] == v.width && f[6] == v.height && f[7] <= 0xffffff
+    };
+    transition {
+        rank >= 8 || !valid -> reject(v),
+        v.batch.active -> {
+            let status: u64 = |batch|::stage(@mutable v.batch, $f, rank);
+            transition {
+                status != 0 -> (status),
+                image && !|objects|::retain(@mutable v.staged[rank], m, o, f) -> reject(v),
+                _ -> (0)
+            }
+        },
+        image && !|objects|::retain(@mutable v.layers[rank], m, o, f) -> reject(v),
+        _ -> {
+            publish(v, f, rank);
+            0
+        }
+    }
+    machine reject(v: @mutable |mail|::View) -> u64 {
+        |batch|::poison(@mutable v.batch, |protocol|::DENIED);
+        |protocol|::DENIED
+    }
+}
+
+// Only committed data is sampled by desktop repaints. Erasing a rank
+// removes whichever representation was last published on it.
+machine publish(v: @mutable |mail|::View, f: @[u64; 8], rank: u64) requires rank < 8 {
+    match f[0] == |matrix|::MATRIX_ERASE {
+        true -> { v.names[rank] = 0; v.surfaces = v.surfaces -| 1; },
+        false -> {}
+    };
+    match rank == 0 {
+        true -> {
+            v.painted = f[0] == |protocol|::MATRIX_PAINT;
+            v.color = f[7];
+        },
+        false -> {}
+    };
+    match rank == 1 { true -> { v.indicator.width = 0; }, false -> {} };
+    match f[0] == |protocol|::SURFACE_IMAGE {
+        true -> {
+            match v.batch.active {
+                true -> { v.layers[rank] = v.staged[rank]; },
+                false -> {}
+            };
+            v.images = v.images +| 1;
+        },
+        false -> { v.layers[rank].width = 0; }
+    }
+}
+
+machine commit(v: @mutable |mail|::View, revision: u64) -> [u64; 8] {
+    transition |batch|::prepare(@v.batch, revision) {
+        |batch|::Commit::Repeat -> |geometry|::ok(),
+        |batch|::Commit::Refused { code } -> |geometry|::error(code),
+        |batch|::Commit::Publish -> {
+            // Stage accepts at most one update per allocated rank, in
+            // contiguous order. No operation can fail during publication.
+            apply(v, 0);
+            v.revision = revision;
+            v.frames = v.frames +| 1;
+            |batch|::committed(@mutable v.batch, revision);
+            |geometry|::ok()
+        }
+    }
+    machine apply(v: @mutable |mail|::View, i: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+        transition i < 8 && v.batch.entries[i].used {
+            true -> {
+                let words: [u64; 8] = v.batch.entries[i].words;
+                let rank: u64 = v.batch.entries[i].payload;
+                match rank < 8 { true -> publish(v, @words, rank), false -> {} };
+                transition { _ -> apply(v, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
+// Two packed rectangles on the first two ranked surfaces.
+machine rectangles(v: @mutable |mail|::View, f: @[u64; 8]) -> [u64; 8] {
+    let x: u64 = (f[6] >> 32) & 65535;
+    let y: u64 = f[6] >> 48;
+    let w: u64 = f[7] & 65535;
+    let h: u64 = (f[7] >> 16) & 65535;
+    transition {
+        v.batch.active -> |geometry|::error(|protocol|::BUSY),
+        f[2] == 0 || f[3] == 0 || f[3] != v.names[0] || (f[4] & 0xffffffff) != 0
+            || ((f[4] >> 32) & 65535) != v.width || (f[4] >> 48) != v.height
+            || v.names[1] == 0 || ((f[5] >> 32) | ((f[6] & 0xffffffff) <<% 32)) != v.names[1]
+            || (f[5] & 0xffffffff) > 0xffffff || (f[7] >> 32) > 0xffffff -> |geometry|::error(|protocol|::DENIED),
+        f[2] == v.revision -> |geometry|::ok(),
+        f[2] > v.revision -> {
+            v.painted = true;
+            v.revision = f[2];
+            v.layers[0].width = 0;
+            v.layers[1].width = 0;
+            v.color = f[5] & 0xffffff;
+            v.indicator = |mail|::Rectangle { x: x, y: y, width: w, height: h, color: f[7] >> 32 };
+            |batch|::committed(@mutable v.batch, f[2]);
+            |geometry|::ok()
+        },
+        _ -> |geometry|::error(|protocol|::DENIED)
+    }
+}

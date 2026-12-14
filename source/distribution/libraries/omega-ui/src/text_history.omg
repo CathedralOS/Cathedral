@@ -1,0 +1,187 @@
+// Single-byte editors own their buffer, alphabet and line layout. This ring
+// remembers only its active prefix and the two ends of a selection. Taking
+// a step swaps one snapshot, so Undo and Redo share the same eight slots.
+public data Selection [copy] {
+    length: u64;
+    anchor: u64;
+    caret: u64;
+}
+
+data Snapshot [copy] {
+    mark: Selection;
+    bytes: [u8; 256];
+}
+
+public data History {
+    slots: [Snapshot; 8];
+    next: u64;
+    past: u64;
+    future: u64;
+}
+
+machine valid(
+    mark: Selection,
+    capacity: u64
+) -> bool {
+    mark.length <= capacity && mark.length <= 256 && mark.anchor <= mark.length && mark.caret <= mark.length
+}
+
+machine snapshot(
+    bytes: @[u8],
+    mark: Selection
+) -> Snapshot
+    terminates?
+{
+    mutable saved: Snapshot;
+    saved.mark = mark;
+    capture(@mutable saved, bytes, 0);
+    saved
+    machine capture(
+        saved: @mutable Snapshot,
+        bytes: @[u8],
+        i: u64
+    )
+        terminates?
+    {
+        transition i < saved.mark.length && i < 256 && i < bytes.length {
+            true -> {
+                saved.bytes[i] = bytes[i];
+                transition {
+                    _ -> capture(saved, bytes, i + 1)
+                }
+            },
+            false -> {
+            }
+        }
+    }
+}
+
+// Record one edit before changing the buffer. Navigation is not an edit.
+public machine remember(
+    h: @mutable History,
+    bytes: @[u8],
+    mark: Selection
+) -> bool
+    terminates?
+{
+    let index: u64 = h.next;
+    transition index < 8 && valid(mark, bytes.length) {
+        true -> {
+            h.slots[index] = snapshot(bytes, mark);
+            h.next = (index + 1) % 8;
+            h.past = match h.past < 8 {
+                true -> h.past +| 1,
+                false -> 8
+            };
+            h.future = 0;
+            true
+        },
+        false -> (false)
+    }
+}
+
+public machine restore(
+    h: @mutable History,
+    bytes: @mutable [u8],
+    mark: @mutable Selection,
+    redo: bool
+) -> bool
+    terminates?
+{
+    let index: u64 = match redo {
+        true -> h.next,
+        false -> (h.next +| 7) % 8
+    };
+    transition {
+        h.next >= 8 || index >= 8 || h.past +| h.future > 8 -> (false),
+        (redo && h.future == 0) || (!redo && h.past == 0) -> (false),
+        !valid($mark, bytes.length) || !valid(h.slots[index].mark, bytes.length) -> (false),
+        _ -> {
+            let before: Snapshot = snapshot(bytes, $mark);
+            load(bytes, @h.slots[index], mark.length, 0);
+            $mark = h.slots[index].mark;
+            h.slots[index] = before;
+            match redo {
+                true -> {
+                    h.next = (index + 1) % 8;
+                    h.past = h.past +| 1;
+                    h.future = h.future -| 1;
+                },
+                false -> {
+                    h.next = index;
+                    h.past = h.past -| 1;
+                    h.future = h.future +| 1;
+                }
+            };
+            true
+        }
+    }
+    machine load(
+        bytes: @mutable [u8],
+        saved: @Snapshot,
+        old_length: u64,
+        i: u64
+    )
+        terminates?
+    {
+        transition i < bytes.length && i < 256 && (i < saved.mark.length || i < old_length) {
+            true -> {
+                bytes[i] = saved.bytes[i];
+                transition {
+                    _ -> load(bytes, saved, old_length, i + 1)
+                }
+            },
+            false -> {
+            }
+        }
+    }
+}
+
+// Remove the selected range as part of one replacement operation.
+public machine erase(
+    bytes: @mutable [u8],
+    mark: @mutable Selection
+) -> bool
+    terminates?
+{
+    transition valid($mark, bytes.length) && mark.anchor != mark.caret {
+        true -> {
+            let start: u64 = match mark.anchor < mark.caret {
+                true -> mark.anchor,
+                false -> mark.caret
+            };
+            let end: u64 = match mark.anchor > mark.caret {
+                true -> mark.anchor,
+                false -> mark.caret
+            };
+            shift(bytes, mark.length, start, end);
+            mark.length = mark.length -| (end -| start);
+            mark.anchor = start;
+            mark.caret = start;
+            true
+        },
+        false -> (false)
+    }
+    machine shift(
+        bytes: @mutable [u8],
+        length: u64,
+        dst: u64,
+        src: u64
+    )
+        terminates?
+    {
+        transition dst < length && dst < bytes.length {
+            true -> {
+                bytes[dst] = match src < length && src < bytes.length {
+                    true -> bytes[src],
+                    false -> 0u8
+                };
+                transition {
+                    _ -> shift(bytes, length, dst + 1, src +| 1)
+                }
+            },
+            false -> {
+            }
+        }
+    }
+}

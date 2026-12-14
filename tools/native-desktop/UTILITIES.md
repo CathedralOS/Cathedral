@@ -12,6 +12,24 @@ These four tools are windows in the active Matrix. They share the user's current
 
 Enlarge a window if the client area is smaller than 350 × 230. Below this size the controls are inactive.
 
+## Open a copy
+
+Install [Folio](../../source/distribution/applications/folio/README.md)
+in the current Matrix and leave it closed. Save a note, press **Ctrl+E**,
+and open the published revision. Choose **Open copy** or press **Right**.
+Select the receiving app by slot with the mouse or **Up** or **Down**.
+Check the slot and title and choose **Allow once** or press **Enter**.
+**Backspace** cancels. Folio opens a new draft. **F1** creates a separate
+file in its private storage. Neither editing nor saving it changes Notes.
+
+Only approve an app you trust with the displayed text. The receiver can
+keep the copy. The owner checks the current revision, installation,
+permissions and closed task again. The [launch offer](../../source/distribution/desktop/documents/README.md)
+expires at the first ordinary view or poll. An app that ignores the offer
+opens normally. Opening a copy is disabled for a read-only workspace,
+withheld storage or an invalid document. This workflow is specific to the
+Windows owner. A guest launch currently supplies no document.
+
 ## Scope and authority
 
 [Files](file_panel.omg) reads published records from this workspace's Notes collection. It validates the Notes format before displaying text. Unsaved drafts, installed apps' private storage and host directories are outside its scope. With storage withheld, Files hides both tabs and Monitor omits the document count.

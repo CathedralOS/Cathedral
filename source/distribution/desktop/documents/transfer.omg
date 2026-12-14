@@ -1,0 +1,126 @@
+// Stock desktop launch convention. The argument only invites a request.
+// The owner must separately install one immutable copy in this instance.
+// No source object number, path or storage connection crosses this link.
+use {omega}/language/core/math/nat.omg;
+
+public const OPEN_COPY: u64 = 0x3159504f4353544e;
+public const READ: u64 = 0x314441455253544e;
+
+public data Offer {
+    bytes: [u8; 244];
+    length: u64;
+    next: u64;
+}
+
+public machine discard(
+    o: @mutable Offer
+) {
+    let empty: Offer;
+    $o = empty;
+}
+
+// The local interaction peer returns at most five little-endian words.
+// Out-of-order requests fail closed. Bytes past the declared length are zero.
+public machine take(
+    o: @mutable Offer,
+    request: @[u64; 8],
+    denied: u64
+) -> [u64; 8] {
+    let at: u64 = o.next;
+    let n: u64 = o.length;
+    transition n >= 4 && n <= 244 && at < n && request[0] == READ && request[1] == at && request[2] == 0 && request[3] == 0 && request[4] == 0
+            && request[5] == 0 && request[6] == 0 && request[7] == 0 {
+        true -> {
+            mutable reply: [u64; 8];
+            reply[1] = n;
+            reply[2] = at;
+            pack(@o.bytes, @mutable reply, at, n, 0);
+            match at +| 40 >= n {
+                true -> discard(o),
+                false -> {
+                    o.next = at +| 40;
+                }
+            };
+            reply
+        },
+        false -> {
+            discard(o);
+            [denied, 0, 0, 0, 0, 0, 0, 0]
+        }
+    }
+    machine pack(
+        bytes: @[u8; 244],
+        reply: @mutable [u64; 8],
+        at: u64,
+        n: u64,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(40u64)
+    {
+        let pos: u64 = at +| i;
+        transition i < 40 && pos < n && pos < 244 {
+            true -> {
+                let k: u64 = i / 8 +| 3;
+                match k < 8 {
+                    true -> {
+                        reply[k] = reply[k] | ((bytes[pos] as u64) << ((i % 8) * 8));
+                    },
+                    false -> {
+                    }
+                };
+                transition {
+                    _ -> pack(bytes, reply, at, n, i + 1)
+                }
+            },
+            false -> {
+            }
+        }
+    }
+}
+
+// The receiver keeps this candidate private until it validates the full
+// document. Neither an interrupted read nor a changing length is a draft.
+public machine accept(
+    o: @mutable Offer,
+    reply: @[u64; 8]
+) -> bool {
+    let at: u64 = o.next;
+    let n: u64 = reply[1];
+    transition reply[0] == 0 && n >= 4 && n <= 244 && (at == 0 || n == o.length) && at < n && reply[2] == at {
+        true -> {
+            o.length = n;
+            unpack(@mutable o.bytes, reply, at, n, 0);
+            o.next = match at +| 40 < n {
+                true -> at +| 40,
+                false -> n
+            };
+            true
+        },
+        false -> {
+            discard(o);
+            false
+        }
+    }
+    machine unpack(
+        bytes: @mutable [u8; 244],
+        reply: @[u64; 8],
+        at: u64,
+        n: u64,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(40u64)
+    {
+        let pos: u64 = at +| i;
+        let k: u64 = i / 8 +| 3;
+        transition i < 40 && k < 8 && pos < n && pos < 244 {
+            true -> {
+                bytes[pos] = ((reply[k] >>((i % 8) * 8)) & 255) as u8;
+                transition {
+                    _ -> unpack(bytes, reply, at, n, i + 1)
+                }
+            },
+            false -> {
+            }
+        }
+    }
+}

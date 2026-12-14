@@ -26,6 +26,8 @@ use settings.omg;
 use editor.omg;
 use swatches.omg;
 use documents.omg;
+use share.omg;
+use {delivery}/transfer.omg;
 use {decisions}/layout.omg;
 use {protocol}/main.omg as protocol;
 
@@ -80,7 +82,10 @@ machine grants(w: @mutable Session) {
     w.read_only_at = restricted(w.depth, w.levels[0].no_writes, w.levels[1].no_writes, w.levels[2].no_writes);
     let i: u64 = w.depth -| 1;
     match w.depth != 0 && i < 3 {
-        true -> { w.levels[i].bar.directory.read_only = w.read_only_at != 0; },
+        true -> {
+            w.levels[i].bar.directory.read_only = w.read_only_at != 0;
+            |share|::clear(@mutable w.levels[i].tools.files.review);
+        },
         false -> {}
     };
     machine restricted(depth: u64, first: bool, second: bool, third: bool) -> u64 {
@@ -228,6 +233,7 @@ public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |sc
                 |ui|::FORWARD -> forward(w, s, raw),
                 |ui|::SELECT -> select(w, s, i, r.target),
                 |ui|::PREFERENCE -> preference(w, s, i, r.target),
+                |ui|::OPEN_COPY -> give(w, s, i, r.target),
                 |ui|::CONSUME -> {},
                 _ -> {
                     let active: u64 = |tasks|::active(@w.levels[i].bar.owner);
@@ -259,6 +265,7 @@ machine refresh(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |
 machine select(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u64) requires i < 3 terminates? {
     s.dirty = true;
     w.refused = false;
+    match id != 7 { true -> |share|::clear(@mutable w.levels[i].tools.files.review), false -> {} };
     transition {
         id == 11 || id == 12 -> |command|::open(@mutable w.levels[i].prompt, id == 12),
         id >= 7 && id <= 10 -> raise(@mutable w.levels[i], id),
@@ -278,6 +285,40 @@ machine select(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u6
         _ -> {}
     }
 }
+// Revalidate against the live published revision and shelf. Never replace
+// an existing editor or pass a source object, path or storage grant. No
+// interpreter runs between admission and installing this one launch offer.
+machine give(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u64)
+    requires i < 3 terminates? {
+    let slot: u64 = id -| 5;
+    let index: u64 = w.levels[i].tools.files.review.index;
+    let ok: bool = w.depth == i + 1 && w.user > 0 && w.user <= 3 && w.read_only_at == 0
+        && !w.io.failed && w.levels[i].windows.focus == 7 && w.levels[i].tools.files.preview
+        && !w.levels[i].tools.files.apps && w.levels[i].tools.files.index == index
+        && w.levels[i].tools.files.review.target == id
+        && |share|::valid(@w.levels[i].tools.files.review, @w.levels[i].bar, @w.levels[i].notes.files);
+    w.levels[i].tools.files.review.failed = true;
+    transition ok && index < 8 && slot < 2 && w.levels[i].guests[slot].state == |runner|::EMPTY {
+        true -> {
+            let copy: |transfer|::Offer = |transfer|::Offer {
+                length: w.levels[i].notes.files.records[index].length,
+                bytes: w.levels[i].notes.files.records[index].bytes, next: 0
+            };
+            select(w, s, i, id);
+            match !w.io.failed && w.levels[i].windows.focus == id && w.levels[i].guests[slot].state == |runner|::ACTIVE
+                && w.levels[i].guests[slot].machine_state.steps == 0 {
+                true -> {
+                    w.levels[i].guests[slot].session.offered_copy = copy;
+                    w.levels[i].guests[slot].machine_state.regs[6] = |transfer|::OPEN_COPY;
+                    w.levels[i].bar.owner.uncertain[slot] = true;
+                    |share|::clear(@mutable w.levels[i].tools.files.review);
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    }
+}
 machine preference(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, action: u64) requires i < 3 terminates? {
     transition !w.levels[i].bar.directory.read_only && !w.levels[i].bar.owner.no_app_storage && !w.levels[i].bar.app.editing {
         true -> {
@@ -293,6 +334,7 @@ machine preference(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, ac
 machine dismiss(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u64, hide: bool) requires i < 3 terminates? {
     transition {
         hide || id >= 7 -> {
+            |share|::clear(@mutable w.levels[i].tools.files.review);
             |panes|::remove(@mutable w.levels[i].windows, id, hide);
             transition { _ -> reveal(w, s, i) }
         },
@@ -527,6 +569,7 @@ machine show(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |scr
 // A covered window can also lose room for 2x when the desktop shrinks.
 // Reissue changed grants on a layout event, never on a compositor repaint.
 machine resize_clients(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, k: u64) terminates? {
+    l.windows.reflow = false;
     transition k < 2 {
         true -> {
             match l.use_stock && l.stock.apps[k].state == |runner|::PARKED && !l.windows.items[k + 2].hidden {
@@ -559,6 +602,14 @@ machine step(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |scr
     }
     machine choose(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen, e: |screen|::Event) -> bool terminates? {
         |launcher|::run(b, @mutable l.bar, s, e);
+        let mode: u64 = l.bar.arrangement;
+        match mode != 0 {
+            true -> {
+                |panes|::arrange(@mutable l.windows, mode == 1);
+                resize_clients(l, s, 0);
+            },
+            false -> {}
+        };
         let closed: u64 = l.bar.owner.closed;
         match closed != 0 {
             true -> release(b, l, closed),
@@ -600,7 +651,7 @@ machine release(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, closed: u64) 
     };
     let slot: u64 = closed -| 5;
     match closed >= 5 && slot < 2 {
-        true -> { l.guests[slot].state = |runner|::EMPTY; l.bar.owner.uncertain[slot] = false; },
+        true -> { |transfer|::discard(@mutable l.guests[slot].session.offered_copy); l.guests[slot].state = |runner|::EMPTY; l.bar.owner.uncertain[slot] = false; },
         false -> {}
     };
     match closed {
@@ -625,6 +676,7 @@ machine double_size(z: @|panes|::Stack, id: u64) -> bool {
     id < 11 && z.items[id].double_size
 }
 machine raise(l: @mutable |desk|::Level, id: u64) {
+    match id != 7 || l.windows.focus != 7 { true -> |share|::clear(@mutable l.tools.files.review), false -> {} };
     let ticket: u64 = match id >= 7 { true -> id, false -> |tasks|::ticket(@l.bar.owner, id) };
     |panes|::show(@mutable l.windows, id, ticket, l.bar.view.app);
 }
@@ -778,6 +830,10 @@ public machine pulse(w: @mutable Session, s: @mutable |screen|::Screen) -> bool 
     let realm: u64 = (w.user -| 1) *| 3 +| i;
     transition w.user != 0 && w.depth != 0 && i < 3 && realm < 9 && !w.io.failed {
         true -> {
+            match w.levels[i].windows.reflow {
+                true -> resize_clients(@mutable w.levels[i], s, 0),
+                false -> {}
+            };
             // Each runnable CXE gets one bounded slice. Background saves
             // complete even while a utility or another app owns the seat.
             let a: bool = stock_turn(w, s, i, 0);

@@ -1,0 +1,81 @@
+// The undo boundary is a text edit, never a storage request or navigation.
+// Saved bytes, object identities and acknowledged revisions stay in Cabinet.
+use files.omg;
+use {notes}/document/document.omg;
+use {ui}/text_history.omg as history;
+
+machine selection(
+    b: @|files|::Cabinet
+) -> |history|::Selection {
+    |history|::Selection {
+        length: b.editor.length,
+        caret: b.editor.cursor,
+        anchor: b.anchor
+    }
+}
+machine apply(
+    b: @mutable |files|::Cabinet,
+    mark: |history|::Selection
+) {
+    b.anchor = mark.anchor;
+    b.editor.cursor = mark.caret;
+    b.editor.length = mark.length;
+    b.editor.moving_vertically = false;
+    b.editor.dirty = true;
+}
+public machine step(
+    b: @mutable |files|::Cabinet,
+    redo: bool
+)
+    terminates?
+{
+    mutable mark: |history|::Selection = selection(b);
+    match |history|::restore(@mutable b.history, @mutable b.editor.draft[..], @mutable mark, redo) {
+        true -> apply(b, mark),
+        false -> {
+        }
+    };
+}
+public machine edit(
+    b: @mutable |files|::Cabinet,
+    code: u64
+)
+    terminates?
+{
+    mutable mark: |history|::Selection = selection(b);
+    let selected: bool = mark.caret != mark.anchor;
+    match {
+        code >= 1 && code <= 4 -> {
+            match selected && (code == 3 || code == 4) {
+                true -> {
+                    b.editor.moving_vertically = false;
+                    b.editor.cursor = match (code == 3) == (mark.caret < mark.anchor) {
+                        true -> mark.caret,
+                        false -> mark.anchor
+                    };
+                },
+                false -> |document|::edit(@mutable b.editor, code)
+            };
+            b.anchor = b.editor.cursor;
+        },
+        code != 5 && (code < 15 || code > 52) -> {
+        },
+        !selected && ((code == 52 && mark.caret == 0) || (code != 52 && mark.length >= 240)) -> {
+        },
+        |history|::remember(@mutable b.history, @b.editor.draft[..], mark) -> {
+            match |history|::erase(@mutable b.editor.draft[..], @mutable mark) {
+                true -> apply(b, mark),
+                false -> {
+                }
+            };
+            match code != 52 || !selected {
+                true -> |document|::edit(@mutable b.editor, code),
+                false -> {
+                }
+            };
+            b.anchor = b.editor.cursor;
+        },
+        _ -> {
+        }
+    };
+}

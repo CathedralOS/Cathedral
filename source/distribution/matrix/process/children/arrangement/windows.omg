@@ -1,0 +1,87 @@
+// The catalogue owns live positions. Only the chrome's current World grant
+// may propose a different layout. Keep the standing workspace intact so
+// closing a pane, launching into a hole, or leaving tiling can reflow it.
+use {shared}/state.omg as shared_state;
+use {world}/geometry.omg;
+use {world}/layout.omg;
+use {world}/demand.omg;
+use {policy}/children/workspace/windows.omg as policy;
+
+public machine prepare(
+    context: @|shared_state|::State,
+    tiled: bool
+) -> |layout|::Proposed {
+    let mask: u64 = match tiled {
+        true -> |policy|::mask(@context.catalogue),
+        false -> 0
+    };
+    let workspace: |geometry|::Rect = context.saved.workspace;
+    let background: |geometry|::Rect = match context.world.children[4].placed {
+        true -> context.world.children[4].rect,
+        false -> |geometry|::Rect {
+                x: 0,
+                y: 0,
+                width: context.world.parent.width,
+                height: context.world.parent.height
+            }
+    };
+    let rects: [|geometry|::Rect; 5] = [
+        context.world.children[0].rect,
+        pane(workspace, mask, 1),
+        pane(workspace, mask, 2),
+        pane(workspace, mask, 3),
+        background
+    ];
+    |layout|::prepare(@context.world, 0, context.slots[0].listener.incarnation, context.world.children[0].grant.epoch, @rects)
+}
+
+machine pane(
+    workspace: |geometry|::Rect,
+    mask: u64,
+    slot: u64
+) -> |geometry|::Rect {
+    let p: |policy|::Pane = |policy|::position(workspace.width, workspace.height, mask, slot);
+    |geometry|::Rect {
+        x: workspace.x +| p.x,
+        y: workspace.y +| p.y,
+        width: p.width,
+        height: p.height
+    }
+}
+
+// Visibility suppresses new hits and frames. Separately release the hidden
+// panes' captures and held keys so they cannot receive input after collapse.
+public machine show(
+    context: @mutable |shared_state|::State,
+    selected: u64
+) {
+    let mask: u64 = match context.tiled {
+        true -> |policy|::mask(@context.catalogue),
+        false -> 0
+    };
+    update(context, 1, selected == 1 || |policy|::occupied(mask, 1));
+    update(context, 2, selected == 2 || |policy|::occupied(mask, 2));
+    update(context, 3, selected == 3 || |policy|::occupied(mask, 3));
+}
+
+machine update(
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    show: bool
+)
+    requires slot <= 4
+{
+    let quiet: bool = !show && !context.world.children[slot].hidden && context.world.children[slot].placed;
+    let visibility: u64 = |demand|::visible(@mutable context.world, slot, show);
+    transition quiet {
+        true -> deactivate(context, slot),
+        false -> {
+        }
+    }
+    machine deactivate(
+        context: @mutable |shared_state|::State,
+        slot: u64
+    ) {
+        let status: u64 = |demand|::deactivate_input(@mutable context.world, slot);
+    }
+}

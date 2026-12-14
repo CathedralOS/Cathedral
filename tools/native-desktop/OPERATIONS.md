@@ -16,6 +16,7 @@ network or a host shell.
 | --- | --- | --- |
 | `take a note` | `run notes` | Open or focus Notes |
 | `open colors` | `run colors` | Open or focus Colors |
+| `open folio` | `run folio` | Open or focus [Folio](../../source/distribution/applications/folio/README.md) when installed here |
 | `open a nested matrix` | `nest` | Open Nested |
 | `show my documents` | `ls` | Open Files |
 | `show settings` | `settings` | Open Settings |
@@ -29,6 +30,25 @@ Only actions offered by the current workspace appear in the list.
 Click a row to review it, or use the arrow keys with an empty prompt
 and press **Enter**. Holding **Enter** never confirms a request.
 A double click on the submit arrow lands on **No**.
+
+### Installed applications
+
+Both panels accept an exact title, `open` followed by the title, or
+`run` followed by the title. Case does not matter. The
+[guest and Windows title matcher](../../source/distribution/applications/chooser/policy/interaction/titles.omg)
+checks the whole request. A duplicate or a conflict with a built-in
+action such as Files leaves the request unapproved. Pick a specific row
+to disambiguate. The number beside an installed title identifies its
+local installation slot. Check that number and the title before allowing
+the request. An app can choose its own title.
+
+The owner offers installed titles only when the current Matrix can
+show their metadata, the title record is valid, and the task owner can
+open or focus the program. Apps with punctuation in their titles can
+still be selected from the list. Ask does not search other Matrices,
+host files, or a remote catalogue.
+
+### Commands and history
 
 Use **F1** or type `help` to see the list. `history` shows the last eight
 decisions in this Matrix, newest first. Choosing a previous action starts
@@ -49,14 +69,18 @@ refused in full. A submitted request clears the prompt.
    an operation without supplying a program, target handle, path, input
    event or capability. Discovery and selection both use `offered`.
 3. `propose` admits at most one pending request and binds it to the offer
-   and generation. A new proposal cannot replace a pending one. Review
-   text comes from the owner's operation table.
+   and generation. A new proposal cannot replace a pending one. For an
+   installed program the owner records the local slot, catalogue revision
+   and running instance ticket. Review shows the offered title.
 4. Owner input calls `decide` with the reviewed request ID. A matching
    decision consumes the request before returning an operation. A changed
    offer or generation invalidates the approval. Closing the panel revokes
    the request. The caller checks the returned action again through the
-   ordinary desktop admission path.
-5. History records a local sequence number, operation and decision. A
+   ordinary desktop admission path. Changing the catalogue or replacing a
+   running instance expires an installed-app proposal, even if a new app
+   has the same title and slot.
+5. History records a local sequence number, operation, catalogue revision
+   and decision. Changing the catalogue hides previous installed actions. A
    refusal omits the operation. The panel hides names that are no longer
    offered. Approval records permission to try an action. A launch can
    still fail. Prompt text and decisions are excluded from saved installs.
@@ -70,4 +94,5 @@ numbers and confer no authority on their own.
 
 [Regression checks](action_checks.omg) cover phrase matching, terminal
 aliases, pointer and keyboard review, repeated keys, stale offers, replay,
-revocation and the bounded decision log.
+revocation and the bounded decision log. The [desktop checks](check.omg)
+also exercise a catalogue refresh during review and launch a CXE through Terminal.

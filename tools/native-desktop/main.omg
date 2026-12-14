@@ -33,6 +33,7 @@ data Desktop {
     session: |workspace|::Session;
     store: |storage|::Store;
     inspector: |inspector|::Inspector;
+    menu: |install|::Menu;
     sample: |sandbox|::Preview;
     foreground: bool;
     down: bool;
@@ -176,7 +177,15 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
             let foreground: bool = |gui|::WindowsGuiHost::foreground_window() == window;
             d.surface.dirty = d.surface.dirty || (foreground && !d.foreground);
             d.foreground = foreground;
-            match !foreground { true -> { d.control = false; d.chord = 0; }, false -> {} };
+            match !foreground {
+                true -> {
+                    d.control = false;
+                    d.chord = 0;
+                    d.surface.dirty = d.surface.dirty || d.menu.target != 0;
+                    d.menu.target = 0;
+                },
+                false -> {}
+            };
             match |sandbox|::active(@d.sample) {
                 true -> {
                     let changed: bool = |sandbox|::step(@mutable d.sample);
@@ -184,7 +193,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                 },
                 false -> {}
             };
-            let ran: bool = !d.inspector.visible && |workspace|::pulse(@mutable d.session, @mutable d.surface);
+            let ran: bool = !d.inspector.visible && d.menu.target == 0 && |workspace|::pulse(@mutable d.session, @mutable d.surface);
             match ran && d.session.changed && d.store.saved {
                 true -> { _ = blocks? |storage|::commit(@mutable d.store, @mutable d.session); },
                 false -> {}
@@ -202,6 +211,10 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                     };
                     match d.inspector.visible {
                         true -> inspect(d),
+                        false -> {}
+                    };
+                    match d.menu.target != 0 {
+                        true -> |install|::draw(d.menu, @mutable d.surface),
                         false -> {}
                     };
                     present(window, @d.surface, d.frame, d.width, d.height);
@@ -233,6 +246,7 @@ machine measure(window: u64, d: @mutable Desktop) terminates? {
     match ok != 0 {
         true -> {
             let changed: bool = rect.right != d.width || rect.bottom != d.height;
+            match changed { true -> { d.menu.target = 0; }, false -> {} };
             d.width = rect.right;
             d.height = rect.bottom;
             let size: |viewport|::Size = |viewport|::desktop(d.width, d.height, d.fixed);
@@ -265,40 +279,97 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
         true -> |install|::hit(@d.session, arg & 0xffff, arg >> 16, kind == 516),
         false -> 0
     };
-    match control == 0 && kind == 513 && hit && !d.inspector.visible && (arg >> 16) < d.surface.size.height {
+    match d.menu.target == 0 && control == 0 && kind == 513 && hit && !d.inspector.visible && (arg >> 16) < d.surface.size.height {
         true -> { _ = |win|::Messages::capture(window); },
         false -> {}
     };
     transition {
-        control == 1 -> blocks? browse_install(window, d),
-        control >= 5 && (blocks? |win|::remove_app(window)) -> blocks? apply_install(window, d, control),
+        d.menu.target != 0 -> {
+            let menu: |install|::Menu = d.menu;
+            d.menu.target = 0;
+            d.surface.dirty = true;
+            let choice: |install|::Pick = match kind == 513 && hit {
+                true -> |install|::pick(@d.session, menu, arg & 0xffff, arg >> 16),
+                false -> |install|::Pick::Cancel
+            };
+            transition {
+                choice in |install|::Pick::Update -> blocks? browse_install(window, d, menu.target),
+                choice in |install|::Pick::Remove && (blocks? |win|::remove_app(window)) -> blocks? apply_install(window, d, menu.target),
+                _ -> {}
+            }
+        },
+        control == 1 -> blocks? browse_install(window, d, 0),
+        control >= 5 && |install|::busy(@d.session, control) -> blocks? outcome(window, d, |packages|::Result::Running),
+        control >= 5 && d.session.read_only_at != 0 -> blocks? outcome(window, d, |packages|::Result::Denied),
+        control >= 5 -> {
+            d.menu = |install|::menu(@d.session, arg & 0xffff, arg >> 16);
+            d.surface.dirty = true;
+        },
         kind == 516 -> {},
         kind == 514 || hit -> blocks? host_input(window, d, kind, 0, arg),
         _ -> {}
     }
 }
 
-machine browse_install(window: u64, d: @mutable Desktop) blocks? terminates? {
+machine browse_install(window: u64, d: @mutable Desktop, target: u64) blocks? terminates? {
     d.surface.dirty = true;
     transition blocks? |selection|::browse(window, @mutable d.inspector.path) {
         |selection|::Outcome::Selected -> {
             blocks? select_image(d);
-            transition { _ -> blocks? apply_install(window, d, 0) }
+            transition target == 0 {
+                true -> blocks? apply_install(window, d, 0),
+                false -> blocks? review_update(window, d, target)
+            }
         },
         |selection|::Outcome::Cancel -> {},
         |selection|::Outcome::Failed -> blocks? |win|::explain(window, "Windows could not open the file picker.")
     }
 }
+// The Windows dialogs are synchronous. No workspace event, Matrix switch
+// or file reread occurs between reviewing the snapshot and authorizing it.
+machine review_update(window: u64, d: @mutable Desktop, target: u64) blocks? terminates? {
+    // The native picker may leave its erased rectangle behind until
+    // the next paint. Restore the workspace before blocking for consent.
+    |win|::paint_pending(window);
+    |workspace|::compose(@mutable d.session, @mutable d.surface);
+    present(window, @d.surface, d.frame, d.width, d.height);
+    let result: |packages|::Result = |install|::update(@mutable d.session, @mutable d.surface, @d.inspector.source, target, false);
+    let files: bool = result in |packages|::Result::ReviewFiles;
+    transition {
+        !files && !(result in |packages|::Result::Review) -> blocks? outcome(window, d, result),
+        blocks? |win|::approve_update(window, target, files) -> {
+            let selected: |packages|::Result = |install|::update(@mutable d.session, @mutable d.surface, @d.inspector.source, target, true);
+            transition { _ -> blocks? outcome(window, d, selected) }
+        },
+        _ -> {}
+    }
+}
 machine apply_install(window: u64, d: @mutable Desktop, remove: u64) blocks? terminates? {
     d.surface.dirty = true;
     let result: |packages|::Result = |install|::change(@mutable d.session, @mutable d.surface, @d.inspector.source, remove);
+    transition { _ -> blocks? outcome(window, d, result) }
+}
+machine outcome(window: u64, d: @mutable Desktop, result: |packages|::Result) blocks? terminates? {
+    d.surface.dirty = true;
     transition result {
         |packages|::Result::Added -> { d.inspector.visible = false; },
         |packages|::Result::Removed -> {},
         |packages|::Result::Exists -> blocks? |win|::explain(window, "This exact app is already installed here."),
-        |packages|::Result::Full -> blocks? |win|::explain(window, "Both install slots are in use. Right-click an installed app to remove it."),
-        |packages|::Result::Running -> blocks? |win|::explain(window, "Close this app before removing it."),
-        |packages|::Result::Denied -> blocks? |win|::explain(window, "Select a writable Matrix and close Settings first."),
+        |packages|::Result::Updated -> {
+            let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
+            transition {
+                !saved -> blocks? |win|::explain(window, "Updated in memory. Could not confirm the saved checkpoint. Press F5 to retry."),
+                d.session.io.failed -> blocks? |win|::explain(window, "Updated this workspace, but the launcher did not refresh."),
+                // Success is visible in the refreshed launcher. Another
+                // dialog here would swallow the next shortcut.
+                _ -> {}
+            }
+        },
+        |packages|::Result::Full -> blocks? |win|::explain(window, "Both install slots are in use. Right-click a closed app to update or remove it."),
+        |packages|::Result::Running -> blocks? |win|::explain(window, "Close this app before updating or removing it."),
+        |packages|::Result::Denied -> blocks? |win|::explain(window, "Select a writable Matrix and close Settings first. Updates also require access to app storage."),
+        |packages|::Result::CxeOnly -> blocks? |win|::explain(window, "Only CXE apps can be updated with another CXE. Install other builds separately."),
+        |packages|::Result::DifferentServices -> blocks? |win|::explain(window, "This build changes the app's service or resource declaration. Install it separately."),
         |packages|::Result::TooLarge -> blocks? |win|::explain(window, "This desktop accepts apps up to 2 MiB."),
         |packages|::Result::Unsupported -> blocks? |win|::explain(window, "The app needs a valid declaration and services offered by this Matrix."),
         _ -> blocks? |win|::explain(window, "Choose a readable Cathedral x86-64 executable up to 2 MiB.")
@@ -330,7 +401,14 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
     transition {
         kind == 257 && key == 17 -> { d.control = false; },
         !d.inspector.visible && |workspace|::modal(@d.session) -> dispatch(d, kind, key, arg),
-        !d.down && !d.inspector.visible && press && key == 45 && d.session.depth > 0 -> blocks? browse_install(window, d),
+        d.menu.target != 0 -> {
+            match press || kind == 8 {
+                true -> { d.menu.target = 0; },
+                false -> {}
+            };
+            d.surface.dirty = d.surface.dirty || press || kind == 8 || kind == 15;
+        },
+        !d.down && !d.inspector.visible && press && key == 45 && d.session.depth > 0 -> blocks? browse_install(window, d, 0),
         !d.sample.visible && d.inspector.visible && press && key == 45 && d.session.depth > 0
             && !d.inspector.dialog_error && d.inspector.status in |image|::Result::Loaded -> blocks? apply_install(window, d, 0),
         d.sample.visible && (back || (press && key == 117)) -> {

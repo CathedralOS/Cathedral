@@ -2,6 +2,8 @@ use loss_checks.omg;
 use volume_checks.omg;
 use block_checks.omg;
 use provider_checks.omg;
+use ui_checks.omg;
+use presentation_checks.omg;
 use {engine}/volume.omg;
 use limits.omg;
 use {engine}/process.omg as runner;
@@ -26,13 +28,26 @@ machine entry_start() blocks? terminates? {
             };
             |process|::ProcessExit::exit_process(match ok { true -> 0, false -> 1 });
         },
-        false -> blocks? standard(@mutable p)
+        false -> blocks? ordinary(@mutable p)
+    }
+}
+machine ordinary(p: @mutable |runner|::Process) blocks? terminates? {
+    transition |ui_checks|::selected() {
+        true -> {
+            let ok: bool = blocks? open(@mutable p.machine_state) && |ui_checks|::verify(p);
+            match ok {
+                true -> |console|::Console::write_line("PASS: independent Omega UI theme, switch, text, resize and close"),
+                false -> { show(p); report(@p.machine_state); }
+            };
+            |process|::ProcessExit::exit_process(match ok { true -> 0, false -> 1 });
+        },
+        false -> blocks? standard(p)
     }
 }
 machine standard(p: @mutable |runner|::Process) blocks? terminates? {
     let ok: bool = blocks? open(@mutable p.machine_state) && |checks|::denied(@mutable p.machine_state)
         && |checks|::verify(@mutable p.machine_state) && |block_checks|::verify(@mutable p.machine_state)
-        && |limits|::verify(@mutable p.machine_state)
+        && |limits|::verify(@mutable p.machine_state) && |presentation_checks|::verify(@mutable p.machine_state)
         && |volume_checks|::verify(@mutable p.machine_state)
         && blocks? open(@mutable p.machine_state) && p.machine_state.ladders[0].count == 0
         && interact(p)
@@ -120,19 +135,19 @@ machine type_key(p: @mutable |runner|::Process) -> bool terminates? {
         false -> (false)
     }
 }
-machine hash(layer: @|objects|::Layer, i: u64, value: u64) -> u64 terminates? {
-    transition i < 11520 {
+public machine hash(layer: @|objects|::Layer, i: u64, value: u64) -> u64 terminates? {
+    transition i < |objects|::PIXELS && i < layer.width *| layer.height {
         true -> hash(layer, i + 1, (value *% 0x100000001b3) ^ (layer.pixels[i] as u64)),
         false -> (value)
     }
 }
-machine drive(p: @mutable |runner|::Process, turns: u64) terminates? {
+public machine drive(p: @mutable |runner|::Process, turns: u64) terminates? {
     transition turns > 0 && p.state == |runner|::ACTIVE {
         true -> { |runner|::slice(p, 50000); transition { _ -> drive(p, turns - 1) } },
         false -> {}
     }
 }
-machine show(p: @|runner|::Process) terminates? {
+public machine show(p: @|runner|::Process) terminates? {
     field("state ", p.state);
     field("  stage ", p.session.step);
     field("  replies ", p.session.sequence);
@@ -168,7 +183,7 @@ machine burst(p: @mutable |runner|::Process) -> bool terminates? {
         }
     }
 }
-machine click(p: @mutable |runner|::Process, x: u64, y: u64) -> bool terminates? {
+public machine click(p: @mutable |runner|::Process, x: u64, y: u64) -> bool terminates? {
     let sent: bool = |runner|::input(p, 0x100000101, x, y) && |runner|::input(p, 0x100000001, x, y);
     drive(p, 1000);
     sent
@@ -203,7 +218,7 @@ machine launch(p: @mutable |runner|::Process, files: |volume|::Volume) -> bool b
         false -> (false)
     }
 }
-machine key(p: @mutable |runner|::Process, code: u64) -> bool terminates? {
+public machine key(p: @mutable |runner|::Process, code: u64) -> bool terminates? {
     let ok: bool = |runner|::input(p, 2, code, 1) && |runner|::input(p, 2, code, 0);
     drive(p, 1000);
     ok && p.state == |runner|::PARKED && p.view.count == 0

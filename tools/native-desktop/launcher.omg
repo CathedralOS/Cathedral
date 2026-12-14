@@ -12,6 +12,7 @@ use {services}/types.omg;
 use {chooser}/catalogue/catalogue.omg as listing;
 use ink.omg;
 use panes.omg;
+use {matrix}/children/workspace/windows.omg as layout;
 use {matrix}/children/configuration/placement.omg as place;
 use {decisions}/outcomes.omg;
 use catalogue.omg;
@@ -39,14 +40,18 @@ public data Launcher {
     app: |local_state|::State;
     p: |op|::Exchange;
     owner: |tasks|::Owner;
+    catalogue_revision: u64;
     directory: |directory|::Directory;
     view: |settings|::Layout;
     resized: bool;
+    arrangement: u64;
     epoch: u64;
     tick: u64;
 }
 
 public machine discover(l: @mutable Launcher, shelf: @|packages|::Shelf) terminates? {
+    // Reusing the same slot and title must expire earlier Ask proposals.
+    l.catalogue_revision = l.catalogue_revision +| 1;
     let first: |types|::Binding = |packages|::binding(@shelf.items[0], !l.owner.no_app_storage);
     let second: |types|::Binding = |packages|::binding(@shelf.items[1], !l.owner.no_app_storage);
     l.owner.offered[0] = first.status == 0 && (first.mask & |types|::INTERACTION) != 0;
@@ -70,6 +75,7 @@ public machine pending(l: @Launcher) -> bool {
 
 public machine run(b: @mutable |bus|::Bus, l: @mutable Launcher, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
     l.resized = false;
+    l.arrangement = 0;
     s.area = match l.directory.picker { true -> |settings|::full(s.size), false -> |settings|::absolute(l.view, l.view.bar) };
     l.owner.changed = false;
     l.owner.closed = 0;
@@ -212,11 +218,12 @@ public machine owner_command(l: @mutable Launcher, f: @[u64; 8]) {
             match closed { true -> {}, false -> { l.p.frame[0] = |protocol|::BUSY; } };
         },
         16 -> {
-            let ok: bool = !l.directory.picker && |settings|::apply(@mutable l.view, l.directory.config, l.epoch, f);
-            match ok {
-                true -> { l.resized = true; },
-                false -> { l.p.frame[0] = |protocol|::DENIED; }
-            };
+            transition {
+                l.directory.picker || l.epoch == 0 || f[1] != l.epoch -> { l.p.frame[0] = |protocol|::DENIED; },
+                |layout|::request(f) -> { l.arrangement = f[5]; },
+                |settings|::apply(@mutable l.view, l.directory.config, l.epoch, f) -> { l.resized = true; },
+                _ -> { l.p.frame[0] = |protocol|::DENIED; }
+            }
         },
         |matrix|::LAUNCH_STATUS -> { l.p.frame[1] = |tasks|::status(@l.owner, f[1]); },
         |matrix|::MANAGED_TASK -> {},

@@ -1,0 +1,93 @@
+// Only the caller's visible, nonzero offers participate. A match names
+// a row in this snapshot, never an object, task ticket or authority.
+use {omega}/language/core/math/nat.omg;
+
+public data Match [copy] {
+    case Missing;
+    case Unique(row: u64);
+    case Ambiguous;
+}
+
+public machine resolve(
+    query: @[u8],
+    names: @[[u8; 13]],
+    offers: @[u64]
+) -> Match {
+    let prefix: u64 = match {
+        starts(query, "OPEN ", 0) -> 5,
+        starts(query, "RUN ", 0) -> 4,
+        _ -> 0
+    };
+    transition names.length == offers.length && query.length != 0 && query.length <= 18 {
+        true -> scan(query, prefix, names, offers, 0, Match::Missing),
+        false -> (Match::Missing)
+    }
+}
+
+// Count both interpretations of "open foo" so a title "OPEN FOO"
+// cannot intercept an attempt to open another app named "FOO".
+machine scan(
+    q: @[u8],
+    prefix: u64,
+    names: @[[u8; 13]],
+    offers: @[u64],
+    i: u64,
+    found: Match
+) -> Match
+    requires i <= names.length
+    terminates by names.length - i
+{
+    transition i < names.length && i < offers.length {
+        true -> {
+            let hit: bool = offers[i] != 0 && (same(q, @names[i], 0, 0) || (prefix != 0 && same(q, @names[i], prefix, 0)));
+            transition {
+                !hit -> scan(q, prefix, names, offers, i + 1, found),
+                found in Match::Missing -> scan(q, prefix, names, offers, i + 1, Match::Unique { row: i }),
+                _ -> (Match::Ambiguous)
+            }
+        },
+        false -> (found)
+    }
+}
+
+machine upper(
+    ch: u8
+) -> u8 {
+    match ch >= 97 && ch <= 122 {
+        true -> ch -| 32,
+        false -> ch
+    }
+}
+
+machine starts(
+    q: @[u8],
+    word: @[u8],
+    i: u64
+) -> bool
+    requires i <= word.length
+    terminates by word.length - i
+{
+    transition {
+        i == word.length -> (true),
+        i < word.length && i < q.length && upper(q[i]) == word[i] -> starts(q, word, i + 1),
+        _ -> (false)
+    }
+}
+
+machine same(
+    q: @[u8],
+    name: @[u8; 13],
+    start: u64,
+    i: u64
+) -> bool
+    terminates by i -> |nat|::Nat::IncreasingTo(13u64)
+{
+    let pos: u64 = start +| i;
+    transition {
+        q.length <= start || q.length -| start > 13 -> (false),
+        i >= 13 -> (true),
+        pos == q.length -> (name[i] == 0),
+        pos < q.length && upper(q[pos]) == name[i] -> same(q, name, start, i + 1),
+        _ -> (false)
+    }
+}

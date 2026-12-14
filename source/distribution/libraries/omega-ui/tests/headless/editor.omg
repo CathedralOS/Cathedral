@@ -1,8 +1,11 @@
 use {omega_ui}/edit.omg;
+use {omega_ui}/text_history.omg as history;
 use {omega_ui}/types.omg;
 
-
-public machine verify_line_editor() -> bool terminates? {
+public machine verify_line_editor(
+) -> bool
+    terminates?
+{
     mutable editor: |edit|::UiLineEdit;
     let a: bool = |edit|::key(@mutable editor, 0, 97, false, false);
     let b: bool = |edit|::key(@mutable editor, 0, 98, false, false);
@@ -11,19 +14,86 @@ public machine verify_line_editor() -> bool terminates? {
     let replaced: bool = editor.length == 2 && editor.bytes[0] == 97u8 && editor.bytes[1] == 99u8;
     let all: bool = |edit|::key(@mutable editor, 65, 0, true, false);
     let erased: bool = |edit|::key(@mutable editor, 8, 0, false, false);
-    transition a && b && left && replacement && replaced && all && erased && editor.length == 0 {
+    transition a && b && left && replacement && replaced && all && erased && editor.length == 0 && verify_history() {
         true -> fill(@mutable editor, 0),
         _ -> (false)
     }
-    machine fill(editor: @mutable |edit|::UiLineEdit, count: i32) -> bool terminates? {
-        transition count < 128 { true -> insert(editor, count), _ -> full(editor) }
+    machine fill(
+        editor: @mutable |edit|::UiLineEdit,
+        count: i32
+    ) -> bool
+        terminates?
+    {
+        transition count < 128 {
+            true -> insert(editor, count),
+            _ -> full(editor)
+        }
     }
-    machine insert(editor: @mutable |edit|::UiLineEdit, count: i32) -> bool terminates? {
+    machine insert(
+        editor: @mutable |edit|::UiLineEdit,
+        count: i32
+    ) -> bool
+        terminates?
+    {
         let inserted: bool = |edit|::key(editor, 0, 120, false, false);
-        transition inserted { true -> fill(editor, |types|::add_i32(count, 1)), _ -> (false) }
+        transition inserted {
+            true -> fill(editor, |types|::add_i32(count, 1)),
+            _ -> (false)
+        }
     }
-    machine full(editor: @mutable |edit|::UiLineEdit) -> bool terminates? {
+    machine full(
+        editor: @mutable |edit|::UiLineEdit
+    ) -> bool
+        terminates?
+    {
         let overflow: bool = |edit|::key(editor, 0, 121, false, false);
         !overflow && editor.length == 128 && editor.bytes[0] == 120u8 && editor.bytes[127] == 120u8
+    }
+}
+
+// Exercise the ring independently of a widget, storage or key encoding.
+machine verify_history(
+) -> bool
+    terminates?
+{
+    mutable h: |history|::History;
+    mutable bytes: [u8; 4] = [97u8, 10u8, 98u8, 99u8];
+    mutable mark: |history|::Selection = |history|::Selection { length: 4, anchor: 3, caret: 1 };
+    mutable short: [u8; 2];
+    transition {
+        |history|::remember(@mutable h, @short[..], mark) -> (false),
+        !|history|::remember(@mutable h, @bytes[..], mark) -> (false),
+        !|history|::erase(@mutable bytes[..], @mutable mark) -> (false),
+        mark.anchor != 1 || mark.caret != 1 || mark.length != 2 || bytes[1] != 99 || bytes[2] != 0 || bytes[3] != 0 -> (false),
+        |history|::restore(@mutable h, @mutable short[..], @mutable mark, false) || h.past != 1 || mark.length != 2 -> (false),
+        !|history|::restore(@mutable h, @mutable bytes[..], @mutable mark, false) -> (false),
+        mark.length != 4 || mark.anchor != 3 || mark.caret != 1 || bytes[1] != 10 || bytes[2] != 98 -> (false),
+        !|history|::restore(@mutable h, @mutable bytes[..], @mutable mark, true) || bytes[2] != 0 -> (false),
+        _ -> cycle(@mutable h, @mutable bytes, @mutable mark, 0)
+    }
+    machine cycle(
+        h: @mutable |history|::History,
+        bytes: @mutable [u8; 4],
+        mark: @mutable |history|::Selection,
+        i: u64
+    ) -> bool
+        terminates?
+    {
+        transition {
+            i < 12 -> {
+                bytes[0] = i as u8;
+                transition |history|::remember(h, @bytes[..], $mark) {
+                    true -> cycle(h, bytes, mark, i + 1),
+                    false -> (false)
+                }
+            },
+            i < 20 -> {
+                transition |history|::restore(h, @mutable bytes[..], mark, false) && bytes[0] as u64 == 23 -| i {
+                    true -> cycle(h, bytes, mark, i + 1),
+                    false -> (false)
+                }
+            },
+            _ -> (!|history|::restore(h, @mutable bytes[..], mark, false) && h.future == 8 && h.past == 0)
+        }
     }
 }

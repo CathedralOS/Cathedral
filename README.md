@@ -104,6 +104,11 @@ as a fresh interactive guest disk. Chooser runs the user picker and the
 bar in each Matrix, Background paints the wallpaper, and Notes and Colors
 open from the bar. Without LLVM the desktop uses linked versions.
 
+On either target, open two apps, click the four-square grid and press
+**T** to tile them. Click inside a pane to type there. Open the grid and
+press **S** to return to a single view. You can also use the two layout
+icons when the grid has room. This choice lasts for the current session.
+
 Click the blue frame with a purple inset to enter **Nested** above the
 parent's bar. Click the same icon on the new bar to go another level deeper.
 Each bar controls its own Matrix. F11 also enters a child, F7 returns
@@ -123,6 +128,9 @@ Try [Folio](source/distribution/applications/folio/README.md) to write and
 reopen private text files. Its normal build includes the launcher's
 [title and icon](tools/omega-user/README.md#app-title-and-icon).
 A draft prompts on close. Saving to private storage clears that prompt.
+On Windows you can [open a saved note as a copy](tools/native-desktop/UTILITIES.md#open-a-copy)
+in Folio or ask to `open folio`. Right-click the closed app's icon to
+[review an update](tools/native-desktop/README.md#update-an-installed-cxe).
 
 In the inspector F8 opens a Windows file picker. F7 reloads the selected
 file or reads `build/preview.cxe` if you haven't chosen one. For older

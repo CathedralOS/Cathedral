@@ -1,7 +1,10 @@
+use {delivery}/transfer.omg;
 use volume.omg;
 use provider.omg;
 use storage.omg;
 use objects.omg;
+use presentation.omg;
+use {world}/batch.omg;
 // A synchronous broker consumes one complete publication at a time.
 // Snapshot the words before processing. Publish the response sequence last.
 use {protocol}/services.omg;
@@ -34,11 +37,15 @@ public data View {
     width: u64;
     height: u64;
     surfaces: u64;
+    issued: u64;
+    names: [u64; 8];
     painted: bool;
     ticket: u64;
     frames: u64;
     images: u64;
-    layers: [|objects|::Layer; 4];
+    layers: [|objects|::Layer; 8];
+    batch: |batch|::Batch;
+    staged: [|objects|::Layer; 8];
     color: u64;
     polls: u64;
     refused: bool;
@@ -148,7 +155,9 @@ machine serve(m: @|cpu|::Cpu, s: @mutable |bridge|::Session, view: @mutable View
         s.object.pending != 0 && frame[0] != |protocol|::SURFACE_IMAGE -> denied(),
         frame[0] == |services|::ACQUIRE -> acquire(s, view, frame, id),
         !s.acquired || s.grant != 0 || view.epoch == 0 -> denied(),
+        frame[0] == |transfer|::READ && !s.chooser && view.polls == 0 -> |transfer|::take(@mutable s.offered_copy, frame, |protocol|::DENIED),
         frame[0] == |protocol|::MATRIX_VIEW || frame[0] == |protocol|::MATRIX_POLL -> {
+            match s.offered_copy.length != 0 { true -> |transfer|::discard(@mutable s.offered_copy), false -> {} };
             view.polls = view.polls +| 1;
             let poll: bool = frame[0] == |protocol|::MATRIX_POLL;
             let flags: u64 = match s.chooser { true -> 0, false -> |protocol|::FRAME_REQUESTED };
@@ -173,25 +182,12 @@ machine serve(m: @|cpu|::Cpu, s: @mutable |bridge|::Session, view: @mutable View
             view.ticket = 0;
             [0, 0, 0, 0, 0, 0, 0, 0]
         },
-        frame[0] == |protocol|::SURFACE_IMAGE && frame[2] > 0 && frame[2] <= 4 && frame[2] <= view.surfaces
-            && frame[3] < view.width && frame[4] < view.height
-            && |objects|::retain(@mutable view.layers[frame[2] - 1], m, @s.object, frame) -> {
-            view.images = view.images +| 1;
-            [0, 0, 0, 0, 0, 0, 0, 0]
-        },
-        frame[0] == |protocol|::SURFACE_CREATE && frame[2] == view.surfaces && view.surfaces < 8 -> {
+        s.chooser && frame[0] == |protocol|::SURFACE_CREATE && frame[2] == view.surfaces && view.surfaces < 8 -> {
             view.surfaces = view.surfaces +| 1;
             [0, view.surfaces, 0, 0, 0, 0, 0, 0]
         },
-        frame[0] == |protocol|::PRESENT_RECTS -> rectangles(view, frame),
-        frame[0] == |protocol|::MATRIX_PAINT && frame[2] == 1 && view.surfaces != 0
-            && frame[3] == 0 && frame[4] == 0 && frame[5] == view.width && frame[6] == view.height
-            && frame[7] <= 0xffffff -> {
-            view.painted = true;
-            view.color = frame[7];
-            [0, 0, 0, 0, 0, 0, 0, 0]
-        },
-        _ -> denied()
+        s.chooser -> denied(),
+        _ -> |presentation|::request(view, m, @s.object, frame)
     }
 }
 machine acquire(s: @mutable |bridge|::Session, view: @mutable View, frame: @[u64; 8], id: u64) -> [u64; 8] {
@@ -224,24 +220,4 @@ machine acquire(s: @mutable |bridge|::Session, view: @mutable View, frame: @[u64
 }
 machine denied() -> [u64; 8] {
     [|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0]
-}
-
-// Two packed rectangles on the first two ranked surfaces.
-machine rectangles(v: @mutable View, f: @[u64; 8]) -> [u64; 8] {
-    let x: u64 = (f[6] >> 32) & 65535;
-    let y: u64 = f[6] >> 48;
-    let w: u64 = f[7] & 65535;
-    let h: u64 = (f[7] >> 16) & 65535;
-    transition v.surfaces >= 2 && f[2] > v.revision && f[3] == 1 && (f[4] & 0xffffffff) == 0
-        && ((f[4] >> 32) & 65535) == v.width && (f[4] >> 48) == v.height
-        && (f[5] >> 32) == 2 && (f[6] & 0xffffffff) == 0 && (f[5] & 0xffffffff) <= 0xffffff && (f[7] >> 32) <= 0xffffff {
-        true -> {
-            v.painted = true;
-            v.revision = f[2];
-            v.color = f[5] & 0xffffff;
-            v.indicator = Rectangle { x: x, y: y, width: w, height: h, color: f[7] >> 32 };
-            [0, 0, 0, 0, 0, 0, 0, 0]
-        },
-        false -> denied()
-    }
 }

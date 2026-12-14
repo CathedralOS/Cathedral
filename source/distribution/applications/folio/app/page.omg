@@ -5,6 +5,13 @@ use {notes}/operations.omg as op;
 use files.omg;
 use input.omg;
 
+// The low byte is the glyph, the next nibble its palette. The rasterizer
+// clips only button cells, never user text or the caret.
+public const BUTTON: u64 = 0x1000;
+public const LEFT: u64 = 0x2000;
+public const RIGHT: u64 = 0x4000;
+public const HALF: u64 = 0x8000;
+
 public data Page [copy] {
     cells: [u64; 270];
 }
@@ -82,10 +89,10 @@ public machine compose(
             );
             number(p, 53, b.editor.length);
             text(p, 54, "/240", 0);
-            let start: u64 = |input|::scroll(@b.editor);
+            let start: u64 = |input|::scroll(b);
             draft(p, b, start, 0, 0);
             let caret: u64 = 60 +| (|lines|::position(@b.editor) -| start);
-            match caret < 240 && !b.blocked {
+            match caret < 240 && !b.blocked && b.anchor == b.editor.cursor {
                 true -> {
                     p.cells[caret] = (p.cells[caret] & 255) | 0x500;
                 },
@@ -122,9 +129,38 @@ public machine compose(
             );
             text(p, 253, "Enter to open", 0);
         },
-        b.editor.temporary -> text(p, 241, "Files vanish on exit", 0),
-        b.editor.length == 240 -> text(p, 241, "Full - remove text to edit", 0),
-        _ -> text(p, 241, "F1 save   F3 new   F4 files", 0)
+        _ -> {
+            button(
+                p,
+                240,
+                8,
+                "Undo",
+                match b.history.past > 0 {
+                    true -> 2,
+                    false -> 3
+                }
+            );
+            button(
+                p,
+                248,
+                8,
+                "Redo",
+                match b.history.future > 0 {
+                    true -> 2,
+                    false -> 3
+                }
+            );
+            button(
+                p,
+                256,
+                14,
+                "Select all",
+                match b.editor.length > 0 {
+                    true -> 1,
+                    false -> 3
+                }
+            );
+        }
     }
 }
 
@@ -137,8 +173,22 @@ machine button(
 )
     terminates?
 {
-    band(p, start, count, tone);
-    text(p, start +| (count -| label.length) / 2, label, 0)
+    let padding: u64 = count -| label.length;
+    let style: u64 = match padding % 2 {
+        1 -> BUTTON | HALF,
+        _ -> BUTTON
+    };
+    band(p, start, count, tone | (style >> 8));
+    text(p, start +| padding / 2, label, 0);
+    let end: u64 = start +| (count -| 1);
+    match start < 270 && end < 270 {
+        true -> {
+            p.cells[start] = p.cells[start] | LEFT;
+            p.cells[end] = p.cells[end] | RIGHT;
+        },
+        false -> {
+        }
+    };
 }
 machine band(
     p: @mutable Page,
@@ -265,9 +315,17 @@ machine draft(
         true -> {
             let ch: u8 = b.editor.draft[i];
             let at: u64 = 60 +| (pos -| start);
-            match ch != 10 && pos >= start && at < 240 {
+            match pos >= start && at < 240 {
                 true -> {
-                    p.cells[at] = ch as u64;
+                    let selected: bool = (i >= b.anchor && i < b.editor.cursor) || (i >= b.editor.cursor && i < b.anchor);
+                    let glyph: u64 = match ch == 10 {
+                        true -> 0,
+                        false -> ch as u64
+                    };
+                    p.cells[at] = match selected {
+                        true -> glyph | 0x900,
+                        false -> glyph
+                    };
                 },
                 false -> {
                 }

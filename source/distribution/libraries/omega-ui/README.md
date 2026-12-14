@@ -44,6 +44,7 @@ src/                       omega_ui package and public modules
     viewport.omg           logical-to-physical coordinate contract
     list.omg               viewport-derived uniform-list ranges
     text_field.omg         selection and caret geometry
+    text_history.omg       bounded byte selections and undo/redo
 platform/windows/          omega_ui_windows adapter package
     windows_host.omg       portable host contract
     windows_native.omg     checked native provider and ABI adapters
@@ -78,6 +79,22 @@ Run Python tool tests:
 ```sh
 python -m unittest discover -s tools/omega-ui -p "test_*.py"
 ```
+
+## Undo for bounded byte editors
+
+[Text history](src/text_history.omg) stores eight edits for a caller-owned
+single-byte buffer of up to 256 bytes. The caller owns keyboard translation,
+line wrapping and drawing. Track the active length, anchor and caret as
+byte offsets in a `Selection`. A selection runs from the smaller offset up
+to the larger one, excluding the end. Equal offsets mean an ordinary caret.
+
+Call `remember` before an accepted edit. For a replacement, `erase` removes
+the selection and leaves the caret at its start. Insert the replacement
+without taking a second snapshot. Call `restore` with `redo` false to undo
+or true to redo. Both directions restore text and selection. An edit after
+undo discards the redo branch. Start each document with a fresh `History`.
+The [Folio editor](../../applications/folio/app/editing.omg) demonstrates
+this with the same app code on CINE and QEMU.
 
 ## Current limits
 

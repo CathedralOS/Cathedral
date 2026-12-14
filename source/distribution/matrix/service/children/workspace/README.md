@@ -1,18 +1,45 @@
-# Existing-app workspace selection
+# Stock workspace selection and windows
 
-Start at [main.omg](main.omg): start a switch, emit commands once, validate completions, and keep cancellations without dropping an in-flight scene. [operation.omg](operation.omg) defines switches, commands, phases, and completions. [catalogue.omg](catalogue.omg) manages desktop app instances, monotonic tickets, selected position, switch admission, and fallback choices via `Catalogue`, `Instance`, `Position`, `Entry`, and `Selection` (separating empty slots from missing/out-of-range queries). [selection.omg](selection.omg) sequences scene prep, waiting, local activation, restoration, and reply for stock desktop switches (distribution policy only).
+[Catalogue](catalogue.omg) gives each running instance its own monotonic
+ticket, even when two instances use the same program. Only placed chrome
+can list or select those local tickets. Selection stays with a surviving
+instance when another exits. If the active app leaves, the first occupied
+slot becomes active. Ticket exhaustion prevents new publication.
 
-Publication adds an instance only after its launch scene succeeds; repeat launches of the same app get distinct instances. Retiring an instance drops its entry and clears selection only if it was active, falling back to the first surviving app slot (retiring background, chrome, or an inactive app never changes selection). Tickets never wrap or reset on slot reuse, and exhaustion blocks further publication. Unknown tickets report missing even when busy; known tickets wait behind ongoing work even if already selected.
+## Layout requests
 
-Rust holds one opaque catalogue via [policy/catalogue.rs](../../../../../../source-rs/distribution/matrix/policy/catalogue.rs) rather than duplicating `active`/`running`/ticket state, running queries through compiled Omega. Catalogue IDs and tickets are local selection handles—never task handles or grants—and authenticated chrome still gates listing and selection.
+[Workspace](../../../process/children/workspace.omg) checks the current
+controller, incarnation and epoch before accepting an APPLY_LAYOUT request.
+The following forms reserve all geometry fields and trailing words as zero.
 
-F5 enters through [selection.rs](../../../../../../source-rs/distribution/matrix/service/children/workspace/selection.rs), which keeps the chrome request, operation ticket, target/previous tasks, and issued command, calling [policy/workspace.rs](../../../../../../source-rs/distribution/matrix/policy/workspace.rs) over the [Omega native bridge](../../../bridge/policy/workspace/main.omg) (which owns packet layout and numeric tags; no task or capability handles cross it).
+| Request | Effect |
+| --- | --- |
+| `[16, epoch, 0, 0, 0, 1, 0, 0]` | Tile the live apps in this workspace |
+| `[16, epoch, 0, 0, 0, 2, 0, 0]` | Show just the selected app |
 
-Commands run once and complete only with matching ticket and command while the host serves normal input and services. Cancellation stores the first refusal and drains the in-flight scene without abandoning a sent commit: committed refusals restore the prior scene before replying; uncommitted refusals never activate locally. Restoration cannot be cancelled and is fatal on failure.
+[Windows](windows.omg) computes local columns for one to three instances
+in slot order. Empty slots consume no width. Each gutter takes eight pixels
+and the last column absorbs the remainder. The mode lasts for the current
+desktop. Switching modes preserves each app's process and private storage,
+the standing workspace, and all launch and surface budgets.
 
-[custody.rs](../../../../../../source-rs/distribution/matrix/service/children/workspace/custody.rs) verifies authority and exact task/connection incarnations before and after commit, blocks replies to replacement chrome, and defers mutations until scene ownership ends. [scene.rs](../../../../../../source-rs/distribution/matrix/service/children/workspace/scene.rs) runs yielding scene calls while the parent keeps images and IPC replies; a late accepted scene may flash briefly before compensation restores the old one. The Rust event loop, admission/resource checks, visibility/input mutations, and synchronous fallback execution remain in Rust (Omega picks the fallback target).
+## Publication and input
 
-Verification:
+[Arrangement](../../../process/children/arrangement/windows.omg) previews
+geometry in World. [Selection](../../../process/children/selection.omg)
+also stages a fresh partition during launch and retirement while tiled.
+The old scene stays active during publication. A failed proposal leaves
+the old placements intact. A late cancellation after remote commit restores
+the old scene before releasing the request.
 
-- `cargo test --locked -p cathedral-stock-matrix --lib` runs compiled Omega across wrong/duplicate completions, cancellation, late commit, failed restore, slot reuse, ticket exhaustion, inactive retire, and all surviving-app subsets.
-- `python tools/boot-harness-rs/desktop_test.py --selection-async MODE --trace-storage --timeout 240` runs `complete`, `failure`, `stop`, and `late-stop` on F5 (input while waiting, repeated switches, draft protection, cold reopen).
+On acceptance, resized apps receive fresh view epochs and redraw. Hidden
+apps lose captures, held input and frame demand. A fresh routed press
+updates the catalogue and chrome management target independently of World's
+per-group keyboard routing. App names and nesting depth have no role in
+placement.
+
+Run `omega run --psi-work-budget 100000000 tools/omega-user/matrix-policy-test/build.omg`
+from the repo root for placement, sparse slots, bounds and wire syntax.
+The [desktop workload](../../../../../../tools/boot-harness-rs/desktop-runner/workloads_core.omg)
+checks three live Notes drafts, an edit to the middle pane and Single mode
+retaining the focused draft.
