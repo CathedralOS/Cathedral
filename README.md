@@ -139,7 +139,7 @@ for QEMU in `Program Files\qemu`. See the [launch guide](tools/boot-harness-rs/R
 for prerequisites and disk locations. To open a fresh desktop on Linux:
 
 ```sh
-omega --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
 build/tools/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-fresh-stage 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
 (cd build/boot-harness-rs/interactive-fresh-stage && xargs -0 qemu-system-x86_64 < qemu.args)
 ```

@@ -5,7 +5,7 @@ are written in pure Omega (zero Python, zero Rust). Build and run
 [harness/build.omg](harness/build.omg):
 
 ```sh
-omega --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
 build/tools/harness/omega-program --self-test
 build/tools/harness/omega-program --format-check "$PWD" "$OMEGA_BIN" origin/main
 build/tools/harness/omega-program --source-layout "$PWD" "$OMEGA_BIN" linux_x86_64
@@ -125,7 +125,7 @@ For a local example copy `build/apps/Colors.cxe` from a
 For example, on Windows with Omega and QEMU on PATH, run
 
 ```powershell
-omega --target windows_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
 build/tools/harness/omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 interactive-app 120000 256 (Get-Command qemu-system-x86_64.exe).Source -
 ```
 
