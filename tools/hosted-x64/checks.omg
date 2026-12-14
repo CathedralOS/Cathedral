@@ -13,7 +13,7 @@ public machine verify(m: @mutable |cpu|::Cpu) -> bool terminates? {
     let ready: bool = |execute|::reply(m, 0) && !|execute|::reply(m, 0);
     |cpu|::write(m, entry, 1, 255);
     let code: bool = m.status == |cpu|::WRITE && m.ram[0] as u64 == word;
-    let fast: bool = fetch_range(m) && register_forms(m);
+    let fast: bool = fetch_range(m) && register_forms(m) && immediate_products(m);
     m.status = |cpu|::RUN;
     |cpu|::write(m, last, 8, 0xffffffffffffffff);
     |cpu|::write(m, top -| 4, 8, 1);
@@ -125,6 +125,36 @@ machine register_forms(m: @mutable |cpu|::Cpu) -> bool terminates? {
         m.flags.carry = true;
         |execute|::run(m, 1)
     }
+}
+// Omega scales indices with IMUL r64, r/m64, imm8 or imm32.
+machine immediate_products(m: @mutable |cpu|::Cpu) -> bool terminates? {
+    m.pc = |cpu|::BASE;
+    m.status = |cpu|::RUN;
+    m.regs[9] = 7;
+    m.regs[10] = 0;
+    m.flags.carry = true;
+    m.flags.overflow = true;
+    // imul r10, r9, -2
+    m.ram[0] = 0x4d;
+    m.ram[1] = 0x6b;
+    m.ram[2] = 0xd1;
+    m.ram[3] = 0xfe;
+    |execute|::run(m, 1);
+    let short_ok: bool = m.status == |cpu|::RUN && m.pc == |cpu|::BASE +| 4
+        && m.regs[9] == 7 && m.regs[10] == 0xfffffffffffffff2 && !m.flags.carry && !m.flags.overflow;
+    // imul rax, rax, -256 wraps the signed maximum to 256.
+    m.pc = |cpu|::BASE;
+    m.regs[0] = 0x7fffffffffffffff;
+    m.ram[0] = 0x48;
+    m.ram[1] = 0x69;
+    m.ram[2] = 0xc0;
+    m.ram[3] = 0;
+    m.ram[4] = 0xff;
+    m.ram[5] = 0xff;
+    m.ram[6] = 0xff;
+    |execute|::run(m, 1);
+    short_ok && m.status == |cpu|::RUN && m.pc == |cpu|::BASE +| 7
+        && m.regs[0] == 256 && m.flags.carry && m.flags.overflow
 }
 machine arithmetic() -> bool {
     mutable f: |cpu|::Flags;

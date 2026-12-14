@@ -632,6 +632,13 @@ reports pin geometry and pending settings to its immediate owner and can
 refresh the catalogue after an install. Background gets presentation only.
 Layout records and installed app metadata have separate object numbers.
 
+Omega emits 64-bit IMUL with signed byte and doubleword constants for
+indexing. CINE now handles both forms. Before this fix, Background faulted
+on a multiply by eight during startup and the desktop reported stopped
+IPC. The four Windows F5 images passed the [interpreter checks](tools/hosted-x64/README.md)
+on Windows and all 55 headless desktop checks on Linux. The Windows
+desktop was rebuilt without an interactive run.
+
 The [Windows title control](tools/native-desktop/README.md#work-with-several-windows)
 switches an independent app or staged Notes or Colors between 1x and 2x.
 The preference follows its live window ticket. An undersized client
