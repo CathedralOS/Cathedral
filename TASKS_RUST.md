@@ -40,7 +40,9 @@ Earlier runs exhausted the guest stack when copying interpreter state.
 Frame setup, namespace lookup and four-field row parsing now avoid those
 copies. The test grants 256 stack pages and 144 private pages per driver
 launch. This verifies the fixture only. Broader AML programs may still
-exceed this budget. Desktop and final smoke and UART reruns are pending.
+exceed this budget. The final QEMU smoke and UART runs passed. The default
+desktop passed through cold reboot and disk verification without the driver.
+EDU also passed again with the harness rebuilt after the CINE merge.
 
 ### 2026-12-13 — Boot Matrix and user session
 
