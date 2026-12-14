@@ -28,6 +28,14 @@ its own objects. There is no in-session guest picker for replacements yet.
   save keeps the draft in Folio. Close the shared editor before opening
   another document.
 
+You can type immediately after opening Files or answering a document
+prompt. The [bar](../../../../applications/chooser/app/session/approval.omg)
+returns its local input channel and layout epoch. The Matrix
+[restores keyboard focus](focus.omg) only for the group still focused
+on that bar and only to the active, visible Files or shared editor
+instance. The bar supplies no target. A stale handoff leaves focus alone
+and never repeats a document operation.
+
 [Review](review.omg) uses a fresh question number for each operation and
 binds it to the live requester. The bar alone may answer. A new request
 cannot replace the bytes awaiting approval. The editor receives only

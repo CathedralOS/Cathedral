@@ -658,11 +658,17 @@ a named document or open one edition with Folio. The bar reviews each
 creation, edit grant and save. The Matrix funds a temporary outbound
 frame for the approved publication. Guest documents occupy one folder.
 Replacing the guest role currently requires changing the installed template.
+After a trusted action, Chooser hands its initiating input group back
+to the current live Files or Folio instance. The desktop-files test types
+immediately after open and review, including a second save after denial.
+On Windows, an owner-drawn Open with picker shows both eligible app
+slots before a separate one-use confirmation. Escape and focus loss
+cancel selection.
 
 **Verification for Files and window placement.** On Linux, Omega
 `a2c7dfc721a` passed the Files model, Matrix policy, CINE Files,
 Folio and [Jot](source/distribution/applications/notes/editor-native/README.md)
-fixtures and desktop suites (49 linked and 69 staged checks). Coverage
+fixtures and desktop suites (50 linked and 70 staged checks). Coverage
 includes replacing Files, launching the same image without a role,
 withdrawing permission before approval, declining and retrying a save,
 replay refusal and input inside a moved nested window. Source layout,
@@ -672,6 +678,13 @@ ordinary launches separate from the Files role and exited after using
 the file picker. Isolated storage tests covered legacy checkpoints,
 sparse first saves and recovery from damaged directory and layout pages.
 Native Windows hardware remains unverified.
+
+**Build reproducibility.** Two Linux builds of the same updated Chooser
+sources with matching input receipts produced different compiled objects.
+The Windows and QEMU test packages use the same staged Chooser bytes
+(`d134054c` SHA-256 prefix). The independent `35365720` build also
+passed the guest Files workflow. Investigate object emission before
+assuming that a second build will reproduce the same digest.
 
 QEMU fresh and cold desktop and desktop-files tests passed with the
 updated applications, including retained data after restart, declined

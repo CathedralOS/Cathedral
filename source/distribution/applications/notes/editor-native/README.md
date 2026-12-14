@@ -23,7 +23,7 @@ omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot-h
 2. Close both editors. Press **Ctrl+E**, choose **Documents** and open a
    text document. To create one, use **F2**, type a name, press **Enter**
    and approve the creation.
-3. In the owner's dialog, choose the slot showing **Jot**. Check the
+3. In **Open with**, choose the row showing **Jot**. Check the
    recipient before granting access. Cancel to keep the document private.
 4. Type in the editor. Click **Save**, press **Ctrl+S** or press **F1**.
    Approve the replacement, close Jot, then reopen the document in Folio
