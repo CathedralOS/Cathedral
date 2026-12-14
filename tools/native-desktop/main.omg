@@ -9,6 +9,8 @@ use placement.omg;
 use workspace.omg;
 use broker.omg;
 use decision.omg;
+use open_with.omg;
+use {matrix}/children/configuration/placement.omg as place;
 use loss.omg;
 use stock.omg;
 use resume.omg;
@@ -38,6 +40,7 @@ data Desktop {
     store: |storage|::Store;
     inspector: |inspector|::Inspector;
     menu: |install|::Menu;
+    picker: |open_with|::Picker;
     sample: |sandbox|::Preview;
     foreground: bool;
     down: bool;
@@ -193,6 +196,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                     d.control = false;
                     d.shift = false;
                     d.chord = 0;
+                    |open_with|::cancel(@mutable d.session, @mutable d.surface, @mutable d.picker);
                     d.surface.dirty = d.surface.dirty || d.menu.target != 0;
                     d.menu.target = 0;
                 },
@@ -205,8 +209,8 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                 },
                 false -> {}
             };
-            let ran: bool = !d.inspector.visible && d.menu.target == 0 && |workspace|::pulse(@mutable d.session, @mutable d.surface);
-            match !d.down && !d.inspector.visible && d.menu.target == 0 {
+            let ran: bool = d.picker.selected == 0 && !d.inspector.visible && d.menu.target == 0 && |workspace|::pulse(@mutable d.session, @mutable d.surface);
+            match d.picker.selected == 0 && !d.down && !d.inspector.visible && d.menu.target == 0 {
                 true -> blocks? decisions(window, d),
                 false -> {}
             };
@@ -233,6 +237,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                         true -> |install|::draw(d.menu, @mutable d.surface),
                         false -> {}
                     };
+                    |open_with|::draw(@d.session, @mutable d.surface, @d.picker);
                     |workspace|::outline(@d.session, @mutable d.surface);
                     present(window, @d.surface, d.frame, d.width, d.height);
                     |workspace|::outline(@d.session, @mutable d.surface);
@@ -247,10 +252,15 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
 }
 
 machine decisions(window: u64, d: @mutable Desktop) blocks? terminates? {
-    let r: |broker|::Review = |broker|::review(@d.session);
-    let n: u64 = r.prompt.length;
-    transition r.source != 0 {
-        true -> {
+    d.picker.review = |broker|::review(@d.session);
+    let n: u64 = d.picker.review.prompt.length;
+    transition {
+        d.picker.review.source == 0 -> {},
+        d.foreground && d.picker.review.prompt.second != 0 -> {
+            d.picker.selected = 1;
+            d.surface.dirty = true;
+        },
+        _ -> {
             match d.foreground && n != 0 {
                 true -> {
                     |workspace|::compose(@mutable d.session, @mutable d.surface);
@@ -258,26 +268,37 @@ machine decisions(window: u64, d: @mutable Desktop) blocks? terminates? {
                 },
                 false -> {}
             };
-            let choice: u64 = match {
+            let answer: u64 = match {
                 !d.foreground || n == 0 || n > 122 -> 0,
-                r.prompt.info -> { blocks? |win|::explain(window, @r.prompt.bytes[0..n]); 0 },
-                _ -> blocks? |win|::ask(window, @r.prompt.bytes[0..n], r.prompt.second != 0)
-            };
-            let answer: u64 = match choice != 0 && r.prompt.second != 0 {
-                true -> {
-                    let confirm: |decision|::Prompt = |broker|::recipient(@d.session, @r, choice);
-                    let count: u64 = confirm.length;
-                    match count > 0 && count <= 122 && (blocks? |win|::ask(window, @confirm.bytes[0..count], false)) == 1 {
-                        true -> choice, false -> 0
-                    }
+                d.picker.review.prompt.info -> {
+                    blocks? |win|::explain(window, @d.picker.review.prompt.bytes[0..n]); 0
                 },
-                false -> choice
+                _ -> blocks? |win|::ask(window, @d.picker.review.prompt.bytes[0..n])
             };
-            d.control = false;
-            d.shift = false;
-            _ = |broker|::resolve(@mutable d.session, @mutable d.surface, @r, answer);
-        },
-        false -> {}
+            transition { _ -> complete(d, answer) }
+        }
+    }
+}
+
+machine complete(d: @mutable Desktop, answer: u64) terminates? {
+    d.control = false;
+    d.shift = false;
+    d.picker.selected = 0;
+    _ = |broker|::resolve(@mutable d.session, @mutable d.surface, @d.picker.review, answer);
+    d.surface.dirty = true;
+}
+
+machine choose(window: u64, d: @mutable Desktop, choice: u64) blocks? terminates? {
+    d.surface.dirty = true;
+    transition {
+        choice == |open_with|::WAIT -> {},
+        choice == 0 || !d.foreground -> complete(d, 0),
+        _ -> {
+            let confirm: |decision|::Prompt = |broker|::recipient(@d.session, @d.picker.review, choice);
+            let n: u64 = confirm.length;
+            let ok: bool = n > 0 && n <= 122 && (blocks? |win|::ask(window, @confirm.bytes[0..n])) == 1;
+            transition { _ -> complete(d, match ok { true -> choice, false -> 0 }) }
+        }
     }
 }
 
@@ -299,7 +320,13 @@ machine measure(window: u64, d: @mutable Desktop) terminates? {
     match ok != 0 {
         true -> {
             let changed: bool = rect.right != d.width || rect.bottom != d.height;
-            match changed { true -> { d.menu.target = 0; }, false -> {} };
+            match changed {
+                true -> {
+                    d.menu.target = 0;
+                    |open_with|::cancel(@mutable d.session, @mutable d.surface, @mutable d.picker);
+                },
+                false -> {}
+            };
             d.width = rect.right;
             d.height = rect.bottom;
             let size: |viewport|::Size = |viewport|::desktop(d.width, d.height, d.fixed);
@@ -325,6 +352,7 @@ machine measure(window: u64, d: @mutable Desktop) terminates? {
 }
 
 machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? terminates? {
+    let picking: bool = d.picker.selected != 0;
     measure(window, d);
     let arg: u64 = |viewport|::map(d.frame, raw);
     let hit: bool = |viewport|::inside(d.frame, raw);
@@ -332,11 +360,23 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
         true -> |install|::hit(@d.session, arg & 0xffff, arg >> 16, kind == 516),
         false -> 0
     };
-    match d.menu.target == 0 && control == 0 && kind == 513 && hit && !d.inspector.visible && (arg >> 16) < d.surface.size.height {
+    match !picking && d.menu.target == 0 && control == 0 && kind == 513 && hit && !d.inspector.visible && (arg >> 16) < d.surface.size.height {
         true -> { _ = |win|::Messages::capture(window); },
         false -> {}
     };
     transition {
+        picking && (d.picker.selected == 0 || kind == 514) -> {},
+        picking -> {
+            let i: u64 = d.session.depth -| 1;
+            let target: u64 = match hit && kind == 513 && i < 3 {
+                true -> {
+                    let bounds: |place|::Rectangle = |open_with|::bounds(d.session.levels[i].bar.view.bounds);
+                    |open_with|::pick(bounds, arg & 0xffff, arg >> 16)
+                },
+                false -> 0
+            };
+            transition { _ -> blocks? choose(window, d, target) }
+        },
         d.menu.target != 0 -> {
             let menu: |install|::Menu = d.menu;
             d.menu.target = 0;
@@ -352,7 +392,7 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
                         menu.target == 5 -> "Use app 1 as Files? It can list names and request launches. Opening content and changing files need approval.",
                         _ -> "Use app 2 as Files? It can list names and request launches. Opening content and changing files need approval."
                     };
-                    transition (blocks? |win|::ask(window, message, false)) == 1
+                    transition (blocks? |win|::ask(window, message)) == 1
                         && !|install|::assign(@mutable d.session, @mutable d.surface, menu) {
                         true -> blocks? |win|::explain(window, "Use a closed CXE that runs with Interaction only in a writable workspace."),
                         false -> {}
@@ -472,6 +512,17 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
     transition {
         kind == 257 && key == 17 -> { d.control = false; },
         kind == 257 && key == 16 -> { d.shift = false; },
+        d.picker.selected != 0 -> {
+            d.surface.dirty = d.surface.dirty || kind == 15;
+            transition {
+                kind == 8 -> complete(d, 0),
+                press -> {
+                    let choice: u64 = |open_with|::key(@mutable d.picker, key, press);
+                    transition { _ -> blocks? choose(window, d, choice) }
+                },
+                _ -> {}
+            }
+        },
         !d.inspector.visible && |workspace|::modal(@d.session) -> dispatch(d, kind, key, arg),
         d.menu.target != 0 -> {
             match press || kind == 8 {

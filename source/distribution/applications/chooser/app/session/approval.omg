@@ -7,6 +7,8 @@ use transport.omg;
 use session/session.omg;
 use {protocol}/main.omg;
 use {decisions}/layout.omg;
+use {decisions}/outcomes.omg;
+use session/actions.omg;
 
 public machine check(
     s: @mutable |app|::State,
@@ -93,5 +95,35 @@ public machine decided(
     s.presented_question = 0;
     s.force_refresh = true;
     s.dirty = true;
-    |session|::cycle(s, p)
+    transition |transport|::failed(p) {
+        true -> |session|::cycle(s, p),
+        false -> hand_back(s, p)
+    }
+}
+
+public machine opened(
+    s: @mutable |app|::State,
+    p: @mutable |op|::Exchange
+) -> |op|::Command {
+    transition |transport|::failed(p) {
+        true -> |actions|::arranged(s, p),
+        false -> {
+            s.expanded = false;
+            s.dirty = true;
+            s.force_refresh = true;
+            s.notice = |outcomes|::Notice::None;
+            transition {
+                _ -> hand_back(s, p)
+            }
+        }
+    }
+}
+
+machine hand_back(
+    s: @mutable |app|::State,
+    p: @mutable |op|::Exchange
+) -> |op|::Command {
+    let epoch: u64 = s.epoch;
+    let channel: u64 = s.snapshot[5] >> 32;
+    |transport|::interaction(s, p, |app|::Phase::FocusReturned, |documents|::RETURN_FOCUS, epoch, channel, 0, 0, 0, 0, 0)
 }

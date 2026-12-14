@@ -22,9 +22,11 @@ Enlarge a window if the client area is smaller than 350 × 230. Below this size 
    there. Press **Enter** on the document and check the app number
    and title before sharing its current contents. A closed Folio is ready
    in new profiles. Install `build/apps/Folio.cxe` with **Insert** in an
-   older profile. If both slots are available, the owner lists both
-   choices. Confirm the chosen recipient in the next dialog. Cancel
-   shares nothing.
+   older profile. If both slots are available, click an app in **Open
+   with** or use **Up**, **Down** and **Enter**. The number keys 1 and 2
+   select by slot. Check the recipient in the separate approval dialog.
+   **Esc**, clicking outside, switching away or resizing cancels the
+   picker. No app receives contents before approval.
 3. Type in Folio. **Ctrl+S** or **F1** proposes a replacement. Cancel
    preserves the draft. Approval applies only to that revision. Close
    Folio and reopen the document from Files to check the saved text.

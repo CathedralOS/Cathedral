@@ -1,0 +1,45 @@
+// On return from a trusted bar action, release only the triggering
+// input group to the current Files or shared editor instance. The bar
+// supplies its own channel, never a target or a global device name.
+use {shared}/state.omg as desktop;
+use {world}/level.omg;
+use {world}/names.omg;
+use {world}/children.omg;
+use {world}/events.omg;
+use {world}/geometry.omg;
+use launch/authority.omg;
+use workspace.omg;
+
+public machine restore(
+    s: @mutable |desktop|::State,
+    channel: u64
+) -> bool {
+    let slot: u64 = |workspace|::active(s);
+    let i: u64 = |children|::cursor_channel_index(@s.world.children[0], channel);
+    transition s.review.action == 0 && channel != 0 && i < 4 && slot >= 1 && slot <= 3 {
+        true -> current(s, i, slot),
+        false -> (false)
+    }
+}
+
+machine current(
+    s: @mutable |desktop|::State,
+    i: u64,
+    slot: u64
+) -> bool
+    requires i < 4 && slot >= 1 && slot <= 3
+{
+    let group: u64 = s.world.input.streams[i].group;
+    let holder: u64 = s.slots[slot].listener.incarnation;
+    let document: bool = |authority|::browser_bound(s, slot, holder) || (s.editor.slot == slot && s.editor.incarnation == holder);
+    transition document && s.slots[slot].live && !s.retire_after_present[slot] && !s.world.children[slot].locked && !s.world.children[slot].hidden
+            && |geometry|::valid_grant(s.world.children[slot].grant) && s.world.input.groups[group].focus == 1 && !s.world.input.groups[group].retiring
+            && !s.world.input.streams[i].retiring && !|events|::retiring(@s.world.children[0].queues[i]) && |names|::valid(s.world.input.streams[i].id)
+            && |names|::same(s.world.input.streams[i].id, s.world.children[0].queues[i].source) {
+        true -> {
+            |level|::select_group(@mutable s.world, group, slot + 1);
+            true
+        },
+        false -> (false)
+    }
+}
