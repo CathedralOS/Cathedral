@@ -632,6 +632,21 @@ reports pin geometry and pending settings to its immediate owner and can
 refresh the catalogue after an install. Background gets presentation only.
 Layout records and installed app metadata have separate object numbers.
 
+The [Windows title control](tools/native-desktop/README.md#work-with-several-windows)
+switches an independent app or staged Notes or Colors between 1x and 2x.
+The preference follows its live window ticket. An undersized client
+temporarily falls back to 1x. Pointer mapping and the stock save guard
+use the same logical coordinates. The owner cancels stale clicks on a
+grant change while preserving queued keys.
+
+The Linux workspace passed 41 linked checks and 55 with the four CXEs.
+Tests include a resize with Save in flight, odd edge clipping, a wrapped
+input queue, scaled Save and Copy, and an installed editor's draft through
+shrink and restore. Under Wine, Folio saved two private files using the
+enlarged toolbar. Staged Notes and Folio displayed side by side, retained
+different scales across a nested visit and closed without a prompt after
+saving. This change affects the CINE client area only.
+
 [Folio](source/distribution/applications/folio/README.md) is an independent
 CXE with a private eight-file directory. Its [CINE check](tools/hosted-folio/README.md)
 exercises save, reopen, failed publication, withheld storage and the pixels

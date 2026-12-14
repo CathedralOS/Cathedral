@@ -3,6 +3,7 @@
 // Program IDs are local slots. A reused slot must start with a fresh ticket.
 use {matrix}/children/configuration/placement.omg as place;
 use {omega}/language/core/math/nat.omg;
+use guest.omg;
 
 public const BODY: u64 = 1;
 public const MOVE: u64 = 2;
@@ -10,6 +11,7 @@ public const SIZE: u64 = 3;
 public const CLOSE: u64 = 4;
 public const ZOOM: u64 = 5;
 public const HIDE: u64 = 6;
+public const SCALE: u64 = 7;
 public const TITLE: u64 = 36;
 
 public data Panel [copy] {
@@ -18,6 +20,7 @@ public data Panel [copy] {
     ticket: u64;
     rank: u64;
     hidden: bool;
+    double_size: bool;
 }
 public data Stack {
     items: [Panel; 11];
@@ -79,6 +82,19 @@ public machine client(z: @Stack, id: u64, area: |place|::Rectangle) -> |place|::
         false -> (area)
     }
 }
+// Magnification belongs to a single interpreted app ticket. Snapping to a
+// smaller client hides the control without losing the user's preference.
+public machine scalable(id: u64, staged: bool, client: |place|::Rectangle) -> bool {
+    (id == 5 || id == 6 || (staged && (id == 2 || id == 3)))
+        && |guest|::effective(client.width, client.height, true)
+}
+public machine scale_button(id: u64, staged: bool, r: |place|::Rectangle) -> |place|::Rectangle {
+    let blank: |place|::Rectangle;
+    transition scalable(id, staged, body(r)) {
+        true -> rect(r.x +| r.width -| 144, r.y +| 6, 36, 24),
+        false -> (blank)
+    }
+}
 public machine show(z: @mutable Stack, id: u64, ticket: u64, a: |place|::Rectangle) {
     transition id >= 2 && id < 11 && id != 4 && ticket != 0 {
         true -> {
@@ -87,6 +103,7 @@ public machine show(z: @mutable Stack, id: u64, ticket: u64, a: |place|::Rectang
                     z.items[id].normal = initial(id, a);
                     z.items[id].ticket = ticket;
                     z.items[id].mode = 0;
+                    z.items[id].double_size = false;
                 },
                 false -> {}
             };
@@ -127,24 +144,25 @@ public machine next(z: @Stack, rank: u64) -> u64 {
         }
     }
 }
-public machine hit(z: @Stack, a: |place|::Rectangle, x: u64, y: u64, anywhere: bool) -> Hit {
+public machine hit(z: @Stack, a: |place|::Rectangle, x: u64, y: u64, anywhere: bool, staged: bool) -> Hit {
     let blank: Hit;
-    scan(z, a, x, y, anywhere, 2, 0, blank)
-    machine scan(z: @Stack, a: |place|::Rectangle, x: u64, y: u64, anywhere: bool, i: u64, rank: u64, best: Hit) -> Hit
+    scan(z, a, x, y, anywhere, staged, 2, 0, blank)
+    machine scan(z: @Stack, a: |place|::Rectangle, x: u64, y: u64, anywhere: bool, staged: bool,
+        i: u64, rank: u64, best: Hit) -> Hit
     terminates by i -> |nat|::Nat::IncreasingTo(11u64) {
         transition i < 11 {
             true -> {
                 let p: Panel = z.items[i];
                 let r: |place|::Rectangle = frame(p, a);
                 transition !p.hidden && p.rank > rank && (anywhere || inside(r, x, y)) {
-                    true -> scan(z, a, x, y, anywhere, i + 1, p.rank, Hit { id: i, action: part(r, x, y) }),
-                    false -> scan(z, a, x, y, anywhere, i + 1, rank, best)
+                    true -> scan(z, a, x, y, anywhere, staged, i + 1, p.rank, Hit { id: i, action: part(r, x, y, i, staged) }),
+                    false -> scan(z, a, x, y, anywhere, staged, i + 1, rank, best)
                 }
             },
             false -> (best)
         }
     }
-    machine part(r: |place|::Rectangle, x: u64, y: u64) -> u64 {
+    machine part(r: |place|::Rectangle, x: u64, y: u64, id: u64, staged: bool) -> u64 {
         let right: u64 = r.x +| r.width -| x;
         let top: bool = y -| r.y < TITLE;
         match {
@@ -152,6 +170,7 @@ public machine hit(z: @Stack, a: |place|::Rectangle, x: u64, y: u64, anywhere: b
             top && right <= 36 -> CLOSE,
             top && right <= 70 -> ZOOM,
             top && right <= 104 -> HIDE,
+            top && inside(scale_button(id, staged, r), x, y) -> SCALE,
             top -> MOVE,
             right <= 17 && r.y +| r.height -| y <= 17 -> SIZE,
             inside(body(r), x, y) -> BODY,

@@ -306,7 +306,7 @@ machine dismiss(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u
     }
 }
 machine reveal(w: @mutable Session, s: @mutable |screen|::Screen, i: u64) requires i < 3 terminates? {
-    let top: |panes|::Hit = |panes|::hit(@w.levels[i].windows, w.levels[i].bar.view.app, 0, 0, true);
+    let top: |panes|::Hit = |panes|::hit(@w.levels[i].windows, w.levels[i].bar.view.app, 0, 0, true, w.levels[i].use_stock);
     transition top.id != 0 {
         true -> select(w, s, i, top.id),
         false -> {}
@@ -520,7 +520,35 @@ machine show(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |scr
     };
     l.bar.epoch = l.bar.epoch +| 1;
     |launcher|::run(b, @mutable l.bar, s, idle());
+    resize_clients(l, s, 0);
     transition { _ -> resume(b, l, s, idle(), true) }
+}
+
+// A covered window can also lose room for 2x when the desktop shrinks.
+// Reissue changed grants on a layout event, never on a compositor repaint.
+machine resize_clients(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, k: u64) terminates? {
+    transition k < 2 {
+        true -> {
+            match l.use_stock && l.stock.apps[k].state == |runner|::PARKED && !l.windows.items[k + 2].hidden {
+                true -> {
+                    s.area = |panes|::client(@l.windows, k + 2, |desk|::area(l));
+                    let zoom: bool = l.windows.items[k + 2].double_size;
+                    |guest|::sync(@mutable l.stock.apps[k], s, zoom);
+                },
+                false -> {}
+            };
+            match l.guests[k].state == |runner|::PARKED && !l.windows.items[k + 5].hidden {
+                true -> {
+                    s.area = |panes|::client(@l.windows, k + 5, |desk|::area(l));
+                    let zoom: bool = l.windows.items[k + 5].double_size;
+                    |guest|::sync(@mutable l.guests[k], s, zoom);
+                },
+                false -> {}
+            };
+            transition { _ -> resize_clients(l, s, k + 1) }
+        },
+        false -> {}
+    }
 }
 
 machine step(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen, bar: bool, e: |screen|::Event) -> bool terminates? {
@@ -593,6 +621,9 @@ machine release(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, closed: u64) 
         _ -> {}
     };
 }
+machine double_size(z: @|panes|::Stack, id: u64) -> bool {
+    id < 11 && z.items[id].double_size
+}
 machine raise(l: @mutable |desk|::Level, id: u64) {
     let ticket: u64 = match id >= 7 { true -> id, false -> |tasks|::ticket(@l.bar.owner, id) };
     |panes|::show(@mutable l.windows, id, ticket, l.bar.view.app);
@@ -617,6 +648,7 @@ machine resume(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |s
         false -> true
     };
     l.bar.owner.protected_notes = !l.use_stock && |editor|::loss(@l.notes);
+    let zoom: bool = double_size(@l.windows, id);
     transition {
         !live -> {
             |bus|::retire(b, pair);
@@ -625,7 +657,7 @@ machine resume(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |s
             transition { _ -> show(b, l, s) }
         },
         client && l.use_stock -> {
-            |stock|::deliver(@mutable l.stock, id, s, e, focus);
+            |stock|::deliver(@mutable l.stock, id, s, e, focus, zoom);
             l.bar.owner.stock_pending = l.stock.uncertain;
         },
         id >= 5 && id <= 6 -> {
@@ -633,7 +665,7 @@ machine resume(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |s
             // Input marks the instance for an owner LOSS check on close.
             // Never clear this guard from a save-shaped event alone.
             l.bar.owner.uncertain[k] = l.bar.owner.uncertain[k] || e.kind != 0;
-            transition { _ -> |guest|::deliver(@mutable l.guests[k], s, e, focus) }
+            transition { _ -> |guest|::deliver(@mutable l.guests[k], s, e, focus, zoom) }
         },
         id == 0 && !b.failed && l.background.painted == l.background.epoch && l.background.painted != 0 -> |backdrop|::landscape(s),
         _ -> {}
@@ -762,8 +794,9 @@ public machine pulse(w: @mutable Session, s: @mutable |screen|::Screen) -> bool 
             true -> {
                 let id: u64 = k + 2;
                 s.area = |panes|::client(@w.levels[i].windows, id, |desk|::area(@w.levels[i]));
+                let zoom: bool = w.levels[i].windows.items[id].double_size;
                 let saved: bool = |stock|::turn(@mutable w.levels[i].stock, id, @mutable w.levels[i].notes.files,
-                    @mutable w.levels[i].colors, w.read_only_at != 0, s);
+                    @mutable w.levels[i].colors, w.read_only_at != 0, s, zoom);
                 w.levels[i].bar.owner.stock_pending = w.levels[i].stock.uncertain;
                 match saved { true -> publish(w, i), false -> {} };
                 match w.levels[i].stock.apps[k].state == |runner|::EXITED {
@@ -781,7 +814,8 @@ public machine pulse(w: @mutable Session, s: @mutable |screen|::Screen) -> bool 
             true -> {
                 s.area = |panes|::client(@w.levels[i].windows, k + 5, |desk|::area(@w.levels[i]));
                 let locked: bool = w.read_only_at != 0;
-                let saved: bool = |guest|::turn(@mutable w.levels[i].guests[k], @mutable w.shelves[realm].items[k], locked, s);
+                let zoom: bool = w.levels[i].windows.items[k + 5].double_size;
+                let saved: bool = |guest|::turn(@mutable w.levels[i].guests[k], @mutable w.shelves[realm].items[k], locked, s, zoom);
                 w.changed = w.changed || saved;
                 match w.levels[i].guests[k].state {
                     |runner|::EXITED -> finish(w, s, i, k + 5),
@@ -853,13 +887,14 @@ machine launch(w: @mutable Session, s: @mutable |screen|::Screen, i: u64) requir
     let id: u64 = |tasks|::active(@w.levels[i].bar.owner);
     let k: u64 = id -| 5;
     let storage: bool = !w.levels[i].bar.owner.no_app_storage;
+    let zoom: bool = double_size(@w.levels[i].windows, id);
     s.area = |panes|::client(@w.levels[i].windows, id, |desk|::area(@w.levels[i]));
     transition {
         id >= 5 && k < 2 && realm < 9 && w.levels[i].guests[k].state == |runner|::EMPTY ->
-            |guest|::launch(@mutable w.levels[i].guests[k], @w.shelves[realm].items[k], storage, s),
+            |guest|::launch(@mutable w.levels[i].guests[k], @w.shelves[realm].items[k], storage, s, zoom),
         w.levels[i].use_stock && (id == 2 || id == 3) ->
             |stock|::launch(@mutable w.levels[i].stock, @w.library, id, @w.levels[i].notes.files,
-                @w.levels[i].colors, storage, s),
+                @w.levels[i].colors, storage, s, zoom),
         _ -> {}
     }
 }

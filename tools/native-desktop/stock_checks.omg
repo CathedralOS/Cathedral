@@ -2,6 +2,7 @@
 use {engine}/volume.omg;
 use {engine}/process.omg as runner;
 use stock.omg;
+use guest.omg;
 use documents.omg;
 use swatches.omg;
 use screen.omg;
@@ -56,6 +57,7 @@ public machine verify() -> bool terminates? {
 // and publication path as the window. Keep all changes in test-local stores.
 data Desktop {
     pair: |stock|::Pair;
+    zoom: bool;
     s: |screen|::Screen;
     notes: |documents|::Files;
     colors: |swatches|::Task;
@@ -129,25 +131,93 @@ machine editor(d: @mutable Desktop, lib: @|stock|::Library) -> bool terminates? 
     key(d, 3, 18);
     // A hit on the toolbar's Save button counts as a request. With no
     // write grant even an accepted click must keep the draft protected.
-    |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000101, a: 30, b: 9 }, false);
-    |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000001, a: 30, b: 9 }, false);
+    |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000101, a: 30, b: 9 }, false, false);
+    |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000001, a: 30, b: 9 }, false, false);
     started && saved && pending && committed && restored && temporary && d.pair.final_save[1]
         && drive(d, 3, false, 2000) && d.pair.uncertain[1] && d.notes.writes == 3 && d.colors.revision == 2
 }
+// Resize while the first key and an old Save click are still queued.
+// The key stays valid. Only a click in the new grant should save it.
+public machine magnified(lib: @|stock|::Library) -> bool terminates? {
+    mutable d: Desktop;
+    d.zoom = true;
+    d.s.size.width = 801;
+    d.s.size.height = 601;
+    d.s.area.width = 801;
+    d.s.area.height = 601;
+    let started: bool = open(@mutable d, lib, 3, true) && d.pair.apps[1].view.width == 401;
+    key(@mutable d, 3, 15);
+    toolbar(@mutable d, 120);
+    d.s.area.width = 799;
+    let resized: bool = drive(@mutable d, 3, false, 2000) && d.notes.writes == 0 && d.pair.uncertain[1]
+        && d.pair.apps[1].view.width == 400 && d.pair.apps[1].view.epoch == 2;
+    toolbar(@mutable d, 120);
+    let saved: bool = drive(@mutable d, 3, false, 2000) && !d.pair.uncertain[1]
+        && d.notes.count == 1 && d.notes.writes == 1 && d.notes.records[0].bytes[4] == 97;
+    toolbar(@mutable d, 220);
+    started && resized && saved && drive(@mutable d, 3, false, 2000) && !d.pair.uncertain[1]
+        && d.notes.count == 2 && d.notes.writes == 2 && d.notes.records[1].bytes[4] == 97
+
+    machine toolbar(d: @mutable Desktop, x: u64) terminates? {
+        |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000101, a: x, b: 18 }, false, true);
+        |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000001, a: x, b: 18 }, false, true);
+    }
+}
+
+// The last row and column of an odd physical client have only one pixel.
+public machine clipping() -> bool terminates? {
+    mutable p: |runner|::Process;
+    mutable s: |screen|::Screen;
+    s.size.width = 700;
+    s.size.height = 500;
+    s.area.x = 4;
+    s.area.y = 7;
+    s.area.width = 521;
+    s.area.height = 289;
+    p.state = |runner|::PARKED;
+    p.view.width = 261;
+    p.view.height = 145;
+    p.view.painted = true;
+    p.view.layers[0].width = 1;
+    p.view.layers[0].height = 1;
+    p.view.layers[0].x = 260;
+    p.view.layers[0].y = 144;
+    p.view.layers[0].pixels[0] = 0xabcdef;
+    p.view.indicator.x = 1;
+    p.view.indicator.y = 2;
+    p.view.indicator.width = 1;
+    p.view.indicator.height = 1;
+    p.view.indicator.color = 0x123456;
+    |guest|::draw(@p, @mutable s, true);
+    let clipped: bool = s.pixels[295 * 700 + 524] == 0xabcdef && s.pixels[295 * 700 + 525] == 0
+        && s.pixels[296 * 700 + 524] == 0 && s.pixels[11 * 700 + 6] == 0x123456
+        && s.pixels[12 * 700 + 7] == 0x123456 && s.pixels[12 * 700 + 8] == 0;
+    p.view.head = 255;
+    |guest|::deliver(@mutable p, @mutable s, |screen|::Event { kind: 0x100020101, a: 520, b: 288 }, false, true);
+    |guest|::deliver(@mutable p, @mutable s, |screen|::Event { kind: 2, a: 15, b: 1 }, false, true);
+    let mapped: bool = p.view.count == 2 && p.view.queue[255].a == 260 && p.view.queue[255].b == 144;
+    |guest|::sync(@mutable p, @s, false);
+    clipped && mapped && p.view.queue[255].kind == 0x100020003
+        && p.view.queue[0].kind == 2 && p.view.queue[0].a == 15
+}
+
 machine open(d: @mutable Desktop, lib: @|stock|::Library, id: u64, storage: bool) -> bool terminates? {
+    let zoom: bool = d.zoom;
     |stock|::retire(@mutable d.pair, id);
-    |stock|::launch(@mutable d.pair, lib, id, @d.notes, @d.colors, storage, @mutable d.s);
+    |stock|::launch(@mutable d.pair, lib, id, @d.notes, @d.colors, storage, @mutable d.s, zoom);
     drive(d, id, false, 2000)
 }
 machine key(d: @mutable Desktop, id: u64, code: u64) terminates? {
-    |stock|::deliver(@mutable d.pair, id, @mutable d.s, |screen|::Event { kind: 2, a: code, b: 1 }, false);
-    |stock|::deliver(@mutable d.pair, id, @mutable d.s, |screen|::Event { kind: 2, a: code, b: 0 }, false);
+    let zoom: bool = d.zoom;
+    |stock|::deliver(@mutable d.pair, id, @mutable d.s, |screen|::Event { kind: 2, a: code, b: 1 }, false, zoom);
+    |stock|::deliver(@mutable d.pair, id, @mutable d.s, |screen|::Event { kind: 2, a: code, b: 0 }, false, zoom);
 }
 machine drive(d: @mutable Desktop, id: u64, read_only: bool, left: u64) -> bool terminates? {
     let i: u64 = id -| 2;
     transition {
         i < 2 && d.pair.apps[i].state == |runner|::ACTIVE && left > 0 -> {
-            _ = |stock|::turn(@mutable d.pair, id, @mutable d.notes, @mutable d.colors, read_only, @mutable d.s);
+            let zoom: bool = d.zoom;
+            _ = |stock|::turn(@mutable d.pair, id, @mutable d.notes, @mutable d.colors, read_only, @mutable d.s, zoom);
             transition { _ -> drive(d, id, read_only, left - 1) }
         },
         _ -> (i < 2 && d.pair.apps[i].state == |runner|::PARKED && d.pair.apps[i].view.painted)

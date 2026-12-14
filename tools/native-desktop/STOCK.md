@@ -67,6 +67,21 @@ the same view reuses the approved frame without delivering input or waking
 the guest. The compositor renders [Dusk](scenery.omg) for the stock solid
 `#101827` background in local coordinates.
 
+## Client coordinates
+
+The owner resolves [title controls](panes.omg) before routing input. The
+[guest adapter](guest.omg) applies the window's 1x or 2x setting to the
+client grant. At 2x, pointer coordinates round down and client dimensions
+round up. A final odd row or column stays inside the physical clip. Keyboard
+events pass through unchanged. The stock draft guard uses the same pointer
+mapping as the app, including toolbar hit tests.
+
+A new grant takes effect when the guest parks. Old queued pointer events
+are cancelled when the logical extent changes. Merely exposing a covered
+window replays retained pixels without waking its guest. Scaling applies
+to staged Notes and Colors and independent installs. The picker, launcher
+and wallpaper always use the original grant.
+
 ## Scope and persistence
 
 The [guest adapter](guest.omg) resolves Notes and Colors imports against

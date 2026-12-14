@@ -113,7 +113,8 @@ append `--size=1920x1080` to the Windows command.
 To [install an independent Cathedral app](tools/native-desktop/README.md#install-a-cathedral-app),
 open **Apps**, click **Install** or press **Insert** in the active Matrix,
 then choose a trusted x86-64 [Cathedral executable (`.cxe`)](tools/omega-user/README.md#build-a-cathedral-executable).
-Click its new tile to run it.
+Click its new tile to run it. For larger text, click **1x** in its
+title bar. Click **2x** to switch back.
 The host interprets these apps and keeps each install's files private.
 The saved workspace retains installs across restarts.
 Try [Folio](source/distribution/applications/folio/README.md) to write and
