@@ -1,4 +1,6 @@
 use {system}/console.omg;
+use write_back.omg;
+use {delivery}/shortcuts.omg;
 use {folio}/files.omg;
 use {folio}/input.omg;
 use {folio}/page.omg;
@@ -50,7 +52,10 @@ machine entry()
     bad.record.bytes[0] = 0;
     check(!|files|::append(@mutable b.shelf, bad));
     editing();
-    |console|::Console::write_line("PASS: Folio files, revision guards, selection, editing and display");
+    keyboard();
+    check(|write_back|::protocol());
+    check(|write_back|::draft());
+    |console|::Console::write_line("PASS: Folio files, revision guards, shared saves, keyboard shortcuts, selection, editing and display");
 }
 
 machine backgrounds(
@@ -229,4 +234,49 @@ machine fill(
         false -> {
         }
     }
+}
+
+machine keyboard()
+    crashes? Trap
+    terminates?
+{
+    mutable b: |files|::Cabinet;
+    let ctrl: u64 = |shortcuts|::CONTROL;
+    let shift: u64 = |shortcuts|::SHIFT;
+    let both: u64 = |shortcuts|::MODIFIERS;
+    check(|shortcuts|::flags(1, true, true) == both && |shortcuts|::flags(4, false, true) == shift);
+    check(|shortcuts|::flags(15, true, false) == ctrl && |shortcuts|::flags(15, false, true) == 0);
+    // "ab c" followed by "de". Test word motion across a hard break.
+    check(key(@mutable b, 15) == 0 && key(@mutable b, 16) == 0 && key(@mutable b, 51) == 0);
+    check(key(@mutable b, 17) == 0 && key(@mutable b, 5) == 0);
+    check(key(@mutable b, 18) == 0 && key(@mutable b, 19) == 0);
+    check(chord(@mutable b, 3, ctrl | 1) == 0 && b.editor.cursor == 5 && b.anchor == 5);
+    check(chord(@mutable b, 3, both | 1) == 0 && b.editor.cursor == 3 && b.anchor == 5);
+    check(chord(@mutable b, 4, both | 1) == 0 && b.editor.cursor == 5 && b.anchor == 5);
+    check(chord(@mutable b, 4, shift | 1) == 0 && chord(@mutable b, 4, shift | 2) == 0);
+    check(b.editor.cursor == 7 && b.anchor == 5);
+    check(chord(@mutable b, 1, shift | 1) == 0 && b.editor.cursor == 2 && b.anchor == 5);
+    check(chord(@mutable b, 1, ctrl | 1) == 0 && b.editor.cursor == 0 && b.anchor == 0);
+    check(chord(@mutable b, 2, ctrl | 1) == 0 && b.editor.cursor == 7 && b.anchor == 7);
+    // A release, held shortcut or malformed action cannot trigger Save.
+    check(chord(@mutable b, 33, ctrl) == 0 && chord(@mutable b, 33, ctrl | 2) == 0);
+    check(chord(@mutable b, 33, ctrl | 0x401) == 0 && chord(@mutable b, 33, ctrl | 1) == |input|::SAVE);
+    check(|files|::saved(@mutable b, 10, 1));
+    check(chord(@mutable b, 15, ctrl | 1) == 0 && b.anchor == 0 && b.editor.cursor == 7);
+    check(key(@mutable b, 52) == 0 && b.editor.length == 0);
+    check(chord(@mutable b, 40, ctrl | 1) == 0 && !|files|::changed(@b));
+    check(chord(@mutable b, 40, ctrl | 2) == 0 && b.editor.length == 7);
+    check(chord(@mutable b, 39, ctrl | 1) == 0 && b.editor.length == 0);
+    check(chord(@mutable b, 40, ctrl | 1) == 0 && b.editor.length == 7);
+    check(chord(@mutable b, 40, both | 1) == 0 && b.editor.length == 0);
+    check(chord(@mutable b, 17, ctrl | 1) == 0 && b.editor.length == 0);
+}
+machine chord(
+    b: @mutable |files|::Cabinet,
+    code: u64,
+    action: u64
+) -> u64
+    terminates?
+{
+    |input|::event(b, |op|::Input::Key { group: 1, code: code, action: action })
 }

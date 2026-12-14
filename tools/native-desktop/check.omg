@@ -2,6 +2,10 @@
 // the Win32 event pump. Keep native window dispatch covered separately.
 use {system}/console.omg;
 use workspace.omg;
+use nesting.omg;
+use broker.omg;
+use {delivery}/browser.omg as listing;
+use {delivery}/edit.omg as editing;
 use {delivery}/transfer.omg;
 use loss.omg;
 use action_checks.omg;
@@ -44,6 +48,8 @@ use {user_tasks}/program.omg as decoder;
 use {user_tasks}/geometry.omg;
 use install.omg;
 use lifecycle_checks.omg;
+use cabinet_checks.omg;
+use window_checks.omg;
 use packages.omg;
 use {engine}/process.omg as runner;
 use {engine}/volume.omg;
@@ -78,6 +84,10 @@ machine entry() blocks? crashes? Trap terminates? {
     verify(|stock_checks|::clipping(), "FAIL: magnification clipped or misrouted a client edge");
     |console|::Console::write_line("PASS: odd client edges and stale pointer cancellation in a wrapped queue");
     check(blocks? |stock|::mount(@mutable w.library));
+    match w.library.folio_ready {
+        true -> { blocks? files_workflow(); w.library.folio_ready = false; w.library.files_ready = false; },
+        false -> {}
+    };
     match w.library.shell_ready {
         true -> {
             check(|stock_checks|::shell(@w.library));
@@ -345,11 +355,84 @@ machine resized(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) 
     let again: [u64; 8] = |tasks|::row(@w.levels[0].bar.owner, 2);
     check(w.depth == 3 && ticket[1] == again[1] && w.levels[2].bar.view.app.width == 1309);
     check(w.levels[2].notes.app.draft[0] == 97 && !w.io.failed);
+    floating(w, s);
     |workspace|::resize(w, s, |viewport|::Size { width: 4096, height: 2304 });
     check(w.levels[2].bar.view.app.width == 4048 && w.levels[2].bar.view.app.height == 1992);
     check(mark(@w.levels[0], s) && !w.io.failed);
     |workspace|::resize(w, s, |viewport|::baseline());
     |console|::Console::write_line("PASS: 1080p and 4096 x 2304 views, three bars, odd-width parked restore and unchanged Notes draft");
+}
+
+// The same branch carries a dirty Notes editor through both frame
+// modes. Its parent still owns the title, resize edge and exposed apps.
+machine floating(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
+    let size: |viewport|::Size = s.size;
+    let ticket: u64 = |tasks|::ticket(@w.levels[1].bar.owner, |tasks|::MATRIX);
+    let a: |rect|::Rectangle = |desk|::area(@w.levels[1]);
+    |workspace|::float_child(w, s);
+    let r: |rect|::Rectangle = |nesting|::frame(@w.levels[1].child_frame, a);
+    let first: |rect|::Rectangle = w.levels[2].bar.view.bounds;
+    verify(w.depth == 3 && first.width < a.width && first.x > a.x && first.y > a.y
+        && mark(@w.levels[0], s) && mark(@w.levels[1], s) && mark(@w.levels[2], s), "FAIL: independent bars in a floating grant");
+    let x: u64 = a.x +| r.x +| 100;
+    let y: u64 = a.y +| r.y +| 16;
+    |workspace|::input(w, s, |screen|::Event { kind: 257, a: x, b: y });
+    let epoch: u64 = w.seat.epoch;
+    |workspace|::motion(w, s, x +| 25, y +| 10);
+    let pixel: u64 = (a.y +| r.y +| 10) *| size.width +| a.x +| r.x +| 25;
+    let before: u32 = s.pixels[pixel % 9601024];
+    |workspace|::outline(w, s);
+    let drawn: bool = s.pixels[pixel % 9601024] != before;
+    |workspace|::outline(w, s);
+    verify(drawn && s.pixels[pixel % 9601024] == before && w.seat.epoch == epoch, "FAIL: transient move preview");
+    |workspace|::input(w, s, |screen|::Event { kind: 1, a: x +| 25, b: y +| 10 });
+    let moved: |rect|::Rectangle = w.levels[2].bar.view.bounds;
+    verify(moved.x == first.x +| 25 && moved.y == first.y +| 10 && moved.width == first.width, "FAIL: nested move");
+    let right: u64 = moved.x +| moved.width;
+    let bottom: u64 = moved.y +| moved.height +| 5;
+    drag(w, s, right, bottom, right +| 36, bottom +| 18);
+    let sized: |rect|::Rectangle = w.levels[2].bar.view.bounds;
+    |workspace|::toggle(w, true);
+    pin(w, s, 2, |tasks|::NOTES, false);
+    verify(sized.width == moved.width +| 36 && sized.height == moved.height +| 18
+        && w.seat.path[2].children[0].grant.width == sized.width && w.seat.path[2].children[0].grant.height == sized.height
+        && w.levels[2].notes.app.draft[0] == 97 && !w.io.failed, "FAIL: clipped child grant after resize");
+    key(w, s, 16);
+    verify(w.levels[2].notes.app.length == 1 && w.seat.path[2].children[0].grant.keys == 0,
+        "FAIL: floating child bypassed keyboard restriction");
+    |workspace|::toggle(w, true);
+    |workspace|::resize(w, s, |viewport|::baseline());
+    verify(w.levels[2].bar.view.bounds.height == 392 && mark(@w.levels[2], s), "FAIL: compact fallback");
+    |workspace|::resize(w, s, size);
+    verify(w.levels[2].bar.view.bounds.width == sized.width && w.levels[2].bar.view.bounds.y == sized.y,
+        "FAIL: compact fallback lost the preferred rectangle");
+    click(w, s, sized.x +| sized.width -| 16, sized.y -| 18);
+    verify(w.levels[2].bar.view.bounds.width == a.width && |tasks|::ticket(@w.levels[1].bar.owner, 4) == ticket,
+        "FAIL: frame maximize changed the instance");
+    |workspace|::up(w, s);
+    |workspace|::float_child(w, s);
+    let root: |rect|::Rectangle = |desk|::area(@w.levels[0]);
+    let outer: |rect|::Rectangle = |nesting|::frame(@w.levels[0].child_frame, root);
+    drag(w, s, root.x +| outer.x +| 24, root.y +| outer.y +| 12, 0, 0);
+    drag(w, s, root.x +| outer.width -| 4, root.y +| outer.height -| 4, 0, 0);
+    let small: |rect|::Rectangle = w.levels[1].bar.view.bounds;
+    let note: |rect|::Rectangle = |panes|::frame(w.levels[0].windows.items[3], root);
+    let px: u64 = root.x +| note.x +| note.width -| 125;
+    let py: u64 = root.y +| note.y +| 15;
+    let at: u64 = py *| size.width +| px;
+    verify(small.x == root.x +| 6 && small.y == root.y +| 36 && small.height == 384
+        && |workspace|::pointer_depth(w, px, py) == 1 && s.pixels[at % 9601024] == 0x233850,
+        "FAIL: visible parent below a bounded child");
+    click(w, s, px, py);
+    verify(w.depth == 1 && w.live == 3 && w.levels[0].windows.focus == 3 && w.levels[0].windows.drag == 0,
+        "FAIL: exposed parent click or release");
+    pin(w, s, 0, 4, false);
+    verify(w.depth == 2 && w.levels[1].bar.view.bounds.width == small.width, "FAIL: parked child placement");
+    |workspace|::float_child(w, s);
+    pin(w, s, 1, 4, false);
+    verify(w.depth == 3 && !w.io.failed && w.levels[2].notes.app.draft[0] == 97
+        && |tasks|::ticket(@w.levels[1].bar.owner, 4) == ticket, "FAIL: nested draft or ticket after restore");
+    |console|::Console::write_line("PASS: nested window drag, resize, three bars, parent focus, compact fallback and retained draft");
 }
 
 machine paint_checks(b: @mutable |bus|::Bus, s: @mutable |screen|::Screen) crashes? Trap terminates? {
@@ -960,6 +1043,20 @@ machine independent(native_image: bool) crashes? Trap terminates? {
     };
     verify(|tasks|::active(@w.levels[0].bar.owner) == 5 && w.levels[0].guests[0].state == |runner|::ACTIVE, "FAIL: independent launch");
     verify(w.levels[0].guests[0].session.storage.enabled && (|resume|::position(@w) >> 19) == 1, "FAIL: private offer and idle resume");
+    // Ctrl+A travels as an ordinary A through the Worlds. Only the
+    // admitted foreground guest gets the modifier, on this press alone.
+    let chord: |screen|::Event = |screen|::Event { kind: 0x102, a: 15, b: 1 };
+    let count: u64 = w.levels[0].guests[0].view.count;
+    let at: u64 = (w.levels[0].guests[0].view.head +| count) % 256;
+    |workspace|::toggle(@mutable w, true);
+    |workspace|::input(@mutable w, @mutable s, chord);
+    verify(w.levels[0].guests[0].view.count == count, "FAIL: Ctrl+A bypassed the withheld keyboard grant");
+    |workspace|::toggle(@mutable w, true);
+    |workspace|::input(@mutable w, @mutable s, chord);
+    |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 0x102, a: 15, b: 0 });
+    verify(w.levels[0].guests[0].view.count == count +| 2
+        && w.levels[0].guests[0].view.queue[at].a == 15 && w.levels[0].guests[0].view.queue[at].b == 0x101
+        && w.levels[0].guests[0].view.queue[(at + 1) % 256].b == 0, "FAIL: focused key modifier or release");
     verify(|install|::change(@mutable w, @mutable s, @file, 5) in |packages|::Result::Running, "FAIL: running removal");
     |workspace|::shortcut(@mutable w, @mutable s, 0);
     verify(|tasks|::active(@w.levels[0].bar.owner) == 2 && |workspace|::pulse(@mutable w, @mutable s)
@@ -1108,6 +1205,7 @@ machine coexistence() crashes? Trap terminates? {
     verify(|workspace|::pulse(@mutable w, @mutable s) && w.levels[0].guests[0].state == |runner|::EMPTY, "FAIL: independent ELF relaunch");
     |console|::Console::write_line("PASS: failed CTH admission, retry beside a live ELF, distinct stores and independent exits");
     |lifecycle_checks|::exercise(@mutable w, @mutable s, @mutable file);
+    verify(|cabinet_checks|::verify(@w.shelves[0]), "FAIL: workspace folders and snapshot recovery");
 }
 machine candidate(file: @mutable |packages|::Source) {
     file.length = 8400;
@@ -1191,6 +1289,7 @@ machine windows() crashes? Trap terminates? {
     click(@mutable w, @mutable s, notes.x +| notes.width -| 18, notes.y +| 18);
     verify(w.levels[0].windows.focus == 7 && w.levels[0].windows.items[3].ticket == 0, "FAIL: close did not return to Files");
     |console|::Console::write_line("PASS: overlapping windows, redraw without wakes, focus, snap, resize, restore and protected close");
+    verify(|window_checks|::verify(@mutable w, @mutable s), "FAIL: scoped window preferences");
     panels(@mutable w, @mutable s);
     machine panels(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
         |workspace|::hotkey(w, s, 12);
@@ -1231,6 +1330,7 @@ machine shell() blocks? crashes? Trap terminates? {
     mutable s: |screen|::Screen;
     check(blocks? |stock|::mount(@mutable w.library));
     check(w.library.shell_ready);
+    w.library.folio_ready = false;
     |workspace|::start(@mutable w, @mutable s);
     verify(w.picker.interpreted && !w.io.failed && w.picker.interpreter.state == |runner|::PARKED
         && w.picker.interpreter.session.chooser, "FAIL: interpreted profile picker");
@@ -1255,8 +1355,20 @@ machine shell() blocks? crashes? Trap terminates? {
     configure(@mutable w, @mutable s);
     |workspace|::shortcut(@mutable w, @mutable s, 2);
     verify(w.depth == 2 && w.levels[1].bar.reported && !w.io.failed, "FAIL: interpreted Nested");
+    |workspace|::resize(@mutable w, @mutable s, |viewport|::Size { width: 1357, height: 853 });
+    |workspace|::float_child(@mutable w, @mutable s);
+    let child: |rect|::Rectangle = w.levels[1].bar.view.bounds;
+    verify(child.width < w.levels[0].bar.view.app.width && mark(@w.levels[1], @s) && !w.io.failed,
+        "FAIL: floating interpreted Chooser");
     |workspace|::shortcut(@mutable w, @mutable s, 1);
     verify(w.levels[1].windows.focus == 3 && !w.io.failed, "FAIL: child Notes");
+    drag(@mutable w, @mutable s, child.x, child.y -| 12, child.x +| 28, child.y +| 7);
+    verify(w.levels[1].bar.view.bounds.x == child.x +| 28 && w.levels[1].bar.view.bounds.y == child.y +| 19
+        && mark(@w.levels[1], @s) && w.levels[1].windows.focus == 3 && !w.io.failed,
+        "FAIL: moving interpreted nested desktop");
+    |workspace|::float_child(@mutable w, @mutable s);
+    |workspace|::resize(@mutable w, @mutable s, |viewport|::baseline());
+    |console|::Console::write_line("PASS: floating interpreted Chooser, child Notes and move with retained focus");
     |workspace|::up(@mutable w, @mutable s);
     verify(w.depth == 1 && w.live == 2 && !w.io.failed && w.levels[0].windows.focus == 2,
         "FAIL: child or parent lost on return");
@@ -1362,5 +1474,146 @@ requires i < 3 terminates? {
         w.levels[i].guests[0].state == |runner|::PARKED -> (true),
         remaining > 0 && |workspace|::pulse(w, s) -> park(w, s, i, remaining -| 1),
         _ -> (false)
+    }
+}
+
+
+// Drive the same taskbar, scheduler, role and one-use decisions as the
+// Windows shell. Both editor and browser execute the staged CXEs.
+machine files_workflow() blocks? crashes? Trap terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    check(blocks? |stock|::mount(@mutable w.library));
+    |workspace|::start(@mutable w, @mutable s);
+    click(@mutable w, @mutable s, 400, 300);
+    key(@mutable w, @mutable s, 5);
+    verify(!w.io.failed && w.depth == 1 && w.shelves[0].items[0].length != 0
+        && w.shelves[1].items[0].length != 0 && w.shelves[3].items[0].length == 0, "FAIL: ordinary Folio installation");
+    |workspace|::hotkey(@mutable w, @mutable s, 7);
+    verify(idle(@mutable w, @mutable s, 1000) && w.levels[0].files.process.state == |runner|::PARKED
+        && !w.levels[0].files.process.session.storage.enabled && w.levels[0].files.process.view.painted
+        && w.levels[0].files.process.session.browser.catalogue.count == 3, "FAIL: real Files listing");
+    key(@mutable w, @mutable s, 3);
+    key(@mutable w, @mutable s, 9);
+    key(@mutable w, @mutable s, 15);
+    key(@mutable w, @mutable s, 5);
+    check(idle(@mutable w, @mutable s, 1000));
+    let folder: |broker|::Review = |broker|::review(@w);
+    verify(folder.source == 7 && folder.intent.verb == |listing|::MKDIR && folder.prompt.length > 0
+        && |broker|::resolve(@mutable w, @mutable s, @folder, 1)
+        && !|broker|::resolve(@mutable w, @mutable s, @folder, 1)
+        && idle(@mutable w, @mutable s, 1000) && w.cabinets[0].items[0].folder, "FAIL: create folder exactly once");
+    key(@mutable w, @mutable s, 5);
+    key(@mutable w, @mutable s, 7);
+    key(@mutable w, @mutable s, 16);
+    key(@mutable w, @mutable s, 5);
+    check(idle(@mutable w, @mutable s, 1000));
+    let create: |broker|::Review = |broker|::review(@w);
+    verify(create.intent.verb == |listing|::CREATE && create.intent.id == 1
+        && |broker|::resolve(@mutable w, @mutable s, @create, 1) && idle(@mutable w, @mutable s, 1000)
+        && w.cabinets[0].items[1].parent == 1 && w.cabinets[1].items[1].revision == 0,
+        "FAIL: create document inside selected folder");
+    key(@mutable w, @mutable s, 5);
+    check(idle(@mutable w, @mutable s, 1000));
+    let offer: |broker|::Review = |broker|::review(@w);
+    verify(offer.document == 2 && offer.prompt.first == 5 && offer.prompt.second == 0
+        && |broker|::resolve(@mutable w, @mutable s, @offer, 1)
+        && w.levels[0].windows.focus == 5 && w.levels[0].guests[0].session.edit.enabled
+        && !w.levels[0].guests[0].session.storage.enabled && idle(@mutable w, @mutable s, 1000)
+        && w.levels[0].guests[0].state == |runner|::PARKED, "FAIL: open selected document in Folio");
+    key(@mutable w, @mutable s, 17);
+    key(@mutable w, @mutable s, 6);
+    check(idle(@mutable w, @mutable s, 1000));
+    let denied: |broker|::Review = |broker|::review(@w);
+    verify(denied.source == 5 && denied.prompt.length != 0 && !|broker|::resolve(@mutable w, @mutable s, @denied, 0)
+        && w.cabinets[0].items[1].record.length == 4 && idle(@mutable w, @mutable s, 1000)
+        && w.levels[0].guests[0].session.edit.outcome == |editing|::DENIED, "FAIL: preserve draft on denial");
+    key(@mutable w, @mutable s, 6);
+    check(idle(@mutable w, @mutable s, 1000));
+    let save: |broker|::Review = |broker|::review(@w);
+    verify(!|broker|::resolve(@mutable w, @mutable s, @denied, 1)
+        && |broker|::resolve(@mutable w, @mutable s, @save, 1) && !|broker|::resolve(@mutable w, @mutable s, @save, 1)
+        && idle(@mutable w, @mutable s, 1000) && w.cabinets[0].items[1].record.length == 5
+        && w.cabinets[0].items[1].record.bytes[4] == 99 && w.shelves[0].items[0].files.count == 0
+        && w.levels[0].guests[0].session.edit.outcome == |editing|::SAVED, "FAIL: one-use owner save");
+    |console|::Console::write_line("PASS: Files and Folio created a folder and document, declined and retried a scoped save, refused replay");
+    |workspace|::shortcut(@mutable w, @mutable s, 2);
+    |workspace|::float_child(@mutable w, @mutable s);
+    |workspace|::hotkey(@mutable w, @mutable s, 7);
+    verify(idle(@mutable w, @mutable s, 1000) && w.depth == 2 && w.levels[1].windows.focus == 7
+        && w.levels[1].files.process.view.painted && !w.levels[1].files.process.session.storage.enabled,
+        "FAIL: Files launch in floating child");
+    let bound: |rect|::Rectangle = w.levels[1].bar.view.bounds;
+    drag(@mutable w, @mutable s, bound.x +| 16, bound.y -| 12, bound.x +| 32, bound.y);
+    let body: |rect|::Rectangle = |panes|::client(@w.levels[1].windows, 7, |desk|::area(@w.levels[1]));
+    let x: u64 = body.x +| (body.width -| 240) / 2;
+    let y: u64 = body.y +| (body.height -| 144) / 2;
+    // Select Documents, then New folder in the moved Files client.
+    click(@mutable w, @mutable s, x +| 40, y +| 8);
+    check(idle(@mutable w, @mutable s, 1000));
+    click(@mutable w, @mutable s, x +| 116, y +| 120);
+    key(@mutable w, @mutable s, 18);
+    key(@mutable w, @mutable s, 5);
+    check(idle(@mutable w, @mutable s, 1000));
+    let nested: |broker|::Review = |broker|::review(@w);
+    verify(w.levels[1].bar.view.bounds.x == bound.x +| 16 && nested.depth == 2 && nested.source == 7
+        && nested.intent.verb == |listing|::MKDIR && |broker|::resolve(@mutable w, @mutable s, @nested, 1)
+        && idle(@mutable w, @mutable s, 1000) && w.cabinets[1].items[0].folder
+        && w.cabinets[0].items[1].record.bytes[4] == 99 && w.cabinets[0].items[2].revision == 0,
+        "FAIL: moved child Files pointer or cabinet isolation");
+    |console|::Console::write_line("PASS: moved nested Files submitted a pointer-selected folder only to its own owner");
+    |workspace|::up(@mutable w, @mutable s);
+    replace(@mutable w, @mutable s);
+
+    machine replace(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
+        mutable file: |packages|::Source;
+        file.length = w.library.files.length;
+        // The replacement deliberately has the same icon, title and bytes.
+        // Only the separately authorized launch may query the directory.
+        copy_file(@mutable file, @w.library.files, 0);
+        verify(|install|::change(w, s, @file, 0) in |packages|::Result::Added,
+            "FAIL: install Files as a regular app");
+        let bar: |rect|::Rectangle = |settings|::absolute(w.levels[0].bar.view, w.levels[0].bar.view.bar);
+        let d: |layout|::Dock = w.levels[0].bar.app.dock;
+        let x: u64 = bar.x +| d.pins +| d.pitch *| 4 +| 10;
+        let m: |install|::Menu = |install|::menu(w, x, bar.y +| bar.height / 2);
+        verify(m.target == 6 && |install|::pick(w, m, m.bounds.x +| 240, m.bounds.y +| 20) in |install|::Pick::Role,
+            "FAIL: Files role menu");
+        |workspace|::toggle(w, false);
+        verify(!|install|::assign(w, s, m) && w.cabinets[0].role == 0, "FAIL: assigned role under write restriction");
+        |workspace|::toggle(w, false);
+        verify(|install|::assign(w, s, m) && !|install|::assign(w, s, m) && idle(w, s, 1000)
+            && w.levels[0].files.provider == 6 && w.cabinets[0].role == 6 && w.cabinets[1].role == 0
+            && w.levels[0].files.process.session.browser.catalogue.count == 5
+            && !w.levels[0].files.process.session.storage.enabled && |install|::busy(w, 6),
+            "FAIL: assign, replay or isolate Files");
+        key(w, s, 9);
+        key(w, s, 16);
+        key(w, s, 5);
+        check(idle(w, s, 1000));
+        let pending: |broker|::Review = |broker|::review(w);
+        |workspace|::toggle(w, false);
+        verify(pending.prompt.length != 0 && !|broker|::resolve(w, s, @pending, 1)
+            && w.cabinets[0].items[2].revision == 0, "FAIL: permission changed during Files approval");
+        |workspace|::toggle(w, false);
+        pin(w, s, 0, 6, false);
+        verify(idle(w, s, 1000) && w.levels[0].guests[1].state == |runner|::PARKED
+            && w.levels[0].guests[1].session.browser.catalogue.epoch == 0
+            && w.levels[0].files.process.session.browser.catalogue.epoch != 0,
+            "FAIL: granted browse by program identity");
+        |console|::Console::write_line("PASS: replacement Files, permission loss during approval and simultaneous ordinary launch");
+    }
+    machine copy_file(dst: @mutable |packages|::Source, app: @|packages|::Package, i: u64) terminates? {
+        transition i < app.length && i < 2097152 {
+            true -> { dst.bytes[i] = app.bytes[i]; transition { _ -> copy_file(dst, app, i + 1) } },
+            false -> {}
+        }
+    }
+    machine idle(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, remaining: u64) -> bool terminates? {
+        transition {
+            remaining == 0 || w.io.failed -> (false),
+            !|workspace|::pulse(w, s) -> (true),
+            _ -> idle(w, s, remaining - 1)
+        }
     }
 }

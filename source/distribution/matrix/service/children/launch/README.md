@@ -2,7 +2,17 @@
 
 Start at [main.omg](main.omg): begin a launch, emit each command once, validate completions, or cancel. [operation.omg](operation.omg) defines the plan, ready/waiting state, and cleanup rules; [progress.omg](progress.omg) defines the success and rollback sequences. Ordinary F5 launches of Notes, Colors, user workspaces, and nested matrices run this workflow. Omega issues read, retire-picker, admit, bind-storage, place, activate, publish, and finish commands, skipping steps that do not apply (owner/headless launches skip placement, storage-free apps skip binding, desktop activation runs only in the stock desktop role). Failures reclaim any admitted task and schedule picker recovery if the old picker was retired.
 
-Before the workflow runs, [admission.omg](admission.omg) picks the target slot and refusal order from host-authenticated facts, separating early refusal, admitted target, and post-selection refusal (only the native codec maps these to status codes). A configured desktop accepts only its chrome and picks the first empty app slot (1..3), never chrome or background; an owner-driven pair picks the requester's other slot. After role/target selection it checks busy work/connection, receipt/ticket capacity, arguments, and saved/storage rights in order. A free slot with an active connection stays BUSY instead of skipping ahead. [roles.omg](roles.omg) distinguishes picker selection, placement, and activation, and checks when root initial Login needs a realm lookup and matches the returned Login/Users pair in this matrix's realm.
+Before the workflow runs, [admission.omg](admission.omg) picks the target
+slot and refusal order from authenticated facts. An installed desktop
+accepts a direct launch from its chrome or a broker-validated program
+selection from its [Files instance](../../../process/children/browser/README.md).
+The latter uses the [holder grant](files.omg) and a current directory
+snapshot. A normal child cannot assert either privilege on the wire.
+The desktop picks the first empty app slot (1..3). An owner-driven pair
+picks the requester's other slot. Admission checks busy work, connection,
+receipt and ticket capacity, arguments and saved storage rights in order.
+A free slot with an active connection stays BUSY. [roles.omg](roles.omg)
+distinguishes picker selection, placement and activation.
 
 [imports.omg](imports.omg) picks the stock offer and legacy declaration, then calls the shared [Omega service matcher](../../../../../platform/contracts/imports/README.md). Brokered programs may receive offered input production; positional programs receive only interaction and storage. Stock admission always requires interaction and never grants capture. [declaration codec](../../../bridge/policy/launch/declaration.omg) adapts raw bytes to the shared Omega decoder and publishes metadata only after full syntax checks. [image codec](../../../bridge/policy/launch/image.omg) adapts the Omega ELF scanner's bounded reads; the [Rust host](../../../../../../source-rs/distribution/matrix/policy/imports/imports.rs) supplies spans from the sealed image and owns mapping/unmapping without parsing ELF fields. Decoded profile/resource metadata feeds stock funding policy without granting resources by itself.
 

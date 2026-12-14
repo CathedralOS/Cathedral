@@ -8,6 +8,10 @@ use {runtime}/time.omg;
 use {world}/geometry.omg;
 use {policy}/children/launch/resources/main.omg as resources_main;
 use {policy}/children/launch/admission.omg;
+use {policy}/children/launch/files.omg;
+use {delivery}/edit.omg;
+use browser/review.omg;
+use {connections}/listing.omg;
 use {world}/launches.omg;
 use {world}/scopes.omg;
 use {shared}/storage.omg;
@@ -39,7 +43,8 @@ public machine begin(
     context: @mutable |shared_state|::State,
     requester: u64,
     incarnation: u64,
-    words: [u64; 8]
+    words: [u64; 8],
+    purpose: |files|::Purpose
 ) -> |presentation|::Submission
     reaches none
     requires requester <= 4u64
@@ -48,7 +53,7 @@ public machine begin(
     // then retain that deadline; queueing must never extend it.
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> current(gate, context, value, requester, incarnation, words),
+        |time|::Tick::Read { value } -> current(gate, context, value, requester, incarnation, words, purpose),
         |time|::Tick::Failed { code } -> (|presentation|::Submission::Answer { words: error(code) })
     }
     machine current(
@@ -57,13 +62,14 @@ public machine begin(
         now: u64,
         requester: u64,
         incarnation: u64,
-        words: [u64; 8]
+        words: [u64; 8],
+        purpose: |files|::Purpose
     ) -> |presentation|::Submission
         reaches none
         requires requester <= 4u64
     {
         transition |geometry|::zeros_from(@words, 3u64) {
-            true -> deciding(gate, context, now, requester, incarnation, words[1], words[2]),
+            true -> deciding(gate, context, now, requester, incarnation, words[1], words[2], purpose),
             _ -> (|presentation|::Submission::Answer { words: error(|kernel|::DENIED) })
         }
     }
@@ -74,22 +80,25 @@ public machine begin(
         requester: u64,
         incarnation: u64,
         object: u64,
-        withhold: u64
+        withhold: u64,
+        purpose: |files|::Purpose
     ) -> |presentation|::Submission
         reaches none
         requires requester <= 4u64
     {
-        let bound: |scopes|::Bound = |scopes|::binding(@context.store.scopes, requester, context.store.listeners[requester].incarnation);
+        let source: u64 = |authority|::storage_slot(requester, purpose);
+        let bound: |scopes|::Bound = |scopes|::binding(@context.store.scopes, source, context.store.listeners[source].incarnation);
         let asked: |admission|::Request = |admission|::Request {
             program_present: object != 0u64,
             withheld_imports: withhold,
             supported_imports: |services|::SLOT_IMPORTS
         };
         // Executables and their new realms belong to this matrix's first source.
-        let facts: |admission|::Facts = |authority|::facts(context, requester, bound.status == 0u64 && bound.source == 0u64);
+        let approved: bool = purpose.delegated && |authority|::delegated(context, requester, incarnation, object, purpose.revision);
+        let facts: |admission|::Facts = |authority|::facts(context, requester, bound.status == 0u64 && bound.source == 0u64, approved);
         let decision: |admission|::Decision = |admission|::admit(@asked, @facts);
         transition decision {
-            |admission|::Decision::Admitted { slot } -> targeted(gate, context, now, requester, incarnation, object, withhold, bound.scope, slot),
+            |admission|::Decision::Admitted { slot } -> targeted(gate, context, now, requester, incarnation, object, withhold, bound.scope, slot, purpose),
             |admission|::Decision::TargetRefused { slot, reason } -> (|presentation|::Submission::Answer { words: refused(gate, code_of(reason)) }),
             |admission|::Decision::Refused { reason } -> (|presentation|::Submission::Answer { words: refused(gate, code_of(reason)) })
         }
@@ -103,13 +112,14 @@ public machine begin(
         object: u64,
         withhold: u64,
         stamp: u64,
-        slot: u64
+        slot: u64,
+        purpose: |files|::Purpose
     ) -> |presentation|::Submission
         reaches none
         requires requester <= 4u64
     {
         transition slot < 5u64 {
-            true -> retained(gate, context, now, requester, incarnation, object, withhold, stamp, slot),
+            true -> retained(gate, context, now, requester, incarnation, object, withhold, stamp, slot, purpose),
             _ -> (|presentation|::Submission::Answer { words: error(|kernel|::DENIED) })
         }
     }
@@ -122,7 +132,8 @@ public machine begin(
         object: u64,
         withhold: u64,
         stamp: u64,
-        slot: u64
+        slot: u64,
+        purpose: |files|::Purpose
     ) -> |presentation|::Submission
         reaches none
         requires requester <= 4u64 && slot <= 4u64
@@ -130,7 +141,7 @@ public machine begin(
         let ticket: |server_main|::Ticket = |server_main|::ticket(@context.slots[requester].listener);
         let status: u64 = hold(context, requester, ticket);
         transition status == 0u64 {
-            true -> reading(gate, context, now, requester, incarnation, object, withhold, stamp, slot, ticket),
+            true -> reading(gate, context, now, requester, incarnation, object, withhold, stamp, slot, ticket, purpose),
             _ -> (|presentation|::Submission::Answer { words: error(status) })
         }
     }
@@ -144,14 +155,16 @@ public machine begin(
         withhold: u64,
         stamp: u64,
         slot: u64,
-        ticket: |server_main|::Ticket
+        ticket: |server_main|::Ticket,
+        purpose: |files|::Purpose
     ) -> |presentation|::Submission
         reaches none
         requires requester <= 4u64 && slot <= 4u64
     {
-        let status: u64 = |reads|::begin(context, now, requester, object, stamp);
+        let source: u64 = |authority|::storage_slot(requester, purpose);
+        let status: u64 = |reads|::begin(context, now, source, object, purpose.revision, stamp);
         transition status == 0u64 {
-            true -> started(gate, context, now, requester, incarnation, object, withhold, slot, ticket),
+            true -> started(gate, context, now, requester, incarnation, object, withhold, slot, ticket, purpose),
             _ -> (|presentation|::Submission::Answer { words: error(status) })
         }
     }
@@ -164,7 +177,8 @@ public machine begin(
         object: u64,
         withhold: u64,
         slot: u64,
-        ticket: |server_main|::Ticket
+        ticket: |server_main|::Ticket,
+        purpose: |files|::Purpose
     ) -> |presentation|::Submission
         reaches none
         requires requester <= 4u64 && slot <= 4u64
@@ -174,8 +188,10 @@ public machine begin(
         work.requester = requester as + |bounds|::ChildSlot;
         work.incarnation = incarnation;
         work.ticket = ticket;
-        work.storage_incarnation = context.store.listeners[requester].incarnation;
-        work.revision = context.store.scopes.revisions[requester];
+        let source: u64 = |authority|::storage_slot(requester, purpose);
+        work.purpose = purpose;
+        work.storage_incarnation = context.store.listeners[source].incarnation;
+        work.revision = context.store.scopes.revisions[source];
         work.slot = slot as + |bounds|::ChildSlot;
         work.object = object;
         work.offered = |authority|::offered(context, slot) & ~withhold;
@@ -513,7 +529,11 @@ public machine step(
         context.launch.binding = prepared;
         context.launch.phase = 2u64;
         let plan: |shared_admission|::Plan = context.launch.plan;
-        let status: u64 = blocks? |stored|::admit_plan(gate, context, now, slot, object, 0u64, policy.cpu, image.attachment, plan, false, true);
+        let argument: u64 = match context.launch.purpose.question != 0 {
+            true -> |edit|::EDIT,
+            false -> 0
+        };
+        let status: u64 = blocks? |stored|::admit_plan(gate, context, now, slot, object, argument, policy.cpu, image.attachment, plan, false, true);
         blocks? |exchange|::release(gate, image.attachment);
         transition status == 0u64 {
             true -> trace_admitted(gate, context.probe.flags, slot, context.launch.revision),
@@ -959,6 +979,25 @@ public machine presented(
     terminates?
 {
     let words: [u64; 8] = |placement|::finish(gate, context, status);
+    match words[0] == 0 && context.launch.purpose.question != 0 && context.launch.purpose.question == context.review.serial {
+        true -> {
+            let slot: u64 = |bounds|::child_slot(context.launch.slot);
+            |review|::install(context, slot);
+        },
+        false -> {
+        }
+    };
+    match words[0] == 0 && context.launch.purpose.assign {
+        true -> {
+            let slot: u64 = |bounds|::child_slot(context.launch.slot);
+            let incarnation: u64 = context.slots[slot].listener.incarnation;
+            let realm: u64 = |listing|::realm(context);
+            let program: u64 = context.launch.object;
+            let issued: bool = |files|::issue(@mutable context.browser_grant, slot, incarnation, realm, program);
+        },
+        false -> {
+        }
+    };
     blocks? placed_answer(gate, context, words, false);
 }
 // The sealed executable belongs to the launch while its funding reply waits.

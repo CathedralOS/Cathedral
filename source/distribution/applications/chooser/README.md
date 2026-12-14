@@ -9,6 +9,15 @@ are local to this bar's owner. They leave saved preferences alone.
 The centered field matches a [local title](policy/interaction/titles.omg).
 Enter reviews the match and a second Enter requests the launch.
 
+When the guest owner installs a [Files role](../../matrix/process/children/browser/README.md),
+open the four-square grid and click the folder to its left or press **F**.
+This selects the running Files instance if one already exists. In Files,
+use **Right** for applications and **Left** for documents. The trusted
+bar asks separately before creating a document, opening its selected
+edition in Folio or saving submitted changes. Check the action and full
+name. Choose **Allow** or **Cancel**. Keyboard confirmation starts on
+Cancel. Opening an application from Files gives it its normal grants.
+
 The app takes named `State` and `Exchange` values and returns a `Command`. `Exchange` holds the frame, 4,080-byte payload (one directory page or raster chunk), transport result, startup argument, and wait request; `Phase` names the active continuation. No host opcode or 4,096-word packet appears in this app API.
 
 Start at [app/main.omg](app/main.omg), then [session/session.omg](app/session/session.omg): acquire services, list the realm, refresh state, poll, dispatch input, render, and wait (with an optional 100-tick idle refresh to observe task exits after surface notices). Responsibilities:

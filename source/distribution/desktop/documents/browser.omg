@@ -1,0 +1,308 @@
+// Files uses the Interaction link of one authorized instance. Listings
+// contain metadata only. A request names the edition that was displayed.
+// Its ticket correlates a decision and carries no storage authority.
+use {omega}/language/core/math/nat.omg;
+
+public const LIST: u64 = 0x315453494c534643;
+public const ITEM: u64 = 0x314d455449534643;
+public const REQUEST: u64 = 0x315145525F534643;
+public const STATUS: u64 = 0x3154415453534643;
+public const OPEN_FILES: u64 = 0x314e45504f534643;
+
+public const PROGRAM: u64 = 1;
+public const FOLDER: u64 = 2;
+public const TEXT: u64 = 3;
+public const OPEN: u64 = 1;
+public const CREATE: u64 = 2;
+public const MKDIR: u64 = 3;
+public const RENAME: u64 = 4;
+public const COPY: u64 = 5;
+public const MOVE: u64 = 6;
+public const DELETE: u64 = 7;
+
+public const PENDING: u64 = 1;
+public const DONE: u64 = 2;
+public const REFUSED: u64 = 3;
+
+public data Entry [copy] {
+    id: u64;
+    revision: u64;
+    kind: u64;
+    parent: u64;
+    name: [u8; 24];
+    length: u64;
+}
+public data Catalogue {
+    epoch: u64;
+    flags: u64;
+    count: u64;
+    items: [Entry; 48];
+}
+public data Intent [copy] {
+    epoch: u64;
+    verb: u64;
+    id: u64;
+    revision: u64;
+    destination: u64;
+    name: [u8; 24];
+    length: u64;
+}
+public data Session {
+    catalogue: Catalogue;
+    pending: bool;
+    intent: Intent;
+    ticket: u64;
+    outcome: u64;
+}
+
+public machine handles(
+    op: u64
+) -> bool {
+    op == LIST || op == ITEM || op == REQUEST || op == STATUS
+}
+
+public machine supports(
+    flags: u64,
+    verb: u64
+) -> bool {
+    verb >= OPEN && verb <= DELETE && ((flags >>(verb & 7)) & 1) != 0
+}
+
+public machine encode(
+    epoch: u64,
+    e: Entry
+) -> [u64; 8] {
+    match e.id != 0 && e.revision != 0 && e.length > 0 && e.length <= 24 && e.parent <= 0xffffffffffff && e.kind >= PROGRAM && e.kind <= TEXT {
+        true -> {
+            let details: u64 = e.kind | (e.length << 8) | (e.parent << 16);
+            mutable reply: [u64; 8] = [0, epoch, e.id, e.revision, details, 0, 0, 0];
+            pack(@mutable reply, @e.name[..], e.length, 0);
+            reply
+        },
+        false -> [1, 0, 0, 0, 0, 0, 0, 0]
+    }
+}
+
+public machine decode(
+    frame: @[u64; 8]
+) -> Entry {
+    let empty: Entry;
+    let kind: u64 = frame[4] & 255;
+    let size: u64 = (frame[4] >> 8) & 255;
+    mutable entry_value: Entry;
+    transition frame[0] == 0 && frame[1] != 0 && frame[2] != 0 && frame[3] != 0 && kind >= PROGRAM && kind <= TEXT && size > 0 && size <= 24 && unpack(
+            frame,
+            @mutable entry_value.name,
+            0,
+            0
+        ) == size {
+        true -> {
+            entry_value.id = frame[2];
+            entry_value.revision = frame[3];
+            entry_value.kind = kind;
+            entry_value.parent = frame[4] >> 16;
+            entry_value.length = size;
+            entry_value
+        },
+        false -> (empty)
+    }
+}
+
+public machine request(
+    epoch: u64,
+    verb: u64,
+    e: Entry,
+    name: @[u8],
+    destination: u64
+) -> [u64; 8] {
+    mutable frame: [u64; 8] = [REQUEST, epoch, verb, e.id, e.revision, 0, 0, 0];
+    match {
+        verb == MOVE -> {
+            frame[5] = destination;
+        },
+        name.length > 24 -> {
+            frame[0] = 0;
+        },
+        _ -> pack(@mutable frame, name, name.length, 0)
+    };
+    frame
+}
+
+machine pack(
+    frame: @mutable [u64; 8],
+    name: @[u8],
+    n: u64,
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+{
+    let k: u64 = 5 +| i / 8;
+    transition i < n && i < 24 && i < name.length && k < 8 {
+        true -> {
+            frame[k] = frame[k] | ((name[i] as u64) << ((i % 8) * 8));
+            transition {
+                _ -> pack(frame, name, n, i + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}
+
+// Require printable ASCII and canonical zero padding on the wire. The
+// publisher independently enforces the naming policy in its own scope.
+machine unpack(
+    frame: @[u64; 8],
+    name: @mutable [u8; 24],
+    i: u64,
+    n: u64
+) -> u64
+    terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+{
+    let k: u64 = 5 +| i / 8;
+    transition i < 24 && k < 8 {
+        true -> {
+            let ch: u64 = (frame[k] >>((i % 8) * 8)) & 255;
+            transition {
+                ch == 0 -> unpack(frame, name, i + 1, n),
+                ch < 32 || ch > 126 || n != i -> (25),
+                _ -> {
+                    name[i] = ch as u8;
+                    transition {
+                        _ -> unpack(frame, name, i + 1, i + 1)
+                    }
+                }
+            }
+        },
+        false -> (n)
+    }
+}
+
+public machine finish(
+    s: @mutable Session,
+    success: bool
+) {
+    match s.pending {
+        true -> {
+            s.pending = false;
+            s.outcome = match success {
+                true -> DONE,
+                false -> REFUSED
+            };
+            let empty: Intent;
+            s.intent = empty;
+        },
+        false -> {
+        }
+    }
+}
+
+public machine revoke(
+    s: @mutable Session
+) {
+    finish(s, false);
+    let empty: Catalogue;
+    s.catalogue = empty;
+}
+
+public machine serve(
+    s: @mutable Session,
+    frame: @[u64; 8],
+    denied: u64
+) -> [u64; 8] {
+    let fail: [u64; 8] = [denied, 0, 0, 0, 0, 0, 0, 0];
+    let epoch: u64 = s.catalogue.epoch;
+    let count: u64 = s.catalogue.count;
+    let i: u64 = frame[2];
+    let tail: bool = frame[3] == 0 && frame[4] == 0 && frame[5] == 0 && frame[6] == 0 && frame[7] == 0;
+    transition {
+        epoch == 0 || count > 48 -> (fail),
+        frame[0] == LIST && frame[1] == 0 && i == 0 && tail -> ([0, epoch, count, s.catalogue.flags, 0, 0, 0, 0]),
+        frame[0] == ITEM && frame[1] == epoch && i < count && i < 48 && tail -> encode(epoch, s.catalogue.items[i]),
+        frame[0] == STATUS && frame[1] != 0 && frame[1] == s.ticket && i == 0 && tail -> ([0, s.outcome, 0, 0, 0, 0, 0, 0]),
+        frame[0] == REQUEST && frame[1] == epoch && supports(s.catalogue.flags, i) && !s.pending && s.ticket < 0xffffffffffffffff -> {
+            let intent: Intent = parse(frame);
+            transition intent.verb != 0 && valid(@s.catalogue, intent) {
+                true -> {
+                    s.ticket = s.ticket +| 1;
+                    s.pending = true;
+                    s.outcome = PENDING;
+                    s.intent = intent;
+                    [0, s.ticket, 0, 0, 0, 0, 0, 0]
+                },
+                false -> (fail)
+            }
+        },
+        _ -> (fail)
+    }
+}
+
+machine parse(
+    frame: @[u64; 8]
+) -> Intent {
+    let empty: Intent;
+    mutable intent: Intent;
+    intent.epoch = frame[1];
+    intent.verb = frame[2];
+    intent.id = frame[3];
+    intent.revision = frame[4];
+    transition {
+        intent.verb == MOVE && frame[6] == 0 && frame[7] == 0 -> {
+            intent.destination = frame[5];
+            intent
+        },
+        intent.verb == MOVE -> (empty),
+        _ -> {
+            let named: bool = intent.verb >= CREATE && intent.verb <= COPY;
+            intent.length = unpack(frame, @mutable intent.name, 0, 0);
+            transition intent.length <= 24 && named == (intent.length != 0) {
+                true -> (intent),
+                false -> (empty)
+            }
+        }
+    }
+}
+
+public machine find(
+    c: @Catalogue,
+    id: u64
+) -> Entry {
+    transition {
+        _ -> scan(c, id, 0)
+    }
+    machine scan(
+        c: @Catalogue,
+        id: u64,
+        i: u64
+    ) -> Entry
+        terminates by i -> |nat|::Nat::IncreasingTo(48u64)
+    {
+        let empty: Entry;
+        transition {
+            i >= 48 || i >= c.count -> (empty),
+            c.items[i].id == id -> (c.items[i]),
+            _ -> scan(c, id, i + 1)
+        }
+    }
+}
+
+public machine valid(
+    c: @Catalogue,
+    a: Intent
+) -> bool {
+    let e: Entry = find(c, a.id);
+    let create: bool = a.verb == CREATE || a.verb == MKDIR;
+    transition {
+        c.epoch == 0 || c.epoch != a.epoch || c.count > 48 || !supports(c.flags, a.verb) -> (false),
+        a.id == 0 -> (create && a.revision == 0),
+        e.id != a.id || e.revision == 0 || e.revision != a.revision -> (false),
+        create -> (e.kind == FOLDER),
+        a.verb == OPEN -> (e.kind == PROGRAM || e.kind == TEXT),
+        e.kind == PROGRAM || (a.verb == COPY && e.kind != TEXT) -> (false),
+        a.verb == MOVE && a.destination != 0 -> {
+            let folder: Entry = find(c, a.destination);
+            folder.kind == FOLDER && a.destination != e.id
+        },
+        _ -> (e.kind == FOLDER || e.kind == TEXT)
+    }
+}

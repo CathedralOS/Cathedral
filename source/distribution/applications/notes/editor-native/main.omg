@@ -1,0 +1,154 @@
+// Jot is a separately installed, one-note editor. A normal launch is a
+// scratchpad. No launch path requests Storage or inspects a directory.
+use {runtime}/kernel.omg;
+use {runtime}/memory/staging.omg;
+use {runtime}/server/main.omg as server;
+use {runtime}/services/main.omg as services;
+use {transport}/startup.omg;
+use {notes}/main.omg as notes;
+use {notes}/state.omg as editor_state;
+use {notes}/session/session.omg;
+use {notes}/operations.omg as op;
+use {client}/service.omg;
+use {client}/incoming.omg;
+use {client}/outgoing.omg;
+use {folio}/files.omg;
+use {folio}/input.omg;
+use {folio}/shared.omg;
+use {delivery}/transfer.omg;
+use {delivery}/edit.omg;
+use controls.omg;
+use surface.omg;
+
+public machine omega_app_step(
+    first: u64,
+    second: u64,
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable io: |service|::Link;
+    let status: u64 = blocks? |startup|::open(gate, @mutable io.context);
+    let result: u64 = match status == 0 {
+        true -> blocks? start(gate, @mutable io, second),
+        false -> status
+    };
+    match io.context.text.handle != 0 {
+        true -> {
+            _ = blocks? |staging|::release(gate, @mutable io.context.text);
+        },
+        false -> {
+        }
+    };
+    blocks? |services|::close(gate, @mutable io.context.services);
+    blocks? |server|::close(gate, @mutable io.context.owner);
+    result
+}
+machine start(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    invitation: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable b: |files|::Cabinet;
+    let edit: bool = invitation == |edit|::EDIT;
+    let offered: bool = edit || invitation == |transfer|::OPEN_COPY;
+    transition {
+        !(blocks? |service|::send(gate, io, @b.editor, |op|::Command::AcquireInteraction)) -> (io.result.event.transport_status),
+        offered && !(blocks? |incoming|::receive(gate, io, @mutable b, edit)) -> (|kernel|::IO_ERROR),
+        _ -> {
+            b.editor.loaded = true;
+            b.editor.dirty = true;
+            let poll: |op|::Command = |session|::poll(@mutable b.editor);
+            transition {
+                _ -> blocks? drive(gate, io, @mutable b, poll)
+            }
+        }
+    }
+}
+
+// Keep Notes' retained renderer and loss/health handling. Jot consumes the
+// one keyboard or pointer event before passing the view on to Notes.
+machine drive(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet,
+    command: |op|::Command
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        command in |op|::Command::Exit -> (0),
+        !(blocks? |surface|::send(gate, io, b, command)) -> (|kernel|::IO_ERROR),
+        _ -> {
+            let received: |op|::Reply = io.result.event.reply;
+            match received {
+                |op|::Reply::View { view } -> {
+                    match b.editor.phase in |editor_state|::Phase::Polled && view.status == 0 && view.epoch > 0 && view.width > 0 && view.height > 0
+                            && view.width < 65536 && view.height < 65536 {
+                        true -> {
+                            blocks? interact(gate, io, b, view);
+                            mutable consumed: |op|::View = view;
+                            consumed.input = |op|::Input::Other;
+                            io.result.event.reply = |op|::Reply::View { view: consumed };
+                        },
+                        false -> {
+                        }
+                    };
+                },
+                _ -> {
+                }
+            };
+            let next: |op|::Command = |notes|::advance(@mutable b.editor, @io.result.event);
+            transition {
+                _ -> blocks? drive(gate, io, b, next)
+            }
+        }
+    }
+}
+machine interact(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet,
+    view: |op|::View
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    match b.shared {
+        true -> blocks? |outgoing|::refresh(gate, io, b),
+        false -> {
+        }
+    };
+    match b.editor.epoch != view.epoch {
+        true -> {
+            b.pressed = false;
+        },
+        false -> {
+        }
+    };
+    let request: u64 = |controls|::handle(b, view);
+    match {
+        b.shared && request == |input|::SAVE -> blocks? |outgoing|::save(gate, io, b),
+        b.shared && request == |input|::RELOAD -> |shared|::revert(b),
+        _ -> {
+        }
+    };
+    // Both compact decorations include live editor state.
+    match b.editor.dirty || b.editor.width != view.width || b.editor.height != view.height {
+        true -> {
+            b.editor.close_width = 0;
+            b.editor.tabs_valid = false;
+        },
+        false -> {
+        }
+    };
+}

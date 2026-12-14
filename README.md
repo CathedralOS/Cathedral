@@ -99,19 +99,29 @@ Click the centered sparkle field or press **Ctrl+Space** for
 [Ask](tools/native-desktop/OPERATIONS.md). Try `open files`, press Enter
 to review, then Enter again to approve. You can
 [move, resize, snap and stack windows](tools/native-desktop/README.md#work-with-several-windows).
-With LLVM installed, Windows F5 stages the same [four executables](tools/native-desktop/STOCK.md)
+With LLVM installed, Windows F5 stages the same [six desktop executables](tools/native-desktop/STOCK.md)
 as a fresh interactive guest disk. Chooser runs the user picker and the
 bar in each Matrix, Background paints the wallpaper, and Notes and Colors
-open from the bar. Without LLVM the desktop uses linked versions.
+open from the bar. New profiles get [Files and Folio](tools/native-desktop/UTILITIES.md#edit-a-workspace-document).
+Press **Ctrl+E**, choose **Documents**, press **F2**, type a name and press **Enter**. Approve creation,
+open the document, then use **Ctrl+S** to propose saving an edit. Use
+**Ctrl+D** for previously published Notes. Without LLVM the desktop uses
+the linked tools.
+
+On QEMU open **Apps** and press **F** for [Files](source/distribution/matrix/process/children/browser/README.md).
+Choose **Documents** with **Left**. Press **F2** to create a named document.
+The current Matrix's bar reviews creation, opening in Folio and saving.
+The guest currently offers a single folder. Windows also supports subfolders
+and choosing another editor such as [Jot](source/distribution/applications/notes/editor-native/README.md).
 
 On either target, open two apps, click the four-square grid and press
 **T** to tile them. Click inside a pane to type there. Open the grid and
 press **S** to return to a single view. You can also use the two layout
-icons when the grid has room. This choice lasts for the current session.
+icons when the grid has room. Saved Windows workspaces remember the arrangement.
 
 Click the blue frame with a purple inset to enter **Nested** above the
 parent's bar. Click the same icon on the new bar to go another level deeper.
-Each bar controls its own Matrix. F11 also enters a child, F7 returns
+Each bar controls its own Matrix. On Windows, **Ctrl+F11** floats a nested desktop so you can move and resize it. F11 also enters a child, F7 returns
 to the parent and F8 closes the current subtree. The title-bar X exits
 the Windows session. F6 opens the inspector.
 Drag an edge or maximize to give the Matrices more space. The window

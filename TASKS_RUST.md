@@ -614,14 +614,31 @@ The complete compiler and LLVM build ran on Linux only.
 
 #### Interactive desktop and shared applications
 
-**Current baseline.** Open Apps in the active Matrix and press T or S
+**Current baseline.** [Files](source/distribution/applications/files/README.md)
+and [Folio](source/distribution/applications/folio/README.md) use
+[role-bound catalogues and document requests](source/distribution/desktop/documents/README.md).
+An owner supplies a metadata view to one Files client and mediates
+sibling launches. One edit invitation supplies a bounded NTS1 copy.
+Publishing requires a fresh decision against the original revision.
+Ordinary launches receive neither grant. On Windows use
+[Ctrl+E for Files](tools/native-desktop/UTILITIES.md#edit-a-workspace-document)
+and Ctrl+D for the published Notes reader. New users get Folio as an
+ordinary removable app in each Matrix. A closed compatible install can
+[replace Files](tools/native-desktop/README.md#choose-a-files-app).
+Windows [workspace storage](tools/native-desktop/CABINET.md) includes
+named documents, folders, role choices and per-Matrix window placements.
+Fresh profiles have two install slots including Folio.
+
+Open Apps in the active Matrix and press T or S
 for [Tile or Single](source/distribution/matrix/service/children/workspace/README.md).
 Chooser sends a layout intent through the existing owner connection.
 The Matrix assigns the rectangles and focus, without changing saved
 settings. QEMU reflows up to three occupied slots, including a running
 nested Matrix. The same surface budget can refuse a third app alongside
 an active child desktop. Windows tiles the application windows. Its
-owner tools float and Nested still occupies the parent's client area.
+owner tools float. Nested starts maximized. Ctrl+F11 switches to a
+parent-owned movable frame with independent child input and chrome.
+Exposing an ancestor window allows returning to that Matrix.
 
 On Windows [Ask and Terminal](tools/native-desktop/OPERATIONS.md)
 resolve installed titles against current offers, with a separate approval.
@@ -634,7 +651,36 @@ use [Omega UI](source/distribution/libraries/omega-ui/README.md). The
 [Controls demo](source/distribution/applications/omega-ui/README.md)
 runs as an independent CXE in CINE with Interaction alone.
 
-**Verification.** Omega `a2c7dfc721a` built the host tools and apps.
+On the [installed desktop](source/distribution/matrix/process/children/browser/README.md),
+open Apps and press F. The owner resolves Browser/Files and Browser/Folio
+from its template. A Files request can launch an approved sibling, create
+a named document or open one edition with Folio. The bar reviews each
+creation, edit grant and save. The Matrix funds a temporary outbound
+frame for the approved publication. Guest documents occupy one folder.
+Replacing the guest role currently requires changing the installed template.
+
+**Verification for Files and window placement.** On Linux, Omega
+`a2c7dfc721a` passed the Files model, Matrix policy, CINE Files,
+Folio and [Jot](source/distribution/applications/notes/editor-native/README.md)
+fixtures and desktop suites (49 linked and 69 staged checks). Coverage
+includes replacing Files, launching the same image without a role,
+withdrawing permission before approval, declining and retrying a save,
+replay refusal and input inside a moved nested window. Source layout,
+boundary and changed-source formatting passed. The Windows build ran
+under Wine. It reopened a saved document after process exit, kept
+ordinary launches separate from the Files role and exited after using
+the file picker. Isolated storage tests covered legacy checkpoints,
+sparse first saves and recovery from damaged directory and layout pages.
+Native Windows hardware remains unverified.
+
+QEMU fresh and cold desktop and desktop-files tests passed with the
+updated applications, including retained data after restart, declined
+publication and a successful retry. The storage template test accepted
+96 objects and refused 97 without changing the disk. The EFI kernel
+used Omega `f9b26806966`. Guest components and tools used
+`a2c7dfc721a`. The Store and clipboard remain outside this change.
+
+**Earlier verification.** Omega `a2c7dfc721a` built the host tools and apps.
 The Matrix and Chooser policies, Folio model and process, Omega UI,
 independent Chooser and Controls, 46 linked and 62 staged desktop checks,
 source layout, ABI boundary and changed-source formatting passed on Linux.
@@ -648,12 +694,12 @@ as Windows and Folio in the preview slot. Fresh and cold desktop and
 recursive runs passed, including the disk guards and 1,604 records on
 the desktop run. Earlier compatibility runs below are historical.
 
-**Next.** Implement the [Files role](wiki/spec/human_surface/compositor_and_seat.md#files-role)
-for a replaceable guest app. Test that a replacement can query the same
-metadata and request launches while previews, content reads and deletion
-require separate authority. Keep the guest's ordinary no-document launch
-available. Exercise the update picker and focus on native Windows and
-measure interaction latency independently of interpreter CPU checks.
+**Next.** Separate executable identities from active interpreter slots
+and persisted install records. Account for image bytes, private records,
+surfaces and parked peers before increasing the two-install limit.
+Back the clipboard with durable owner-managed copy handles. Exercise
+the update picker and input focus on native Windows and measure
+interaction latency independently of interpreter CPU checks.
 The Store and external agent services remain deferred.
 
 The [Chooser bar](source/distribution/applications/chooser/README.md)

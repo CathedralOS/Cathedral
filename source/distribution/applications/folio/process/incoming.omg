@@ -1,18 +1,19 @@
-// A new launch can accept a copy into a fresh editor. Its existing shelf
-// remains read-only here. The user's Save goes through the normal publisher.
+// A fresh launch accepts one immutable body. An edit invitation requires
+// a separate revision grant. A copy becomes a new private draft.
 use service.omg;
 use {delivery}/transfer.omg;
 use {notes}/operations.omg as op;
 use {notes}/document/encoding.omg;
 use {folio}/files.omg;
-use {transport}/services/exchange.omg;
+use {folio}/shared.omg;
+use {delivery}/edit.omg;
 use {runtime}/kernel.omg;
-use {runtime}/connection/call.omg;
 
 public machine receive(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    b: @mutable |files|::Cabinet
+    b: @mutable |files|::Cabinet,
+    editing: bool
 ) -> bool
     reaches none
     blocks?
@@ -22,8 +23,13 @@ public machine receive(
     transition !b.blocked && b.shelf.count < 8 && blocks? read(gate, io, b, @mutable copy, 7) {
         true -> {
             let record: |op|::Record = |op|::Record { length: copy.length, bytes: copy.bytes };
-            transition |encoding|::valid(@record) {
-                true -> {
+            transition {
+                editing -> {
+                    let status: [u64; 8] = [|edit|::STATUS, 0, 0, 0, 0, 0, 0, 0];
+                    let reply: [u64; 8] = blocks? |service|::message(gate, io, @b.editor, @status);
+                    |shared|::begin(b, @record, @reply)
+                },
+                |encoding|::valid(@record) -> {
                     let index: u64 = b.shelf.count;
                     |files|::open(b, index);
                     |encoding|::decode(@mutable b.editor, @record);
@@ -33,7 +39,7 @@ public machine receive(
                     b.anchor = b.editor.cursor;
                     true
                 },
-                false -> (false)
+                _ -> (false)
             }
         },
         false -> (false)
@@ -51,28 +57,11 @@ machine read(
     terminates?
 {
     let request: [u64; 8] = [|transfer|::READ, copy.next, 0, 0, 0, 0, 0, 0];
-    let reply: |call|::CallReply = blocks? |exchange|::request(gate, @mutable io.context, @b.editor, false, @request, 0, 0);
-    transition reply {
-        |call|::CallReply::Received { frame, notification } -> {
-            transition {
-                notification != 0 -> {
-                    _ = |kernel|::Kernel::notify_drop(gate, notification);
-                    false
-                },
-                frame.bytes != 64 || !|transfer|::accept(copy, @frame.payload) -> (false),
-                copy.next == copy.length -> (true),
-                remaining > 1 -> blocks? read(gate, io, b, copy, remaining - 1),
-                _ -> (false)
-            }
-        },
-        |call|::CallReply::Object { frame, object } -> {
-            _ = blocks? |kernel|::Kernel::memory_release(gate, object);
-            false
-        },
-        |call|::CallReply::Endpoint { frame, endpoint } -> {
-            _ = |kernel|::Kernel::close(gate, endpoint);
-            false
-        },
+    let reply: [u64; 8] = blocks? |service|::message(gate, io, @b.editor, @request);
+    transition {
+        !|transfer|::accept(copy, @reply) -> (false),
+        copy.next == copy.length -> (true),
+        remaining > 1 -> blocks? read(gate, io, b, copy, remaining - 1),
         _ -> (false)
     }
 }

@@ -1,0 +1,73 @@
+# Files and window positions in the Windows workspace
+
+In a **Saved install**, create a folder in Files and put a text document
+inside. After saving the document, move or resize Files, close it and
+open it again. That profile and Matrix level keep both the document and
+the window placement. A different user or a nested Matrix has its own
+directory and placements. A **Fresh install** keeps changes in memory
+until the host exits.
+
+## What Files can see
+
+Each user and level owns a [directory](cabinet.omg) with 32 slots shared
+by folders and text files. Home is the implicit root and takes no slot.
+The eight published Notes records and each installed program's private
+records use separate stores.
+
+- Names contain 1–24 printable ASCII bytes. Siblings have distinct,
+  case-sensitive names. The owner rejects leading or trailing spaces,
+  slash, backslash, `.` and `..`. Names never become Windows paths.
+- Text uses the [Notes NTS1 format](../../source/distribution/applications/notes/app/document/encoding.omg).
+  A four-byte header precedes up to 240 lowercase letters, digits, spaces
+  and line feeds.
+- A copy has independent content. Copying a folder requires enough free
+  slots for every descendant. An incomplete copy leaves the tree unchanged.
+  The owner refuses cycles and deletes only files or empty folders.
+
+The [Files role](explorer.omg) receives names, kinds, local IDs, parent
+links and revisions. Opening one document for editing passes that selected
+record to the approved editor. The [owner](broker.omg) checks the current
+gesture, provider, catalogue, user, level and grants before applying a
+reviewed change. A create requires the current directory revision. Changes
+to an existing entry require its current revision. Removing a file advances
+the directory clock even if it was the last file, so a delayed request
+cannot overwrite a new document in a reused slot.
+
+The selected Files handler is a local installation slot. It must still
+contain a compatible CXE that can run with interaction alone. Removing the
+handler or losing compatibility resets the preference. The owner rechecks
+eligibility when restoring a checkpoint and issues fresh grants at launch.
+
+## Window placement
+
+The [window manager](panes.omg) remembers a completed move or resize,
+maximize, restore, edge snap and the user's choice of tiling. It fits the
+rectangle to the current work area on launch and recomputes tiled columns
+from the visible apps. Moving a window in a read-only workspace affects
+the current window only. A child without storage starts with defaults.
+Replacing or removing an install clears its remembered rectangle.
+
+Only [local rectangles, modes and a tiling flag](window_memory.omg)
+cross a restart. Focus, stacking order, minimized state, drag capture,
+ticket-specific magnification and task tickets stay transient. The
+[resume choice](resume.omg) separately controls which stock apps reopen.
+
+## Checkpoint extension
+
+The [storage adapter](storage.omg) keeps the two original 20 KiB
+checkpoints and every package offset intact. It appends ten pairs of
+20 KiB pages, selected by checkpoint parity. Each of the nine realms
+has one [directory pair](cabinet_archive.omg). The final pair contains
+[window preferences](window_archive.omg) for all realms. Every page is
+addressed by a fixed local index. Only pages referenced by a checkpoint
+are read.
+
+Older checkpoints zeroed the reserved header and realm fields. Zero
+means an absent extension. The handler preference fits in the checkpoint
+even before the directory contains a file. A directory page must match
+the realm, generation, revision and checksum. Restore validates every
+name, link and record before exposing the tree. A damaged referenced
+page makes that generation unusable and the owner tries the other bank.
+Checksums detect damage. The desktop assumes the developer controls the
+host and the plaintext checkpoint file. Logical deletion can leave older
+bytes in the other bank.

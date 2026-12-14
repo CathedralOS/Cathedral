@@ -3,11 +3,13 @@
 // retirement and is keyed by profile and the nested program's path.
 use screen.omg;
 use desk.omg;
+use nesting.omg;
 use stock.omg;
 use command.omg;
 use interaction.omg as ui;
 use chrome.omg;
 use panes.omg;
+use window_memory.omg as memory;
 use utilities.omg;
 use packages.omg;
 use guest.omg;
@@ -26,8 +28,12 @@ use settings.omg;
 use editor.omg;
 use swatches.omg;
 use documents.omg;
+use cabinet.omg;
+use explorer.omg;
+use {delivery}/edit.omg;
 use share.omg;
 use {delivery}/transfer.omg;
+use {delivery}/shortcuts.omg;
 use {decisions}/layout.omg;
 use {protocol}/main.omg as protocol;
 
@@ -50,6 +56,8 @@ public data Session {
     read_only_at: u64;
     levels: [|desk|::Level; 3];
     shelves: [|packages|::Shelf; 9];
+    cabinets: [|cabinet|::Cabinet; 9];
+    placements: |memory|::Book;
     realms: [Realm; 9];
     changed: bool;
     refused: bool;
@@ -146,7 +154,13 @@ public machine resize(w: @mutable Session, s: @mutable |screen|::Screen, size: |
                 let view: |settings|::Layout = |settings|::within(w.levels[i].bar.directory.config, bounds);
                 w.levels[i].bar.view = view;
                 show(@mutable w.io, @mutable w.levels[i], s);
-                transition { _ -> layout_branch(w, s, i + 1, |settings|::absolute(view, view.app)) }
+                transition i + 1 < w.depth {
+                    true -> {
+                        let child: |placement|::Rectangle = child_bounds(@mutable w.levels[i], s);
+                        transition { _ -> layout_branch(w, s, i + 1, child) }
+                    },
+                    false -> {}
+                }
             },
             false -> {}
         }
@@ -184,8 +198,8 @@ public machine hotkey(w: @mutable Session, s: @mutable |screen|::Screen, id: u64
         false -> {}
     }
 }
-// Wheel events scroll the focused owner's list only. They never become
-// synthetic key presses at a guest endpoint.
+// Project wheel events to list navigation only for the focused tool
+// or owner prompt, subject to the same inherited keyboard grant.
 public machine wheel(w: @mutable Session, s: @mutable |screen|::Screen, up: bool) terminates? {
     let i: u64 = w.depth -| 1;
     transition w.depth > 0 && i < 3 && !w.io.failed && w.seat.withheld_at == 0
@@ -197,16 +211,105 @@ public machine wheel(w: @mutable Session, s: @mutable |screen|::Screen, up: bool
 }
 public machine motion(w: @mutable Session, s: @mutable |screen|::Screen, x: u64, y: u64) {
     let i: u64 = w.depth -| 1;
-    transition w.depth > 0 && i < 3 && w.levels[i].windows.drag != 0 {
-        true -> {
+    let parent: u64 = dragging(w);
+    transition {
+        parent < 2 -> {
+            let a: |placement|::Rectangle = |desk|::area(@w.levels[parent]);
+            |nesting|::motion(@mutable w.levels[parent].child_frame, a, x, y);
+            s.dirty = true;
+        },
+        w.depth > 0 && i < 3 && w.levels[i].windows.drag != 0 -> {
             let a: |placement|::Rectangle = |desk|::area(@w.levels[i]);
             |panes|::drag(@mutable w.levels[i].windows, a, x -| a.x, y -| a.y, false);
             s.dirty = true;
         },
+        _ -> {}
+    }
+}
+public machine outline(w: @Session, s: @mutable |screen|::Screen) terminates? {
+    let parent: u64 = dragging(w);
+    transition parent < 2 {
+        true -> |nesting|::outline(s, @w.levels[parent].child_frame, |desk|::area(@w.levels[parent])),
         false -> {}
     }
 }
+machine dragging(w: @Session) -> u64 {
+    match {
+        w.depth > 1 && w.levels[0].child_frame.drag != 0 -> 0,
+        w.depth > 2 && w.levels[1].child_frame.drag != 0 -> 1,
+        _ -> 2
+    }
+}
+
+// Only the owner sees this frame. Present a covered parent before
+// granting the child its rectangle. Normal repaints never tick a parent.
+machine child_bounds(l: @mutable |desk|::Level, s: @mutable |screen|::Screen) -> |placement|::Rectangle terminates? {
+    let a: |placement|::Rectangle = |desk|::area(l);
+    match |nesting|::shown(@l.child_frame, a) {
+        true -> {
+            |desk|::compose(l, s);
+            |nesting|::decorate(s, @l.child_frame, a);
+        },
+        false -> {}
+    };
+    |nesting|::client(@l.child_frame, a)
+}
+public machine float_child(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
+    let parent: u64 = w.depth -| 2;
+    transition w.depth > 1 && parent < 2 && !modal(w) && !w.io.failed && dragging(w) == 2
+        && |nesting|::usable(w.levels[parent].bar.view.app) {
+        true -> {
+            w.levels[parent].child_frame.floating = !w.levels[parent].child_frame.floating;
+            let size: |viewport|::Size = s.size;
+            transition { _ -> resize(w, s, size) }
+        },
+        false -> {}
+    }
+}
+
+// A press on an exposed owner window parks the child first. Win32
+// must send the matching release to that same level, even after F7-like
+// focus transfer. A title press itself keeps the entire path selected.
+public machine pointer_depth(w: @Session, x: u64, y: u64) -> u64 {
+    transition {
+        modal(w) || w.io.failed -> (w.depth),
+        w.depth > 1 && exposed(@w.levels[0], x, y) -> (1),
+        w.depth > 2 && exposed(@w.levels[1], x, y) -> (2),
+        _ -> (w.depth)
+    }
+    machine exposed(l: @|desk|::Level, x: u64, y: u64) -> bool {
+        let a: |placement|::Rectangle = |desk|::area(l);
+        |nesting|::shown(@l.child_frame, a) && |panes|::inside(a, x, y)
+            && !|panes|::inside(|nesting|::frame(@l.child_frame, a), x -| a.x, y -| a.y)
+    }
+}
 public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|::Event) terminates? {
+    let down: bool = raw.kind & 0x7ff == 257 && w.depth > 1 && !modal(w) && !w.io.failed;
+    let parent: u64 = dragging(w);
+    transition {
+        parent < 2 && raw.kind & 0x7ff == 1 -> {
+            let a: |placement|::Rectangle = |desk|::area(@w.levels[parent]);
+            |nesting|::finish(@mutable w.levels[parent].child_frame, a, raw.a, raw.b);
+            let size: |viewport|::Size = s.size;
+            transition { _ -> resize(w, s, size) }
+        },
+        parent < 2 -> {},
+        down && capture(@mutable w.levels[0], raw) -> {},
+        down && w.depth == 3 && capture(@mutable w.levels[1], raw) -> {},
+        down -> {
+            let target: u64 = pointer_depth(w, raw.a, raw.b);
+            match w.depth > target { true -> up(w, s), false -> {} };
+            match w.depth > target { true -> up(w, s), false -> {} };
+            transition { _ -> ordinary(w, s, raw) }
+        },
+        _ -> ordinary(w, s, raw)
+    }
+    machine capture(l: @mutable |desk|::Level, raw: |screen|::Event) -> bool {
+        let a: |placement|::Rectangle = |desk|::area(l);
+        |nesting|::begin(@mutable l.child_frame, a, raw.a, raw.b)
+    }
+}
+machine ordinary(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|::Event) terminates? {
     // An ancestor still owns its own bar. Selecting one of its tools
     // parks the child path with the same rules as F7.
     match raw.kind & 0x7ff == 257 && w.depth > 1 && !modal(w) && !w.io.failed {
@@ -224,6 +327,7 @@ public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |sc
             let overlay: bool = w.levels[i].prompt.visible;
             let keys: bool = w.seat.withheld_at == 0;
             let r: |ui|::Request = |ui|::resolve(@mutable w.levels[i], s, raw, keys);
+            match r.action == |ui|::PLACED { true -> remember(w, i, r.target), false -> {} };
             match overlay && !w.levels[i].prompt.visible {
                 true -> refresh(@mutable w.io, @mutable w.levels[i], s),
                 false -> {}
@@ -244,7 +348,8 @@ public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |sc
                     transition {
                         r.action == |ui|::CLIENT && w.levels[i].windows.focus == r.target -> forward(w, s, raw),
                         r.action == |ui|::HIDE || r.action == |ui|::CLOSE -> dismiss(w, s, i, r.target, r.action == |ui|::HIDE),
-                        r.action == |ui|::RELAYOUT && r.target < 7 -> resume(@mutable w.io, @mutable w.levels[i], s, idle(), true),
+                        (r.action == |ui|::RELAYOUT || r.action == |ui|::PLACED) && r.target < 7 ->
+                            resume(@mutable w.io, @mutable w.levels[i], s, idle(), true),
                         _ -> {}
                     }
                 }
@@ -252,6 +357,18 @@ public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |sc
         },
         false -> forward(w, s, raw)
     }
+}
+machine remember(w: @mutable Session, i: u64, id: u64) requires i < 3 {
+    let realm: u64 = (w.user -| 1) *| 3 +| i;
+    match w.user > 0 && realm < 9 && !w.io.failed && w.read_only_at == 0
+        && !w.levels[i].bar.owner.no_app_storage && !w.levels[i].bar.directory.read_only {
+        true -> {
+            |panes|::remember(@mutable w.levels[i].windows, id);
+            w.placements.realms[realm] = w.levels[i].windows.plan;
+            w.changed = true;
+        },
+        false -> {}
+    };
 }
 machine tool_hit(l: @|desk|::Level, e: |screen|::Event) -> bool {
     let bar: |placement|::Rectangle = |settings|::absolute(l.bar.view, l.bar.view.bar);
@@ -262,13 +379,57 @@ machine refresh(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |
     l.bar.refresh = true;
     transition { _ -> |launcher|::run(b, @mutable l.bar, s, idle()) }
 }
+// The owner has resolved the recipient within this Matrix. A document
+// launch must allocate a fresh peer and populate its offer before step 1.
+public machine sibling(w: @mutable Session, s: @mutable |screen|::Screen, id: u64, document: u64)
+    -> bool terminates? {
+    let i: u64 = w.depth -| 1;
+    let realm: u64 = (w.user -| 1) *| 3 +| i;
+    let k: u64 = id -| 5;
+    transition {
+        w.depth == 0 || i >= 3 || w.user == 0 || realm >= 9 || w.io.failed || w.seat.withheld_at != 0 -> (false),
+        w.levels[i].windows.focus != 7 || !|tasks|::can_open(@w.levels[i].bar.owner, id) || id == 4 -> (false),
+        document == 0 -> {
+            select(w, s, i, id);
+            !w.io.failed && w.levels[i].windows.focus == id && |tasks|::ticket(@w.levels[i].bar.owner, id) != 0
+        },
+        id >= 5 && k < 2 && w.levels[i].guests[k].state == |runner|::EMPTY
+            && |tasks|::position(@w.levels[i].bar.owner, id) == 0 -> {
+            let source: |cabinet|::Entry = |cabinet|::entry(@w.cabinets[realm], document);
+            transition source.revision != 0 && !source.folder && source.record.length != 0 {
+                true -> {
+                    w.levels[i].editing[k] = document;
+                    w.levels[i].edit_input[k] = false;
+                    select(w, s, i, id);
+                    transition !w.io.failed && w.levels[i].windows.focus == id && w.levels[i].guests[k].state == |runner|::ACTIVE
+                        && w.levels[i].guests[k].machine_state.steps == 0 {
+                        true -> {
+                            w.levels[i].guests[k].session.offered_copy = |transfer|::Offer {
+                                length: source.record.length, bytes: source.record.bytes, next: 0
+                            };
+                            w.levels[i].guests[k].machine_state.regs[6] = |edit|::EDIT;
+                            |edit|::open(@mutable w.levels[i].guests[k].session.edit, source.revision);
+                            w.levels[i].bar.owner.uncertain[k] = true;
+                            true
+                        },
+                        false -> { w.levels[i].editing[k] = 0; false }
+                    }
+                },
+                false -> (false)
+            }
+        },
+        _ -> (false)
+    }
+}
+
 machine select(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u64) requires i < 3 terminates? {
     s.dirty = true;
     w.refused = false;
     match id != 7 { true -> |share|::clear(@mutable w.levels[i].tools.files.review), false -> {} };
     transition {
         id == 11 || id == 12 -> |command|::open(@mutable w.levels[i].prompt, id == 12),
-        id >= 7 && id <= 10 -> raise(@mutable w.levels[i], id),
+        id == 7 -> files(w, s, i),
+        id >= 8 && id <= 10 -> raise(@mutable w.levels[i], id),
         id >= 2 && id <= 6 && |tasks|::open(@mutable w.levels[i].bar.owner, id) != 0 -> {
             refresh(@mutable w.io, @mutable w.levels[i], s);
             transition id == 4 {
@@ -276,6 +437,11 @@ machine select(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u6
                 false -> {
                     let drag: u64 = w.levels[i].windows.drag;
                     raise(@mutable w.levels[i], id);
+                    let slot: u64 = id -| 5;
+                    match id >= 5 && slot < 2 && w.levels[i].editing[slot] != 0 && w.levels[i].guests[slot].state == |runner|::EMPTY {
+                        true -> { w.levels[i].windows.items[id].double_size = true; },
+                        false -> {}
+                    };
                     w.levels[i].windows.drag = drag;
                     launch(w, s, i);
                     transition { _ -> resume(@mutable w.io, @mutable w.levels[i], s, idle(), true) }
@@ -284,6 +450,42 @@ machine select(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u6
         },
         _ -> {}
     }
+}
+// The owner assigns the Files role to this one client. Loading the same
+// image through the normal application path supplies no role or catalogue.
+machine files(w: @mutable Session, s: @mutable |screen|::Screen, i: u64) requires i < 3 terminates? {
+    let realm: u64 = (w.user -| 1) *| 3 +| i;
+    raise(@mutable w.levels[i], 7);
+    s.area = |panes|::client(@w.levels[i].windows, 7, |desk|::area(@w.levels[i]));
+    transition w.user != 0 && realm < 9 && !w.levels[i].bar.owner.no_app_storage
+        && w.levels[i].files.process.state == |runner|::EMPTY {
+        true -> {
+            let role: u64 = w.cabinets[realm].role;
+            let slot: u64 = role -| 5;
+            match {
+                role >= 5 && slot < 2 -> |explorer|::start(@mutable w.levels[i].files, @w.shelves[realm].items[slot], role, s),
+                role == 0 && w.library.files_ready -> |explorer|::start(@mutable w.levels[i].files, @w.library.files, 0, s),
+                _ -> {}
+            };
+            transition { _ -> |explorer|::refresh(@mutable w.levels[i].files, @w.levels[i].bar, @w.cabinets[realm]) }
+        },
+        false -> {}
+    }
+}
+
+// Keep the original published Notes reader available as its own command.
+// It cannot share a window with a live Files client.
+public machine published(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
+    let i: u64 = w.depth -| 1;
+    match w.depth > 0 && i < 3 && !w.io.failed && w.seat.withheld_at == 0 && !modal(w)
+        && !w.levels[i].bar.app.editing && !w.levels[i].bar.app.expanded {
+        true -> {
+            |explorer|::stop(@mutable w.levels[i].files);
+            raise(@mutable w.levels[i], 7);
+            s.dirty = true;
+        },
+        false -> {}
+    };
 }
 // Revalidate against the live published revision and shelf. Never replace
 // an existing editor or pass a source object, path or storage grant. No
@@ -335,6 +537,7 @@ machine dismiss(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, id: u
     transition {
         hide || id >= 7 -> {
             |share|::clear(@mutable w.levels[i].tools.files.review);
+            match id == 7 && !hide { true -> |explorer|::stop(@mutable w.levels[i].files), false -> {} };
             |panes|::remove(@mutable w.levels[i].windows, id, hide);
             transition { _ -> reveal(w, s, i) }
         },
@@ -363,6 +566,8 @@ machine forward(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|
             w.seat.layouts[1] = w.levels[0].bar.view;
             w.seat.layouts[2] = w.levels[1].bar.view;
             w.seat.layouts[3] = w.levels[2].bar.view;
+            w.seat.layouts[1].app = |nesting|::client(@w.levels[0].child_frame, w.levels[0].bar.view.app);
+            w.seat.layouts[2].app = |nesting|::client(@w.levels[1].child_frame, w.levels[1].bar.view.app);
             let id: u64 = w.levels[i].windows.focus;
             w.seat.layouts[depth].app = |panes|::client(@w.levels[i].windows, id, w.levels[i].bar.view.app);
             w.seat.editing = w.levels[i].bar.app.editing || w.levels[i].bar.app.expanded;
@@ -373,7 +578,18 @@ machine forward(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|
     let routed: |routing|::Delivery = |routing|::route(@mutable w.seat, before, selected, raw);
     transition routed.event.kind != 0 {
         true -> {
-            dispatch(w, s, routed.depth, routed.bar, routed.event);
+            // Every World must first admit the ordinary key. Only the
+            // matching foreground guest receives its optional modifiers.
+            let event: |screen|::Event = match raw.kind & 255 == |protocol|::KEY
+                && routed.event.kind & 255 == |protocol|::KEY && raw.a == routed.event.a
+                && raw.b == routed.event.b && raw.b != 0 && !routed.bar && routed.depth == depth
+                && depth > 0 && i < 3 && w.seat.withheld_at == 0
+                && w.levels[i].windows.focus >= 5 && w.levels[i].windows.focus <= 6
+                && |tasks|::active(@w.levels[i].bar.owner) == w.levels[i].windows.focus {
+                true -> |screen|::Event { kind: routed.event.kind, a: raw.a, b: raw.b | (raw.kind & |shortcuts|::MODIFIERS) },
+                false -> routed.event
+            };
+            dispatch(w, s, routed.depth, routed.bar, event);
             // A launch can change focus on the down edge. Unwind capture
             // on the old path and release the exact Chooser that got it.
             transition w.depth != before && routed.bar && raw.kind & 0x7ff == 257 {
@@ -404,12 +620,29 @@ machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, target: u64,
     machine pick(w: @mutable Session, s: @mutable |screen|::Screen, e: |screen|::Event) terminates? {
         let count: u64 = w.picker.directory.users;
         |launcher|::run(@mutable w.io, @mutable w.picker, s, e);
+        // Install the ordinary, removable editor only at profile creation.
+        // Never refill an empty slot on restart or after uninstall.
+        match w.library.folio_ready && count < 3 && w.picker.directory.users == count +| 1 {
+            true -> seed_editor(w, count * 3, 3),
+            false -> {}
+        };
         w.changed = w.changed || count != w.picker.directory.users;
         let user: u64 = |tasks|::active(@w.picker.owner) -| 1;
         transition user > 0 && user <= w.picker.directory.users && user <= 3 {
             true -> {
                 w.user = user;
                 transition { _ -> enter(w, s) }
+            },
+            false -> {}
+        }
+    }
+    machine seed_editor(w: @mutable Session, realm: u64, remaining: u64) terminates? {
+        let length: u64 = w.library.folio.length;
+        transition remaining > 0 && realm < 9 && length > 0 && length <= 2097152 {
+            true -> {
+                let installed: bool = |packages|::install(@mutable w.shelves[realm], @w.library.folio.bytes[0..length], true) in |packages|::Result::Added;
+                w.io.failed = w.io.failed || !installed;
+                transition { _ -> seed_editor(w, realm + 1, remaining - 1) }
             },
             false -> {}
         }
@@ -423,7 +656,12 @@ machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, target: u64,
             true -> { w.levels[i].bar.owner.protected_child = !can_leave(w, i + 1); },
             false -> {}
         };
+        let tiled: bool = w.levels[i].windows.tiled;
         let into_child: bool = step(@mutable w.io, @mutable w.levels[i], s, bar, e);
+        match bar && (w.levels[i].bar.arrangement != 0 || w.levels[i].windows.tiled != tiled) {
+            true -> remember(w, i, 0),
+            false -> {}
+        };
         match bar && |loss|::child(w, i) {
             true -> {
                 release(@mutable w.io, @mutable w.levels[i], |tasks|::MATRIX);
@@ -495,7 +733,7 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
                 false -> {}
             };
             let bounds: |placement|::Rectangle = match i > 0 && parent < 3 {
-                true -> |settings|::absolute(w.levels[parent].bar.view, w.levels[parent].bar.view.app),
+                true -> child_bounds(@mutable w.levels[parent], s),
                 false -> |settings|::full(s.size)
             };
             transition i < w.live {
@@ -516,6 +754,13 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
                         false -> false
                     };
                     w.levels[i].bar.owner.no_app_storage = absent;
+                    match !absent {
+                        true -> {
+                            w.levels[i].windows.plan = w.placements.realms[realm];
+                            w.levels[i].windows.tiled = w.placements.realms[realm].tiled;
+                        },
+                        false -> {}
+                    };
                     |launcher|::discover(@mutable w.levels[i].bar, @w.shelves[realm]);
                     w.levels[i].bar.pair = 1 + i * 3;
                     w.levels[i].background.pair = 10 + i;
@@ -570,6 +815,13 @@ machine show(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |scr
 // Reissue changed grants on a layout event, never on a compositor repaint.
 machine resize_clients(l: @mutable |desk|::Level, s: @mutable |screen|::Screen, k: u64) terminates? {
     l.windows.reflow = false;
+    match k == 0 && l.files.process.state == |runner|::PARKED && !l.windows.items[7].hidden {
+        true -> {
+            s.area = |panes|::client(@l.windows, 7, |desk|::area(l));
+            |guest|::sync(@mutable l.files.process, s, true);
+        },
+        false -> {}
+    };
     transition k < 2 {
         true -> {
             match l.use_stock && l.stock.apps[k].state == |runner|::PARKED && !l.windows.items[k + 2].hidden {
@@ -640,6 +892,10 @@ machine step(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |scr
 }
 
 machine release(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, closed: u64) {
+    match closed == |tasks|::MATRIX {
+        true -> { let empty: |nesting|::Window; l.child_frame = empty; },
+        false -> {}
+    };
     |panes|::remove(@mutable l.windows, closed, false);
     let k: u64 = closed -| 2;
     match closed >= 2 && k < 2 {
@@ -651,7 +907,7 @@ machine release(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, closed: u64) 
     };
     let slot: u64 = closed -| 5;
     match closed >= 5 && slot < 2 {
-        true -> { |transfer|::discard(@mutable l.guests[slot].session.offered_copy); l.guests[slot].state = |runner|::EMPTY; l.bar.owner.uncertain[slot] = false; },
+        true -> { l.editing[slot] = 0; l.edit_input[slot] = false; |edit|::revoke(@mutable l.guests[slot].session.edit); |transfer|::discard(@mutable l.guests[slot].session.offered_copy); l.guests[slot].state = |runner|::EMPTY; l.bar.owner.uncertain[slot] = false; },
         false -> {}
     };
     match closed {
@@ -717,6 +973,9 @@ machine resume(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |s
             // Input marks the instance for an owner LOSS check on close.
             // Never clear this guard from a save-shaped event alone.
             l.bar.owner.uncertain[k] = l.bar.owner.uncertain[k] || e.kind != 0;
+            match l.editing[k] != 0 && l.windows.focus == id && (e.kind & 0x7ff == 257 || (e.kind & 255 == 2 && e.b & 255 == 1)) {
+                true -> { l.edit_input[k] = true; }, false -> {}
+            };
             transition { _ -> |guest|::deliver(@mutable l.guests[k], s, e, focus, zoom) }
         },
         id == 0 && !b.failed && l.background.painted == l.background.epoch && l.background.painted != 0 -> |backdrop|::landscape(s),
@@ -788,6 +1047,8 @@ machine close(w: @mutable Session, s: @mutable |screen|::Screen, all: bool, disc
     }
     machine restore(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen) terminates? {
         _ = |tasks|::retire(@mutable l.bar.owner, |tasks|::MATRIX);
+        let empty: |nesting|::Window;
+        l.child_frame = empty;
         // The release belonged to the parent, even if the press opened a child.
         |launcher|::run(b, @mutable l.bar, s, |screen|::Event { kind: 0x100000001, a: 0, b: 0 });
         transition { _ -> show(b, l, s) }
@@ -840,9 +1101,33 @@ public machine pulse(w: @mutable Session, s: @mutable |screen|::Screen) -> bool 
             let b: bool = stock_turn(w, s, i, 1);
             let c: bool = turn(w, s, i, realm, 0);
             let d: bool = turn(w, s, i, realm, 1);
-            a || b || c || d
+            let f: bool = file_turn(@mutable w.levels[i], s, @w.cabinets[realm]);
+            a || b || c || d || f
         },
         false -> (false)
+    }
+    machine file_turn(l: @mutable |desk|::Level, s: @mutable |screen|::Screen,
+        docs: @|cabinet|::Cabinet) -> bool terminates? {
+        |explorer|::refresh(@mutable l.files, @l.bar, docs);
+        transition l.files.process.state == |runner|::ACTIVE {
+            true -> {
+                s.area = |panes|::client(@l.windows, 7, |desk|::area(l));
+                |guest|::advance(@mutable l.files.process, true, s, true);
+                match l.files.process.state {
+                    |runner|::EXITED -> {
+                        |explorer|::stop(@mutable l.files);
+                        |panes|::remove(@mutable l.windows, 7, false);
+                        s.dirty = true;
+                    },
+                    |runner|::PARKED -> {
+                        l.files.gesture = l.files.gesture && l.files.process.session.browser.pending;
+                    },
+                    _ -> {}
+                };
+                true
+            },
+            false -> (false)
+        }
     }
     machine stock_turn(w: @mutable Session, s: @mutable |screen|::Screen, i: u64, k: u64)
     -> bool requires i < 3 && k < 2 terminates? {
@@ -875,6 +1160,9 @@ public machine pulse(w: @mutable Session, s: @mutable |screen|::Screen) -> bool 
                 w.changed = w.changed || saved;
                 match w.levels[i].guests[k].state {
                     |runner|::EXITED -> finish(w, s, i, k + 5),
+                    |runner|::PARKED -> {
+                        w.levels[i].edit_input[k] = w.levels[i].edit_input[k] && w.levels[i].guests[k].session.edit.pending;
+                    },
                     |runner|::FAULT -> { w.levels[i].bar.owner.uncertain[k] = false; },
                     |runner|::LIMIT -> { w.levels[i].bar.owner.uncertain[k] = false; },
                     _ -> {}
@@ -946,8 +1234,10 @@ machine launch(w: @mutable Session, s: @mutable |screen|::Screen, i: u64) requir
     let zoom: bool = double_size(@w.levels[i].windows, id);
     s.area = |panes|::client(@w.levels[i].windows, id, |desk|::area(@w.levels[i]));
     transition {
-        id >= 5 && k < 2 && realm < 9 && w.levels[i].guests[k].state == |runner|::EMPTY ->
-            |guest|::launch(@mutable w.levels[i].guests[k], @w.shelves[realm].items[k], storage, s, zoom),
+        id >= 5 && k < 2 && realm < 9 && w.levels[i].guests[k].state == |runner|::EMPTY -> {
+            let grant: bool = storage && w.levels[i].editing[k] == 0;
+            transition { _ -> |guest|::launch(@mutable w.levels[i].guests[k], @w.shelves[realm].items[k], grant, s, zoom) }
+        },
         w.levels[i].use_stock && (id == 2 || id == 3) ->
             |stock|::launch(@mutable w.levels[i].stock, @w.library, id, @w.levels[i].notes.files,
                 @w.levels[i].colors, storage, s, zoom),

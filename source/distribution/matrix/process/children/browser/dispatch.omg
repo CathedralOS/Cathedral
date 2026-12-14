@@ -1,0 +1,154 @@
+// Files is a narrowly delegated client of the current desktop. The chrome
+// assigns it in a separate operation. A normal LAUNCH never enters here.
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {protocol}/services.omg;
+use {policy}/requests/desktop.omg;
+use {policy}/children/launch/files.omg;
+use {policy}/children/workspace/catalogue.omg as instances;
+use {connections}/presentation.omg;
+use {connections}/listing.omg;
+use {world}/geometry.omg;
+use {world}/layout.omg;
+use {delivery}/browser.omg;
+use launch/authority.omg;
+use launch/launch.omg;
+use workspace.omg;
+use browser/catalogue.omg;
+use browser/review.omg;
+
+public machine handles(
+    op: u64
+) -> bool {
+    op == |browser|::OPEN_FILES || |browser|::handles(op) || |review|::handles(op)
+}
+
+public machine request(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    slot: u64,
+    incarnation: u64,
+    words: @[u64; 8]
+) -> |presentation|::Submission
+    reaches none
+    requires slot <= 4
+    blocks?
+    terminates?
+{
+    transition {
+        |review|::handles(words[0]) -> blocks? |review|::request(gate, context, now, slot, incarnation, words),
+        words[0] == |browser|::OPEN_FILES -> blocks? open(gate, context, now, slot, incarnation, words),
+        !|authority|::browser_bound(context, slot, incarnation) -> denied(),
+        words[0] == |browser|::LIST && (!|geometry|::zeros_from(words, 1) || context.browser_session.pending) -> denied(),
+        words[0] == |browser|::STATUS && context.browser_session.outcome == 0 -> denied(),
+        words[0] == |browser|::LIST -> {
+            let ready: bool = blocks? |catalogue|::list(gate, context, now);
+            transition ready {
+                true -> serve(gate, context, slot, incarnation, words),
+                false -> denied()
+            }
+        },
+        _ -> serve(gate, context, slot, incarnation, words)
+    }
+}
+
+machine open(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    slot: u64,
+    incarnation: u64,
+    words: @[u64; 8]
+) -> |presentation|::Submission
+    reaches none
+    requires slot <= 4
+    blocks?
+    terminates?
+{
+    let chrome: bool = |workspace|::chrome(context, slot, incarnation) && |layout|::allowed(@context.world, slot, incarnation, words[1]);
+    transition {
+        !chrome || !|geometry|::zeros_from(words, 2) -> denied(),
+        context.browser_grant.incarnation != 0 -> existing(context, incarnation),
+        _ -> {
+            // Resolve the owner's role binding on the explicit gesture.
+            // The path is relative to this user's installed Matrix only.
+            let path: [u64; 4] = [0x2f726573776f7242, 0x73656c6946, 0, 0];
+            let root: u64 = |listing|::realm(context);
+            let program: u64 = blocks? |listing|::find_path(gate, context, now, root, @path);
+            let mask: u64 = |services|::SLOT_IMPORTS & ~|services|::INTERACTION;
+            let purpose: |files|::Purpose = |files|::Purpose { assign: true, delegated: false, question: 0, revision: 0 };
+            transition program != 0 {
+                true -> (|launch|::begin(gate, context, slot, incarnation, [|desktop|::LAUNCH, program, mask, 0, 0, 0, 0, 0], purpose)),
+                false -> denied()
+            }
+        }
+    }
+}
+
+machine existing(
+    context: @mutable |shared_state|::State,
+    incarnation: u64
+) -> |presentation|::Submission {
+    let grant: |files|::Grant = context.browser_grant;
+    let entry: |instances|::Entry = |instances|::entry(@context.catalogue, grant.slot -| 1);
+    transition entry {
+        |instances|::Entry::Present { ticket, program, selected } -> {
+            transition grant.slot <= 4 && program == grant.program && |authority|::browser_bound(context, grant.slot, grant.incarnation) {
+                true -> (|workspace|::select(context, 0, incarnation, [|desktop|::SELECT_APP, ticket, 0, 0, 0, 0, 0, 0])),
+                false -> denied()
+            }
+        },
+        _ -> denied()
+    }
+}
+
+machine serve(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    words: @[u64; 8]
+) -> |presentation|::Submission
+    requires slot <= 4
+    reaches none
+{
+    let reply: [u64; 8] = |browser|::serve(@mutable context.browser_session, words, |kernel|::DENIED);
+    let item: |browser|::Entry = |browser|::find(@context.browser_session.catalogue, words[3]);
+    transition {
+        words[0] != |browser|::REQUEST || reply[0] != 0 -> (|presentation|::Submission::Answer { words: reply }),
+        item.kind != |browser|::PROGRAM -> {
+            |review|::propose(context, slot, incarnation, item);
+            |presentation|::Submission::Answer { words: reply }
+        },
+        _ -> {
+            let intent: |browser|::Intent = context.browser_session.intent;
+            let purpose: |files|::Purpose = |files|::Purpose {
+                assign: false,
+                delegated: true,
+                question: 0,
+                revision: intent.revision
+            };
+            let result: |presentation|::Submission = |launch|::begin(
+                gate,
+                context,
+                slot,
+                incarnation,
+                [|desktop|::LAUNCH, intent.id, 0, 0, 0, 0, 0, 0],
+                purpose
+            );
+            transition result {
+                |presentation|::Submission::Pending -> (|presentation|::Submission::Pending),
+                |presentation|::Submission::Answer -> {
+                    |browser|::finish(@mutable context.browser_session, false);
+                    |presentation|::Submission::Answer { words: reply }
+                }
+            }
+        }
+    }
+}
+
+machine denied(
+) -> |presentation|::Submission {
+    |presentation|::Submission::Answer { words: [|kernel|::DENIED, 0, 0, 0, 0, 0, 0, 0] }
+}

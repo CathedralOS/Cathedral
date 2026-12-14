@@ -3,6 +3,9 @@
 use service.omg;
 use disk.omg;
 use incoming.omg;
+use outgoing.omg;
+use {delivery}/edit.omg;
+use {folio}/shared.omg;
 use {delivery}/transfer.omg;
 use view.omg as presentation;
 use {runtime}/entry.omg;
@@ -29,7 +32,7 @@ public ProgramProvider satisfies |entry|::Program {
         mutable io: |service|::Link;
         let status: u64 = blocks? |startup|::open(gate, @mutable io.context);
         let result: u64 = match status == 0 {
-            true -> blocks? run_app(gate, @mutable io, second == |transfer|::OPEN_COPY),
+            true -> blocks? run_app(gate, @mutable io, second),
             false -> status
         };
         match io.context.text.handle != 0 {
@@ -49,7 +52,7 @@ public ProgramProvider satisfies |entry|::Program {
 machine run_app(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    offered: bool
+    invitation: u64
 ) -> u64
     reaches none
     blocks?
@@ -59,9 +62,14 @@ machine run_app(
     mutable canvas: |presentation|::Canvas;
     transition blocks? |service|::send(gate, io, @b.editor, |op|::Command::AcquireInteraction) {
         true -> {
-            blocks? |disk|::start(gate, io, @mutable b);
+            let editing: bool = invitation == |edit|::EDIT;
+            match editing {
+                true -> {
+                },
+                false -> blocks? |disk|::start(gate, io, @mutable b)
+            };
             transition {
-                offered && !(blocks? |incoming|::receive(gate, io, @mutable b)) -> (|kernel|::IO_ERROR),
+                (editing || invitation == |transfer|::OPEN_COPY) && !(blocks? |incoming|::receive(gate, io, @mutable b, editing)) -> (|kernel|::IO_ERROR),
                 _ -> blocks? poll(gate, io, @mutable b, @mutable canvas, 0)
             }
         },
@@ -121,10 +129,17 @@ machine interact(
     b.editor.frames = view.frames;
     b.editor.requested = view.requested;
     b.editor.more = view.more;
+    match b.shared {
+        true -> blocks? |outgoing|::refresh(gate, io, b),
+        false -> {
+        }
+    };
     let request: u64 = |input|::event(b, view.input);
-    match request {
-        |input|::SAVE -> blocks? |disk|::save(gate, io, b),
-        |input|::RELOAD -> blocks? |disk|::reload(gate, io, b),
+    match {
+        b.shared && request == |input|::SAVE -> blocks? |outgoing|::save(gate, io, b),
+        b.shared && request == |input|::RELOAD -> |shared|::revert(b),
+        request == |input|::SAVE -> blocks? |disk|::save(gate, io, b),
+        request == |input|::RELOAD -> blocks? |disk|::reload(gate, io, b),
         _ -> {
         }
     };

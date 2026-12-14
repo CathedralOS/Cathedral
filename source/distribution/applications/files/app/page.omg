@@ -1,0 +1,423 @@
+// A compact retained page of 30 columns by nine rows. Icon cells use
+// control codes outside the printable range accepted by the metadata wire.
+use model.omg;
+use input.omg;
+use {delivery}/browser.omg as api;
+
+public data Page [copy] {
+    cells: [u64; 270];
+}
+public const START: u64 = 4096;
+public const END: u64 = 8192;
+public const BUTTON: u64 = 16384;
+public const ACTIVE: u64 = 1;
+public const BAR: u64 = 2;
+public const QUIET: u64 = 3;
+public const SELECTED: u64 = 4;
+public const TINT: u64 = 5;
+public const ALERT: u64 = 6;
+public const MUTED: u64 = 7;
+public const FIELD: u64 = 8;
+public const HIGHLIGHT: u64 = 9;
+
+public machine compose(
+    p: @mutable Page,
+    b: @|model|::State
+)
+    terminates?
+{
+    let blank: Page;
+    $p = blank;
+    transition b.list.epoch == 0 {
+        true -> {
+            icon(p, 44, |api|::FOLDER, 0);
+            text(p, 64, "Files access unavailable", 0);
+            text(p, 123, "Open via Files shortcut", QUIET);
+            button(p, 189, 12, "Retry", ACTIVE);
+        },
+        false -> {
+            button(
+                p,
+                0,
+                15,
+                "Documents",
+                match b.apps {
+                    true -> BAR,
+                    false -> ACTIVE
+                }
+            );
+            button(
+                p,
+                15,
+                15,
+                "Applications",
+                match b.apps {
+                    true -> ACTIVE,
+                    false -> BAR
+                }
+            );
+            heading(p, b);
+            match b.form == 0 || b.form == |api|::MOVE {
+                true -> {
+                    list(p, b, 0);
+                    match b.count > 5 {
+                        true -> {
+                            button(p, 264, 3, "<", BAR);
+                            button(p, 267, 3, ">", BAR);
+                        },
+                        false -> {
+                        }
+                    };
+                },
+                false -> edit(p, b)
+            };
+            actions(p, b);
+        }
+    }
+}
+
+machine heading(
+    p: @mutable Page,
+    b: @|model|::State
+)
+    terminates?
+{
+    transition {
+        b.ticket != 0 -> text(p, 33, "Waiting for approval", HIGHLIGHT),
+        b.result == |api|::REFUSED -> text(p, 33, "Request declined", ALERT),
+        b.result == |model|::CHANGED -> text(p, 33, "Listing changed", ALERT),
+        b.form == |api|::MOVE -> text(p, 33, "Choose a destination", HIGHLIGHT),
+        b.form != 0 -> text(p, 33, form(b.form), HIGHLIGHT),
+        b.used > 0 -> {
+            text(p, 31, "x", HIGHLIGHT);
+            field(p, b, 33, QUIET);
+        },
+        b.apps -> text(p, 32, "Installed", QUIET),
+        b.folder == 0 -> text(p, 32, "Home", QUIET),
+        _ -> {
+            text(p, 31, "<", HIGHLIGHT);
+            name(p, 33, |model|::parent(b), QUIET);
+        }
+    }
+}
+machine list(
+    p: @mutable Page,
+    b: @|model|::State,
+    line: u64
+)
+    terminates?
+{
+    let i: u64 = |input|::first(b) +| line;
+    transition {
+        b.count == 0 -> {
+            let message: @[u8] = match {
+                b.form == |api|::MOVE -> "No other folders",
+                b.used != 0 -> "No matches",
+                b.apps -> "No applications",
+                _ -> "Empty folder"
+            };
+            text(p, 135 -| message.length / 2, message, QUIET);
+        },
+        line < 5 && i < b.count -> {
+            let e: |api|::Entry = |model|::at(b, i);
+            let at: u64 = 60 + line * 30;
+            let selected: bool = b.cursor == i;
+            let style: u64 = match selected {
+                true -> SELECTED,
+                false -> 0
+            };
+            fill(p, at, 30, style);
+            let kind: u64 = match e.id == 0 {
+                true -> |api|::FOLDER,
+                false -> e.kind
+            };
+            icon(p, at + 2, kind, style);
+            match e.id == 0 {
+                true -> text(p, at + 4, "Home", style),
+                false -> name(p, at + 4, e, style)
+            };
+            match selected {
+                true -> text(p, at + 28, ">", style),
+                false -> {
+                }
+            };
+            transition {
+                _ -> list(p, b, line + 1)
+            }
+        },
+        _ -> {
+        }
+    }
+}
+machine form(
+    verb: u64
+) -> @[u8] {
+    match verb {
+        |api|::CREATE -> "New note",
+        |api|::MKDIR -> "New folder",
+        |api|::RENAME -> "Rename",
+        |api|::COPY -> "Copy as",
+        |api|::MOVE -> "Move",
+        |api|::DELETE -> "Delete",
+        _ -> "Open"
+    }
+}
+machine edit(
+    p: @mutable Page,
+    b: @|model|::State
+)
+    terminates?
+{
+    match b.target.id != 0 {
+        true -> {
+            icon(p, 61, b.target.kind, 0);
+            name(p, 64, b.target, 0);
+        },
+        false -> text(p, 63, "Home", QUIET)
+    };
+    match b.form == |api|::DELETE {
+        true -> text(p, 123, "Request removal?", ALERT),
+        false -> {
+            fill(p, 121, 28, FIELD);
+            match b.used == 0 {
+                true -> text(p, 123, "Type a name", MUTED),
+                false -> field(p, b, 123, FIELD)
+            };
+            match b.used > 0 && b.used <= 24 {
+                true -> text(p, 123 + b.used, "|", FIELD),
+                false -> {
+                }
+            };
+        }
+    };
+}
+machine actions(
+    p: @mutable Page,
+    b: @|model|::State
+)
+    terminates?
+{
+    transition {
+        b.ticket != 0 -> text(p, 222, "Pending", QUIET),
+        b.form != 0 -> {
+            button(p, 210, 10, "Cancel", BAR);
+            let style: u64 = match {
+                b.form == |api|::DELETE -> ALERT,
+                b.form == |api|::MOVE && b.count > 0 -> ACTIVE,
+                b.used > 0 -> ACTIVE,
+                _ -> MUTED
+            };
+            button(
+                p,
+                230,
+                10,
+                match b.form == |api|::DELETE {
+                    true -> "Delete",
+                    false -> "Request"
+                },
+                style
+            );
+        },
+        _ -> {
+            button(p, 57, 3, "", BAR);
+            icon(p, 57, 4, BAR);
+            let ready: u64 = match |model|::can(b, |api|::OPEN) {
+                true -> ACTIVE,
+                false -> MUTED
+            };
+            match b.apps {
+                true -> {
+                    button(p, 210, 30, "Open", ready);
+                    text(p, 242, "Type to find", QUIET);
+                },
+                false -> {
+                    action(p, b, 210, 10, |api|::CREATE, "+ Note", TINT);
+                    action(p, b, 220, 10, |api|::MKDIR, "+ Folder", TINT);
+                    button(p, 230, 10, "Open", ready);
+                    action(p, b, 240, 7, |api|::RENAME, "Rename", BAR);
+                    action(p, b, 247, 5, |api|::COPY, "Copy", BAR);
+                    action(p, b, 252, 5, |api|::MOVE, "Move", BAR);
+                    action(p, b, 257, 7, |api|::DELETE, "Delete", ALERT);
+                }
+            };
+        }
+    }
+}
+machine action(
+    p: @mutable Page,
+    b: @|model|::State,
+    at: u64,
+    width: u64,
+    verb: u64,
+    label: @[u8],
+    style: u64
+)
+    terminates?
+{
+    match |api|::supports(b.list.flags, verb) {
+        true ->
+            button(
+                p,
+                at,
+                width,
+                label,
+                match |model|::can(b, verb) {
+                    true -> style,
+                    false -> MUTED
+                }
+            ),
+        false -> {
+        }
+    }
+}
+
+machine button(
+    p: @mutable Page,
+    at: u64,
+    n: u64,
+    label: @[u8],
+    style: u64
+)
+    terminates?
+{
+    let last: u64 = (at +| n) -| 1;
+    fill(p, at, n, style);
+    text(p, at +| (n -| label.length) / 2, label, style);
+    match at < 270 && last < 270 {
+        true -> {
+            p.cells[at] = p.cells[at] | START | BUTTON;
+            p.cells[last] = p.cells[last] | END | BUTTON;
+        },
+        false -> {
+        }
+    };
+    button_body(p, at +| 1, last)
+}
+machine button_body(
+    p: @mutable Page,
+    at: u64,
+    last: u64
+)
+    terminates?
+{
+    transition at < 270 && at < last {
+        true -> {
+            p.cells[at] = p.cells[at] | BUTTON;
+            transition {
+                _ -> button_body(p, at + 1, last)
+            }
+        },
+        _ -> {
+        }
+    }
+}
+machine name(
+    p: @mutable Page,
+    at: u64,
+    e: |api|::Entry,
+    style: u64
+)
+    terminates?
+{
+    let n: u64 = e.length;
+    let bytes: [u8; 24] = e.name;
+    match n <= 24 {
+        true -> text(p, at, @bytes[0..n], style),
+        false -> {
+        }
+    }
+}
+machine field(
+    p: @mutable Page,
+    b: @|model|::State,
+    at: u64,
+    style: u64
+)
+    terminates?
+{
+    let n: u64 = b.used;
+    let bytes: [u8; 24] = b.field;
+    match n <= 24 {
+        true -> text(p, at, @bytes[0..n], style),
+        false -> {
+        }
+    }
+}
+machine icon(
+    p: @mutable Page,
+    at: u64,
+    kind: u64,
+    style: u64
+) {
+    transition at < 269 && kind <= 4 {
+        true -> {
+            p.cells[at] = p.cells[at] | ((style & 15) << 8) | (kind * 2);
+            p.cells[at + 1] = p.cells[at + 1] | ((style & 15) << 8) | (kind * 2 + 1);
+        },
+        false -> {
+        }
+    }
+}
+machine fill(
+    p: @mutable Page,
+    at: u64,
+    n: u64,
+    style: u64
+)
+    terminates?
+{
+    transition at < 270 && n > 0 {
+        true -> {
+            p.cells[at] = (style & 15) << 8;
+            transition {
+                _ -> fill(p, at + 1, n - 1, style)
+            }
+        },
+        false -> {
+        }
+    }
+}
+machine text(
+    p: @mutable Page,
+    at: u64,
+    label: @[u8],
+    style: u64
+)
+    terminates?
+{
+    write(p, at, label, style, 0)
+    machine write(
+        p: @mutable Page,
+        at: u64,
+        label: @[u8],
+        style: u64,
+        i: u64
+    )
+        terminates?
+    {
+        transition at < 270 && i < label.length {
+            true -> {
+                p.cells[at] = (label[i] as u64) | ((style & 15) << 8);
+                transition {
+                    _ -> write(p, at + 1, label, style, i + 1)
+                }
+            },
+            false -> {
+            }
+        }
+    }
+}
+public machine same(
+    a: @Page,
+    b: @Page,
+    at: u64,
+    count: u64
+) -> bool
+    terminates?
+{
+    transition {
+        count == 0 -> (true),
+        at < 270 && a.cells[at] == b.cells[at] -> same(a, b, at + 1, count - 1),
+        _ -> (false)
+    }
+}

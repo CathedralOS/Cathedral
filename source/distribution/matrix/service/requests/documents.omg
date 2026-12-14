@@ -1,0 +1,115 @@
+// Private interaction between the desktop broker and its placed chrome.
+// Reuse no question number, even after a cancellation or a slot change.
+use {omega}/language/core/math/nat.omg;
+
+public const REVIEW: u64 = 0x3157454956455243;
+public const DECIDE: u64 = 0x3145444943454443;
+public const CREATE: u64 = 1;
+public const EDIT: u64 = 2;
+public const SAVE: u64 = 3;
+
+public data Question {
+    serial: u64;
+    action: u64;
+    slot: u64;
+    holder: u64;
+    title: [u8; 24];
+    length: u64;
+}
+
+// Limit names to the characters the trusted confirmation can display
+// unambiguously. No slash, leading/trailing space or invisible suffix.
+public machine named(
+    name: @[u8; 24],
+    n: u64
+) -> bool {
+    n > 0 && n <= 24 && name[0] != 32 && name[n - 1] != 32 && visible(name, n, 0)
+    machine visible(
+        name: @[u8; 24],
+        n: u64,
+        i: u64
+    ) -> bool
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+    {
+        transition {
+            i >= n || i >= 24 -> (true),
+            (name[i] >= 97 && name[i] <= 122) || (name[i] >= 48 && name[i] <= 57) || name[i] == 32 -> visible(name, n, i + 1),
+            _ -> (false)
+        }
+    }
+}
+
+public machine ask(
+    q: @mutable Question,
+    slot: u64,
+    holder: u64,
+    action: u64,
+    title: [u8; 24],
+    n: u64
+) -> bool {
+    transition q.action == 0 && q.serial < 0xffffffffffffffff && slot > 0 && slot <= 3 && holder != 0 && action >= CREATE && action <= SAVE && named(@title, n) {
+        true -> {
+            q.serial = q.serial + 1;
+            q.action = action;
+            q.slot = slot;
+            q.holder = holder;
+            q.title = title;
+            q.length = n;
+            true
+        },
+        false -> (false)
+    }
+}
+
+public machine clear(
+    q: @mutable Question
+) {
+    let serial: u64 = q.serial;
+    let empty: Question;
+    $q = empty;
+    q.serial = serial;
+}
+
+public machine matches(
+    q: @Question,
+    serial: u64,
+    slot: u64,
+    holder: u64
+) -> bool {
+    q.action != 0 && q.serial == serial && q.slot == slot && q.holder == holder
+}
+
+public machine describe(
+    q: @Question
+) -> [u64; 8] {
+    mutable words: [u64; 8];
+    match q.action != 0 {
+        true -> {
+            words[1] = q.serial;
+            words[2] = q.action;
+            words[3] = q.length;
+            pack(@mutable words, q, 0);
+        },
+        false -> {
+        }
+    };
+    words
+    machine pack(
+        words: @mutable [u64; 8],
+        q: @Question,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+    {
+        transition i < 24 && i < q.length {
+            true -> {
+                words[4 + i / 8] = words[4 + i / 8] | ((q.title[i] as u64) << ((i % 8) * 8));
+                transition {
+                    _ -> pack(words, q, i + 1)
+                }
+            },
+            false -> {
+            }
+        }
+    }
+}

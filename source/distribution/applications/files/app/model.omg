@@ -1,0 +1,261 @@
+// The model holds only the owner's metadata snapshot. Row numbers are
+// transient. Requests name the selected object and the revision we saw.
+use {delivery}/browser.omg as api;
+public const ROWS: u64 = 5;
+public const LIMIT: u64 = 48;
+public const RELOAD: u64 = 99;
+public const CHANGED: u64 = 100;
+public data State {
+    list: |api|::Catalogue;
+    apps: bool;
+    folder: u64;
+    rows: [u64; 49];
+    count: u64;
+    cursor: u64;
+    armed: bool;
+    field: [u8; 24];
+    used: u64;
+    form: u64;
+    target: |api|::Entry;
+    destination: u64;
+    ticket: u64;
+    result: u64;
+    pressed: bool;
+    channel: u64;
+    dirty: bool;
+}
+
+public machine selected(
+    b: @State
+) -> |api|::Entry {
+    at(b, b.cursor)
+}
+public machine at(
+    b: @State,
+    index: u64
+) -> |api|::Entry {
+    let empty: |api|::Entry;
+    transition index < 49 && index < b.count {
+        true -> {
+            let i: u64 = b.rows[index];
+            transition i < 48 && i < b.list.count {
+                true -> (b.list.items[i]),
+                _ -> (empty)
+            }
+        },
+        _ -> (empty)
+    }
+}
+public machine parent(
+    b: @State
+) -> |api|::Entry {
+    |api|::find(@b.list, b.folder)
+}
+
+public machine publish(
+    b: @mutable State,
+    data: @|api|::Catalogue
+)
+    terminates?
+{
+    let initial: bool = b.list.epoch == 0;
+    let changed: bool = b.form != 0;
+    let folder: |api|::Entry = |api|::find(data, b.folder);
+    b.list.items = data.items;
+    b.list.epoch = data.epoch;
+    b.list.flags = data.flags;
+    b.list.count = data.count;
+    b.folder = match folder.kind == |api|::FOLDER {
+        true -> folder.id,
+        false -> 0
+    };
+    reset(b);
+    match initial && b.count == 0 && data.count > 0 {
+        true -> {
+            b.apps = true;
+            filter(b);
+        },
+        false -> {
+        }
+    };
+    match changed {
+        true -> {
+            b.result = CHANGED;
+        },
+        false -> {
+        }
+    };
+}
+
+public machine reset(
+    b: @mutable State
+)
+    terminates?
+{
+    let empty: |api|::Entry;
+    let blank: [u8; 24];
+    b.field = blank;
+    b.used = 0;
+    b.form = 0;
+    b.target = empty;
+    b.destination = 0;
+    filter(b)
+}
+// The extra MOVE row denotes the root. It never becomes a launch target.
+public machine filter(
+    b: @mutable State
+)
+    terminates?
+{
+    b.armed = false;
+    b.count = 0;
+    b.cursor = 0;
+    b.dirty = true;
+    match b.form == |api|::MOVE && b.target.parent != 0 {
+        true -> {
+            b.rows[0] = LIMIT;
+            b.count = 1;
+        },
+        false -> {
+        }
+    };
+    collect(b, 0)
+}
+machine collect(
+    b: @mutable State,
+    i: u64
+)
+    terminates?
+{
+    transition i < b.list.count && i < 48 {
+        true -> {
+            let e: |api|::Entry = b.list.items[i];
+            let visible: bool = match {
+                b.form == |api|::MOVE -> e.kind == |api|::FOLDER && e.id != b.target.id && e.id != b.target.parent,
+                b.apps -> e.kind == |api|::PROGRAM,
+                _ -> e.kind != |api|::PROGRAM && e.parent == b.folder
+            };
+            let j: u64 = b.count;
+            match visible && j < 49 && (b.form != 0 || matches(b, @e, 0)) {
+                true -> {
+                    b.rows[j] = i;
+                    b.count = j + 1;
+                },
+                false -> {
+                }
+            };
+            transition {
+                _ -> collect(b, i + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}
+machine matches(
+    b: @State,
+    e: @|api|::Entry,
+    i: u64
+) -> bool
+    terminates?
+{
+    transition {
+        i >= b.used -> (true),
+        i < 24 && i < e.length && lower(e.name[i]) == b.field[i] -> matches(b, e, i + 1),
+        _ -> (false)
+    }
+}
+machine lower(
+    c: u8
+) -> u8 {
+    match c >= 65 && c <= 90 {
+        true -> c +| 32,
+        false -> c
+    }
+}
+
+public machine can(
+    b: @State,
+    verb: u64
+) -> bool {
+    let e: |api|::Entry = selected(b);
+    transition {
+        b.ticket != 0 || b.list.epoch == 0 -> (false),
+        verb == |api|::OPEN && e.kind == |api|::FOLDER -> (true),
+        !|api|::supports(b.list.flags, verb) -> (false),
+        verb == |api|::CREATE || verb == |api|::MKDIR -> (!b.apps),
+        e.id == 0 -> (false),
+        verb == |api|::OPEN -> (true),
+        verb == |api|::COPY -> (e.kind == |api|::TEXT),
+        _ -> (!b.apps && e.kind != |api|::PROGRAM)
+    }
+}
+
+public machine begin(
+    b: @mutable State,
+    verb: u64
+) -> u64
+    terminates?
+{
+    let e: |api|::Entry = selected(b);
+    transition {
+        !can(b, verb) -> (0),
+        verb == |api|::OPEN && e.kind == |api|::FOLDER -> {
+            b.folder = e.id;
+            reset(b);
+            0
+        },
+        verb == |api|::OPEN -> {
+            b.target = e;
+            verb
+        },
+        _ -> {
+            let target: |api|::Entry = match verb == |api|::CREATE || verb == |api|::MKDIR {
+                true -> parent(b),
+                false -> e
+            };
+            let blank: [u8; 24];
+            b.target = target;
+            b.form = verb;
+            b.field = blank;
+            b.used = 0;
+            b.armed = false;
+            b.dirty = true;
+            match verb == |api|::MOVE {
+                true -> filter(b),
+                false -> {
+                }
+            };
+            0
+        }
+    }
+}
+public machine submit(
+    b: @mutable State
+) -> u64
+    terminates?
+{
+    let e: |api|::Entry = selected(b);
+    transition {
+        b.ticket != 0 -> (0),
+        b.form == 0 -> begin(b, |api|::OPEN),
+        b.form == |api|::MOVE && b.count != 0 -> {
+            b.destination = e.id;
+            b.form
+        },
+        b.form == |api|::DELETE -> (b.form),
+        b.form != |api|::MOVE && b.used > 0 && b.used <= 24 && b.field[b.used - 1] != 32 -> (b.form),
+        _ -> (0)
+    }
+}
+public machine request(
+    b: @State,
+    verb: u64
+) -> [u64; 8] {
+    let n: u64 = match b.form != 0 && b.used <= 24 {
+        true -> b.used,
+        false -> 0
+    };
+    let name: [u8; 24] = b.field;
+    |api|::request(b.list.epoch, verb, b.target, @name[0..n], b.destination)
+}

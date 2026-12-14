@@ -11,6 +11,7 @@ use catalogue/resources.omg;
 use session/input.omg;
 use dock_report.omg;
 use session/actions.omg;
+use session/approval.omg;
 use settings/settings.omg;
 use settings/persistence.omg;
 use management.omg;
@@ -34,6 +35,8 @@ public machine session(
         |local_state|::Phase::Clocked -> clocked(s, p),
         |local_state|::Phase::Tasked -> tasked(s, p),
         |local_state|::Phase::Managed -> managed(s, p),
+        |local_state|::Phase::Reviewed -> |approval|::reviewed(s, p),
+        |local_state|::Phase::Decided -> |approval|::decided(s, p),
         |local_state|::Phase::Avail -> availability(s, p),
         |local_state|::Phase::Observed -> observed(s, p),
         |local_state|::Phase::Polled -> polled(s, p),
@@ -262,10 +265,13 @@ machine availability(
         let next: u64 = ticket(p);
         s.dirty = s.dirty || s.saves != next;
         s.saves = next;
-        observe(s, p)
+        transition s.has_browser && !s.editing && s.confirming == 0 {
+            true -> |approval|::check(s, p),
+            false -> observe(s, p)
+        }
     }
 }
-machine observe(
+public machine observe(
     s: @mutable |local_state|::State,
     p: @mutable |operations|::Exchange
 ) -> |operations|::Command {
@@ -359,6 +365,7 @@ machine polled(
         p: @mutable |operations|::Exchange
     ) -> |operations|::Command {
         s.epoch = p.frame[1];
+        s.presented_question = 0;
         s.width = p.frame[2];
         s.height = p.frame[3];
         s.scene = false;

@@ -1,0 +1,97 @@
+// Ask the owner for one trusted review. A pending program cannot feed
+// input to this bar. Ignore the input batch that caused it to appear.
+use {matrix_service}/requests/documents.omg;
+use state.omg as app;
+use operations.omg as op;
+use transport.omg;
+use session/session.omg;
+use {protocol}/main.omg;
+use {decisions}/layout.omg;
+
+public machine check(
+    s: @mutable |app|::State,
+    p: @mutable |op|::Exchange
+) -> |op|::Command {
+    |transport|::interaction(s, p, |app|::Phase::Reviewed, |documents|::REVIEW, 0, 0, 0, 0, 0, 0, 0)
+}
+public machine reviewed(
+    s: @mutable |app|::State,
+    p: @mutable |op|::Exchange
+) -> |op|::Command {
+    let valid: bool = |transport|::status(p) == 0 && p.frame[1] != 0 && p.frame[2] >= |documents|::CREATE && p.frame[2] <= |documents|::SAVE && p.frame[3] > 0
+        && p.frame[3] <= 24 && p.frame[7] == 0;
+    let serial: u64 = match valid {
+        true -> p.frame[1],
+        false -> 0
+    };
+    match serial != s.approval[1] {
+        true -> {
+            let empty: [u64; 8];
+            s.approval = match valid {
+                true -> p.frame,
+                false -> empty
+            };
+            s.presented_question = 0;
+            s.dirty = true;
+            s.cancel = true;
+        },
+        false -> {
+        }
+    };
+    |session|::observe(s, p)
+}
+
+public machine input(
+    s: @mutable |app|::State,
+    p: @mutable |op|::Exchange
+) -> |op|::Command {
+    let serial: u64 = s.approval[1];
+    let epoch: u64 = s.epoch;
+    let left: u64 = (s.width -| 572) / 2;
+    let pressed: bool = s.clicked && |layout|::inside(s.snapshot[7], 16, 32);
+    let keyboard: bool = s.snapshot[5] & 255 == |main|::KEY && s.snapshot[7] == |main|::PRESS;
+    let positive: bool = pressed && |layout|::inside(s.snapshot[6], left +| 196, 180);
+    let negative: bool = pressed && |layout|::inside(s.snapshot[6], left +| 392, 180);
+    transition {
+        !s.scene || serial != s.presented_question -> {
+            match !s.more {
+                true -> {
+                    s.presented_question = serial;
+                },
+                false -> {
+                }
+            };
+            transition {
+                _ -> |session|::after_input(s, p)
+            }
+        },
+        keyboard && (s.snapshot[6] == |main|::LEFT || s.snapshot[6] == |main|::RIGHT) -> {
+            s.cancel = !s.cancel;
+            s.dirty = true;
+            transition {
+                _ -> |session|::after_input(s, p)
+            }
+        },
+        positive || negative || (keyboard && s.snapshot[6] == |main|::ENTER) -> {
+            let allow: u64 = match positive || (!negative && !s.cancel) {
+                true -> 1,
+                false -> 0
+            };
+            transition {
+                _ -> |transport|::interaction(s, p, |app|::Phase::Decided, |documents|::DECIDE, serial, allow, epoch, 0, 0, 0, 0)
+            }
+        },
+        _ -> |session|::after_input(s, p)
+    }
+}
+public machine decided(
+    s: @mutable |app|::State,
+    p: @mutable |op|::Exchange
+) -> |op|::Command {
+    let empty: [u64; 8];
+    s.approval = empty;
+    s.presented_question = 0;
+    s.force_refresh = true;
+    s.dirty = true;
+    |session|::cycle(s, p)
+}

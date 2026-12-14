@@ -1,0 +1,169 @@
+// Files is a client of the current workspace. Only this launch path
+// installs a catalogue. No metadata query obtains a document body.
+use {delivery}/browser.omg as files;
+use {engine}/process.omg as runner;
+use {contracts}/executable.omg;
+use {decisions}/catalogue/assets.omg;
+use {services}/types.omg;
+use packages.omg;
+use launcher.omg;
+use cabinet.omg;
+use guest.omg;
+use screen.omg;
+
+public const PROGRAM_BASE: u64 = 64;
+public data Client {
+    process: |runner|::Process;
+    provider: u64;
+    incarnation: u64;
+    revision: u64;
+    catalogue: u64;
+    locked: bool;
+    pressed: bool;
+    gesture: bool;
+}
+
+public machine compatible(p: @|packages|::Package) -> bool terminates? {
+    let b: |types|::Binding = |packages|::binding(p, false);
+    p.length != 0 && |executable|::recognizes(@p.bytes[..]) && b.status == 0 && b.mask == |types|::INTERACTION
+}
+
+public machine stop(c: @mutable Client) {
+    |files|::revoke(@mutable c.process.session.browser);
+    c.process.state = |runner|::EMPTY;
+    c.provider = 0;
+    c.gesture = false;
+    c.pressed = false;
+}
+
+public machine start(c: @mutable Client, app: @|packages|::Package, source: u64,
+    s: @mutable |screen|::Screen) terminates? {
+    match c.process.state == |runner|::EMPTY && c.incarnation < 0xffffffffffffffff && compatible(app) {
+        true -> {
+            |guest|::launch(@mutable c.process, app, false, s, true);
+            c.incarnation = c.incarnation +| 1;
+            c.provider = source;
+            c.gesture = false;
+            c.pressed = false;
+        },
+        false -> {}
+    }
+}
+
+public machine refresh(c: @mutable Client, bar: @|launcher|::Launcher, docs: @|cabinet|::Cabinet) terminates? {
+    let epoch: u64 = c.process.session.browser.catalogue.epoch;
+    transition {
+        c.process.state == |runner|::EMPTY -> {},
+        bar.owner.no_app_storage || docs.role != c.provider || epoch == 0xffffffffffffffff -> stop(c),
+        epoch != 0 && c.revision == docs.revision && c.catalogue == bar.catalogue_revision
+            && c.locked == bar.directory.read_only -> {},
+        _ -> {
+            c.revision = docs.revision;
+            c.catalogue = bar.catalogue_revision;
+            c.locked = bar.directory.read_only;
+            c.gesture = false;
+            |files|::finish(@mutable c.process.session.browser, false);
+            mutable listing: |files|::Catalogue;
+            listing.epoch = epoch +| 1;
+            listing.flags = match c.locked { true -> 2, false -> 254 };
+            entries(@mutable listing, docs, 0);
+            app(@mutable listing, 2, 1, "Colors");
+            app(@mutable listing, 3, 1, "Notes");
+            installed(@mutable listing, bar, c.provider, 0);
+            installed(@mutable listing, bar, c.provider, 1);
+            c.process.session.browser.catalogue = listing;
+            match epoch != 0 { true -> { _ = |runner|::wake(@mutable c.process); }, false -> {} };
+        }
+    }
+}
+machine entries(listing: @mutable |files|::Catalogue, docs: @|cabinet|::Cabinet, i: u64) terminates? {
+    let k: u64 = listing.count;
+    transition i < 32 && k < 48 {
+        true -> {
+            let item: |cabinet|::Entry = docs.items[i];
+            match item.revision != 0 {
+                true -> {
+                    listing.items[k] = |files|::Entry {
+                        id: i + 1, revision: item.revision, name: item.name, length: item.length,
+                        kind: match item.folder { true -> |files|::FOLDER, false -> |files|::TEXT },
+                        parent: item.parent
+                    };
+                    listing.count = k + 1;
+                },
+                false -> {}
+            };
+            transition { _ -> entries(listing, docs, i + 1) }
+        },
+        false -> {}
+    }
+}
+
+public machine title(bar: @|launcher|::Launcher, slot: u64, name: @mutable [u8; 24]) -> u64
+requires slot < 2 terminates? {
+    transition { _ -> read(@bar.directory.cards[slot].title, name, 0) }
+    machine read(words: @[u64; 4], name: @mutable [u8; 24], i: u64) -> u64 terminates? {
+        transition i < 13 && words[0] == |assets|::TITLE {
+            true -> {
+                let ch: u64 = (words[1 + i / 8] >> ((i % 8) * 8)) & 255;
+                transition ch >= 32 && ch <= 126 {
+                    true -> { name[i] = ch as u8; transition { _ -> read(words, name, i + 1) } },
+                    false -> (i)
+                }
+            },
+            false -> (i)
+        }
+    }
+}
+machine installed(listing: @mutable |files|::Catalogue, bar: @|launcher|::Launcher, role: u64, k: u64)
+requires k < 2 terminates? {
+    transition bar.owner.offered[k] && bar.directory.cards[k].present && k + 5 != role {
+        true -> {
+            mutable name: [u8; 24];
+            let n: u64 = title(bar, k, @mutable name);
+            let revision: u64 = bar.catalogue_revision;
+            transition n > 0 && n <= 13 {
+                true -> app(listing, k + 5, revision, @name[0..n]),
+                false -> app(listing, k + 5, revision, match k == 0 { true -> "Installed 1", false -> "Installed 2" })
+            }
+        },
+        false -> {}
+    }
+}
+machine app(listing: @mutable |files|::Catalogue, id: u64, revision: u64, name: @[u8]) terminates? {
+    let i: u64 = listing.count;
+    match i < 48 && revision != 0 && name.length <= 24 {
+        true -> {
+            listing.items[i].kind = |files|::PROGRAM;
+            listing.items[i].id = PROGRAM_BASE +| id;
+            listing.items[i].revision = revision;
+            listing.items[i].length = name.length;
+            copy(@mutable listing.items[i].name, name, 0);
+            listing.count = i + 1;
+        },
+        false -> {}
+    }
+    machine copy(dst: @mutable [u8; 24], src: @[u8], i: u64) terminates? {
+        transition i < src.length && i < 24 {
+            true -> { dst[i] = src[i]; transition { _ -> copy(dst, src, i + 1) } },
+            false -> {}
+        }
+    }
+}
+
+// The role can propose changes, never publish directly. The caller
+// revalidates the same shelf, epoch and pending ticket after consent.
+public machine mutate(c: @mutable |cabinet|::Cabinet, a: |files|::Intent) -> bool terminates? {
+    let n: u64 = a.length;
+    let version: u64 = c.revision;
+    let source: |cabinet|::Entry = |cabinet|::entry(c, a.id);
+    transition {
+        n > 24 -> (false),
+        a.verb == |files|::CREATE || a.verb == |files|::MKDIR ->
+            (|cabinet|::create(c, a.id, version, @a.name[0..n], a.verb == |files|::MKDIR).status == 0),
+        a.verb == |files|::RENAME -> (|cabinet|::rename(c, a.id, a.revision, @a.name[0..n]).status == 0),
+        a.verb == |files|::COPY -> (|cabinet|::copy(c, a.id, a.revision, source.parent, @a.name[0..n]).status == 0),
+        a.verb == |files|::MOVE -> (|cabinet|::move(c, a.id, a.revision, a.destination).status == 0),
+        a.verb == |files|::DELETE -> (|cabinet|::remove(c, a.id, a.revision).status == 0),
+        _ -> (false)
+    }
+}

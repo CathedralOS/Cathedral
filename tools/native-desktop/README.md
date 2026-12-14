@@ -4,8 +4,8 @@ Select **Windows** in VS Code's **Run and Debug** menu and press **F5**.
 Choose **Fresh install** for a temporary session or **Saved install** to
 keep users, apps and files between runs. Both choices build the native
 desktop and open the user picker. With LLVM available, Windows F5 also
-[stages Chooser, Background, Notes and Colors](STOCK.md) and verifies the
-four Cathedral executables before startup. Without LLVM or with the direct
+[stages Chooser, Background, Notes, Colors, Files and Folio](STOCK.md) and verifies the
+six Cathedral executables before startup. Without LLVM or with the direct
 launch below, the desktop uses linked versions of these apps. This choice does not change the
 interpreter used for independent installs.
 
@@ -35,9 +35,8 @@ To arrange open apps side by side, click the four-square grid and press
 **T** or choose the split rectangle. Press **S** with the grid open or
 choose the single rectangle to maximize the apps again. The controls appear
 when there's room in the expanded bar. Click a pane to focus it. The layout
-belongs to the active Matrix and lasts for this session. Owner tools such as
-Files float above the apps. On Windows the nested desktop still uses the
-parent's work area when selected. On QEMU a nested desktop can occupy a pane.
+belongs to the active Matrix. [Saved workspaces](CABINET.md) remember explicit layout changes. Owner tools such as
+Files float above the apps. On QEMU a nested desktop can occupy a pane.
 
 For larger text and controls in an installed app, click **1x** in its title
 bar. Click **2x** to switch back. This also works for staged Notes and
@@ -48,16 +47,26 @@ windows keep their original size.
 
 A client smaller than 520 × 288 temporarily returns to 1x. Widen or
 maximize the window to restore 2x. The choice stays with the running
-instance through minimize and restore. A new instance opens at 1x.
+instance through minimize and restore. A new independent launch opens
+at 1x. The Files browser and a document opened for editing request 2x
+whenever the window is large enough.
 
 Each Matrix keeps its own stacking order. Opening **Nested** gives the
 child the whole work area and its own bar. The parent keeps its windows.
-Click a parent app or press F7 to return. Window positions live for the
-session. Saving an install keeps committed records and preferences.
+On Windows press **Ctrl+F11** inside a nested desktop to float it above
+the parent's apps. Drag the top strip to move it or the right or bottom
+edge to resize it. Release to apply the outline. The upper-right square
+or **Ctrl+F11** maximizes it again. Its own bar stays inside the frame.
+
+Click an exposed parent app or press **F7** to return. **F11** reopens
+the child in the same place. Its frame position lasts for this session.
+If the parent work area drops below 616 × 456, the child temporarily
+fills the area. Widen or enlarge the parent to restore its frame.
 
 | Shortcut | What opens |
 | --- | --- |
-| Ctrl+E | Files, with published notes and the local app catalogue |
+| Ctrl+E | [Files](UTILITIES.md#edit-a-workspace-document) and the local app catalogue |
+| Ctrl+D | Published Notes, including [Open copy](UTILITIES.md#open-a-copy) |
 | Ctrl+, | Settings for this Matrix |
 | Ctrl+T | Tasks, with the current catalogue of running apps |
 | Ctrl+M | Monitor, with interpreter and storage counters |
@@ -208,7 +217,7 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
    Right-click the closed app on the active bar and choose **Remove**
    to delete that installation and its private files.
 
-Try [Folio](../../source/distribution/applications/folio/README.md) for a small
+New profiles created with the [staged desktop](STOCK.md) have [Folio](../../source/distribution/applications/folio/README.md) in the first install slot. Existing profiles can install `build/apps/Folio.cxe` with **Insert**. Launch it from the bar for a small
 file editor that runs as an independent CXE. Save two files and press F4
 to browse them. Each Matrix has its own copy and private volume. Removing
 the app deletes that volume.
@@ -237,6 +246,22 @@ instructions, traps and exhausted budgets stop that task. The host
 never executes guest code natively and never forwards an unknown call
 to Windows. These are in-process development checks. Use the guest
 kernel for full syscall coverage and hardware tests.
+
+### Choose a Files app
+
+Right-click a closed installed CXE and choose **Use as Files**. Check
+the app number and approve access to this Matrix's catalogue. The new
+browser opens immediately. Opening the same CXE from an ordinary app
+icon still gives it an ordinary app session. Close the browser and
+right-click its installed icon to **Reset Files**. Removing it restores
+the default too. Each nested Matrix has its own choice.
+
+For a test replacement, install `build/apps/Files.cxe` with **Insert**.
+Use the same role menu as any independent provider. [The browser
+protocol](../../source/distribution/desktop/documents/browser.omg)
+requires Interaction and runs without Storage. An unrelated app can
+run in this slot but may have no interface for browsing. Use the
+owner's menu to reset it.
 
 ### Update an installed CXE
 
@@ -445,19 +470,21 @@ A malformed declaration rejects the replacement.
 The [Windows storage adapter](storage.omg) exclusively opens
 `build/native-workspace.bin` relative to the working directory. Start
 from the repository root after building. Close an existing saved window
-before opening another. The [checkpoint](snapshot.omg) contains profiles,
-Colors records, saved layouts, Notes and references to installed programs
-and their committed files for each user and level. Drafts and running
-tasks stay in memory. The file contains plaintext developer data.
+before opening another. The [checkpoint](snapshot.omg) keeps profiles,
+Colors, settings, published Notes, installed programs and their committed
+private files. It also saves [Files documents, the Files handler and window
+positions](CABINET.md) separately for each user and Matrix level.
+Drafts and running tasks stay in memory. The file contains plaintext developer data.
 It is independent of the QEMU disk. Keep a copy outside `build/` before
 cleaning build products if you want to keep the data.
 
-After a change the host writes installed snapshots and their
-[private records](archive.omg) into the alternate bank, then publishes
-and flushes the corresponding 20 KiB checkpoint. The two original
-checkpoint slots are still at the beginning of the file. The extension
-is bounded at about 73 MiB including both generations. Older workspaces
-open with empty install slots. Back up before switching versions, since
+After a change the host writes the programs, [private records](archive.omg),
+directories and placement preferences into the alternate bank, then
+publishes and flushes the corresponding 20 KiB checkpoint. The two original
+checkpoint slots are still at the beginning of the file. Both generations
+fit in 76,685,312 bytes (about 73 MiB). Older workspaces keep their existing
+records and start with defaults for any missing features.
+Back up before switching versions, since
 older builds cannot open the extended file. Removal is logical and
 earlier generations may retain the old bytes. If writing fails, a warning appears below the desktop. Press F5 in the window
 to retry. At startup the host checks both generations and reports recovery
@@ -490,7 +517,9 @@ the distribution's [Chooser](../../source/distribution/applications/chooser/app/
 [Background](../../source/distribution/applications/background/app/main.omg),
 [Colors](../../source/distribution/applications/colors/app/main.omg) and
 [Notes](../../source/distribution/applications/notes/app/main.omg) packages for direct launches.
-With both staging arguments, CINE interprets their four CXEs instead.
+With staged applications CINE interprets those four CXEs.
+[Files and Folio](UTILITIES.md#edit-a-workspace-document) also run as
+independent CXEs when the launcher supplies their digests.
 The [Chooser provider](hosted_chooser.omg) receives only the requests
 needed to serve the local directory, display, placement and app catalogue.
 [Workspace](workspace.omg) runs a separate instance of the launcher for
@@ -500,7 +529,9 @@ through the picker and each visible level using Cathedral's
 [World library](../../source/platform/libraries/matrix/world/level.omg).
 World assigns local group and channel names and captures a press for the
 original child. Windows capture keeps releases outside the window visible.
-Each owner delegates only its application rectangle to a nested Matrix.
+Each owner delegates only the child's client rectangle to a nested
+Matrix. In [floating mode](nesting.omg) the parent keeps the frame and
+the surrounding area. A move or resize issues the new layout on release.
 Its Chooser keeps a separate grant for its bar and can receive clicks
 while its child has keyboard focus. [Task management](tasks.omg)
 uses the stock Matrix [instance catalogue](../../source/distribution/matrix/service/children/workspace/catalogue.omg)
@@ -591,8 +622,9 @@ catalogue rows and short receive limits, released page
 charges and the effect of closing a launcher endpoint on nested launch.
 With both [staging arguments](STOCK.md), it also drives the interpreted
 picker and launcher, checks nested app launches and applies layout changes.
-Test window creation, key dispatch and title-bar close
-separately with the GUI.
+The regular suite checks floating nested desktops, parent focus, drag
+and resize previews, small-screen fallback and draft retention. Test
+window creation, key dispatch and title-bar close separately with the GUI.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/native-desktop-check tools/native-desktop/build.omg

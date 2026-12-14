@@ -1,0 +1,69 @@
+// Keep Notes' 30-column text, line layout and cursor. Present its two
+// retained decoration slots as Jot's document controls instead of tabs
+// and an in-app close box. The containing desktop owns the window frame.
+use {runtime}/kernel.omg;
+use {client}/service.omg;
+use {client}/view.omg as presentation;
+use {notes}/operations.omg as op;
+use {folio}/page.omg;
+use {folio}/input.omg;
+use {folio}/files.omg;
+use controls.omg;
+
+public machine send(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @|files|::Cabinet,
+    command: |op|::Command
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition command {
+        |op|::Command::Paint { epoch, surface, width, height, color } ->
+            blocks? |service|::send(gate, io, @b.editor, |op|::Command::Paint { epoch: epoch, surface: surface, width: width, height: height, color: 0x0c1524 }),
+        |op|::Command::PublishText { image } -> blocks? publish(gate, io, b, image, 48),
+        |op|::Command::Decorate { image, decoration } -> {
+            mutable p: |page|::Page;
+            let footer: bool = decoration in |op|::Decoration::Close;
+            let offset: u64 = match footer {
+                true -> {
+                    |controls|::footer(@mutable p, b);
+                    96
+                },
+                false -> {
+                    |controls|::header(@mutable p, b);
+                    0
+                }
+            };
+            transition blocks? |presentation|::stage(gate, io, @p, 0) {
+                true -> blocks? publish(gate, io, b, image, offset),
+                false -> (false)
+            }
+        },
+        _ -> blocks? |service|::send(gate, io, @b.editor, command)
+    }
+}
+
+machine publish(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @|files|::Cabinet,
+    slot: |op|::Image,
+    offset: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let image: |op|::Image = |op|::Image {
+        epoch: slot.epoch,
+        surface: slot.surface,
+        x: |input|::left(b.editor.width),
+        y: |input|::top(b.editor.height) +| offset,
+        width: 240,
+        height: 48
+    };
+    blocks? |service|::send(gate, io, @b.editor, |op|::Command::PublishText { image: image })
+}

@@ -12,13 +12,14 @@ same app in a child Matrix starts an independent instance.
 
 [The harness](../boot-harness-rs/harness/bundle.omg) handles
 `--stock-apps <repo> <compiler> <host-target> [omega-lib-root] [llvm-bin-dir]`.
-Its [packaging step](../boot-harness-rs/harness/stock.omg) stages four
-executables in `build/apps` and prints two separate arguments.
+Its [packaging step](../boot-harness-rs/harness/stock.omg) stages six
+executables in `build/apps` and prints three separate arguments.
 
 | Option | First file | Second file |
 | --- | --- | --- |
 | `--stock=<Notes digest><Colors digest>` | `Notes.cxe` | `Colors.cxe` |
 | `--shell=<Background digest><Chooser digest>` | `Background.cxe` | `Chooser.cxe` |
+| `--files=<Files digest><Folio digest>` | `Files.cxe` | `Folio.cxe` |
 
 Each digest is the 64 lowercase hexadecimal digits of BLAKE3 over the entire
 staged file, including metadata. The trusted launcher supplies the arguments
@@ -27,7 +28,7 @@ from the repository root after any saved-session and size options.
 [The desktop](stock.omg) reads each file once. All supplied snapshots must match
 their pins, parse as Cathedral executables and declare the expected service
 contracts before any can launch. Invalid pins, duplicate options and
-reusing a digest for two roles abort startup. Omitting either option selects
+reusing a digest for two roles abort startup. Omitting an option selects
 the linked implementations for that pair, including when the launcher
 lacks the LLVM tools to stage the apps. Leftover files have no effect.
 
@@ -38,6 +39,15 @@ role assignment distinguishes their digests.
 A separately opened or installed CXE stays on the [independent package
 path](packages.omg) even with identical bytes, icon, title and filename.
 It cannot claim a stock store or occupy a stock role.
+
+## Files and Folio
+
+The owner launches [Files](../../source/distribution/applications/files/README.md)
+on demand. Only the role launch gets a catalogue. [New user creation](workspace.omg)
+seeds each of that user's three shelves with Folio as a removable install.
+Older accounts keep their installs. A Files digest alone can also run the
+browser without seeding an editor. To replace the browser see
+[Choose a Files app](README.md#choose-a-files-app).
 
 ## Shell
 
