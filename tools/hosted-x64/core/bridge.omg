@@ -33,6 +33,7 @@ public data Session {
     grant: u64;
     acquired: bool;
     bell: bool;
+    owner_bell: bool;
     wake: bool;
 }
 
@@ -61,6 +62,10 @@ public machine handle(m: @mutable |cpu|::Cpu, s: @mutable Session) -> bool {
             -> |objects|::handle(m, @mutable s.object, |storage|::TX),
         |objects|::handle(m, @mutable s.object, TX) -> (true),
         (op == |user|::MEMORY_PAGES || op == |user|::MEMORY_MAP_SHARED) && b == 0 && c == 0 -> mapping(m, s, op, a),
+        op == |user|::NOTIFY_WAIT && a == |owner|::WAIT && s.owner_bell && c == 1 -> {
+            s.owner_bell = false;
+            transition { _ -> |execute|::reply(m, |user|::NOTIFY_SIGNALED) }
+        },
         op == |user|::NOTIFY_WAIT && a == WAIT && s.bell -> {
             s.bell = false;
             transition { _ -> |execute|::reply(m, |user|::NOTIFY_SIGNALED) }
@@ -125,7 +130,7 @@ terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
             let ready: bool = match kind {
                 0 -> (handle == |owner|::RX && |owner|::queued(s.step)) || (handle == RX && s.grant != 0)
                     || (handle == |storage|::RX && |storage|::queued(@s.storage)),
-                2 -> (handle == WAIT && s.bell) || (handle == WAKE && s.wake)
+                2 -> (handle == |owner|::WAIT && s.owner_bell) || (handle == WAIT && s.bell) || (handle == WAKE && s.wake)
                     || (handle == |storage|::WAIT && s.storage.bell),
                 _ -> false
             };
@@ -142,7 +147,7 @@ public machine waiting(m: @|cpu|::Cpu, s: @Session) -> bool {
     let a: u64 = m.regs[7];
     let n: u64 = m.regs[6];
     m.status == |cpu|::TRAP && m.regs[0] == |user|::EVENT_WAIT && s.acquired && !s.wake
-        && !s.bell && s.grant == 0 && m.regs[2] > s.tick && (n == 1 || n == 3)
+        && !s.owner_bell && !s.bell && s.grant == 0 && m.regs[2] > s.tick && (n == 1 || n == 3)
         && |cpu|::permits(m, a, n *| 16, |cpu|::READ)
         && |cpu|::input(m, a, 8) == |user|::WAIT_NOTIFICATION && |cpu|::input(m, a +| 8, 8) == WAKE
         && (n == 1 || (|cpu|::input(m, a +| 16, 8) == |user|::WAIT_NOTIFICATION

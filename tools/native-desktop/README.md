@@ -176,11 +176,12 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
    ticket and the services available here. Switch apps or open **Nested**
    to pause it. Re-select the tile to resume the same instance. The other
    Matrix has its own installs. To run there, install another copy there.
-4. Close using the X on the task. After input, an installed app may have
-   unsaved work. Its owner asks before discarding that instance because
-   the interpreter has no general loss survey yet. Right-click a closed
-   install on the active bar to remove it and its private files. Cancel is
-   the default. Install the new file separately to try a different build.
+4. Close using the X on the task. After input, the owner checks for
+   unsaved work. A saved, responsive guest can close immediately. If it
+   reports changes, is still processing input or cannot answer, the
+   desktop asks before discarding the instance. Cancel is the default.
+   Right-click a closed install on the active bar to remove it and its
+   private files. Install another build separately to try it.
 
 Try [Folio](../../source/distribution/applications/folio/README.md) for a small
 file editor that runs as an independent CXE. Save two files and press F4
@@ -414,6 +415,24 @@ to retry. At startup the host checks both generations and reports recovery
 when a damaged slot leaves a usable one. If neither slot is usable the host
 refuses to open a nonempty file. Move it aside to start fresh. The checksum
 detects accidental corruption and provides no authentication.
+
+## What happens on close
+
+[The owner](loss.omg) checks the requested ticket before closing a client.
+A Matrix close also checks the descendants it would retire, including
+inactive windows and parked children. A linked draft or unsaved layout
+still protects the workspace. A guest can answer only for itself.
+
+For an interpreted task at an eligible wait, [CINE](../hosted-x64/core/loss.omg)
+copies its execution state and issues Cathedral's LOSS request through
+the owner channel. This bounded inquiry cannot publish files, access the
+desktop or consume input. The copy is discarded after the answer. The
+live task continues where it stopped if the user cancels. Missing,
+malformed or late replies never count as a clean answer. A clean reply
+is valid only for that decision. It gives no authority to any other app.
+
+These checks protect drafts. Removing a closed install still deletes its
+private volume. A temporary workspace still loses its data on exit.
 
 ## Execution boundary
 

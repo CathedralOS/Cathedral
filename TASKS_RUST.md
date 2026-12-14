@@ -142,10 +142,11 @@ authenticity or Windows process isolation is implied.
 The saved workspace extends the two existing checkpoints with alternate
 program and private record banks. Back up before using an older host.
 Restart keeps program bytes, committed records and presentation choices.
-It never resumes interpreted execution without user selection. The host
-asks before discarding an interactive instance after input. A general
-guest LOSS exchange, more providers and less conservative storage limits
-remain follow-up work.
+It never resumes interpreted execution without user selection. The
+[desktop owner](tools/native-desktop/loss.omg) checks the affected
+instances before closing. After input, an installed program needs a clean
+LOSS answer or explicit discard. Additional service providers and larger
+private stores remain follow-up work.
 
 Windows x64 under Wine loaded a snapshot through the inspector and a
 second file through the native picker, launched both via Chooser, accepted
@@ -609,8 +610,26 @@ CXE with a private eight-file directory. Its [CINE check](tools/hosted-folio/REA
 exercises save, reopen, failed publication, withheld storage and the pixels
 of an empty row. Notes and Folio share the [desktop typeface](source/distribution/libraries/typography).
 Notes now supports pointer placement and Save, Copy and Next on its toolbar.
-Copy and Next preserve an unresolved save. Generic installed apps still
-need loss surveys to avoid conservative close prompts after input.
+Copy and Next preserve an unresolved save. Folio reports session-only
+files and uncertain writes even with an empty editor.
+
+The [interpreter's LOSS inquiry](tools/hosted-x64/core/loss.omg) runs a
+bounded copy at an eligible wait. A reply applies to one instance and
+one close decision. The copy gets the owner channel and clock with no
+file publication, rendering or queued input. Busy, stale, malformed
+and missing answers leave the guard in place. An app speaks for its
+own draft only. This is a usability contract with the app, independent
+of the host's checkpoint result.
+
+The workspace passed 40 linked checks and 52 with all four CXEs. The
+Windows build under Wine asked before discarding a Folio draft, kept
+it on Cancel and closed without another prompt after Save. The Linux
+tests covered active input, an installed Notes draft, parent X and a
+parked descendant during logout. Real app interpreter checks matched
+under Linux and Wine. A fresh QEMU Preview disk with the same updated
+Notes and Folio verified 1,267 records. It kept Folio open for a draft,
+closed it after a toolbar save and listed the revised file on relaunch.
+Formatting, ABI and source layout passed with 869 Omega package edges.
 
 The [interpreter](tools/hosted-x64/README.md) now batches bounded REP
 operations and recognizes repeated compare/branch sequences. Five

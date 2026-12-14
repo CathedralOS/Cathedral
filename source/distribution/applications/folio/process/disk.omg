@@ -41,7 +41,10 @@ public machine reload(
     transition {
         b.editor.temporary -> |files|::open(b, selected),
         b.editor.realm == 0 && !(blocks? bind(gate, io, @mutable b.editor)) -> |files|::failed(b),
-        blocks? list(gate, io, @b.editor, @mutable candidate, 0) -> |files|::loaded(b, @candidate),
+        blocks? list(gate, io, @b.editor, @mutable candidate, 0) -> {
+            |files|::loaded(b, @candidate);
+            io.context.pending_loss = false;
+        },
         _ -> |files|::failed(b)
     }
 }
@@ -189,14 +192,24 @@ public machine save(
 {
     let id: u64 = b.editor.current +| 1;
     let rev: u64 = b.editor.revision +| 1;
-    transition {
-        !|files|::writable(b) -> {
+    transition |files|::writable(b) {
+        true -> {
+            // Control can arrive during the exchange. Even an empty create
+            // has a publication at risk before any draft bytes differ.
+            io.context.pending_loss = true;
+            match {
+                b.editor.temporary -> {
+                    _ = |files|::saved(b, id, rev);
+                },
+                blocks? |service|::send(gate, io, @b.editor, |files|::publication(b)) -> accept(b, io.result.event.reply),
+                _ -> |files|::failed(b)
+            };
+            // An in-memory shelf is lost on exit even when the visible
+            // editor is clean. A failed write stays pending until readback.
+            io.context.pending_loss = b.editor.temporary || b.blocked;
         },
-        b.editor.temporary -> {
-            _ = |files|::saved(b, id, rev);
-        },
-        blocks? |service|::send(gate, io, @b.editor, |files|::publication(b)) -> accept(b, io.result.event.reply),
-        _ -> |files|::failed(b)
+        false -> {
+        }
     }
 }
 machine accept(

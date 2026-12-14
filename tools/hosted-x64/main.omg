@@ -1,3 +1,4 @@
+use loss_checks.omg;
 use volume_checks.omg;
 use block_checks.omg;
 use provider_checks.omg;
@@ -35,7 +36,7 @@ machine standard(p: @mutable |runner|::Process) blocks? terminates? {
         && |volume_checks|::verify(@mutable p.machine_state)
         && blocks? open(@mutable p.machine_state) && p.machine_state.ladders[0].count == 0
         && interact(p)
-        && blocks? persistent(p);
+        && blocks? persistent(p) && |loss_checks|::verify(p);
     match ok {
         true -> |console|::Console::write_line("PASS: interpreted startup, denied owner, exit, memory limits and preemption"),
         false -> { |console|::Console::write_line("FAIL: expected a Cathedral Colors, Background or Notes build/preview.cxe (also accepts .cth or .elf)"); report(@p.machine_state); }
@@ -208,11 +209,16 @@ machine key(p: @mutable |runner|::Process, code: u64) -> bool terminates? {
 machine saved(p: @mutable |runner|::Process, colors: bool) -> bool blocks? terminates? {
     let before: u64 = fingerprint(p, colors);
     let writes: u64 = p.session.storage.scope.volume.writes;
-    let ok: bool = match colors { true -> key(p, 5), false -> key(p, 15) && key(p, 6) };
+    let clean: bool = |loss_checks|::reported(p, false);
+    let ok: bool = match colors {
+        true -> key(p, 5),
+        false -> key(p, 15) && |loss_checks|::reported(p, true) && key(p, 6)
+    };
+    let safe: bool = |loss_checks|::reported(p, false);
     let after: u64 = fingerprint(p, colors);
     let files: |volume|::Volume = p.session.storage.scope.volume;
     show(p);
-    transition ok && before != after && files.writes == writes +| 1 && files.count == 1
+    transition clean && safe && ok && before != after && files.writes == writes +| 1 && files.count == 1
         && (blocks? launch(p, files)) && after == fingerprint(p, colors)
         && p.session.storage.scope.volume.writes == files.writes && !p.session.storage.scope.live
         && !|cpu|::permits(@p.machine_state, |cpu|::page_address(9), 1, |cpu|::READ) {

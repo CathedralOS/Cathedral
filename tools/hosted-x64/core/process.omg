@@ -5,6 +5,7 @@ use state.omg as cpu;
 use bridge.omg;
 use mail.omg;
 use execute.omg;
+use loss.omg;
 
 public const EMPTY: u64 = 0;
 public const ACTIVE: u64 = 1;
@@ -61,6 +62,27 @@ public machine respond(p: @mutable Process, frame: @[u64; 8], payload: @[u64; 51
         @mutable p.view, frame, payload, bytes) {
         true -> { p.state = ACTIVE; true },
         false -> (false)
+    }
+}
+
+public data Loss [copy] {
+    case Unknown;
+    case Dirty;
+    case Clean;
+}
+
+// Explicit close-time inquiry. Eligibility and the answer concern this
+// parked task alone. No result is cached across input or another launch.
+public machine survey(p: @mutable Process) -> Loss terminates? {
+    transition p.state == PARKED && p.view.count == 0 && |loss|::eligible(@p.machine_state, @p.session) {
+        true -> {
+            transition |loss|::probe(@p.machine_state, p.session.tick) {
+                0 -> (Loss::Clean),
+                1 -> (Loss::Dirty),
+                _ -> (Loss::Unknown)
+            }
+        },
+        false -> (Loss::Unknown)
     }
 }
 
