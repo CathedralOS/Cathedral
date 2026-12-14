@@ -593,6 +593,25 @@ sources as CXE. Startup roles, noninteractive profiles and older Preview
 templates retain their existing encodings. Existing saved guest disks
 are not reformatted.
 
+#### App presentation in the direct link
+
+An optional [presentation.json](tools/omega-user/README.md#app-title-and-icon)
+beside `process.json` supplies a title and optional artwork for `--build-cxe`.
+The linker and packager share the [record writer](tools/presentation/records.omg).
+The link receipt includes the input hash. The compiler's wrapper inputs
+and the ELF link are unchanged. Stock staging can still set titles from
+the distribution profile.
+
+With Omega `a2c7dfc721a` and LLVM 19 on Linux, the direct Folio link matched
+the previously packaged Windows and QEMU Preview app byte for byte. Only
+the last 64 bytes differed from the bare build. Component timestamps and
+all four stock pins were unchanged. Adding, editing and deleting the file
+invalidated the link cache. Invalid input and concurrent changes failed
+without replacing the good image or receipt. The harness, linker and
+Folio process checks ran on Linux and under Wine. The Windows linker
+also accepted a cached image with relative receipt paths from Linux.
+The complete compiler and LLVM build ran on Linux only.
+
 #### Interactive desktop and shared applications
 
 The [Windows desktop](tools/native-desktop/README.md#work-with-several-windows)

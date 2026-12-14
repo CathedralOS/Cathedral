@@ -7,8 +7,13 @@ title footer appended. A 32-byte icon can precede the title.
 
 ## Build a Cathedral image
 
-Start with a [direct Omega build](../omega-user/README.md#build-a-cathedral-executable)
-of a trusted x86-64 application. From the repository root run
+When you own the app's source, a [presentation.json](../omega-user/README.md#app-title-and-icon)
+can supply its title and icon during the ordinary CXE build. The linker
+and this tool use the same [record writer](../presentation/records.omg).
+
+To decorate a separate copy of a trusted x86-64 application, start with a
+[direct Omega build](../omega-user/README.md#build-a-cathedral-executable).
+From the repository root run
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/tools/elf-trim tools/elf-trim/build.omg

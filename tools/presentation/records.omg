@@ -1,0 +1,169 @@
+// The direct CXE linker and the post-link packager must emit identical
+// resource bytes. Finish validating both inputs before writing either slot.
+use {decisions}/catalogue/assets.omg;
+use {decisions}/catalogue/resource.omg;
+use {omega}/language/core/math/nat.omg;
+use hex.omg as digits;
+
+public machine write(title: @[u8], icon_hex: @[u8], slot: @mutable [u8]) -> bool reaches none terminates? {
+    mutable name: [u8; 32];
+    transition slot.length == 64 && build_title_record(title, @mutable name) {
+        true -> {
+            let icon: [u64; 4] = match icon_hex.length == 0 {
+                true -> stock_icon(@name),
+                false -> custom_icon(icon_hex)
+            };
+            transition icon_hex.length == 0 || icon[0] == |assets|::ICON {
+                true -> {
+                    mutable art: [u8; 32];
+                    encode(@icon, @mutable art, 0);
+                    install(slot, @art, @name, 0);
+                    true
+                },
+                false -> (false)
+            }
+        },
+        false -> (false)
+    }
+}
+machine install(slot: @mutable [u8], art: @[u8; 32], title: @[u8; 32], i: u64)
+requires slot.length == 64
+terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+    transition i < 32 {
+        true -> {
+            slot[i] = art[i];
+            slot[i + 32] = title[i];
+            transition { _ -> install(slot, art, title, i + 1) }
+        },
+        false -> {}
+    }
+}
+
+public machine stock_icon(title: @[u8; 32]) -> [u64; 4] {
+    |assets|::stock(label(title, 0, 0))
+}
+
+// Validate a distribution display title (1..13 printable ASCII bytes without
+// leading or trailing spaces) and construct its 32-byte CTHTIT01 footer.
+public machine build_title_record(title: @[u8], out: @mutable [u8; 32]) -> bool
+reaches none
+terminates? {
+    transition title.length >= 1 && title.length <= 13 {
+        true -> check_outer(title, out),
+        _ -> false
+    }
+
+    machine check_outer(title: @[u8], out: @mutable [u8; 32]) -> bool
+    requires title.length >= 1 && title.length <= 13
+    terminates? {
+        let first: u8 = title[0];
+        let last: u8 = title[title.length - 1];
+        transition first != 32 && last != 32 {
+            true -> check_ascii(title, 0, out),
+            _ -> false
+        }
+    }
+
+    machine check_ascii(title: @[u8], i: u64, out: @mutable [u8; 32]) -> bool
+    requires title.length >= 1 && title.length <= 13
+    terminates? {
+        transition i < title.length {
+            true -> step_ascii(title, i, out),
+            _ -> write_record(title, out)
+        }
+    }
+
+    machine step_ascii(title: @[u8], i: u64, out: @mutable [u8; 32]) -> bool
+    requires title.length >= 1 && title.length <= 13 && i < title.length
+    terminates? {
+        let c: u8 = title[i];
+        transition c >= 32 && c <= 126 {
+            true -> check_ascii(title, i + 1, out),
+            _ -> false
+        }
+    }
+
+    machine write_record(title: @[u8], out: @mutable [u8; 32]) -> bool
+    requires title.length >= 1 && title.length <= 13
+    terminates? {
+        // Magic: "CTHTIT01"
+        out[0] = 67;
+        out[1] = 84;
+        out[2] = 72;
+        out[3] = 84;
+        out[4] = 73;
+        out[5] = 84;
+        out[6] = 48;
+        out[7] = 49;
+        fill_body(title, 0, out);
+        true
+    }
+
+    machine fill_body(title: @[u8], i: u64, out: @mutable [u8; 32])
+    requires title.length >= 1 && title.length <= 13
+    terminates? {
+        transition i < 24 {
+            true -> step_body(title, i, out),
+            _ -> {}
+        }
+    }
+
+    machine step_body(title: @[u8], i: u64, out: @mutable [u8; 32])
+    requires title.length >= 1 && title.length <= 13 && i < 24
+    terminates? {
+        let b: u8 = match i < title.length {
+            true -> title[i],
+            _ -> 0
+        };
+        out[8 + i] = b;
+        transition { _ -> fill_body(title, i + 1, out) }
+    }
+}
+
+// Keep CTHTIT01 last for existing readers and migrations. Unknown titles
+// receive only that record. No art lookup occurs in the launcher.
+machine label(record: @[u8; 32], i: u64, value: u64) -> u64
+terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+    transition {
+        record[16] != 0 -> (0),
+        i < 8 -> label(record, i + 1, value | ((record[8 + i] as u64) << (i * 8))),
+        _ -> (value)
+    }
+}
+
+public machine encode(words: @[u64; 4], out: @mutable [u8; 32], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+    transition i < 32 {
+        true -> {
+            out[i] = ((words[i / 8] >> ((i % 8) * 8)) & 255) as u8;
+            transition { _ -> encode(words, out, i + 1) }
+        },
+        false -> {}
+    }
+}
+
+// Share the rendering policy's decoder. Reject malformed input before
+// opening the destination so a failed invocation preserves an existing image.
+public machine custom_icon(hex: @[u8]) -> [u64; 4] terminates? {
+    mutable raw: [u8; 24];
+    let result: |digits|::HexDecodeResult = |digits|::decode_hex(hex, @mutable raw[..]);
+    mutable reply: [u64; 8];
+    reply[4] = |assets|::ICON;
+    pack(@raw, @mutable reply, 0);
+    let art: [u64; 3] = |resource|::icon(@reply);
+    transition result.ok && result.len == 24 && art[0] != 0 {
+        true -> ([|assets|::ICON, art[0], art[1], art[2]]),
+        false -> ([0,0,0,0])
+    }
+}
+machine pack(bytes: @[u8; 24], reply: @mutable [u64; 8], i: u64)
+terminates by i -> |nat|::Nat::IncreasingTo(24u64) {
+    transition i < 24 {
+        true -> {
+            let at: u64 = 5 + i / 8;
+            reply[at] = reply[at] | ((bytes[i] as u64) << ((i % 8) * 8));
+            transition { _ -> pack(bytes, reply, i + 1) }
+        },
+        false -> {}
+    }
+}

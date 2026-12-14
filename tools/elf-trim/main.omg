@@ -9,8 +9,9 @@
 //   elf-trim --stage-cathedral <app.cxe> <copy.cxe>
 use cathedral.omg;
 use cli.omg as cli;
+use {artwork}/records.omg;
+use {artwork}/hex.omg;
 use {decisions}/catalogue/assets.omg;
-use {decisions}/catalogue/resource.omg;
 use {omega}/language/core/math/nat.omg;
 use elf.omg as elf;
 use self_test.omg as self_test;
@@ -409,7 +410,7 @@ reaches |process_auth|::StandardOutput
           + |authority|::FilesystemNamespaceMutation {
         mutable title_rec: [u8; 32];
         let title_ok: bool = match has_title {
-            true -> |elf|::build_title_record(title, @mutable title_rec),
+            true -> |records|::build_title_record(title, @mutable title_rec),
             _ -> true
         };
         transition title_ok {
@@ -497,13 +498,13 @@ reaches |process_auth|::StandardOutput
         };
         let words: [u64; 4] = match custom[0] == |assets|::ICON {
             true -> custom,
-            false -> |assets|::stock(label(title_rec, 0, 0))
+            false -> |records|::stock_icon(title_rec)
         };
         let has_icon: bool = has_title && words[0] != 0;
         mutable art: [u8; 32];
         let icon_ok: bool = match body_ok && has_icon {
             true -> {
-                encode(@words, @mutable art, 0);
+                |records|::encode(@words, @mutable art, 0);
                 blocks? write_all_handle(dst, @art[..])
             },
             false -> body_ok
@@ -557,23 +558,22 @@ terminates? {
 
 data Artwork {
     present: bool;
-    title: [u8; 32];
-    icon: [u8; 32];
+    bytes: [u8; 64];
 }
 machine decorate(av: @|cli|::Argv, art: @mutable Artwork) -> bool terminates? {
     let t: u64 = av.starts[2]; let n: u64 = av.lens[2];
     let h: u64 = av.starts[4]; let m: u64 = av.lens[4];
     transition {
         av.argc == 3 -> (true),
-        t <= |cli|::MAX_ARG_BUF && n <= |cli|::MAX_ARG_BUF - t && |elf|::build_title_record(@av.buf[t..t + n], @mutable art.title) -> {
-            let words: [u64; 4] = match {
-                av.argc == 5 -> |assets|::stock(label(@art.title, 0, 0)),
-                h <= |cli|::MAX_ARG_BUF && m <= |cli|::MAX_ARG_BUF - h -> custom_icon(@av.buf[h..h + m]),
-                _ -> [0,0,0,0]
+        t <= |cli|::MAX_ARG_BUF && n <= |cli|::MAX_ARG_BUF - t -> {
+            let title: @[u8] = @av.buf[t..t + n];
+            art.present = match {
+                av.argc == 5 -> |records|::write(title, "", @mutable art.bytes[..]),
+                h <= |cli|::MAX_ARG_BUF && m == 48 && m <= |cli|::MAX_ARG_BUF - h ->
+                    |records|::write(title, @av.buf[h..h + m], @mutable art.bytes[..]),
+                _ -> false
             };
-            art.present = true;
-            encode(@words, @mutable art.icon, 0);
-            av.argc == 5 || words[0] == |assets|::ICON
+            art.present
         },
         _ -> (false)
     }
@@ -586,12 +586,11 @@ machine build_image(file: @mutable [u8], count: u64, art: @Artwork) -> u64 termi
     };
     size
     machine write_art(file: @mutable [u8], base: u64, art: @Artwork, i: u64)
-    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+    terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
         let a: u64 = base +| i;
-        let b: u64 = a +| 32;
-        transition i < 32 && a < file.length && b < file.length {
+        transition i < 64 && a < file.length {
             true -> {
-                file[a] = art.icon[i]; file[b] = art.title[i];
+                file[a] = art.bytes[i];
                 transition { _ -> write_art(file, base, art, i + 1) }
             },
             false -> {}
@@ -626,9 +625,9 @@ reaches |process_auth|::StandardOutput
     machine run_tests() -> i32
     reaches |process_auth|::StandardOutput + |process_auth|::StandardError
     terminates? {
-        let valid: [u64; 4] = custom_icon("ff00ff1f0000000000000000000000000000000000000000");
-        let outside: [u64; 4] = custom_icon("ffffff1f0000000000000000000000000000000000000000");
-        let short: [u64; 4] = custom_icon("0040");
+        let valid: [u64; 4] = |records|::custom_icon("ff00ff1f0000000000000000000000000000000000000000");
+        let outside: [u64; 4] = |records|::custom_icon("ffffff1f0000000000000000000000000000000000000000");
+        let short: [u64; 4] = |records|::custom_icon("0040");
         transition |self_test|::run_all() && valid[0] == |assets|::ICON && valid[1] == 0x1fff00ff && outside[0] == 0 && short[0] == 0 {
             true -> pass_tests(),
             _ -> fail_with("FAIL: elf-trim self-tests")
@@ -661,14 +660,14 @@ reaches |process_auth|::StandardOutput
         }
         machine check_plain(t: @[u8], rec: @mutable [u8; 32]) -> i32
         reaches |process_auth|::StandardError terminates? {
-            transition |elf|::build_title_record(t, rec) {
+            transition |records|::build_title_record(t, rec) {
                 true -> 0,
                 _ -> fail_with("display_title must be 1..13 printable ASCII characters without outer spaces")
             }
         }
         machine check_hex(h: @[u8], dec: @mutable [u8; 64], rec: @mutable [u8; 32]) -> i32
         reaches |process_auth|::StandardError terminates? {
-            let hr: |cli|::HexDecodeResult = |cli|::decode_hex(h, @mutable dec[..]);
+            let hr: |hex|::HexDecodeResult = |hex|::decode_hex(h, @mutable dec[..]);
             transition hr.ok && hr.len <= 64 {
                 true -> check_plain(@dec[0..hr.len], rec),
                 _ -> fail_with("display_title must be 1..13 printable ASCII characters without outer spaces")
@@ -780,7 +779,7 @@ reaches |process_auth|::StandardOutput
             && src <= |cli|::MAX_ARG_BUF && ns <= |cli|::MAX_ARG_BUF - src
             && dst <= |cli|::MAX_ARG_BUF && nd <= |cli|::MAX_ARG_BUF - dst {
             true -> {
-                let icon: [u64; 4] = custom_icon(@av.buf[h..h + n]);
+                let icon: [u64; 4] = |records|::custom_icon(@av.buf[h..h + n]);
                 transition icon[0] == |assets|::ICON {
                     true -> blocks? trim_file(@av.buf[src..src + ns], @av.buf[dst..dst + nd], true, @av.buf[t..t + nt], icon),
                     false -> fail_with("invalid icon record")
@@ -838,7 +837,7 @@ reaches |process_auth|::StandardOutput
               + |authority|::FilesystemMetadataMutation
               + |authority|::FilesystemMetadataQuery
               + |authority|::FilesystemNamespaceMutation {
-            let hr: |cli|::HexDecodeResult = |cli|::decode_hex(h, @mutable dec[..]);
+            let hr: |hex|::HexDecodeResult = |hex|::decode_hex(h, @mutable dec[..]);
             transition hr.ok && hr.len <= 64 {
                 true -> blocks? trim_file(src, dst, true, @dec[0..hr.len], [0,0,0,0]),
                 _ -> fail_with("display_title must be 1..13 printable ASCII characters without outer spaces")
@@ -863,52 +862,4 @@ reaches |process_auth|::ProcessArguments
     |cli|::read_os_argv(@mutable av);
     let code: i32 = blocks? run_cli(@av);
     |process|::ProcessExit::exit_process(code);
-}
-
-// Keep CTHTIT01 last for existing readers and migrations. Unknown titles
-// receive only that record. No art lookup occurs in the launcher.
-machine label(record: @[u8; 32], i: u64, value: u64) -> u64
-terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-    transition {
-        record[16] != 0 -> (0),
-        i < 8 -> label(record, i + 1, value | ((record[8 + i] as u64) << (i * 8))),
-        _ -> (value)
-    }
-}
-
-machine encode(words: @[u64; 4], out: @mutable [u8; 32], i: u64)
-terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
-    transition i < 32 {
-        true -> {
-            out[i] = ((words[i / 8] >> ((i % 8) * 8)) & 255) as u8;
-            transition { _ -> encode(words, out, i + 1) }
-        },
-        false -> {}
-    }
-}
-
-// Share the rendering policy's decoder. Reject malformed input before
-// opening the destination so a failed invocation preserves an existing image.
-machine custom_icon(hex: @[u8]) -> [u64; 4] terminates? {
-    mutable raw: [u8; 24];
-    let result: |cli|::HexDecodeResult = |cli|::decode_hex(hex, @mutable raw[..]);
-    mutable reply: [u64; 8];
-    reply[4] = |assets|::ICON;
-    pack(@raw, @mutable reply, 0);
-    let art: [u64; 3] = |resource|::icon(@reply);
-    transition result.ok && result.len == 24 && art[0] != 0 {
-        true -> ([|assets|::ICON, art[0], art[1], art[2]]),
-        false -> ([0,0,0,0])
-    }
-}
-machine pack(bytes: @[u8; 24], reply: @mutable [u64; 8], i: u64)
-terminates by i -> |nat|::Nat::IncreasingTo(24u64) {
-    transition i < 24 {
-        true -> {
-            let at: u64 = 5 + i / 8;
-            reply[at] = reply[at] | ((bytes[i] as u64) << ((i % 8) * 8));
-            transition { _ -> pack(bytes, reply, i + 1) }
-        },
-        false -> {}
-    }
 }

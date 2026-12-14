@@ -4,6 +4,8 @@
 
 use parse.omg as p;
 use cxe.omg;
+use presentation.omg;
+use presentation_checks.omg;
 use sha256.omg as sha;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -32,7 +34,16 @@ data LinkArgs {
     elf_tool: |p|::PathBuf;
 }
 
-data InputHashes [copy] {
+data Presentation {
+    present: bool;
+    digest: |sha|::DigestHex;
+    slots: [u8; 64];
+}
+
+data InputHashes {
+    presentation_path: |p|::PathBuf;
+    presentation: Presentation;
+    presentation_ok: bool;
     ok: bool;
     has_proc: bool;
     has_link: bool;
@@ -574,6 +585,47 @@ reaches |launch_auth|::ProgramLaunch {
     blocks? run_capture(exe, @argv[..], out)
 }
 
+// A missing manifest keeps the original link receipt. Take the digest and
+// the two rendered slots from the same bounded read, even on cache hits.
+machine capture_presentation(path: @[u8], out: @mutable Presentation) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    out.present = false;
+    transition {
+        path.length == 0 -> true,
+        |byte_obs|::no_nul(path) -> blocks? inspect(path, out),
+        _ -> false
+    }
+    machine inspect(path: @[u8], out: @mutable Presentation) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::symlink_metadata(path as + |paths|::Path) {
+            |fs|::MetadataResult::Error { kind } -> kind in |fs|::ErrorKind::NotFound,
+            |fs|::MetadataResult::Ok { meta } -> {
+                mutable raw: |p|::TextBuf;
+                match |fs|::metadata_is_file(@meta) && meta.length > 0 && meta.length <= |presentation|::LIMIT as i64
+                    && (blocks? read_small_file(path, @mutable raw))
+                    && raw.len == meta.length as u64 && raw.len <= |presentation|::LIMIT && raw.len <= |p|::TEXT_CAP {
+                    true -> {
+                        let input: @[u8] = @raw.bytes[0..raw.len];
+                        out.digest = |sha|::sha256_hex(input);
+                        out.present = true;
+                        out.digest.ok && |presentation|::apply(input, @mutable out.slots[..])
+                    },
+                    false -> false
+                }
+            }
+        }
+    }
+}
+
+machine same_presentation(a: @Presentation, b: @Presentation) -> bool reaches none {
+    a.present == b.present && (!a.present || |p|::bytes_eq(@a.digest.hex[..], @b.digest.hex[..]))
+}
+
 machine hash_inputs(
     p_entry: @[u8],
     p_ld: @[u8],
@@ -581,7 +633,8 @@ machine hash_inputs(
     p_app_bin: @[u8],
     p_comp_rcpt: @[u8],
     p_proc: @[u8],
-    p_link: @[u8]
+    p_link: @[u8],
+    presentation_path: @[u8]
 ) -> InputHashes
 blocks?
 terminates?
@@ -591,6 +644,8 @@ reaches |fs_auth|::FilesystemContentRead
       + |fs_auth|::FilesystemMetadataMutation
       + |fs_auth|::FilesystemNamespaceMutation {
     mutable res: InputHashes;
+    res.presentation_ok = |p|::path_append(@mutable res.presentation_path, presentation_path)
+        && (blocks? capture_presentation(presentation_path, @mutable res.presentation));
     res.h_entry = blocks? sha256_file(p_entry);
     res.h_ld = blocks? sha256_file(p_ld);
     res.h_comp_s = blocks? sha256_file(p_comp_s);
@@ -612,7 +667,7 @@ reaches |fs_auth|::FilesystemContentRead
         },
         false -> true
     };
-    res.ok = res.h_entry.ok && res.h_ld.ok && res.h_comp_s.ok && res.h_app_bin.ok && res.h_comp_rcpt.ok && ok_proc && ok_link;
+    res.ok = res.presentation_ok && res.h_entry.ok && res.h_ld.ok && res.h_comp_s.ok && res.h_app_bin.ok && res.h_comp_rcpt.ok && ok_proc && ok_link;
     res
 }
 
@@ -621,6 +676,7 @@ reaches none {
     a.ok && b.ok
         && a.has_proc == b.has_proc
         && a.has_link == b.has_link
+        && same_presentation(@a.presentation, @b.presentation)
         && |p|::bytes_eq(@a.h_entry.hex[..], @b.h_entry.hex[..])
         && |p|::bytes_eq(@a.h_ld.hex[..], @b.h_ld.hex[..])
         && |p|::bytes_eq(@a.h_comp_s.hex[..], @b.h_comp_s.hex[..])
@@ -667,23 +723,24 @@ reaches none {
     let o4: bool = match o3 { true -> append_kv_line(dst, p_ld, @h.h_ld.hex[..], true), false -> false };
     let o5: bool = match o4 { true -> append_kv_line(dst, p_comp_s, @h.h_comp_s.hex[..], true), false -> false };
     let o6: bool = match o5 { true -> append_kv_line(dst, p_app_bin, @h.h_app_bin.hex[..], true), false -> false };
-    let more_after_rcpt: bool = h.has_proc || h.has_link;
+    let more_after_rcpt: bool = h.has_proc || h.has_link || h.presentation.present;
     let o7: bool = match o6 { true -> append_kv_line(dst, p_comp_rcpt, @h.h_comp_rcpt.hex[..], more_after_rcpt), false -> false };
     let o8: bool = match o7 {
         true -> match h.has_proc {
-            true -> append_kv_line(dst, p_proc, @h.h_proc.hex[..], h.has_link),
+            true -> append_kv_line(dst, p_proc, @h.h_proc.hex[..], h.has_link || h.presentation.present),
             false -> true
         },
         false -> false
     };
     let o9: bool = match o8 {
         true -> match h.has_link {
-            true -> append_kv_line(dst, p_link, @h.h_link.hex[..], false),
+            true -> append_kv_line(dst, p_link, @h.h_link.hex[..], h.presentation.present),
             false -> true
         },
         false -> false
     };
-    match o9 { true -> |p|::text_append(dst, "  },\n"), false -> false }
+    o9 && (!h.presentation.present || append_kv_line(dst, path_slice(@h.presentation_path), @h.presentation.digest.hex[..], false))
+        && |p|::text_append(dst, "  },\n")
 }
 
 machine verify_imports_in_ro_load(
@@ -830,10 +887,13 @@ reaches |proc_auth|::StandardOutput
           + |fs_auth|::FilesystemMetadataQuery
           + |fs_auth|::FilesystemMetadataMutation
           + |fs_auth|::FilesystemNamespaceMutation {
-        let hashes: InputHashes = blocks? hash_inputs(p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link);
-        transition hashes.ok && (!cfg.flat || hashes.has_proc) {
-            true -> blocks? validate_link_opt(cfg, is_x64, p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt, @hashes),
-            false -> fail("could not read linker inputs (CXE requires process.json)")
+        mutable path: |p|::PathBuf;
+        let ok: bool = !cfg.flat || |p|::path_join(@mutable path, path_slice(@cfg.src_dir), "presentation.json");
+        let hashes: InputHashes = blocks? hash_inputs(p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, path_slice(@path));
+        transition {
+            !ok || !hashes.presentation_ok -> fail("invalid or unreadable presentation.json (expected a regular file of 1 to 4096 bytes)"),
+            hashes.ok && (!cfg.flat || hashes.has_proc) -> blocks? validate_link_opt(cfg, is_x64, p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt, @hashes),
+            _ -> fail("could not read linker inputs (CXE requires process.json)")
         }
     }
 
@@ -941,9 +1001,15 @@ reaches |proc_auth|::StandardOutput
           + |fs_auth|::FilesystemMetadataMutation
           + |fs_auth|::FilesystemNamespaceMutation {
         mutable saved: |p|::TextBuf;
-        let hit: bool = blocks? is_cache_hit(cfg.flat, p_final, p_rcpt, prefix, @mutable saved);
+        let hit: bool = (blocks? is_cache_hit(cfg.flat, p_final, p_rcpt, prefix, @mutable saved))
+            && (!cfg.flat || (blocks? |cxe|::resources(p_final, @hashes.presentation.slots, false)));
+        mutable current: Presentation;
         transition hit {
-            true -> 0,
+            true -> match !cfg.flat || ((blocks? capture_presentation(path_slice(@hashes.presentation_path), @mutable current))
+                && same_presentation(@hashes.presentation, @current)) {
+                true -> 0,
+                false -> fail("presentation.json changed during cache verification, retry")
+            },
             false -> blocks? do_build(cfg, is_x64, p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt, hashes, stack_pages, prefix)
         }
     }
@@ -1173,7 +1239,8 @@ reaches |proc_auth|::StandardOutput
         transition {
             !ok_imp -> fail("process.json manifest encoding or assembly failed"),
             flat -> match (blocks? link_flat(ld_lld, p_ld, p_pending, p_entry_o, p_prog_o, p_imp_o, stack_pages))
-                    && (blocks? |cxe|::verify(p_pending, stack_pages, @imp_bytes)) {
+                    && (!hashes.presentation.present || (blocks? |cxe|::resources(p_pending, @hashes.presentation.slots, true)))
+                    && (blocks? |cxe|::verify(p_pending, stack_pages, @imp_bytes, @hashes.presentation.slots)) {
                 true -> blocks? recheck_and_publish(
                     true, clang, ld_lld, p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt,
                     p_proc, p_link, p_final, p_rcpt, p_pending, hashes, prefix
@@ -1413,37 +1480,9 @@ reaches |proc_auth|::StandardOutput
           + |fs_auth|::FilesystemMetadataQuery
           + |fs_auth|::FilesystemMetadataMutation
           + |fs_auth|::FilesystemNamespaceMutation {
-        let after: InputHashes = blocks? hash_inputs(p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link);
-        transition hashes_equal(hashes, @after) {
-            true -> blocks? publish_final(flat, clang, ld_lld, p_comp_rcpt, p_pending, p_final, p_rcpt, prefix),
-            false -> fail("entry or component changed during linking, retry")
-        }
-    }
-
-    machine publish_final(
-        flat: bool,
-        clang: @[u8],
-        ld_lld: @[u8],
-        p_comp_rcpt: @[u8],
-        p_pending: @[u8],
-        p_final: @[u8],
-        p_rcpt: @[u8],
-        prefix: @|p|::TextBuf
-    ) -> i32
-    blocks?
-    terminates?
-    reaches |proc_auth|::StandardError
-          + |launch_auth|::ProgramLaunch
-          + |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
-        let ok_ren: bool = blocks? rename_file(p_pending, p_final);
-        mutable empty_h: |sha|::DigestHex;
-        let image_h: |sha|::DigestHex = match ok_ren {
-            true -> blocks? sha256_file(p_final),
-            false -> empty_h
-        };
+        // Hash and query the tools before the final input check and rename.
+        // A failing link must leave the last published image intact.
+        let image_h: |sha|::DigestHex = blocks? sha256_file(p_pending);
         mutable comp_rcpt: |p|::TextBuf;
         mutable clang_ver: |p|::TextBuf;
         mutable lld_ver: |p|::TextBuf;
@@ -1451,9 +1490,13 @@ reaches |proc_auth|::StandardOutput
             && (blocks? read_small_file(p_comp_rcpt, @mutable comp_rcpt))
             && (blocks? run_version(clang, @mutable clang_ver))
             && (blocks? run_version(ld_lld, @mutable lld_ver));
-        transition ok_meta {
-            true -> blocks? write_receipt(flat, p_rcpt, prefix, @comp_rcpt, @image_h, @clang_ver, @lld_ver),
-            false -> fail("failed to publish final program or query tool versions")
+        let after: InputHashes = blocks? hash_inputs(p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt,
+            p_proc, p_link, path_slice(@hashes.presentation_path));
+        transition {
+            !ok_meta -> fail("failed to hash pending program or query tool versions"),
+            !hashes_equal(hashes, @after) -> fail("linker input changed during linking, retry"),
+            !(blocks? rename_file(p_pending, p_final)) -> fail("failed to publish final program"),
+            _ -> blocks? write_receipt(flat, p_rcpt, prefix, @comp_rcpt, @image_h, @clang_ver, @lld_ver)
         }
     }
 
@@ -1562,10 +1605,11 @@ reaches |proc_auth|::ProcessArguments
     }
 
     machine run_self_test() -> i32
+    terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
-        transition |p|::run_self_tests() {
+        transition |p|::run_self_tests() && |presentation_checks|::verify() {
             true -> {
-                |console|::Console::write_line("PASS: omega-user/linker self-test (5/5)");
+                |console|::Console::write_line("PASS: omega-user/linker self-test and CXE presentation checks");
                 0
             },
             false -> fail("FAIL: omega-user/linker self-test")

@@ -26,10 +26,40 @@ Both commands produce the same Cathedral process ABI.
 
 Choose `build/omega-cxe/distribution/applications/notes/native/program.cxe`
 with **Insert** in a [Windows Matrix](../native-desktop/README.md#install-a-cathedral-app).
-The direct link leaves the two artwork slots empty. To give the app a
-title and icon or prepare `build/preview.cxe` for F7 and
+To preview the same app in the Windows inspector or
 [QEMU](../boot-harness-rs/README.md#try-an-independently-built-app),
-[decorate a copy](../elf-trim/README.md#build-a-cathedral-image).
+copy it to `build/preview.cxe`. Keep a separate copy of any existing preview.
+
+### App title and icon
+
+For a labelled launcher tile, put an optional `presentation.json` beside
+`process.json` in the app's native package. Here is
+[Folio's complete example](../../source/distribution/applications/folio/native/presentation.json).
+
+```json
+{
+  "title": "Folio",
+  "icon_hex": "44126b23d9146b239733ff2dd716dc2560483612404a3612"
+}
+```
+
+The file must be a regular file of at most 4,096 bytes. Use a JSON object
+with a required `title` of 1–13 printable ASCII characters and no leading
+or trailing spaces. Optional `icon_hex` supplies 48 hexadecimal digits
+in file byte order. It can describe up to six shapes or a bitmap mask.
+See [launcher records](../../source/distribution/applications/chooser/RESOURCES.md)
+for the grid, colors and byte layout. With just a title, an exact stock
+name such as `NOTES` selects built-in art. Other names leave the icon
+slot empty. Omit the file to leave both slots empty.
+
+Unknown or duplicate fields, invalid shapes and malformed text fail the
+link. The direct CXE linker hashes the file into `receipt.cxe.json` and
+checks it again before publishing. Presentation changes affect the two
+reserved slots and the artifact digest. They leave the compiled component,
+service imports and stack intact. A familiar title or icon cannot identify
+an app or grant access. The ELF link ignores this file.
+[elf-trim](../elf-trim/README.md#build-a-cathedral-image) can still
+decorate a separate copy after linking.
 
 ### What gets linked
 

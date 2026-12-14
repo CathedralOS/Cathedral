@@ -97,9 +97,10 @@ local catalogue and see full labels. F10 opens Notes and F1 saves.
 Press **Ctrl+E** for Files or **Ctrl+Space** for the
 [local command panel](tools/native-desktop/OPERATIONS.md). You can
 [move, resize, snap and stack windows](tools/native-desktop/README.md#work-with-several-windows).
-With LLVM installed, Windows F5 stages the same [Notes and Colors
-executables](tools/native-desktop/STOCK.md) used on a fresh interactive
-guest disk. Otherwise it uses the linked versions of both apps.
+With LLVM installed, Windows F5 stages the same [four executables](tools/native-desktop/STOCK.md)
+as a fresh interactive guest disk. Chooser runs the user picker and the
+bar in each Matrix, Background paints the wallpaper, and Notes and Colors
+open from the bar. Without LLVM the desktop uses linked versions.
 
 Click **Nested** to open another desktop above the
 parent's bar. Click Nested on the new bar to go another level deeper.
@@ -115,6 +116,10 @@ then choose a trusted x86-64 [Cathedral executable (`.cxe`)](tools/omega-user/RE
 Click its new tile to run it.
 The host interprets these apps and keeps each install's files private.
 The saved workspace retains installs across restarts.
+Try [Folio](source/distribution/applications/folio/README.md) to write and
+reopen private text files. Its normal build includes the launcher's
+[title and icon](tools/omega-user/README.md#app-title-and-icon).
+A draft prompts on close. Saving to private storage clears that prompt.
 
 In the inspector F8 opens a Windows file picker. F7 reloads the selected
 file or reads `build/preview.cxe` if you haven't chosen one. For older

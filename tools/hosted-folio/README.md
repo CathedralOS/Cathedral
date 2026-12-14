@@ -22,7 +22,9 @@ omega build --target windows_x86_64 --build-dir build/hosted-folio tools/hosted-
 .\build\hosted-folio\omega-program.exe
 ```
 
-The [check](main.omg) runs the CXE in the [CINE interpreter](../hosted-x64/README.md).
+The [check](main.omg) compares both 32-byte display records with Folio's
+expected icon and title, including padding. It then runs the CXE in the
+[CINE interpreter](../hosted-x64/README.md).
 It checks every pixel of the empty editor's first line, including the caret,
 to catch stray glyphs in blank cells. It then types and saves two files,
 launches a fresh process with the same private volume, opens a file by

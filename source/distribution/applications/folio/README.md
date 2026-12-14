@@ -46,24 +46,25 @@ is selected or the current draft is blank.
 ## Build and run
 
 From the repository root, with the [Omega user prerequisites](../../../../tools/omega-user/README.md)
-available on Linux x86-64, run the following commands. Use a fresh output
-path for the decorated copy.
+available on Linux x86-64, run
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
 build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/folio/native
-omega build --target linux_x86_64 --build-dir build/tools/elf-trim tools/elf-trim/build.omg
-build/tools/elf-trim/omega-program --cathedral --title Folio --icon-hex 44126b23d9146b239733ff2dd716dc2560483612404a3612 build/omega-cxe/distribution/applications/folio/native/program.cxe build/preview.cxe
 ```
 
-On Windows x86-64 the same harness and packager support a Windows host target.
-Use the [Windows instructions](../../../../tools/omega-user/README.md#build-a-cathedral-executable)
-with `distribution/applications/folio/native` as the last argument and apply
-the same title and artwork with [elf-trim](../../../../tools/elf-trim/README.md).
+On Windows use the [Windows instructions](../../../../tools/omega-user/README.md#build-a-cathedral-executable)
+with `distribution/applications/folio/native` as the source directory.
+The linker takes the title and mint folder icon from
+[presentation.json](native/presentation.json). See the
+[manifest rules](../../../../tools/omega-user/README.md#app-title-and-icon)
+to try different artwork.
+
 Press **Insert** in [CINE](../../../../tools/native-desktop/README.md#install-a-cathedral-app)
-to install the decorated file. Alternatively use the
-[QEMU app preview](../../../../tools/boot-harness-rs/README.md#try-an-independently-built-app)
-with `build/preview.cxe`.
+and select `build/omega-cxe/distribution/applications/folio/native/program.cxe`.
+Click the new **Folio** tile. For a
+[QEMU app preview](../../../../tools/boot-harness-rs/README.md#try-an-independently-built-app),
+keep any existing preview elsewhere and copy the same file to `build/preview.cxe`.
 
 ## Implementation and model check
 
