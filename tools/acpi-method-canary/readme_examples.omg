@@ -3,6 +3,8 @@
 // The Rust ASL adaptations at 257aa561 are Copyright (c) 2018 Isaac Woods, used under MIT.
 // Both MIT notices and the source mapping are listed in the ACPI port notes.
 use {aml}/model.omg;
+use {aml}/byte_storage.omg;
+use objects.omg;
 use {execution}/execution_model.omg as exec;
 use {execution}/engine.omg;
 use {integers}/integers.omg;
@@ -66,15 +68,38 @@ const DIRECT_INCREMENT: [u8; 31] = [
     0x4e, 0x00, 0xa4, 0x53, 0x41, 0x56, 0x45
 ];
 
+// The originals only compare TEST with "FOO" and Local0 with 123. Keep their
+// Store operations and return the actual destinations in these two controls.
+const CAST_TEXT: [u8; 32] = [
+    0x14, 0x1f, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0x08, 0x54, 0x45, 0x53, 0x54,
+    0x0d, 0x42, 0x41, 0x52, 0x00, 0x70, 0x0c, 0x46, 0x4f, 0x4f, 0x00, 0x54,
+    0x45, 0x53, 0x54, 0xa4, 0x54, 0x45, 0x53, 0x54
+];
+const REBOUND_LOCAL: [u8; 22] = [
+    0x14, 0x15, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0x70, 0x0a, 0x7b, 0x60, 0x70,
+    0x71, 0x60, 0x61, 0x70, 0x0b, 0x41, 0x01, 0x61, 0xa4, 0x61
+];
+
 public machine check() -> bool {
-    run(@EXPRESSIONS[..], 0, true) && run(@REBIND[..], 0xffffffff, false)
-        && run(@CAST[..], 0xffffffff, false) && run(@MUTABILITY[..], 0, false) && module_package() && run(@RETAINED_MEMBER[..], 1, false)
-        && local_references(|integers|::IntegerSize::FourBytes) && local_references(|integers|::IntegerSize::EightBytes)
+    width(|integers|::IntegerSize::FourBytes, "004F4F46")
+        && width(|integers|::IntegerSize::EightBytes, "00000000004F4F46")
 }
-machine run(body: @[u8], expected: u64, expression: bool) -> bool {
+machine width(size: |integers|::IntegerSize, text: @[u8]) -> bool {
+    let ones: u64 = |integers|::integer_mask(size);
+    run(@EXPRESSIONS[..], size, 0, true) && run(@REBIND[..], size, ones, false)
+        && run(@REBOUND_LOCAL[..], size, 321, false) && run(@CAST[..], size, ones, false)
+        && cast_text(size, text) && run(@MUTABILITY[..], size, 0, false)
+        && module_package(size) && run(@RETAINED_MEMBER[..], size, 1, false) && local_references(size)
+}
+machine cast_text(size: |integers|::IntegerSize, expected: @[u8]) -> bool {
+    mutable loaded: |init|::Initialized = |fixture|::load(@CAST_TEXT[..], size);
+    let result: |engine|::ExecutionResult = |methods|::call(@mutable loaded.program, size, 0x4e49414d);
+    loaded.outcome in |init|::InitializationOutcome::Loaded
+        && |objects|::bytes(@loaded.program, result, |byte_storage|::ByteKind::String, expected)
+}
+machine run(body: @[u8], size: |integers|::IntegerSize, expected: u64, expression: bool) -> bool {
     mutable input: [u8; 1024];
     |terms|::copy(body, @mutable input, 0);
-    let size: |integers|::IntegerSize = |integers|::IntegerSize::FourBytes;
     mutable loaded: |init|::Initialized = |init|::prepare_with_debug_output(input, body.length, 1, size, 256, 128, |model|::DebugOutput::NoDebugger);
     let result: |engine|::ExecutionResult = |methods|::call(@mutable loaded.program, size, 0x4e49414d);
     loaded.outcome in |init|::InitializationOutcome::Loaded && match expression {
@@ -85,10 +110,9 @@ machine run(body: @[u8], expected: u64, expression: bool) -> bool {
 
 // The original table has no MAIN. Requiring a debugger proves that the
 // following Index actually reached its Debug target during initialization.
-machine module_package() -> bool {
+machine module_package(size: |integers|::IntegerSize) -> bool {
     mutable input: [u8; 1024];
     |terms|::copy(@MODULE_PACKAGE[..], @mutable input, 0);
-    let size: |integers|::IntegerSize = |integers|::IntegerSize::FourBytes;
     let detached: |init|::Initialized = |init|::prepare_with_debug_output(input, MODULE_PACKAGE.length, 1, size, 256, 128, |model|::DebugOutput::NoDebugger);
     let guarded: |init|::Initialized = |init|::prepare(input, MODULE_PACKAGE.length, 1, size, 256, 128);
     detached.outcome in |init|::InitializationOutcome::Loaded && detached.program.loaded && !guarded.program.loaded
