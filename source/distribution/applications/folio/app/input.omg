@@ -3,6 +3,8 @@ use files.omg;
 use {notes}/operations.omg as op;
 use {notes}/state.omg as editor_state;
 use editing.omg;
+use {delivery}/edit.omg;
+use {delivery}/shortcuts.omg;
 use {notes}/document/lines.omg;
 
 public const SAVE: u64 = 6;
@@ -42,9 +44,10 @@ public machine event(
 {
     transition input {
         |op|::Input::Key { group, code, action } -> {
-            transition action == 1 || (action == 2 && (code < 6 || code > 14)) {
-                true -> key(b, code),
-                false -> (0)
+            transition {
+                action == 1 || (action == 2 && (code < 6 || code > 14)) -> key(b, code),
+                (action & |shortcuts|::MODIFIERS) != 0 -> chord(b, code, action),
+                _ -> (0)
             }
         },
         |op|::Input::Pointer { channel, group, buttons, x, y } -> {
@@ -114,10 +117,7 @@ machine click(
             0
         },
         !b.listing && y == 8 -> {
-            b.anchor = 0;
-            b.editor.cursor = b.editor.length;
-            b.editor.dirty = true;
-            b.editor.moving_vertically = false;
+            |editing|::select_all(b);
             0
         },
         b.listing && y == 8 && x < 6 -> key(b, 1),
@@ -170,19 +170,62 @@ machine locate(
     }
 }
 
+// Modifier bits are attached to this one admitted key. Never latch them
+// across focus changes, synthesize text for unsupported commands or repeat
+// Save/Undo on a held key.
+machine chord(
+    b: @mutable |files|::Cabinet,
+    code: u64,
+    action: u64
+) -> u64
+    terminates?
+{
+    let edge: u64 = action & ~|shortcuts|::MODIFIERS;
+    let control: bool = action & |shortcuts|::CONTROL != 0;
+    let shift: bool = action & |shortcuts|::SHIFT != 0;
+    transition {
+        b.listing || b.blocked -> (0),
+        code >= 1 && code <= 4 && (edge == 1 || edge == 2) -> {
+            cancel_prompt(b);
+            |editing|::navigate(b, code, control, shift);
+            0
+        },
+        edge != 1 || !control -> (0),
+        code == 33 && !shift -> key(b, SAVE),
+        code == 15 && !shift -> {
+            cancel_prompt(b);
+            |editing|::select_all(b);
+            0
+        },
+        code == 40 || (code == 39 && !shift) -> {
+            cancel_prompt(b);
+            |editing|::step(b, code == 39 || shift);
+            0
+        },
+        _ -> (0)
+    }
+}
+machine cancel_prompt(
+    b: @mutable |files|::Cabinet
+) {
+    b.dragging = false;
+    b.confirming = false;
+    b.reminder = false;
+    b.editor.dirty = true;
+}
+
 machine key(
     b: @mutable |files|::Cabinet,
     code: u64
 ) -> u64
     terminates?
 {
-    b.dragging = false;
     let confirmed: bool = b.confirming;
     let dirty: bool = |files|::changed(b);
-    b.editor.dirty = true;
-    b.confirming = false;
-    b.reminder = false;
+    cancel_prompt(b);
     transition {
+        b.shared && (code == NEW || code == BROWSE) -> (0),
+        b.shared && code == RELOAD && (!dirty || b.outcome == |edit|::PENDING) -> (0),
         code == RELOAD && dirty && !confirmed -> {
             b.confirming = true;
             0

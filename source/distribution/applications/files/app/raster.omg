@@ -1,0 +1,200 @@
+// One 8-pixel row of a glyph at a time. The palette preblends the two
+// coverage levels for each background. Keep only eight scanlines live.
+use {typeface}/face.omg;
+use page.omg;
+
+public machine chunk(
+    words: @mutable [u64; 1024],
+    p: @|page|::Page,
+    y: u64,
+    i: u64
+)
+    terminates?
+{
+    let row: u64 = y +| i / 30;
+    let cell: u64 = row / 16 *| 30 +| i % 30;
+    transition i < 240 && cell < 270 {
+        true -> {
+            let code: u64 = p.cells[cell];
+            let colors: [u64; 4] = palette((code >> 8) & 15);
+            // A newly cleared cell has no character. Avoid the font's
+            // fallback glyph for zero, including cells with a color band.
+            let glyph: @[u8] = match code & 255 {
+                0 -> "",
+                32 -> "",
+                _ -> |face|::glyph(code & 255)
+            };
+            let line: u64 = row % 16;
+            let at: u64 = (line -| 2) *| 8;
+            let base: u64 = i * 4;
+            let ch: u64 = code & 255;
+            match {
+                ch >= 2 && ch <= 9 -> {
+                    let x: u64 = (ch & 1) * 8;
+                    words[base] = pixels(ch / 2, x, line, colors[0]);
+                    words[base + 1] = pixels(ch / 2, x + 2, line, colors[0]);
+                    words[base + 2] = pixels(ch / 2, x + 4, line, colors[0]);
+                    words[base + 3] = pixels(ch / 2, x + 6, line, colors[0]);
+                },
+                line >= 2 && at +| 8 <= glyph.length -> {
+                    words[base] = pair(@colors, glyph, at);
+                    words[base + 1] = pair(@colors, glyph, at +| 2);
+                    words[base + 2] = pair(@colors, glyph, at +| 4);
+                    words[base + 3] = pair(@colors, glyph, at +| 6);
+                },
+                _ -> {
+                    let bg: u64 = colors[0] | ((colors[0] & 0xffffff) << 32);
+                    words[base] = bg;
+                    words[base + 1] = bg;
+                    words[base + 2] = bg;
+                    words[base + 3] = bg;
+                }
+            };
+            match (code & |page|::BUTTON) != 0 {
+                true -> {
+                    corners(words, base, code, line);
+                },
+                false -> {
+                }
+            };
+            transition {
+                _ -> chunk(words, p, y, i + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}
+machine corners(
+    words: @mutable [u64; 1024],
+    base: u64,
+    code: u64,
+    line: u64
+)
+    requires base <= 956
+{
+    let gap: u64 = 0x0010192800101928;
+    let inset: bool = line <= 2 || line >= 13;
+    match {
+        line == 0 || line == 15 -> {
+            words[base] = gap;
+            words[base + 1] = gap;
+            words[base + 2] = gap;
+            words[base + 3] = gap;
+        },
+        (code & |page|::START) != 0 -> {
+            words[base] = match inset {
+                true -> gap,
+                false -> (words[base] & 0xffffffff00000000) | 0x101928
+            };
+            match line == 1 || line == 14 {
+                true -> {
+                    words[base + 1] = gap;
+                },
+                false -> {
+                }
+            };
+        },
+        (code & |page|::END) != 0 -> {
+            words[base + 3] = match inset {
+                true -> gap,
+                false -> (words[base + 3] & 0xffffffff) | 0x0010192800000000
+            };
+            match line == 1 || line == 14 {
+                true -> {
+                    words[base + 2] = gap;
+                },
+                false -> {
+                }
+            };
+        },
+        _ -> {
+        }
+    };
+}
+machine pair(
+    colors: @[u64; 4],
+    glyph: @[u8],
+    at: u64
+) -> u64 {
+    transition at < glyph.length && at + 1 < glyph.length {
+        true -> (ink(colors, glyph[at]) | ((ink(colors, glyph[at + 1]) & 0xffffff) << 32)),
+        false -> (colors[0] | ((colors[0] & 0xffffff) << 32))
+    }
+}
+machine ink(
+    c: @[u64; 4],
+    ch: u8
+) -> u64 {
+    match ch {
+        35 -> c[3],
+        42 -> c[2],
+        43 -> c[1],
+        _ -> c[0]
+    }
+}
+machine palette(
+    kind: u64
+) -> [u64; 4] {
+    match kind {
+        |page|::ACTIVE -> [0x67e3ca, 0x45ab98, 0x25665e, 0x0d302d],
+        |page|::BAR -> [0x223449, 0x63758c, 0x9fb6d0, 0xe5f0ff],
+        |page|::QUIET -> [0x101928, 0x435469, 0x73849d, 0xa2b8d4],
+        |page|::SELECTED -> [0x20475b, 0x698598, 0xb4c9d8, 0xffffff],
+        |page|::TINT -> [0x184542, 0x387d73, 0x55b3a4, 0x81f2d6],
+        |page|::ALERT -> [0x482b39, 0x8d5359, 0xd98a87, 0xffb3aa],
+        |page|::MUTED -> [0x1b283c, 0x374660, 0x53617b, 0x798ca4],
+        |page|::FIELD -> [0x26344a, 0x63758c, 0x9fb6d0, 0xe5f0ff],
+        |page|::HIGHLIGHT -> [0x101928, 0x2f5d5d, 0x50a69c, 0x67e3ca],
+        _ -> [0x101928, 0x50617a, 0x9daec5, 0xe5f0ff]
+    }
+}
+
+machine pixels(
+    kind: u64,
+    x: u64,
+    y: u64,
+    bg: u64
+) -> u64 {
+    symbol(kind, x, y, bg) | ((symbol(kind, x +| 1, y, bg) & 0xffffff) << 32)
+}
+machine symbol(
+    kind: u64,
+    x: u64,
+    y: u64,
+    bg: u64
+) -> u64 {
+    match {
+        kind == 4 ->
+            match {
+                x >= 13 && y <= 7 && y >= 4 && x +| y >= 19 -> 0x9fc6ef,
+                x < 7 || y < 3 || y > 12 || (x >= 14 && y >= 8 && y < 10) -> bg,
+                x < 9 || x >= 14 || y <= 4 || y >= 11 -> 0x9fc6ef,
+                _ -> bg
+            },
+        x < 1 || x > 13 || y < 2 || y > 13 -> bg,
+        kind == 1 ->
+            match {
+                x == 7 || y == 7 || y == 8 -> bg,
+                x < 7 && y < 7 -> 0x67e3ca,
+                x > 7 && y < 7 -> 0x83acff,
+                x < 7 -> 0xbda7ff,
+                _ -> 0xfec684
+            },
+        kind == 2 ->
+            match {
+                y == 2 && x > 6 -> bg,
+                y < 6 -> 0xcd8b47,
+                y < 8 -> 0xffdc8f,
+                _ -> 0xf9b75d
+            },
+        x < 3 || x > 11 -> bg,
+        x >= 9 && y <= 4 ->
+            match x > y +| 7 {
+                true -> bg,
+                false -> 0x689bdd
+            },
+        (y == 7 || y == 10) && x >= 5 && x <= 9 -> 0x5a8cc6,
+        _ -> 0xb7ddff
+    }
+}

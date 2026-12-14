@@ -1,0 +1,239 @@
+// Hit tests are in the same 30 by 9 grid as page.omg. A pointer must
+// start a fresh press inside the panel. Held keys never confirm a request.
+use model.omg;
+use {delivery}/browser.omg as api;
+use {notes}/operations.omg as op;
+
+public machine left(
+    width: u64
+) -> u64 {
+    (width -| 240) / 2
+}
+public machine top(
+    height: u64
+) -> u64 {
+    (height -| 144) / 2
+}
+public machine first(
+    b: @|model|::State
+) -> u64 {
+    b.cursor -| (b.cursor % |model|::ROWS)
+}
+
+public machine event(
+    b: @mutable |model|::State,
+    input: |op|::Input,
+    w: u64,
+    h: u64,
+    blocked: bool
+) -> u64
+    terminates?
+{
+    // Even during review or a listing change, consume releases. Otherwise
+    // the next click would be mistaken for a drag from the previous request.
+    let ready: bool = !blocked && b.ticket == 0;
+    transition input {
+        |op|::Input::Key { group, code, action } -> {
+            let repeat: bool = action == 2 && (code == 1 || code == 2 || code >= 15);
+            transition (action == 1 || repeat) && ready {
+                true -> {
+                    b.armed = false;
+                    b.dirty = true;
+                    b.result = 0;
+                    transition {
+                        _ -> key(b, code, repeat)
+                    }
+                },
+                _ -> (0)
+            }
+        },
+        |op|::Input::Pointer { channel, group, buttons, x, y } -> {
+            let down: bool = buttons & 1 != 0;
+            let fresh: bool = down && !b.pressed;
+            match fresh || b.channel == channel {
+                true -> {
+                    b.channel = channel;
+                    b.pressed = down;
+                },
+                false -> {
+                }
+            };
+            let dx: u64 = left(w);
+            let dy: u64 = top(h);
+            transition fresh && ready && x >= dx && y >= dy && x -| dx < 240 && y -| dy < 144 {
+                true -> {
+                    b.result = 0;
+                    b.dirty = true;
+                    transition {
+                        _ -> click(b, (x - dx) / 8, (y - dy) / 16)
+                    }
+                },
+                _ -> (0)
+            }
+        },
+        |op|::Input::Cancel { channel, retire } -> {
+            match channel == b.channel {
+                true -> {
+                    b.pressed = false;
+                    b.armed = false;
+                },
+                false -> {
+                }
+            };
+            0
+        },
+        _ -> (0)
+    }
+}
+
+machine key(
+    b: @mutable |model|::State,
+    code: u64,
+    repeat: bool
+) -> u64
+    terminates?
+{
+    let can_move: bool = b.form == 0 || b.form == |api|::MOVE;
+    transition {
+        code == 6 || b.list.epoch == 0 -> (|model|::RELOAD),
+        code == 5 -> |model|::submit(b),
+        code == 52 && b.used > 0 && b.used <= 24 -> {
+            let i: u64 = b.used - 1;
+            b.used = i;
+            b.field[i] = 0;
+            match b.form == 0 {
+                true -> |model|::filter(b),
+                false -> {
+                }
+            };
+            0
+        },
+        code == 52 && !repeat -> back(b),
+        can_move && code == 1 -> {
+            b.cursor = b.cursor -| 1;
+            0
+        },
+        can_move && code == 2 -> {
+            b.cursor = clamp(b.cursor +| 1, b.count);
+            0
+        },
+        code == 3 || code == 4 -> tab(b, code == 4),
+        b.form == |api|::DELETE || b.form == |api|::MOVE -> (0),
+        b.form == 0 && code == 7 -> |model|::begin(b, |api|::CREATE),
+        b.form == 0 && code == 9 -> |model|::begin(b, |api|::MKDIR),
+        b.form == 0 && code == 10 -> |model|::begin(b, |api|::RENAME),
+        b.form == 0 && code == 11 -> |model|::begin(b, |api|::COPY),
+        b.form == 0 && code == 12 -> |model|::begin(b, |api|::MOVE),
+        _ -> type_key(b, code)
+    }
+}
+machine type_key(
+    b: @mutable |model|::State,
+    code: u64
+) -> u64
+    terminates?
+{
+    let ch: u64 = match {
+        code >= 15 && code <= 40 -> code +| 82,
+        code >= 41 && code <= 50 -> code +| 7,
+        code == 51 -> 32,
+        _ -> 0
+    };
+    let i: u64 = b.used;
+    transition i < 24 && ch != 0 && (ch != 32 || i != 0) {
+        true -> {
+            b.field[i] = ch as u8;
+            b.used = i + 1;
+            match b.form == 0 {
+                true -> |model|::filter(b),
+                false -> {
+                }
+            };
+            0
+        },
+        false -> (0)
+    }
+}
+machine clamp(
+    i: u64,
+    count: u64
+) -> u64 {
+    match i < count {
+        true -> i,
+        false -> count -| 1
+    }
+}
+machine tab(
+    b: @mutable |model|::State,
+    apps: bool
+) -> u64
+    terminates?
+{
+    b.apps = apps;
+    |model|::reset(b);
+    0
+}
+machine back(
+    b: @mutable |model|::State
+) -> u64
+    terminates?
+{
+    match b.form == 0 && b.used == 0 && !b.apps {
+        true -> {
+            b.folder = |model|::parent(b).parent;
+        },
+        false -> {
+        }
+    };
+    |model|::reset(b);
+    0
+}
+
+machine click(
+    b: @mutable |model|::State,
+    x: u64,
+    y: u64
+) -> u64
+    terminates?
+{
+    let i: u64 = first(b) +| (y -| 2);
+    let picking: bool = b.form == |api|::MOVE;
+    let armed: bool = b.armed;
+    b.armed = false;
+    transition {
+        b.list.epoch == 0 -> (|model|::RELOAD),
+        y == 0 -> tab(b, x >= 15),
+        y == 1 && x < 4 -> back(b),
+        b.form == 0 && y == 1 && x >= 27 -> (|model|::RELOAD),
+        (b.form == 0 || picking) && y >= 2 && y < 7 && i < b.count -> {
+            let activate: bool = (armed || x >= 27) && b.cursor == i;
+            b.cursor = i;
+            b.armed = true;
+            transition activate {
+                true -> |model|::submit(b),
+                false -> (0)
+            }
+        },
+        b.form != 0 && y == 7 && x < 10 -> back(b),
+        b.form != 0 && y == 7 && x >= 20 -> |model|::submit(b),
+        b.form != 0 && (!picking || y != 8) -> (0),
+        y == 7 && (x >= 20 || b.apps) -> |model|::submit(b),
+        y == 7 && x < 10 -> |model|::begin(b, |api|::CREATE),
+        y == 7 -> |model|::begin(b, |api|::MKDIR),
+        y != 8 -> (0),
+        x >= 24 && b.count <= |model|::ROWS -> (0),
+        x >= 27 -> {
+            b.cursor = clamp(b.cursor +| |model|::ROWS, b.count);
+            0
+        },
+        x >= 24 -> {
+            b.cursor = b.cursor -| |model|::ROWS;
+            0
+        },
+        b.apps || picking -> (0),
+        x < 7 -> |model|::begin(b, |api|::RENAME),
+        x < 12 -> |model|::begin(b, |api|::COPY),
+        x < 17 -> |model|::begin(b, |api|::MOVE),
+        _ -> |model|::begin(b, |api|::DELETE)
+    }
+}

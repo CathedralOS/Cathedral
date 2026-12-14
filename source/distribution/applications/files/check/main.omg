@@ -1,0 +1,129 @@
+// Owner and UI run on separate sides of the metadata protocol.
+use {system}/console.omg;
+use {delivery}/browser.omg as api;
+use {files}/model.omg;
+use {files}/input.omg;
+use {files}/page.omg;
+use {files}/raster.omg;
+use {notes}/operations.omg as op;
+
+machine entry()
+    crashes? Trap
+    terminates?
+{
+    mutable b: |model|::State;
+    mutable owner: |api|::Session;
+    mutable p: |page|::Page;
+    |page|::compose(@mutable p, @b);
+    check((p.cells[64] & 255) == 70 && key(@mutable b, 5) == |model|::RELOAD);
+    owner.catalogue.epoch = 8;
+    owner.catalogue.flags = 2;
+    owner.catalogue.items[0] = row(201, |api|::PROGRAM, 0, 78);
+    owner.catalogue.count = 1;
+    |model|::publish(@mutable b, @owner.catalogue);
+    check(b.apps && b.count == 1 && key(@mutable b, 7) == 0 && b.form == 0);
+    check(key(@mutable b, 15) == 0 && b.count == 0 && key(@mutable b, 5) == 0);
+    check(key(@mutable b, 52) == 0 && key(@mutable b, 28) == 0 && b.count == 1);
+    check(key(@mutable b, 5) == |api|::OPEN && b.target.id == 201);
+    let opened: [u64; 8] = |model|::request(@b, |api|::OPEN);
+    check(opened[1] == 8 && opened[3] == 201 && opened[4] == 17 && opened[5] == 0);
+    let reply: [u64; 8] = |api|::serve(@mutable owner, @opened, 1);
+    b.ticket = reply[1];
+    check(reply[0] == 0 && b.ticket == 1 && key(@mutable b, 5) == 0);
+    |api|::finish(@mutable owner, false);
+    b.ticket = 0;
+    check(key(@mutable b, 3) == 0 && b.count == 0 && key(@mutable b, 7) == 0 && b.form == 0);
+    owner.catalogue.epoch = 9;
+    owner.catalogue.flags = 254;
+    owner.catalogue.items[1] = row(42, |api|::FOLDER, 0, 66);
+    owner.catalogue.items[2] = row(43, |api|::TEXT, 42, 67);
+    owner.catalogue.count = 3;
+    |model|::publish(@mutable b, @owner.catalogue);
+    check(!b.apps && b.count == 1 && key(@mutable b, 5) == 0 && b.folder == 42);
+    check(key(@mutable b, 7) == 0 && key(@mutable b, 5) == 0 && b.form == |api|::CREATE);
+    check(key(@mutable b, 15) == 0 && key(@mutable b, 5) == |api|::CREATE);
+    let create: [u64; 8] = |model|::request(@b, |api|::CREATE);
+    check(create[3] == 42 && create[4] == 17 && create[5] == 97 && create[6] == 0);
+    owner.catalogue.epoch = 10;
+    let denied: [u64; 8] = |api|::serve(@mutable owner, @create, 1);
+    check(denied[0] != 0 && !owner.pending);
+    |model|::publish(@mutable b, @owner.catalogue);
+    check(b.result == |model|::CHANGED && b.form == 0 && b.target.id == 0 && b.used == 0);
+    check(key(@mutable b, 12) == 0 && b.form == |api|::MOVE && b.count == 1);
+    check(press(@mutable b, 160, 148, 1) == 0 && b.form == |api|::MOVE);
+    check(press(@mutable b, 220, 148, 1) == 0 && press(@mutable b, 220, 148, 0) == 0);
+    check(press(@mutable b, 220, 148, 1) == |api|::MOVE);
+    let transfer: [u64; 8] = |model|::request(@b, |api|::MOVE);
+    check(transfer[3] == 43 && transfer[5] == 0);
+    check(b.pressed);
+    check(|input|::event(@mutable b, |op|::Input::Pointer { channel: 1, group: 1, buttons: 0, x: 220, y: 148 }, 320, 200, true) == 0 && !b.pressed);
+    check(key(@mutable b, 52) == 0 && b.folder == 42 && key(@mutable b, 52) == 0 && b.folder == 0);
+    raster(@mutable b);
+    |console|::Console::write_line("PASS: Files filtering, request identity, pending input, stale forms, move and raster");
+}
+
+machine raster(
+    b: @mutable |model|::State
+)
+    crashes? Trap
+    terminates?
+{
+    mutable p: |page|::Page;
+    mutable words: [u64; 1024];
+    |page|::compose(@mutable p, b);
+    |raster|::chunk(@mutable words, @p, 8, 0);
+    check(words[4] == 0x0067e3ca0067e3ca);
+    |raster|::chunk(@mutable words, @p, 40, 0);
+    check(words[6] == 0x0020475b0020475b && words[10] == 0x00f9b75d00f9b75d);
+    check(key(b, 4) == 0);
+    |page|::compose(@mutable p, b);
+    |raster|::chunk(@mutable words, @p, 8, 0);
+    check((words[64] & 0xffffff) == 0x67e3ca && words[959] != 0 && words[960] == 0);
+}
+
+machine row(
+    id: u64,
+    kind: u64,
+    parent: u64,
+    letter: u8
+) -> |api|::Entry {
+    mutable e: |api|::Entry;
+    e.id = id;
+    e.kind = kind;
+    e.parent = parent;
+    e.revision = 17;
+    e.length = 1;
+    e.name[0] = letter;
+    e
+}
+machine key(
+    b: @mutable |model|::State,
+    code: u64
+) -> u64
+    terminates?
+{
+    |input|::event(b, |op|::Input::Key { group: 1, code: code, action: 1 }, 320, 200, false)
+}
+machine press(
+    b: @mutable |model|::State,
+    x: u64,
+    y: u64,
+    buttons: u64
+) -> u64
+    terminates?
+{
+    |input|::event(b, |op|::Input::Pointer { channel: 1, group: 1, buttons: buttons, x: x, y: y }, 320, 200, false)
+}
+machine check(
+    ok: bool
+)
+    crashes? Trap
+{
+    match ok {
+        true -> {
+        },
+        false -> {
+            crash Trap;
+        }
+    };
+}

@@ -1,4 +1,4 @@
-# Folio process check
+# Folio, Files and Jot process checks
 
 Build [Folio](../../source/distribution/applications/folio/README.md) with
 `--build-cxe` first. This check reads the direct linker output,
@@ -43,4 +43,50 @@ the live frame and write counts untouched. The launch test offers a maximum-leng
 out-of-order read and a replay, then saves the copy beside two existing files.
 The editing test drags across two lines, replaces the selection, uses Undo,
 Redo and Select all, and checks the visible cells, loss state and write count.
-Window dispatch and guest kernel execution need separate tests.
+The keyboard test selects with Shift+Left, saves with Ctrl+S and exercises
+Ctrl+A, Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z. A held Save must never publish.
+
+The [scoped edit check](edit_checks.omg) offers one document and an
+edit grant, with no Storage connection. It checks pending and refused
+requests, retry, typing during review, successful and conflicting receipts,
+and revocation. A receipt must cover only the submitted bytes. Reusing
+the interpreter with the same launch argument and no new grant must fail.
+
+## Files
+
+Build the [Files app](../../source/distribution/applications/files) and
+use the same checker with `--files`. Only that app's CXE is read in this
+mode. With the harness and checker built as above, run
+
+```sh
+build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/files/native
+build/hosted-folio/omega-program --files
+```
+
+The [Files check](files_checks.omg) offers application and document
+metadata. It drives filtering and navigation, checks the selected row
+and revision, and refuses requests to make a folder, rename, copy, move
+and delete. It then approves creating a document in a folder and signals
+an updated listing. It also revokes the role and verifies that an
+ordinary launch cannot recover it. The fixture records requests and
+reports decisions without launching another app or modifying a store.
+
+## Jot
+
+The optional [Jot editor](../../source/distribution/applications/notes/editor-native/README.md)
+uses the same scoped edit protocol as Folio. Build it and run this checker
+with `--jot` to test the independent CXE.
+
+```sh
+build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/notes/editor-native
+build/hosted-folio/omega-program --jot
+```
+
+The [Jot check](edit_checks.omg) drives an ordinary scratchpad with Storage
+available, checks that it never binds the service, and clicks Undo and Redo.
+An Open copy launch must receive exactly two unsaved bytes and no write
+grant. The test also exercises Revert and Save on a shared document and
+runs the same grant, refusal, receipt and revocation tests used for Folio.
+
+All three checks use CINE. Window dispatch and guest kernel execution need
+separate tests.

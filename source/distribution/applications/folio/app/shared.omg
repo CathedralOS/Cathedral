@@ -1,0 +1,106 @@
+// One owner-selected document. Never put its bytes or revision into the
+// private directory. Save confirmations can arrive after further typing.
+use files.omg;
+use {delivery}/edit.omg;
+use {notes}/operations.omg as op;
+use {notes}/state.omg as editor_state;
+use {notes}/document/encoding.omg;
+use {ui}/text_history.omg as history;
+
+public machine begin(
+    b: @mutable |files|::Cabinet,
+    record: @|op|::Record,
+    reply: @[u64; 8]
+) -> bool {
+    transition reply[0] == 0 && reply[1] == |edit|::READY && reply[2] > 0 && reply[3] == 0 && reply[4] == 0 && reply[5] == 0 && reply[6] == 0
+            && reply[7] == 0 && !b.editor.loaded && !b.shared && |encoding|::valid(record) {
+        true -> {
+            |files|::open(b, 0);
+            |encoding|::decode(@mutable b.editor, record);
+            b.anchor = b.editor.cursor;
+            b.editor.revision = reply[2];
+            b.editor.loaded = true;
+            b.shared = true;
+            b.outcome = |edit|::READY;
+            true
+        },
+        false -> (false)
+    }
+}
+
+// Record the exact bytes before requesting publication. A missing receipt
+// never permits resubmission. An explicit rejection leaves the draft alone.
+public machine submitted(
+    b: @mutable |files|::Cabinet,
+    record: |op|::Record
+) {
+    b.submitted = record;
+    b.sequence = b.sequence +| 1;
+    b.outcome = |edit|::PENDING;
+    b.editor.dirty = true;
+}
+public machine observe(
+    b: @mutable |files|::Cabinet,
+    reply: @[u64; 8]
+) {
+    let state: u64 = reply[1];
+    let pending: bool = b.outcome == |edit|::PENDING;
+    // The owner can revoke the grant between the last WRITE and PUBLISH.
+    // In that case this request was never registered against its sequence.
+    let revoked_before_publish: bool = pending && state == |edit|::REVOKED && reply[3] == b.sequence -| 1;
+    let valid: bool = reply[0] == 0 && (reply[3] == b.sequence || revoked_before_publish) && reply[5] == 0 && reply[6] == 0 && reply[7] == 0;
+    let same: bool = reply[2] == b.editor.revision;
+    let accepted: bool = match {
+        !b.shared || !valid -> false,
+        state == |edit|::PENDING -> pending && same && reply[4] == b.submitted.length,
+        reply[4] != 0 -> false,
+        state == |edit|::REVOKED -> same,
+        !pending -> same && state == b.outcome,
+        state == |edit|::SAVED -> reply[2] > b.editor.revision,
+        state == |edit|::DENIED || state == |edit|::CONFLICT -> same,
+        _ -> false
+    };
+    let unverified: bool = !accepted;
+    b.editor.dirty = b.editor.dirty || b.unverified != unverified || (accepted && b.outcome != state);
+    b.unverified = unverified;
+    match accepted && b.outcome != state {
+        true -> {
+            match state == |edit|::SAVED {
+                true -> {
+                    b.editor.loading = |editor_state|::LoadMode::Reconcile;
+                    |encoding|::decode(@mutable b.editor, @b.submitted);
+                    b.editor.revision = reply[2];
+                },
+                false -> {
+                }
+            };
+            b.sequence = reply[3];
+            b.outcome = state;
+            let empty: |op|::Record;
+            b.submitted = empty;
+        },
+        false -> {
+        }
+    };
+}
+
+// Revert means restore the acknowledged local snapshot, never query a
+// private directory or silently import changes from another process.
+public machine revert(
+    b: @mutable |files|::Cabinet
+) {
+    match b.shared && b.outcome != |edit|::PENDING {
+        true -> {
+            b.editor.draft = b.editor.confirmed;
+            b.editor.length = b.editor.saved_length;
+            b.editor.cursor = b.editor.length;
+            b.anchor = b.editor.cursor;
+            b.editor.moving_vertically = false;
+            b.editor.dirty = true;
+            let empty: |history|::History;
+            b.history = empty;
+        },
+        false -> {
+        }
+    };
+}

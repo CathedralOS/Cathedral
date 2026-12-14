@@ -1,0 +1,245 @@
+// The top and bottom 48 px belong to the app. The centre is the
+// unmodified three-line Notes viewport, including soft wraps.
+use {folio}/input.omg;
+use {folio}/files.omg;
+use {folio}/page.omg;
+use {delivery}/edit.omg;
+use {delivery}/shortcuts.omg;
+use {notes}/operations.omg as op;
+use {notes}/document/lines.omg;
+
+public machine header(
+    p: @mutable |page|::Page,
+    b: @|files|::Cabinet
+)
+    terminates?
+{
+    let changed: bool = |files|::changed(b);
+    |page|::band(p, 0, 5, 10);
+    |page|::text(p, 1, "Jot", 0);
+    |page|::text(
+        p,
+        6,
+        match {
+            !b.shared -> "Scratchpad",
+            b.unverified -> "Status unknown",
+            b.outcome == |edit|::PENDING -> "Approval pending",
+            b.outcome == |edit|::CONFLICT -> "Changed outside",
+            b.outcome == |edit|::REVOKED -> "Access ended",
+            b.outcome == |edit|::DENIED && changed -> "Save declined",
+            changed -> "Unsaved",
+            b.outcome == |edit|::SAVED -> "Saved",
+            _ -> "Shared note"
+        },
+        0
+    );
+    |page|::number(p, 25, b.editor.length);
+    |page|::text(p, 26, "/240", 0);
+    match b.shared {
+        true -> {
+            |page|::button(
+                p,
+                30,
+                15,
+                "Save",
+                match |files|::writable(b) {
+                    true -> 4,
+                    false -> 3
+                }
+            );
+            let enabled: bool = changed && b.outcome != |edit|::PENDING;
+            |page|::button(
+                p,
+                45,
+                15,
+                match b.confirming {
+                    true -> "Discard edits?",
+                    false -> "Revert"
+                },
+                match {
+                    b.confirming -> 10,
+                    enabled -> 2,
+                    _ -> 3
+                }
+            );
+        },
+        false -> {
+            |page|::band(p, 30, 30, 3);
+            |page|::text(p, 31, "Temporary - lost on close", 0);
+        }
+    };
+}
+
+public machine footer(
+    p: @mutable |page|::Page,
+    b: @|files|::Cabinet
+)
+    terminates?
+{
+    |page|::button(
+        p,
+        30,
+        8,
+        "Undo",
+        match b.history.past > 0 {
+            true -> 2,
+            false -> 3
+        }
+    );
+    |page|::button(
+        p,
+        38,
+        8,
+        "Redo",
+        match b.history.future > 0 {
+            true -> 2,
+            false -> 3
+        }
+    );
+    |page|::button(p, 46, 7, "Up", 1);
+    |page|::button(p, 53, 7, "Down", 1);
+    let pos: u64 = |lines|::position(@b.editor);
+    |page|::band(p, 60, 30, 3);
+    |page|::text(p, 61, "Line", 0);
+    |page|::number(p, 68, pos / 30 +| 1);
+    |page|::text(p, 71, "Col", 0);
+    |page|::number(p, 76, pos % 30 +| 1);
+    let count: u64 = words(b, 0, false, 0);
+    |page|::number(p, 82, count);
+    |page|::text(
+        p,
+        84,
+        match count == 1 {
+            true -> "word",
+            false -> "words"
+        },
+        0
+    );
+}
+
+machine words(
+    b: @|files|::Cabinet,
+    i: u64,
+    inside: bool,
+    count: u64
+) -> u64
+    terminates?
+{
+    transition i < b.editor.length && i < 240 {
+        true -> {
+            let word: bool = b.editor.draft[i] > 32;
+            let next: u64 = match word && !inside {
+                true -> count +| 1,
+                false -> count
+            };
+            transition {
+                _ -> words(b, i + 1, word, next)
+            }
+        },
+        false -> (count)
+    }
+}
+
+public machine handle(
+    b: @mutable |files|::Cabinet,
+    view: |op|::View
+) -> u64
+    terminates?
+{
+    transition view.input {
+        |op|::Input::Key { group, code, action } -> {
+            // Notes renders one caret, so do not create invisible selections.
+            let control: bool = action & |shortcuts|::CONTROL != 0;
+            transition {
+                code == 9 || code == 10 || (control && code == 15) -> (0),
+                !b.shared && (code == 6 || code == 7 || (control && code == 33)) -> (0),
+                code >= 1 && code <= 4 -> key(b, code, action & ~|shortcuts|::SHIFT),
+                _ -> |input|::event(b, view.input)
+            }
+        },
+        |op|::Input::Pointer { channel, group, buttons, x, y } -> {
+            let down: bool = (buttons & 1) == 1;
+            let start: bool = down && !b.pressed;
+            match start || channel == b.pointer {
+                true -> {
+                    b.pressed = down;
+                    b.pointer = channel;
+                },
+                false -> {
+                }
+            };
+            let left: u64 = |input|::left(view.width);
+            let top: u64 = |input|::top(view.height);
+            transition start && x >= left && y >= top && x < left +| 240 && y < top +| 144 {
+                true -> click(b, x -| left, y -| top),
+                false -> (0)
+            }
+        },
+        |op|::Input::Cancel { channel, retire } -> {
+            match channel == b.pointer {
+                true -> {
+                    b.pressed = false;
+                },
+                false -> {
+                }
+            };
+            0
+        },
+        _ -> (0)
+    }
+}
+
+machine click(
+    b: @mutable |files|::Cabinet,
+    x: u64,
+    y: u64
+) -> u64
+    terminates?
+{
+    transition {
+        b.shared && y >= 16 && y < 32 ->
+            key(
+                b,
+                match x < 120 {
+                    true -> |input|::SAVE,
+                    false -> |input|::RELOAD
+                },
+                1
+            ),
+        y >= 48 && y < 96 -> {
+            |lines|::place(@mutable b.editor, x, y -| 48);
+            b.anchor = b.editor.cursor;
+            b.confirming = false;
+            0
+        },
+        y < 112 || y >= 128 -> (0),
+        x < 128 ->
+            key(
+                b,
+                match x < 64 {
+                    true -> 40,
+                    false -> 39
+                },
+                |shortcuts|::CONTROL | 1
+            ),
+        _ ->
+            key(
+                b,
+                match x < 184 {
+                    true -> 1,
+                    false -> 2
+                },
+                1
+            )
+    }
+}
+
+machine key(
+    b: @mutable |files|::Cabinet,
+    code: u64,
+    action: u64
+) -> u64
+    terminates?
+{
+    |input|::event(b, |op|::Input::Key { group: 1, code: code, action: action })
+}

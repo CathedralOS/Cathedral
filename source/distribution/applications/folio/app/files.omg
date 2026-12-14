@@ -2,6 +2,7 @@
 // learned only from the bound store, never from text input or launch data.
 use {notes}/operations.omg as op;
 use {ui}/text_history.omg as history;
+use {delivery}/edit.omg;
 use {notes}/state.omg as editor_state;
 use {notes}/document/document.omg;
 use {notes}/document/encoding.omg;
@@ -29,6 +30,11 @@ public data Cabinet {
     anchor: u64;
     dragging: bool;
     origin: u64;
+    shared: bool;
+    outcome: u64;
+    sequence: u64;
+    unverified: bool;
+    submitted: |op|::Record;
 }
 
 // A repeated or stale catalogue cannot turn a "new" operation into an update.
@@ -126,7 +132,11 @@ public machine changed(
 public machine writable(
     b: @Cabinet
 ) -> bool {
-    !b.listing && !b.blocked && b.editor.current < 8 && (changed(b) || b.editor.revision == 0)
+    match b.shared {
+        true ->
+            !b.unverified && b.sequence < 0xffffffffffffffff && changed(b) && (b.outcome == |edit|::READY || b.outcome == |edit|::SAVED || b.outcome == |edit|::DENIED),
+        false -> !b.listing && !b.blocked && b.editor.current < 8 && (changed(b) || b.editor.revision == 0)
+    }
 }
 public machine publication(
     b: @Cabinet
@@ -134,7 +144,7 @@ public machine publication(
     let i: u64 = b.editor.current;
     let record: |op|::Record = |encoding|::encode(@b.editor);
     transition {
-        !writable(b) -> (|op|::Command::Exit),
+        b.shared || !writable(b) -> (|op|::Command::Exit),
         i == b.shelf.count -> (|op|::Command::Publish { object: 0, realm: b.editor.realm, revision: 0, record: record }),
         i < 8 && i < b.shelf.count -> (|op|::Command::Publish { object: b.shelf.items[i].object, realm: 0, revision: b.editor.revision, record: record }),
         _ -> (|op|::Command::Exit)
@@ -154,7 +164,7 @@ public machine saved(
         record: |encoding|::encode(@b.editor)
     };
     let accepted: bool = match {
-        !writable(b) -> false,
+        b.shared || !writable(b) -> false,
         i == b.shelf.count -> append(@mutable b.shelf, item),
         i < 8 && i < b.shelf.count && b.shelf.items[i].object == object && revision > b.shelf.items[i].revision -> {
             b.shelf.items[i] = item;

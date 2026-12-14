@@ -1,0 +1,84 @@
+// The Interaction peer stages at most one snapshot. It cannot decide a
+// write on the app's behalf or use this upload to choose another object.
+use service.omg;
+use {delivery}/edit.omg;
+use {delivery}/transfer.omg;
+use {folio}/files.omg;
+use {folio}/shared.omg;
+use {notes}/operations.omg as op;
+use {notes}/document/encoding.omg;
+use {runtime}/kernel.omg;
+
+// An owner decision wakes the app even when there was no keyboard or
+// pointer input. Checking STATUS never replays an unfinished publication.
+public machine refresh(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let request: [u64; 8] = [|edit|::STATUS, 0, 0, 0, 0, 0, 0, 0];
+    let reply: [u64; 8] = blocks? |service|::message(gate, io, @b.editor, @request);
+    |shared|::observe(b, @reply);
+    io.context.pending_loss = b.outcome == |edit|::PENDING;
+}
+
+public machine save(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @mutable |files|::Cabinet
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let record: |op|::Record = |encoding|::encode(@b.editor);
+    mutable copy: |transfer|::Offer;
+    copy.bytes = record.bytes;
+    copy.length = record.length;
+    transition b.shared && |files|::writable(b) && blocks? upload(gate, io, b, @mutable copy, 7) {
+        true -> {
+            |shared|::submitted(b, record);
+            io.context.pending_loss = true;
+            let request: [u64; 8] = [|edit|::PUBLISH, b.editor.revision, b.sequence, 0, 0, 0, 0, 0];
+            let reply: [u64; 8] = blocks? |service|::message(gate, io, @b.editor, @request);
+            |shared|::observe(b, @reply);
+            io.context.pending_loss = b.outcome == |edit|::PENDING;
+        },
+        false -> {
+            b.unverified = true;
+            b.editor.dirty = true;
+        }
+    }
+}
+machine upload(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    b: @|files|::Cabinet,
+    copy: @mutable |transfer|::Offer,
+    remaining: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let get: [u64; 8] = [|transfer|::READ, copy.next, 0, 0, 0, 0, 0, 0];
+    let length: u64 = copy.length;
+    mutable frame: [u64; 8] = |transfer|::take(copy, @get, 1);
+    let next: u64 = match copy.length == 0 {
+        true -> length,
+        false -> copy.next
+    };
+    frame[0] = |edit|::WRITE;
+    let reply: [u64; 8] = blocks? |service|::message(gate, io, @b.editor, @frame);
+    transition {
+        reply[0] != 0 || reply[1] != b.outcome || reply[2] != b.editor.revision || reply[3] != b.sequence || reply[4] != next || reply[5] != 0 || reply[6] != 0 || reply[7] != 0 ->
+            (false),
+        next == length -> (true),
+        remaining > 1 -> blocks? upload(gate, io, b, copy, remaining - 1),
+        _ -> (false)
+    }
+}

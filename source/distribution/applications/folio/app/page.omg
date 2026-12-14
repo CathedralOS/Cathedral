@@ -4,6 +4,7 @@ use {notes}/document/lines.omg;
 use {notes}/operations.omg as op;
 use files.omg;
 use input.omg;
+use {delivery}/edit.omg;
 
 // The low byte is the glyph, the next nibble its palette. The rasterizer
 // clips only button cells, never user text or the caret.
@@ -24,69 +25,14 @@ public machine compose(
 {
     let blank: Page;
     $p = blank;
-    band(p, 0, 7, 7);
-    text(p, 1, "Folio", 0);
-    button(
-        p,
-        7,
-        6,
-        match b.listing {
-            true -> "Open",
-            false -> "Files"
-        },
-        2
-    );
-    button(
-        p,
-        13,
-        4,
-        "New",
-        match b.shelf.count < 8 && !b.blocked {
-            true -> 1,
-            false -> 3
-        }
-    );
-    button(
-        p,
-        17,
-        6,
-        "Save",
-        match |files|::writable(b) {
-            true -> 4,
-            false -> 3
-        }
-    );
-    button(p, 23, 7, "Reload", 1);
-    band(p, 30, 30, 3);
-    text(
-        p,
-        31,
-        match b.editor.temporary {
-            true -> "Session",
-            false -> "Private"
-        },
-        0
-    );
+    toolbar(p, b);
     match b.listing {
         true -> {
-            text(p, 41, "Files", 0);
             number(p, 52, b.shelf.count);
             text(p, 54, "/ 8", 0);
             listing(p, b, |input|::first(b), 0);
         },
         false -> {
-            text(
-                p,
-                41,
-                match {
-                    b.blocked -> "Offline",
-                    b.editor.revision == 0 -> "New",
-                    |files|::changed(b) -> "Draft",
-                    b.editor.temporary -> "In RAM",
-                    _ -> "Saved"
-                },
-                0
-            );
             number(p, 53, b.editor.length);
             text(p, 54, "/240", 0);
             let start: u64 = |input|::scroll(b);
@@ -103,6 +49,7 @@ public machine compose(
     };
     band(p, 240, 30, 1);
     match {
+        b.shared && b.confirming -> text(p, 241, "Revert again to discard edits", 0),
         b.confirming -> text(p, 241, "Reload again to discard draft", 0),
         b.blocked -> text(p, 241, "Check storage - press Reload", 0),
         b.reminder -> text(p, 241, "Save or reload before leaving", 0),
@@ -164,7 +111,115 @@ public machine compose(
     }
 }
 
-machine button(
+machine toolbar(
+    p: @mutable Page,
+    b: @|files|::Cabinet
+)
+    terminates?
+{
+    band(p, 0, 7, 7);
+    text(p, 1, "Folio", 0);
+    button(
+        p,
+        17,
+        6,
+        "Save",
+        match |files|::writable(b) {
+            true -> 4,
+            false -> 3
+        }
+    );
+    band(p, 30, 30, 3);
+    let changed: bool = |files|::changed(b);
+    match b.shared {
+        true -> {
+            band(p, 7, 10, 7);
+            text(p, 9, "Shared", 0);
+            button(
+                p,
+                23,
+                7,
+                "Revert",
+                match b.outcome != |edit|::PENDING && changed {
+                    true -> 1,
+                    false -> 3
+                }
+            );
+            let warning: bool = b.unverified || b.outcome == |edit|::REVOKED || b.outcome == |edit|::CONFLICT || (b.outcome == |edit|::DENIED && changed);
+            band(
+                p,
+                30,
+                20,
+                match {
+                    warning -> 10,
+                    b.outcome == |edit|::PENDING -> 2,
+                    changed -> 1,
+                    _ -> 7
+                }
+            );
+            text(
+                p,
+                31,
+                match {
+                    b.unverified -> "Save not confirmed",
+                    b.outcome == |edit|::PENDING -> "Awaiting approval",
+                    b.outcome == |edit|::REVOKED -> "Access ended",
+                    b.outcome == |edit|::CONFLICT -> "Changed elsewhere",
+                    b.outcome == |edit|::DENIED && changed -> "Save declined",
+                    changed -> "Unsaved changes",
+                    _ -> "Saved"
+                },
+                0
+            );
+        },
+        false -> {
+            button(
+                p,
+                7,
+                6,
+                match b.listing {
+                    true -> "Open",
+                    false -> "Files"
+                },
+                2
+            );
+            button(
+                p,
+                13,
+                4,
+                "New",
+                match b.shelf.count < 8 && !b.blocked {
+                    true -> 1,
+                    false -> 3
+                }
+            );
+            button(p, 23, 7, "Reload", 1);
+            text(
+                p,
+                31,
+                match b.editor.temporary {
+                    true -> "Session",
+                    false -> "Private"
+                },
+                0
+            );
+            text(
+                p,
+                41,
+                match {
+                    b.listing -> "Files",
+                    b.blocked -> "Offline",
+                    b.editor.revision == 0 -> "New",
+                    changed -> "Draft",
+                    b.editor.temporary -> "In RAM",
+                    _ -> "Saved"
+                },
+                0
+            );
+        }
+    };
+}
+public machine button(
     p: @mutable Page,
     start: u64,
     count: u64,
@@ -190,7 +245,7 @@ machine button(
         }
     };
 }
-machine band(
+public machine band(
     p: @mutable Page,
     start: u64,
     count: u64,
@@ -209,7 +264,7 @@ machine band(
         }
     }
 }
-machine text(
+public machine text(
     p: @mutable Page,
     start: u64,
     label: @[u8],
@@ -229,7 +284,7 @@ machine text(
         }
     }
 }
-machine number(
+public machine number(
     p: @mutable Page,
     end: u64,
     n: u64

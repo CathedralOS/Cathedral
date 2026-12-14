@@ -1,11 +1,41 @@
-# Opening one saved note
+# Files and shared documents
+
+## Browser
+
+[Files](../../applications/files/README.md) connects to its owner over
+Interaction. A separate role launch activates the [catalogue](browser.omg)
+for exactly that client. The owner supplies all IDs, names and revisions.
+An ordinary installation of the same bytes receives no role. The
+[Files role specification](../../../../wiki/spec/human_surface/compositor_and_seat.md#files-role)
+defines what may be listed and what needs separate approval.
+
+* `LIST` returns an epoch, count and supported actions. Each `ITEM`
+  at that epoch returns an ID, revision, program/folder/text kind, parent
+  and up to 24 bytes of printable ASCII. Zero denotes the root. Item
+  IDs and epochs have meaning only to this owner and client.
+* `REQUEST` proposes one action against that epoch and revision.
+  A pending request cannot be overwritten. Use `STATUS` with its ticket
+  to distinguish pending, done and refused. Never repeat the operation
+  to recover a reply. A changed catalogue requires fresh selection.
+* The owner resolves sibling launches, validates proposed directory
+  changes and grants an [editor session](edit.md) separately. No request
+  transfers the browser's own role, private storage or a directory of
+  readable documents. A receiver may keep a copy of the bytes it saw.
+
+The [Windows owner](../../../../tools/native-desktop/broker.omg)
+and [installed owner](../../matrix/process/children/browser/) can offer
+different actions. The browser checks availability on each listing.
+The [CINE tests](../../../../tools/hosted-folio/README.md) drive the
+actual programs through these protocols.
+
+## Opening one saved note as a copy
 
 [Transfer](transfer.omg) is a stock app convention shared by a launcher
 and a receiving app. It uses their already granted Interaction connection.
 It requires no new kernel call, CXE field or platform service. An ordinary
 launch does not depend on it.
 
-The Windows Files panel runs inside the workspace owner, which can
+The Windows published Notes reader runs inside the workspace owner, which can
 preview published Notes. A replacement [Files program](../../../../wiki/spec/human_surface/compositor_and_seat.md#files-role)
 needs separate authority for previews. This transfer carries one approved
 copy and grants no browsing rights.

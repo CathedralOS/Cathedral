@@ -1,0 +1,144 @@
+// The executable only sees display names, identities and revisions.
+// All rows here are owner-supplied metadata. There is no storage volume.
+use {delivery}/browser.omg as api;
+use {engine}/process.omg as runner;
+use {engine}/state.omg as cpu;
+use {system}/console.omg;
+use {omega}/language/core/math/nat.omg;
+use main.omg;
+
+public machine verify(image: @[u8]) -> bool terminates? {
+    mutable p: |runner|::Process;
+    let authority: bool = start(@mutable p, image, true) && |main|::loss(@mutable p, false);
+    // Right, Enter. A second Enter cannot replace an unanswered intent.
+    let launch: bool = authority && |main|::key(@mutable p, 4) && |main|::key(@mutable p, 5)
+        && request(@p, 1, |api|::OPEN, 41, 6) && |main|::loss(@mutable p, false)
+        && |main|::key(@mutable p, 5) && request(@p, 1, |api|::OPEN, 41, 6)
+        && finish(@mutable p, false);
+    // Left, L filters the document rows. Every Open uses the displayed
+    // revision, even though the row's position changes under filtering.
+    let document: bool = launch && |main|::key(@mutable p, 3) && |main|::key(@mutable p, 26)
+        && |main|::key(@mutable p, 5) && request(@p, 2, |api|::OPEN, 17, 9);
+    let changes: bool = document && finish(@mutable p, false) && mutations(@mutable p);
+    let nested: bool = changes && folder(@mutable p, image);
+    let fresh: bool = nested && refresh(@mutable p);
+    let revoked: bool = fresh && revoke(@mutable p);
+    let ordinary: bool = revoked && start(@mutable p, image, false)
+        && |main|::key(@mutable p, 4) && |main|::key(@mutable p, 5) && |main|::key(@mutable p, 6)
+        && !p.session.browser.pending && p.session.browser.ticket == 0
+        && p.session.browser.catalogue.epoch == 0 && p.session.browser.outcome == 0 && isolated(@p);
+    match {
+        !authority -> |console|::Console::write_line("FAIL: Files launch, paint or owner survey"),
+        !launch -> |console|::Console::write_line("FAIL: Files application request or denial"),
+        !document -> |console|::Console::write_line("FAIL: Files filtered document request"),
+        !changes -> |console|::Console::write_line("FAIL: Files requested operation did not match the selected row"),
+        !nested -> |console|::Console::write_line("FAIL: Files folder navigation or named create"),
+        !fresh -> |console|::Console::write_line("FAIL: Files metadata refresh"),
+        !revoked -> |console|::Console::write_line("FAIL: Files role revocation"),
+        !ordinary -> |console|::Console::write_line("FAIL: ungranted Files launch"),
+        _ -> |console|::Console::write_line("PASS: Files CXE applications, filtered documents, create, rename, copy, move, delete, decisions, revocation and ordinary launch")
+    };
+    ordinary
+}
+
+machine start(p: @mutable |runner|::Process, image: @[u8], role: bool) -> bool terminates? {
+    transition |cpu|::load(@mutable p.machine_state, image) {
+        true -> {
+            |runner|::start(p, 320, 200);
+            match role {
+                true -> grant(@mutable p.session.browser.catalogue),
+                false -> { p.machine_state.regs[6] = |api|::OPEN_FILES; }
+            };
+            |main|::idle(p, 1000) && p.view.painted && p.view.images > 0 && isolated(p)
+        },
+        false -> (false)
+    }
+}
+machine isolated(p: @|runner|::Process) -> bool {
+    !p.session.storage.enabled && !p.session.storage.scope.bound && !p.session.chooser
+        && !p.session.edit.enabled && p.session.offered_copy.length == 0 && !p.view.refused
+}
+machine grant(c: @mutable |api|::Catalogue) {
+    c.epoch = 29;
+    c.flags = 0xfe;
+    c.count = 4;
+    c.items[0] = row(41, 6, |api|::PROGRAM, 0, "Cards");
+    c.items[1] = row(42, 7, |api|::FOLDER, 0, "Drafts");
+    c.items[2] = row(17, 9, |api|::TEXT, 0, "letter");
+    c.items[3] = row(43, 1, |api|::TEXT, 42, "nested");
+}
+machine row(id: u64, revision: u64, kind: u64, parent: u64, name: @[u8]) -> |api|::Entry {
+    mutable e: |api|::Entry;
+    e.id = id;
+    e.revision = revision;
+    e.kind = kind;
+    e.parent = parent;
+    e.length = name.length;
+    copy(@mutable e.name, name, 0);
+    e
+    machine copy(dest: @mutable [u8; 24], name: @[u8], i: u64)
+    terminates by i -> |nat|::Nat::IncreasingTo(24u64) {
+        transition i < 24 && i < name.length {
+            true -> { dest[i] = name[i]; transition { _ -> copy(dest, name, i + 1) } },
+            false -> {}
+        }
+    }
+}
+
+machine request(p: @|runner|::Process, ticket: u64, verb: u64, id: u64, revision: u64) -> bool {
+    let s: @|api|::Session = @p.session.browser;
+    isolated(p) && s.pending && s.outcome == |api|::PENDING && s.ticket == ticket && s.intent.verb == verb
+        && s.intent.epoch == s.catalogue.epoch && s.intent.id == id && s.intent.revision == revision
+}
+machine finish(p: @mutable |runner|::Process, success: bool) -> bool terminates? {
+    let ticket: u64 = p.session.browser.ticket;
+    let expected: u64 = match success { true -> |api|::DONE, false -> |api|::REFUSED };
+    let polls: u64 = p.view.polls;
+    |api|::finish(@mutable p.session.browser, success);
+    |runner|::wake(p) && p.view.count == 0 && |main|::idle(p, 1000) && p.view.polls > polls
+        && !p.session.browser.pending && p.session.browser.outcome == expected && p.session.browser.ticket == ticket
+}
+
+// A request only proposes an operation. Refuse each one and reuse
+// the original rows. A move names a destination, not a display label.
+machine mutations(p: @mutable |runner|::Process) -> bool terminates? {
+    let folder: bool = |main|::key(p, 3) && named(p, 9, |api|::MKDIR, 3, 0, 0);
+    let rename: bool = folder && |main|::key(p, 26) && named(p, 10, |api|::RENAME, 4, 17, 9);
+    let copy: bool = rename && |main|::key(p, 26) && named(p, 11, |api|::COPY, 5, 17, 9);
+    let move: bool = copy && |main|::key(p, 26) && |main|::key(p, 12) && |main|::key(p, 5)
+        && request(p, 6, |api|::MOVE, 17, 9) && p.session.browser.intent.destination == 42 && finish(p, false);
+    // The Delete action needs a separate confirmation before the owner
+    // receives a request. A held Enter must not count as the press.
+    move && |main|::key(p, 26) && |main|::drag(p, 196, 164, 196, 164)
+        && |runner|::input(p, 2, 5, 2) && |main|::idle(p, 1000) && !p.session.browser.pending
+        && |main|::key(p, 5) && request(p, 7, |api|::DELETE, 17, 9) && finish(p, false)
+}
+machine named(p: @mutable |runner|::Process, key: u64, verb: u64, ticket: u64, id: u64, revision: u64) -> bool terminates? {
+    |main|::key(p, key) && |main|::key(p, 16) && |main|::key(p, 5)
+        && request(p, ticket, verb, id, revision) && p.session.browser.intent.length == 1
+        && p.session.browser.intent.name[0] == 98 && finish(p, false)
+}
+
+machine folder(p: @mutable |runner|::Process, image: @[u8]) -> bool terminates? {
+    // A new owner launch gets fresh tickets. Opening a folder is local.
+    // The panel origin is (40,28). Create "a" via its left action button.
+    start(p, image, true) && |main|::key(p, 5) && p.session.browser.ticket == 0
+        && |main|::key(p, 5) && request(p, 1, |api|::OPEN, 43, 1) && finish(p, true)
+        && |main|::drag(p, 76, 148, 76, 148) && |main|::key(p, 15) && |main|::key(p, 5)
+        && request(p, 2, |api|::CREATE, 42, 7)
+        && p.session.browser.intent.length == 1 && p.session.browser.intent.name[0] == 97
+}
+machine refresh(p: @mutable |runner|::Process) -> bool terminates? {
+    // The approved create updates the owner's catalogue, not a guest
+    // volume. A silent wake must deliver both the decision and new rows.
+    p.session.browser.catalogue.items[4] = row(50, 1, |api|::TEXT, 42, "a");
+    p.session.browser.catalogue.count = 5;
+    p.session.browser.catalogue.epoch = 30;
+    finish(p, true) && |main|::key(p, 15) && |main|::key(p, 5) && request(p, 3, |api|::OPEN, 50, 1)
+}
+machine revoke(p: @mutable |runner|::Process) -> bool terminates? {
+    |api|::revoke(@mutable p.session.browser);
+    !p.session.browser.pending && p.session.browser.catalogue.epoch == 0 && |runner|::wake(p)
+        && |main|::idle(p, 1000) && |main|::key(p, 5) && p.session.browser.ticket == 3
+        && !p.session.browser.pending && isolated(p)
+}

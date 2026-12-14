@@ -1,0 +1,154 @@
+// The owner holds the document and decides whether to publish. This
+// fixture runs the real editor without giving it a Storage connection.
+use {delivery}/edit.omg;
+use {delivery}/transfer.omg;
+use {engine}/process.omg as runner;
+use {engine}/state.omg as cpu;
+use {protocol}/main.omg as protocol;
+use {system}/console.omg;
+use main.omg;
+
+// Ordinary Jot is a scratchpad even when the owner could supply storage.
+// Exercise the actual toolbar geometry in a 320 x 200 client, then drive
+// the same keyboard, review and loss cases as the default editor.
+public machine jot(image: @[u8]) -> bool terminates? {
+    mutable p: |runner|::Process;
+    let scratch: bool = match |cpu|::load(@mutable p.machine_state, image) {
+        true -> {
+            |runner|::start(@mutable p, 320, 200);
+            p.session.storage.enabled = true;
+            |main|::idle(@mutable p, 1000) && p.view.painted && p.view.images == 3
+                && |main|::loss(@mutable p, false) && |main|::key(@mutable p, 15)
+                && |main|::key(@mutable p, 6) && |main|::loss(@mutable p, true)
+                && |main|::drag(@mutable p, 72, 148, 72, 148) && |main|::loss(@mutable p, false)
+                && |main|::drag(@mutable p, 136, 148, 136, 148) && |main|::loss(@mutable p, true)
+                && !p.session.storage.scope.bound && p.session.storage.scope.volume.writes == 0
+                && !p.view.refused && !p.session.edit.enabled
+        },
+        false -> false
+    };
+    let copied: bool = scratch && copy_only(@mutable p, image);
+    let toolbar: bool = copied && start(@mutable p, image, true, true)
+        && |main|::key(@mutable p, 17) && |main|::drag(@mutable p, 220, 52, 220, 52)
+        && |main|::loss(@mutable p, true) && |main|::drag(@mutable p, 220, 52, 220, 52)
+        && |main|::loss(@mutable p, false) && |main|::key(@mutable p, 17)
+        && |main|::drag(@mutable p, 100, 52, 100, 52) && proposal(@p, 1)
+        && resolve(@mutable p, |edit|::SAVED, 10) && |main|::loss(@mutable p, false);
+    match {
+        !scratch -> |console|::Console::write_line("FAIL: Jot scratchpad, history or storage isolation"),
+        !copied -> |console|::Console::write_line("FAIL: Jot received a write grant or lost the copied text"),
+        !toolbar -> |console|::Console::write_line("FAIL: Jot pointer Revert or Save"),
+        _ -> |console|::Console::write_line("PASS: Jot CXE scratchpad, copy, history, toolbar and storage isolation")
+    };
+    toolbar && verify(@mutable p, image)
+}
+
+// A read-only copy is a fresh scratchpad with precisely two unsaved
+// bytes. Neither Save nor removing the text may publish to the source.
+machine copy_only(p: @mutable |runner|::Process, image: @[u8]) -> bool terminates? {
+    transition |cpu|::load(@mutable p.machine_state, image) {
+        true -> {
+            |runner|::start(p, 320, 200);
+            p.machine_state.regs[6] = |transfer|::OPEN_COPY;
+            p.session.offered_copy = sample();
+            |main|::idle(p, 1000) && p.view.painted && p.session.offered_copy.length == 0
+                && |main|::key(p, 6) && |main|::loss(p, true)
+                && |main|::key(p, 52) && |main|::loss(p, true)
+                && |main|::key(p, 52) && |main|::loss(p, false)
+                && !p.session.edit.enabled && p.session.edit.sequence == 0
+                && !p.session.storage.scope.bound && p.session.storage.scope.volume.writes == 0 && !p.view.refused
+        },
+        false -> (false)
+    }
+}
+
+machine sample() -> |transfer|::Offer {
+    mutable offer: |transfer|::Offer;
+    offer.length = 6;
+    offer.bytes[0] = 78; offer.bytes[1] = 84; offer.bytes[2] = 83; offer.bytes[3] = 49;
+    offer.bytes[4] = 97; offer.bytes[5] = 98;
+    offer
+}
+
+public machine verify(p: @mutable |runner|::Process, image: @[u8]) -> bool terminates? {
+    let loaded: bool = start(p, image, true, true) && |main|::loss(p, false);
+    let pending: bool = loaded && |main|::key(p, 17) && |main|::loss(p, true)
+        && |main|::key(p, 6) && proposal(p, 1) && |main|::loss(p, true)
+        && |main|::key(p, 6) && proposal(p, 1);
+    let refused: bool = pending && resolve(p, |edit|::DENIED, 0) && |main|::loss(p, true)
+        && p.session.edit.revision == 9 && |main|::key(p, 6) && proposal(p, 2);
+    let saved: bool = refused && !|edit|::finish(@mutable p.session.edit, |edit|::SAVED, 9)
+        && proposal(p, 2) && resolve(p, |edit|::SAVED, 10)
+        && |main|::loss(p, false) && p.session.edit.revision == 10;
+    let conflict: bool = saved && |main|::key(p, 18) && |main|::key(p, 6)
+        && p.session.edit.pending && p.session.edit.sequence == 3 && p.session.edit.candidate.length == 8
+        && p.session.edit.candidate.bytes[7] == 100 && resolve(p, |edit|::CONFLICT, 0)
+        && |main|::key(p, 6) && !p.session.edit.pending && p.session.edit.sequence == 3
+        && |main|::loss(p, true);
+    // A receipt confirms exactly the submitted bytes, not later input.
+    let typed: bool = conflict && start(p, image, true, true) && |main|::key(p, 17) && |main|::key(p, 6)
+        && proposal(p, 1) && |main|::key(p, 18) && proposal(p, 1)
+        && resolve(p, |edit|::SAVED, 10) && |main|::loss(p, true)
+        && |main|::key(p, 6) && p.session.edit.pending && p.session.edit.sequence == 2
+        && p.session.edit.candidate.length == 8 && p.session.edit.candidate.bytes[7] == 100
+        && resolve(p, |edit|::SAVED, 11) && |main|::loss(p, false);
+    let revoked: bool = typed && start(p, image, true, true) && |main|::key(p, 17)
+        && |main|::key(p, 6) && proposal(p, 1) && revoke(p);
+    // Reuse the very same interpreter and executable. Neither the entry
+    // argument nor an offered copy transfers the previous write grant.
+    let isolated: bool = revoked && start(p, image, false, true) && start(p, image, false, false);
+    match {
+        !loaded -> |console|::Console::write_line("FAIL: editor did not open the approved revision"),
+        !pending -> |console|::Console::write_line("FAIL: pending editor save or repeated request"),
+        !refused -> |console|::Console::write_line("FAIL: retry after refused edit"),
+        !saved -> |console|::Console::write_line("FAIL: committed edit and clean LOSS report"),
+        !conflict -> |console|::Console::write_line("FAIL: conflicting edit must retain the draft"),
+        !typed -> |console|::Console::write_line("FAIL: receipt confirmed edits typed after submission"),
+        !revoked -> |console|::Console::write_line("FAIL: pending edit revocation"),
+        !isolated -> |console|::Console::write_line("FAIL: EDIT without a fresh grant"),
+        _ -> |console|::Console::write_line("PASS: CXE scoped edit, refusal, retry, typing while pending, conflict, revocation and launch isolation")
+    };
+    isolated
+}
+
+machine start(p: @mutable |runner|::Process, image: @[u8], approved: bool, copy: bool) -> bool terminates? {
+    transition |cpu|::load(@mutable p.machine_state, image) {
+        true -> {
+            |runner|::start(p, 320, 200);
+            p.machine_state.regs[6] = |edit|::EDIT;
+            match copy {
+                true -> { p.session.offered_copy = sample(); },
+                false -> {}
+            };
+            match approved { true -> |edit|::open(@mutable p.session.edit, 9), false -> {} };
+            let parked: bool = |main|::idle(p, 1000);
+            !p.session.storage.scope.bound && !p.view.refused && p.session.offered_copy.length == 0 && match approved {
+                true -> parked && p.view.painted && p.session.edit.sequence == 0 && p.session.edit.outcome == |edit|::READY,
+                false -> p.state == |runner|::EXITED && p.machine_state.regs[7] == |protocol|::IO_ERROR
+                    && !p.view.painted && !p.session.edit.enabled && p.session.edit.sequence == 0
+            }
+        },
+        false -> (false)
+    }
+}
+
+machine proposal(p: @|runner|::Process, sequence: u64) -> bool {
+    let s: @|edit|::Session = @p.session.edit;
+    s.pending && s.sequence == sequence && s.revision == 9 && s.candidate.length == 7
+        && s.candidate.bytes[4] == 97 && s.candidate.bytes[5] == 98 && s.candidate.bytes[6] == 99
+}
+
+machine resolve(p: @mutable |runner|::Process, outcome: u64, revision: u64) -> bool terminates? {
+    |edit|::finish(@mutable p.session.edit, outcome, revision)
+        && !|edit|::finish(@mutable p.session.edit, outcome, revision)
+        && !p.session.edit.pending && p.session.edit.candidate.length == 0 && p.view.count == 0
+        && |runner|::wake(p) && p.view.count == 0 && |main|::idle(p, 1000)
+        && !p.session.storage.scope.bound && p.session.storage.scope.volume.writes == 0
+}
+
+machine revoke(p: @mutable |runner|::Process) -> bool terminates? {
+    |edit|::revoke(@mutable p.session.edit);
+    !p.session.edit.pending && p.session.edit.candidate.length == 0 && |runner|::wake(p)
+        && |main|::idle(p, 1000) && |main|::loss(p, true)
+        && |main|::key(p, 6) && !p.session.edit.pending && p.session.edit.sequence == 1
+}

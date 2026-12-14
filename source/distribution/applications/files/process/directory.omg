@@ -1,0 +1,169 @@
+// One bounded snapshot per wake. A malformed or interrupted listing
+// never leaves stale targets on screen. Never retry an uncertain edit.
+use service.omg;
+use {delivery}/browser.omg as api;
+use {files}/model.omg;
+use {runtime}/kernel.omg;
+use {notes}/state.omg as display;
+
+public machine refresh(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    s: @|display|::State,
+    b: @mutable |model|::State,
+    force: bool
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let waiting: bool = b.ticket != 0;
+    match waiting {
+        true -> blocks? status(gate, io, s, b),
+        false -> {
+        }
+    };
+    // The owner can reserve the current listing until it decides the
+    // request. Do not ask it to publish another snapshot during review.
+    transition b.ticket == 0 {
+        true -> blocks? listing(gate, io, s, b, force, waiting),
+        false -> (true)
+    }
+}
+machine listing(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    s: @|display|::State,
+    b: @mutable |model|::State,
+    force: bool,
+    waiting: bool
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let query: [u64; 8] = [|api|::LIST, 0, 0, 0, 0, 0, 0, 0];
+    let f: [u64; 8] = blocks? |service|::message(gate, io, s, @query);
+    let stale: bool = b.list.epoch != 0 && b.list.epoch != f[1];
+    let valid: bool = f[0] == 0 && f[1] != 0 && f[2] <= 48 && f[4] == 0 && f[5] == 0 && f[6] == 0 && f[7] == 0;
+    transition {
+        !valid -> {
+            unavailable(b);
+            true
+        },
+        !force && f[1] == b.list.epoch && f[2] == b.list.count && f[3] == b.list.flags -> (waiting),
+        _ -> {
+            mutable snapshot: |api|::Catalogue;
+            snapshot.epoch = f[1];
+            snapshot.count = f[2];
+            snapshot.flags = f[3];
+            transition blocks? read(gate, io, s, @mutable snapshot, 0) {
+                true -> {
+                    |model|::publish(b, @snapshot);
+                    stale || waiting
+                },
+                false -> {
+                    unavailable(b);
+                    true
+                }
+            }
+        }
+    }
+}
+machine unavailable(
+    b: @mutable |model|::State
+) {
+    let empty: |model|::State;
+    $b = empty;
+    b.dirty = true;
+}
+machine read(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    s: @|display|::State,
+    data: @mutable |api|::Catalogue,
+    i: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        i == data.count -> (true),
+        i < 48 -> {
+            let query: [u64; 8] = [|api|::ITEM, data.epoch, i, 0, 0, 0, 0, 0];
+            let f: [u64; 8] = blocks? |service|::message(gate, io, s, @query);
+            let e: |api|::Entry = |api|::decode(@f);
+            transition f[1] == data.epoch && e.id != 0 && |api|::find(data, e.id).id == 0 {
+                true -> {
+                    data.items[i] = e;
+                    transition {
+                        _ -> blocks? read(gate, io, s, data, i + 1)
+                    }
+                },
+                _ -> (false)
+            }
+        },
+        _ -> (false)
+    }
+}
+
+public machine submit(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    s: @|display|::State,
+    b: @mutable |model|::State,
+    verb: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let query: [u64; 8] = |model|::request(b, verb);
+    let f: [u64; 8] = blocks? |service|::message(gate, io, s, @query);
+    b.armed = false;
+    b.dirty = true;
+    match b.form != 0 {
+        true -> |model|::reset(b),
+        false -> {
+        }
+    };
+    match f[0] == 0 && f[1] != 0 && f[2] == 0 && f[3] == 0 && f[4] == 0 && f[5] == 0 && f[6] == 0 && f[7] == 0 {
+        true -> {
+            b.ticket = f[1];
+            b.result = |api|::PENDING;
+            // Some owners finish a launch before returning its ticket.
+            // Otherwise leave it pending until the next Interaction wake.
+            blocks? status(gate, io, s, b);
+        },
+        false -> {
+            b.result = |api|::REFUSED;
+        }
+    };
+}
+machine status(
+    gate: @|kernel|::Gate,
+    io: @mutable |service|::Link,
+    s: @|display|::State,
+    b: @mutable |model|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let query: [u64; 8] = [|api|::STATUS, b.ticket, 0, 0, 0, 0, 0, 0];
+    let f: [u64; 8] = blocks? |service|::message(gate, io, s, @query);
+    let valid: bool = f[0] == 0 && f[2] == 0 && f[3] == 0 && f[4] == 0 && f[5] == 0 && f[6] == 0 && f[7] == 0;
+    match !valid || f[1] != |api|::PENDING {
+        true -> {
+            b.ticket = 0;
+            b.result = match valid && f[1] == |api|::DONE {
+                true -> |api|::DONE,
+                false -> |api|::REFUSED
+            };
+            b.dirty = true;
+        },
+        false -> {
+        }
+    };
+}

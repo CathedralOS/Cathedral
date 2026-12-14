@@ -72,6 +72,34 @@ a limit of 256 million instructions. The limit renews on wake and when the
 guest consumes input. The caller controls instruction slices. Ordinary apps
 keep their limit of 16 million instructions.
 
+## Files and document edits
+
+Each ordinary start clears the process's [Interaction session](core/bridge.omg).
+The owner may then populate that instance's `browser.catalogue` or install
+an edit grant with an offered copy. An entry argument alone grants neither.
+Only acquired Interaction connections can issue these requests. The
+[mailbox](core/mail.omg) rejects attachments and keeps this traffic off
+the Chooser provider and the private Storage connection.
+
+* [Files](../../source/distribution/desktop/documents/browser.omg) receives
+  the owner's bounded metadata listing. An accepted request records one
+  intent with its catalogue epoch, target and revision. The owner checks
+  its authority and the current target before acting, then calls `finish`.
+  The process can poll the outcome by ticket.
+* An [edit grant](../../source/distribution/desktop/documents/edit.omg)
+  covers a single document. The owner supplies the body through the
+  launch copy channel and opens the grant for its current revision.
+  Saving stages a candidate. The owner may refuse it, report a conflict
+  or confirm a successful publication at a newer revision.
+
+After a decision, catalogue change or revocation, the owner calls
+[`wake`](core/process.omg). This signals the guest without adding an
+input event. A parked app resumes on the usual budget. Repeated signals
+while running do not renew it. [Mailbox checks](role_checks.omg) cover
+ordinary launches, grant separation, malformed and stale requests,
+catalogue bounds, pending tickets and revocation. The
+[CXE checks](../hosted-folio/README.md) also exercise real clients.
+
 ## Checking for unsaved work
 
 Before closing a task, its owner can call

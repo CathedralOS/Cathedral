@@ -1,5 +1,8 @@
 // Drive the built Cathedral executable through the same CINE interpreter
 // as an independent install. No imports of Folio, Notes or the desktop.
+use files_checks.omg;
+use {system}/arguments.omg as args;
+use edit_checks.omg;
 use {engine}/volume.omg;
 use {delivery}/transfer.omg;
 use {engine}/process.omg as runner;
@@ -9,15 +12,52 @@ use {system}/filesystem.omg as fs;
 use {system}/filesystem_host.omg as paths;
 use {omega}/language/core/process/process_exit.omg as process;
 
+data Fixture [copy] {
+    case Folio;
+    case Files;
+    case Jot;
+}
+
+machine selected() -> Fixture {
+    mutable f: [u8; 8];
+    transition |args|::ProcessArgumentReader::read_argument(1, @mutable f[..]) {
+        |args|::ArgumentRead::Ok { length } -> {
+            transition {
+                length == 7 && f[0] == 45 && f[1] == 45 && f[2] == 102 && f[3] == 105
+                    && f[4] == 108 && f[5] == 101 && f[6] == 115 -> (Fixture::Files),
+                length == 5 && f[0] == 45 && f[1] == 45 && f[2] == 106 && f[3] == 111 && f[4] == 116 -> (Fixture::Jot),
+                _ -> (Fixture::Folio)
+            }
+        },
+        _ -> (Fixture::Folio)
+    }
+}
+
 machine entry() blocks? terminates? {
     mutable file: [u8; 2097152];
-    let path: @[u8] = "build/omega-cxe/distribution/applications/folio/native/program.cxe";
+    let fixture: Fixture = selected();
+    let path: @[u8] = match fixture {
+        Fixture::Files -> "build/omega-cxe/distribution/applications/files/native/program.cxe",
+        Fixture::Jot -> "build/omega-cxe/distribution/applications/notes/editor-native/program.cxe",
+        Fixture::Folio -> "build/omega-cxe/distribution/applications/folio/native/program.cxe"
+    };
     let ok: bool = match blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable file[..], 2097152) {
         |fs|::IoResult::Ok { count } -> match count > 0 && count < 2097152 {
-            true -> verify(@file[0..count]),
+            true -> match fixture {
+                Fixture::Files -> |files_checks|::verify(@file[0..count]),
+                Fixture::Jot -> |edit_checks|::jot(@file[0..count]),
+                Fixture::Folio -> verify(@file[0..count])
+            },
             false -> false
         },
-        _ -> { |console|::Console::write_line("Build Folio with --build-cxe first."); false }
+        _ -> {
+            match fixture {
+                Fixture::Files -> |console|::Console::write_line("Build Files with --build-cxe first."),
+                Fixture::Jot -> |console|::Console::write_line("Build Jot with --build-cxe first."),
+                Fixture::Folio -> |console|::Console::write_line("Build Folio with --build-cxe first.")
+            };
+            false
+        }
     };
     |process|::ProcessExit::exit_process(match ok { true -> 0, false -> 1 });
 }
@@ -74,6 +114,7 @@ machine verify(image: @[u8]) -> bool terminates? {
         && p.session.storage.scope.volume.writes == 0;
     let copied: bool = withheld && transfer(@mutable p, image, saved);
     let edited: bool = copied && launch(@mutable p, image, true, empty) && editing(@mutable p);
+    let commands: bool = edited && launch(@mutable p, image, true, empty) && shortcuts(@mutable p);
     match {
         !decorated -> |console|::Console::write_line("FAIL: linked Folio title or icon differs from the expected records"),
         !clean -> |console|::Console::write_line("FAIL: Folio did not present an empty editor with a single caret"),
@@ -84,9 +125,26 @@ machine verify(image: @[u8]) -> bool terminates? {
         !withheld -> |console|::Console::write_line("FAIL: Folio did not isolate its memory-only session"),
         !copied -> |console|::Console::write_line("FAIL: launch copy, independent draft or save"),
         !edited -> |console|::Console::write_line("FAIL: Folio multiline selection, Undo, Redo or Select all"),
-        _ -> |console|::Console::write_line("PASS: launch copy and Folio CXE title, icon, create, reopen, selection, undo, redo and owner loss surveys for drafts, uncertain saves and session files")
+        !commands -> |console|::Console::write_line("FAIL: Folio keyboard selection, save or history"),
+        _ -> |console|::Console::write_line("PASS: launch copy and Folio CXE title, icon, create, reopen, shortcuts, selection, undo, redo and owner loss surveys for drafts, uncertain saves and session files")
     };
-    edited
+    commands && |edit_checks|::verify(@mutable p, image)
+}
+
+// Shift+Left selects the b in "ab". Replace it with c and save "ac".
+// Repeated Ctrl+S must not publish. Check Undo and both Redo bindings.
+machine shortcuts(p: @mutable |runner|::Process) -> bool terminates? {
+    key(p, 15) && key(p, 16) && chord(p, 3, 0x201) && key(p, 17)
+        && chord(p, 33, 0x102) && p.session.storage.scope.volume.writes == 0
+        && chord(p, 33, 0x101) && p.session.storage.scope.volume.writes == 1
+        && p.session.storage.scope.volume.items[0].words[0] == 0x63613153544e && loss(p, false)
+        && chord(p, 15, 0x101) && key(p, 52) && blank_line(p, 7680) && loss(p, true)
+        && chord(p, 40, 0x101) && loss(p, false) && chord(p, 39, 0x101) && loss(p, true)
+        && chord(p, 40, 0x101) && loss(p, false) && chord(p, 40, 0x301) && loss(p, true)
+        && p.session.storage.scope.volume.writes == 1
+    machine chord(p: @mutable |runner|::Process, code: u64, action: u64) -> bool terminates? {
+        |runner|::input(p, 2, code, action) && |runner|::input(p, 2, code, 0) && idle(p, 1000)
+    }
 }
 
 // Save "garden" and "chives" on separate lines. The pane starts at
@@ -107,7 +165,7 @@ machine editing(p: @mutable |runner|::Process) -> bool terminates? {
         && blank_line(p, 7680) && drag(p, 68, 164, 68, 164) && loss(p, false)
         && p.session.storage.scope.volume.writes == 1
 }
-machine drag(p: @mutable |runner|::Process, x: u64, y: u64, tx: u64, ty: u64) -> bool terminates? {
+public machine drag(p: @mutable |runner|::Process, x: u64, y: u64, tx: u64, ty: u64) -> bool terminates? {
     |runner|::input(p, 0x100000101, x, y) && |runner|::input(p, 0x100000001, tx, ty) && idle(p, 1000)
 }
 
@@ -182,21 +240,21 @@ machine empty_create(p: @mutable |runner|::Process) -> bool terminates? {
     p.session.storage.scope.read_only = false;
     pending && key(p, 7) && loss(p, false) && p.session.storage.scope.volume.writes == 0
 }
-machine loss(p: @mutable |runner|::Process, expected: bool) -> bool terminates? {
+public machine loss(p: @mutable |runner|::Process, expected: bool) -> bool terminates? {
     let frames: u64 = p.view.frames;
     let writes: u64 = p.session.storage.scope.volume.writes;
     let result: |runner|::Loss = |runner|::survey(p);
     let answered: bool = match {
         result in |runner|::Loss::Unknown -> {
-            |console|::Console::write_line("FAIL: parked Folio did not return a valid LOSS reply");
+            |console|::Console::write_line("FAIL: parked app did not return a valid LOSS reply");
             false
         },
         expected && result in |runner|::Loss::Clean -> {
-            |console|::Console::write_line("FAIL: Folio reported clean while data was at risk");
+            |console|::Console::write_line("FAIL: app reported clean while data was at risk");
             false
         },
         !expected && result in |runner|::Loss::Dirty -> {
-            |console|::Console::write_line("FAIL: Folio reported changes after confirmation");
+            |console|::Console::write_line("FAIL: app reported changes after confirmation");
             false
         },
         _ -> true
@@ -216,13 +274,13 @@ machine launch(p: @mutable |runner|::Process, image: @[u8], enabled: bool, files
         false -> (false)
     }
 }
-machine key(p: @mutable |runner|::Process, code: u64) -> bool terminates? {
+public machine key(p: @mutable |runner|::Process, code: u64) -> bool terminates? {
     |runner|::input(p, 2, code, 1) && |runner|::input(p, 2, code, 0) && idle(p, 1000)
 }
 machine first_row(p: @mutable |runner|::Process) -> bool terminates? {
     |runner|::input(p, 0x100000101, 125, 68) && |runner|::input(p, 0x100000001, 125, 68) && idle(p, 1000)
 }
-machine idle(p: @mutable |runner|::Process, turns: u64) -> bool terminates? {
+public machine idle(p: @mutable |runner|::Process, turns: u64) -> bool terminates? {
     transition turns > 0 && p.state == |runner|::ACTIVE {
         true -> { |runner|::slice(p, 50000); transition { _ -> idle(p, turns - 1) } },
         false -> (p.state == |runner|::PARKED && p.view.count == 0)
