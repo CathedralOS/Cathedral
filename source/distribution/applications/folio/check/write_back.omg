@@ -1,3 +1,4 @@
+use {delivery}/consent.omg;
 use {delivery}/edit.omg;
 use {folio}/files.omg;
 use {folio}/input.omg;
@@ -29,9 +30,11 @@ public machine protocol(
     ) && call(@mutable s, [|edit|::WRITE, 44, 0, 0x3153544e, 0, 0, 0, 0]) && !call(@mutable s, publish) && call(
         @mutable s,
         [|edit|::WRITE, 4, 0, 0, 0, 0, 0, 0]
-    ) && !call(@mutable s, publish) && !s.pending && s.candidate.length == 0;
-    let immutable: bool = call(@mutable s, data) && call(@mutable s, publish) && s.pending && !call(@mutable s, [|edit|::WRITE, 5, 0, 0x623153544e, 0, 0, 0, 0])
-        && !call(@mutable s, publish) && s.candidate.bytes[4] == 97 && s.sequence == 1 && !|edit|::finish(@mutable s, |edit|::SAVED, 3) && |edit|::finish(
+    ) && !call(@mutable s, publish) && !s.request.pending && s.candidate.length == 0;
+    let immutable: bool = call(@mutable s, data) && call(@mutable s, publish) && s.request.pending && !call(
+        @mutable s,
+        [|edit|::WRITE, 5, 0, 0x623153544e, 0, 0, 0, 0]
+    ) && !call(@mutable s, publish) && s.candidate.bytes[4] == 97 && s.request.serial == 1 && !|edit|::finish(@mutable s, |edit|::SAVED, 3) && |edit|::finish(
         @mutable s,
         |edit|::DENIED,
         0
@@ -39,7 +42,8 @@ public machine protocol(
     let approved: bool = call(@mutable s, data) && !call(@mutable s, publish) && call(@mutable s, data) && call(
         @mutable s,
         [|edit|::PUBLISH, 3, 2, 0, 0, 0, 0, 0]
-    ) && |edit|::finish(@mutable s, |edit|::SAVED, 4) && s.revision == 4 && !|edit|::finish(@mutable s, |edit|::SAVED, 5);
+    ) && !|edit|::finish(@mutable s, |edit|::SAVED, 4) && |consent|::redeem(@mutable s.request, 2) && |edit|::finish(@mutable s, |edit|::SAVED, 4)
+        && s.revision == 4 && !|edit|::finish(@mutable s, |edit|::SAVED, 5);
     let stale: bool = call(@mutable s, data) && !call(@mutable s, [|edit|::PUBLISH, 3, 3, 0, 0, 0, 0, 0]) && call(@mutable s, data) && call(
         @mutable s,
         [|edit|::PUBLISH, 4, 3, 0, 0, 0, 0, 0]
@@ -49,8 +53,27 @@ public machine protocol(
     let uploaded: bool = call(@mutable other, data) && call(@mutable other, publish);
     |edit|::revoke(@mutable other);
     |edit|::open(@mutable other, 3);
-    fresh && invalid && immutable && approved && stale && uploaded && !other.pending && other.candidate.length == 0 && !call(@mutable other, data)
-        && !|edit|::finish(@mutable other, |edit|::SAVED, 4)
+    withdrawal(data, publish) && fresh && invalid && immutable && approved && stale && uploaded && !other.request.pending && other.candidate.length == 0
+        && !call(@mutable other, data) && !|edit|::finish(@mutable other, |edit|::SAVED, 4)
+}
+
+machine withdrawal(
+    data: [u64; 8],
+    publish: [u64; 8]
+) -> bool {
+    mutable s: |edit|::Session;
+    |edit|::open(@mutable s, 3);
+    let cancel: [u64; 8] = [|edit|::WITHDRAW, 1, 0, 0, 0, 0, 0, 0];
+    let valid: bool = call(@mutable s, data) && !call(@mutable s, cancel) && s.candidate.length == 5 && call(@mutable s, publish) && !call(
+        @mutable s,
+        [|edit|::WITHDRAW, 1, 0, 0, 0, 0, 0, 1]
+    ) && !call(@mutable s, [|edit|::WITHDRAW, 2, 0, 0, 0, 0, 0, 0]) && s.request.pending && call(@mutable s, cancel) && !call(@mutable s, cancel)
+        && s.outcome == |edit|::DENIED && s.candidate.length == 0 && !|consent|::redeem(@mutable s.request, 1) && !|edit|::finish(@mutable s, |edit|::SAVED, 4);
+    let next: bool = valid && call(@mutable s, data) && call(@mutable s, [|edit|::PUBLISH, 3, 2, 0, 0, 0, 0, 0]) && !call(@mutable s, cancel)
+        && !|consent|::redeem(@mutable s.request, 1) && |consent|::redeem(@mutable s.request, 2) && !|consent|::redeem(@mutable s.request, 2)
+        && !call(@mutable s, [|edit|::WITHDRAW, 2, 0, 0, 0, 0, 0, 0]) && s.request.pending && s.candidate.length == 5;
+    |edit|::revoke(@mutable s);
+    next && !s.request.pending && !s.request.redeemed && s.outcome == |edit|::REVOKED && !|edit|::finish(@mutable s, |edit|::SAVED, 4)
 }
 
 machine key(

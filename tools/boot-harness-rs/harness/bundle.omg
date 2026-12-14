@@ -18,8 +18,10 @@ const TITLE_CAP: u64 = 64;
 const MAX_EXEC: u64 = 16;
 const MAX_LAUNCH: u64 = 16;
 const MAX_PROG: u64 = 16;
-// Includes a separate Preview alongside all desktop role bindings.
-const MAX_REALM: u64 = 50;
+// storage-lab/io.omg bounds one install invocation at 192 arguments.
+// Reserve "engines volume install" and the six volume fields up front.
+const INSTALL_FIELDS: u64 = 192 - 9;
+const MAX_REALM: u64 = INSTALL_FIELDS / 3;
 const MAX_UNIQUE: u64 = 48;
 
 data DirStr [copy] {
@@ -91,6 +93,11 @@ public data StageResult {
     disk_path: |u|::PathBuf;
     has_verify: bool;
     verify_args_path: |u|::PathBuf;
+}
+
+machine fits_install(programs: u64, realms: u64, preview: bool) -> bool {
+    let extra: u64 = match preview { true -> 3, false -> 0 };
+    programs <= MAX_PROG && realms <= MAX_REALM && programs * 2 + realms * 3 + extra <= INSTALL_FIELDS
 }
 
 machine dslice<'a>(d: @'a DirStr) -> @'a [u8]
@@ -1135,7 +1142,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             true -> |u|::p_set(@mutable preview, |u|::pslice(@tp.replacement)),
             false -> !preview_mode(mode) || (plan.realm_count < MAX_REALM && (blocks? stage_preview(repo, out_dir, tp, @mutable preview)))
         };
-        transition ok_tr && extra {
+        transition ok_tr && extra && fits_install(plan.prog_count, plan.realm_count, preview.len != 0) {
             true -> blocks? write_and_install(repo, out_dir, disk_p, plan, tp, |u|::pslice(@preview), write_verify, res),
             false -> false
         }
@@ -1314,6 +1321,25 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     }
 }
 
+// An ordinary copy of Notes, under a different storage name. Only the
+// desktop-files test disk gets this object. Leave the launcher, child
+// templates and executable metadata alone.
+machine files_fixture(plan: @mutable EntryPlan) -> bool
+reaches none {
+    let n: u64 = plan.realm_count;
+    let src: @[u8] = "distribution/applications/notes/native";
+    transition n < MAX_REALM && add_unique_dir(plan, src) {
+        true -> {
+            plan.realms[n].is_pkg = true;
+            plan.realm_count = n + 1;
+            set_dir(@mutable plan.realms[n].path, "Applications/Scratch")
+                && set_dir(@mutable plan.realms[n].val, src)
+                && set_title(@mutable plan.realms[n].title, "NOTES")
+        },
+        false -> false
+    }
+}
+
 // Stage all user programs, `BUNDLE.BIN`, and (if required by profile) the 32 MiB
 // guarded storage volume for `profile_path` into `out_dir`.
 public machine stage_profile(
@@ -1372,7 +1398,8 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                         false -> match |u|::bytes_eq(mode, "desktop-storage-latency") { true -> 3, false -> 0 }
                     }
                 };
-                let ok_parse: bool = parse_entries_tsv(|u|::oslice(@entries_raw), ov, @mutable plan);
+                let ok_parse: bool = parse_entries_tsv(|u|::oslice(@entries_raw), ov, @mutable plan)
+                    && (!|u|::bytes_eq(mode, "desktop-files") || files_fixture(@mutable plan));
                 transition ok_parse {
                     true -> {
                         plan.cxe = |stock|::interactive(mode) || |u|::bytes_eq(mode, "desktop-files");
@@ -1642,7 +1669,11 @@ reaches none {
         && plan.unique_count == 5
         && plan.has_mig
         && plan.app_close
-        && plan.has_disk;
+        && plan.has_disk
+        && files_fixture(@mutable plan)
+        && plan.realm_count == 3 && plan.prog_count == 2 && plan.unique_count == 5
+        && plan.realms[2].is_pkg
+        && |u|::bytes_eq(dslice(@plan.realms[2].path), "Applications/Scratch");
     mutable item: |u|::PathBuf;
     let ok_preview: bool = preview_plan(
         "CXE\t1\ninit\tdistribution/matrix/boot/native\nprog\t0\t0\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tColors\tpkg\tdistribution/applications/colors/native\tCOLORS\nrealm\t1\tNested\tpkg\tdistribution/matrix/native\tNESTED\nmeta\t-\t0\t1\n", @mutable plan
@@ -1690,5 +1721,7 @@ reaches none {
         |u|::oslice(@env_out),
         "CATHEDRAL_INIT_ELF=/p/init.elf\nCATHEDRAL_LAUNCH_0_ELF=/a/l0.elf\nCATHEDRAL_LAUNCH_2_ELF=/p/l2.elf\nCATHEDRAL_LAUNCH_3_ELF=/p/l3.elf\n"
     );
-    ok1 && ok_preview && ok_ui && ok_storage && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw && |stock|::self_test()
+    fits_install(6, 56, true) && !fits_install(6, 57, true) && fits_install(6, 57, false)
+        && fits_install(16, 50, false) && !fits_install(16, 51, false)
+        && ok1 && ok_preview && ok_ui && ok_storage && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw && |stock|::self_test()
 }

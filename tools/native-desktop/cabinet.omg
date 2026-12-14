@@ -17,6 +17,9 @@ public data Entry [copy] {
     parent: u64;
     revision: u64;
     folder: bool;
+    // Executable bytes and private records live in this slot's extent
+    // in objects.omg. They never enter the text editor's inline record.
+    executable: bool;
     name: [u8; 24];
     length: u64;
     record: |op|::Record;
@@ -33,7 +36,7 @@ public data Result [copy] {
     id: u64;
     revision: u64;
 }
-machine refused(status: u64) -> Result { Result { status: status, id: 0, revision: 0 } }
+public machine refused(status: u64) -> Result { Result { status: status, id: 0, revision: 0 } }
 
 public machine entry(c: @Cabinet, id: u64) -> Entry {
     mutable e: Entry;
@@ -71,6 +74,18 @@ public machine create(c: @mutable Cabinet, parent: u64, expected: u64, name: @[u
         },
         false -> {}
     };
+    transition { _ -> insert(c, expected, name, e) }
+}
+
+// Called by objects.add after reserving storage for the entire file.
+public machine reserve_program(c: @mutable Cabinet, parent: u64, expected: u64, name: @[u8]) -> Result terminates? {
+    mutable e: Entry;
+    e.parent = parent;
+    e.executable = true;
+    transition { _ -> insert(c, expected, name, e) }
+}
+
+machine insert(c: @mutable Cabinet, expected: u64, name: @[u8], e: Entry) -> Result terminates? {
     transition {
         c.revision != expected -> refused(STALE),
         _ -> {
@@ -102,6 +117,14 @@ public machine move(c: @mutable Cabinet, id: u64, expected: u64, parent: u64) ->
 }
 public machine remove(c: @mutable Cabinet, id: u64, expected: u64) -> Result terminates? {
     let e: Entry = entry(c, id);
+    transition e.executable {
+        true -> refused(INVALID),
+        false -> unlink(c, id, expected)
+    }
+}
+// The arena owner releases any corresponding extent after a successful unlink.
+public machine unlink(c: @mutable Cabinet, id: u64, expected: u64) -> Result terminates? {
+    let e: Entry = entry(c, id);
     let blank: Entry;
     transition {
         id == 0 || e.revision == 0 -> refused(MISSING),
@@ -115,7 +138,7 @@ public machine publish(c: @mutable Cabinet, id: u64, expected: u64, record: @|op
     transition {
         id == 0 || e.revision == 0 -> refused(MISSING),
         e.revision != expected -> refused(STALE),
-        e.folder || !|encoding|::valid(record) -> refused(INVALID),
+        e.folder || e.executable || !|encoding|::valid(record) -> refused(INVALID),
         _ -> {
             let blank: |op|::Record;
             e.record = blank;
@@ -206,6 +229,26 @@ machine below(c: @Cabinet, at: u64, ancestor: u64, left: u64) -> bool terminates
 // directory, then adjust internal links. A reused slot can precede its
 // parent, so allocation order must not determine the new hierarchy.
 public machine copy(c: @mutable Cabinet, id: u64, expected: u64, parent: u64, name: @[u8]) -> Result terminates? {
+    mutable slots: [u64; 32];
+    mutable staged: Cabinet;
+    let result: Result = reserve_copy(c, @mutable staged, id, expected, parent, name, @mutable slots);
+    transition {
+        result.status != OK -> (result),
+        needs_arena(c, @slots, 0) -> refused(INVALID),
+        _ -> { $c = staged; result }
+    }
+    machine needs_arena(c: @Cabinet, slots: @[u64; 32], i: u64) -> bool terminates? {
+        transition {
+            i < 32 && slots[i] != 0 && c.items[i].executable -> (true),
+            i < 32 -> needs_arena(c, slots, i + 1),
+            _ -> (false)
+        }
+    }
+}
+
+// Keep the mapping available to the arena owner for byte charging.
+public machine reserve_copy(c: @Cabinet, staged: @mutable Cabinet, id: u64, expected: u64, parent: u64, name: @[u8],
+    slots: @mutable [u64; 32]) -> Result terminates? {
     mutable root: Entry = entry(c, id);
     root.parent = parent;
     transition {
@@ -213,15 +256,14 @@ public machine copy(c: @mutable Cabinet, id: u64, expected: u64, parent: u64, na
         root.revision != expected -> refused(STALE),
         below(c, parent, id, 32) -> refused(CYCLE),
         id > 0 && id <= 32 -> {
-            mutable staged: Cabinet = $c;
-            let result: Result = named(@mutable staged, free(c, 0), root, name);
-            mutable slots: [u64; 32];
+            $staged = $c;
+            let result: Result = named(staged, free(c, 0), root, name);
             slots[id - 1] = result.id;
             transition {
                 result.status != OK -> (result),
-                !reserve(c, @mutable staged, @mutable slots, id, 0) -> refused(FULL),
-                !resolve(c, @mutable staged, @slots, id, 0) -> refused(INVALID),
-                _ -> { $c = staged; result }
+                !reserve(c, staged, slots, id, 0) -> refused(FULL),
+                !resolve(c, staged, slots, id, 0) -> refused(INVALID),
+                _ -> (result)
             }
         },
         _ -> refused(MISSING)
@@ -274,7 +316,11 @@ public machine valid(c: @Cabinet) -> bool terminates? {
             i < 32 && c.items[i].revision == 0 -> inspect(c, i + 1),
             i < 32 -> {
                 let e: Entry = c.items[i];
-                let data_ok: bool = match e.folder { true -> e.record.length == 0, false -> |encoding|::valid(@e.record) };
+                let data_ok: bool = match {
+                    e.folder && e.executable -> false,
+                    e.folder || e.executable -> e.record.length == 0,
+                    _ -> |encoding|::valid(@e.record)
+                };
                 transition data_ok && e.revision <= c.revision && valid_name(@e) && !conflict(c, @e, i + 1, 0)
                     && directory(c, e.parent) && !below(c, e.parent, i + 1, 32) {
                     true -> inspect(c, i + 1),

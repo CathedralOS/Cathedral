@@ -8,49 +8,35 @@ use ink.omg;
 use utility_ui.omg as ui;
 use {protocol}/main.omg as protocol;
 
-machine id(bar: @|launcher|::Launcher, slot: u64) -> u64 {
-    let row: [u64; 8] = |tasks|::row(@bar.owner, slot);
-    match row[1] != 0 && row[2] >= 2 && row[2] <= 6 { true -> row[2], false -> 0 }
-}
-
-machine count(bar: @|launcher|::Launcher) -> u64 {
-    ((id(bar, 0) != 0) as u64) +| ((id(bar, 1) != 0) as u64) +| ((id(bar, 2) != 0) as u64)
-}
-
-machine task(bar: @|launcher|::Launcher, position: u64) -> u64 {
-    let a: u64 = id(bar, 0);
-    let b: u64 = id(bar, 1);
-    let c: u64 = id(bar, 2);
-    let used: u64 = (a != 0) as u64;
-    match {
-        a != 0 && position == 0 -> a,
-        b != 0 && position == used -> b,
-        position == used +| ((b != 0) as u64) -> c,
-        _ -> 0
-    }
-}
-
 machine pitch(h: u64) -> u64 ensures result > 0 { match h >= 300 { true -> 58, false -> 43 } }
+machine capacity(h: u64) -> u64 { (h -| 94) / pitch(h) }
 
 public machine input(s: @|screen|::Screen, at: @mutable u64, bar: @|launcher|::Launcher,
     e: |screen|::Event, stats: bool) -> u64 {
     let w: u64 = s.area.width;
     let h: u64 = s.area.height;
     let key: u64 = |ui|::key(e);
-    let n: u64 = count(bar);
+    let live: |tasks|::Listing = |tasks|::list(@bar.owner);
+    let n: u64 = live.count;
     let step: u64 = pitch(h);
-    let index: u64 = (e.b -| 42) / step;
+    let rows: u64 = capacity(h);
     match $at >= n { true -> { $at = 0; }, false -> {} };
+    let first: u64 = match rows > 0 { true -> ($at / rows) *| rows, false -> 0 };
+    let index: u64 = first +| (e.b -| 42) / step;
+    let current: u64 = $at;
     transition {
         |ui|::hit(e, 16, h -| 44, 116, 30) -> match stats { true -> 9, false -> 10 },
         stats && key == |protocol|::ENTER -> (9),
-        stats || n == 0 -> (0),
-        key == |protocol|::UP -> { $at = $at -| 1; 0 },
-        key == |protocol|::DOWN && $at +| 1 < n -> { $at = $at +| 1; 0 },
-        key == |protocol|::ENTER || |ui|::hit(e, w -| 132, h -| 44, 116, 30) -> task(bar, $at),
-        |ui|::hit(e, 16, 42, w -| 32, n *| step) && index < n && (e.b -| 42) % step < step -| 5 -> {
+        stats || n == 0 || rows == 0 -> (0),
+        key == |protocol|::UP -> { $at = current -| 1; 0 },
+        key == |protocol|::DOWN && current +| 1 < n -> { $at = current +| 1; 0 },
+        first > 0 && |ui|::hit(e, w -| 98, 5, 36, 30) -> { $at = first -| rows; 0 },
+        first +| rows < n && |ui|::hit(e, w -| 56, 5, 36, 30) -> { $at = first +| rows; 0 },
+        (key == |protocol|::ENTER || |ui|::hit(e, w -| 132, h -| 44, 116, 30)) && current < 9 ->
+            (live.programs[current]),
+        |ui|::hit(e, 16, 42, w -| 32, rows *| step) && index < n && index < 9 && (e.b -| 42) % step < step -| 5 -> {
             $at = index;
-            task(bar, index)
+            live.programs[index]
         },
         _ -> (0)
     }
@@ -59,39 +45,51 @@ public machine input(s: @|screen|::Screen, at: @mutable u64, bar: @|launcher|::L
 public machine list(s: @mutable |screen|::Screen, at: u64, bar: @|launcher|::Launcher) terminates? {
     let w: u64 = s.area.width;
     let h: u64 = s.area.height;
-    let n: u64 = count(bar);
+    let live: |tasks|::Listing = |tasks|::list(@bar.owner);
+    let n: u64 = live.count;
     let selected: u64 = match at < n { true -> at, false -> 0 };
+    let rows: u64 = capacity(h);
+    let first: u64 = match rows > 0 { true -> (selected / rows) *| rows, false -> 0 };
     |ink|::text(s, 20, 14, "Running apps", |ui|::TEXT);
-    |ui|::number(s, w -| 116, 14, n, |ui|::MINT);
-    |ink|::text(s, w -| 98, 14, "of 3 slots", |ui|::DIM);
+    |ui|::number(s, 128, 14, n, |ui|::MINT);
+    match n > rows && rows > 0 {
+        true -> {
+            |ui|::button(s, w -| 98, 5, 36, "<", false, first > 0);
+            |ui|::button(s, w -| 56, 5, 36, ">", false, first +| rows < n);
+        },
+        false -> {}
+    };
     match n == 0 {
         true -> {
             |ink|::text(s, 22, 74, "No running apps", |ui|::TEXT);
             |ink|::text(s, 22, 100, "Launch one from the bar.", |ui|::DIM);
         },
-        false -> rows(s, bar, selected, n, 0)
+        false -> paint(s, bar, @live, selected, first, 0)
     };
     |ui|::button(s, 16, h -| 44, 116, "Monitor", false, true);
-    |ui|::button(s, w -| 132, h -| 44, 116, "Switch to", true, n != 0)
+    |ui|::button(s, w -| 132, h -| 44, 116, "Switch to", true, n != 0 && rows > 0)
 }
 
-machine rows(s: @mutable |screen|::Screen, bar: @|launcher|::Launcher,
-    at: u64, n: u64, index: u64) terminates? {
-    transition index < n && index < 3 {
+machine paint(s: @mutable |screen|::Screen, bar: @|launcher|::Launcher,
+    live: @|tasks|::Listing, at: u64, first: u64, row: u64) terminates? {
+    let index: u64 = first +| row;
+    transition row < capacity(s.area.height) && index < live.count && index < 9 {
         true -> {
             let step: u64 = pitch(s.area.height);
-            let top: u64 = 42 +| index *| step;
+            let top: u64 = 42 +| row *| step;
             let y: u64 = top +| step / 2 -| 10;
             let w: u64 = s.area.width;
-            let program: u64 = task(bar, index);
+            let program: u64 = live.programs[index];
             let ticket: u64 = |tasks|::ticket(@bar.owner, program);
-            let active: bool = program == |tasks|::active(@bar.owner);
+            let active: bool = index + 1 == live.selected;
+            let k: u64 = program -| 11;
             let held: bool = match program {
-                3 -> bar.owner.protected_notes,
+                3 -> bar.owner.protected_notes || bar.owner.stock_pending[1],
                 4 -> bar.owner.protected_child,
                 5 -> bar.owner.uncertain[0],
                 6 -> bar.owner.uncertain[1],
-                _ -> false
+                2 -> bar.owner.stock_pending[0],
+                _ -> program >= 11 && k < 8 && bar.owner.dynamic_pending[k]
             };
             let bg: u64 = match index == at { true -> |ui|::SELECT, false -> |ui|::CARD };
             |ink|::round(s, 16, top, w -| 32, step -| 5, 8, bg);
@@ -105,8 +103,11 @@ machine rows(s: @mutable |screen|::Screen, bar: @|launcher|::Launcher,
             };
             let status: @[u8] = match { held -> "Check on close", active -> "Selected", _ -> "Running" };
             let fg: u64 = match { held -> 0xffce87, active -> |ui|::MINT, _ -> |ui|::DIM };
-            |ink|::text(s, w -| 142, y, status, fg);
-            transition { _ -> rows(s, bar, at, n, index + 1) }
+            match w >= 322 {
+                true -> |ink|::text(s, w -| 142, y, status, fg),
+                false -> |screen|::fill(s, w -| 34, y +| 4, 8, 8, fg)
+            };
+            transition { _ -> paint(s, bar, live, at, first, row +| 1) }
         },
         false -> {}
     }
@@ -124,11 +125,11 @@ public machine stats(s: @mutable |screen|::Screen, bar: @|launcher|::Launcher,
     metric(s, 48 +| height, height, "Guest frames", frames, |ui|::BLUE);
     match h >= 310 {
         true -> {
-            let n: u64 = count(bar);
-            |ink|::text(s, 20, 214, "App slots", |ui|::DIM);
-            |ui|::number(s, 108, 214, n, |ui|::TEXT);
-            |ink|::text(s, 124, 214, "/ 3", |ui|::DIM);
-            match storage && docs.count <= 8 {
+            let live: |tasks|::Listing = |tasks|::list(@bar.owner);
+            let kib: u64 = (live.used.ram +| live.used.surfaces) *| 4;
+            |ink|::text(s, 20, 214, "Reserved KiB", |ui|::DIM);
+            |ui|::number(s, 126, 214, kib, |ui|::TEXT);
+            match storage && docs.count <= 8 && w >= 300 {
                 true -> {
                     |ink|::text(s, 180, 214, "Notes", |ui|::DIM);
                     |ui|::number(s, 234, 214, docs.count, |ui|::TEXT);

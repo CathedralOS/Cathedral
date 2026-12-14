@@ -1,0 +1,61 @@
+// One Interaction peer owns this state and its frozen request payload.
+// The serial correlates messages on that peer. A serial from an app is
+// never authority to approve a request. Only its owner can redeem it.
+public data Request {
+    serial: u64;
+    pending: bool;
+    redeemed: bool;
+}
+
+public machine begin(
+    r: @mutable Request
+) -> bool {
+    transition !r.pending && r.serial < 0xffffffffffffffff {
+        true -> {
+            r.serial = r.serial + 1;
+            r.pending = true;
+            r.redeemed = false;
+            true
+        },
+        false -> (false)
+    }
+}
+
+public machine available(
+    r: @Request,
+    serial: u64
+) -> bool {
+    r.pending && !r.redeemed && serial != 0 && serial == r.serial
+}
+
+// After checking the live connection, approved scope and frozen payload,
+// consume approval before the first effect. Awaiting a receipt is still
+// pending, but cannot issue a second operation or be withdrawn.
+public machine redeem(
+    r: @mutable Request,
+    serial: u64
+) -> bool {
+    transition available(r, serial) {
+        true -> {
+            r.redeemed = true;
+            true
+        },
+        false -> (false)
+    }
+}
+
+// The caller dispatches its own WITHDRAW opcode. Require an exact serial
+// and canonical frame before dropping the payload and recording refusal.
+public machine withdrawable(
+    r: @Request,
+    frame: @[u64; 8]
+) -> bool {
+    available(r, frame[1]) && frame[2] == 0 && frame[3] == 0 && frame[4] == 0 && frame[5] == 0 && frame[6] == 0 && frame[7] == 0
+}
+
+public machine clear(
+    r: @mutable Request
+) {
+    r.pending = false;
+    r.redeemed = false;
+}

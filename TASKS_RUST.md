@@ -135,14 +135,17 @@ In the [Windows desktop](tools/native-desktop/README.md#install-a-cathedral-app)
 open the Apps grid and click **+** or press Insert in the current Matrix.
 Choose a trusted Cathedral x86-64 executable. Insert also installs an
 inspected image without rereading the host path. The directory exports
-passive presentation records. Only a tile selection starts the saved
-bytes. Right-click to remove a closed install and its private files.
+passive presentation records. Ctrl+Insert imports a CXE as a file without
+taking a quick-launch pin. Launch through Files or a pin. Close all
+instances before deleting a file or removing a pin and its private files.
 
 The desktop remains one trusted Windows process. Linked apps use the
 existing scheduled transport. Independent binaries use the Omega x64
 interpreter and its process-local control, Interaction and optional
-Storage peers. Each Matrix has two 2 MiB install slots and three live
-task positions. Installed programs have no Windows bindings or JIT.
+Storage peers. Each Matrix has two legacy 2 MiB pins and a [4 MiB
+executable file allowance](tools/native-desktop/CABINET.md). The
+[running application budget](tools/native-desktop/ADMISSION.md) is
+independent of storage. Installed programs have no Windows bindings or JIT.
 Programs outside the supported instruction and broker subset still need
 a guest. Use trusted development builds. No network transport, package
 authenticity or Windows process isolation is implied.
@@ -627,7 +630,26 @@ ordinary removable app in each Matrix. A closed compatible install can
 [replace Files](tools/native-desktop/README.md#choose-a-files-app).
 Windows [workspace storage](tools/native-desktop/CABINET.md) includes
 named documents, folders, role choices and per-Matrix window placements.
-Fresh profiles have two install slots including Folio.
+New profiles pin Folio. Insert uses a free pin and then imports further
+CXEs into Files. Ctrl+Insert chooses Files directly. Each approved file
+launch starts a new interpreter. Windows for the same file share private
+records. An explicit copy gets a fresh volume. IDs survive moves and
+arena compaction. The directory and all referenced executable data must
+validate together before a checkpoint becomes visible.
+
+[Live tickets](tools/native-desktop/tasks.omg) reserve interpreter RAM,
+layer backing and turns. Parked and minimized instances keep their
+charges. A Matrix can run up to eight applications, or six alongside
+a nested Matrix. Ctrl+T pages through all live tickets and Ctrl+M
+shows reserved KiB. CINE preallocates backing in the host process.
+Its task limit is separate from the installed guest's three positions.
+
+Both owners share the [one-use request
+lifecycle](source/distribution/desktop/documents/README.md#one-use-requests).
+Files and editing clients can withdraw their own request before the
+owner redeems it. Changing keyboard or write grants in CINE cancels
+unapproved requests throughout the affected branch. Restoring the
+grant does not revive an earlier approval.
 
 Open Apps in the active Matrix and press T or S
 for [Tile or Single](source/distribution/matrix/service/children/workspace/README.md).
@@ -653,7 +675,10 @@ runs as an independent CXE in CINE with Interaction alone.
 
 On the [installed desktop](source/distribution/matrix/process/children/browser/README.md),
 open Apps and press F. The owner resolves Browser/Files and Browser/Folio
-from its template. A Files request can launch an approved sibling, create
+from its template. Files discovers launchable objects at the current
+realm root and inside the optional Applications folder. Applications/Folio
+in the outer desktop is independent of the shared editor. A Files request
+can launch an approved sibling, create
 a named document or open one edition with Folio. The bar reviews each
 creation, edit grant and save. The Matrix funds a temporary outbound
 frame for the approved publication. Guest documents occupy one folder.
@@ -665,7 +690,29 @@ On Windows, an owner-drawn Open with picker shows both eligible app
 slots before a separate one-use confirmation. Escape and focus loss
 cancel selection.
 
-**Verification for Files and window placement.** On Linux, Omega
+**Executable files and live reservations.** Omega `a2c7dfc721a` passed
+the Files and Folio models, staged CXE and mailbox checks, Matrix policy,
+51 linked desktop and 74 staged desktop checks, source layout, boundary
+and changed-source formatting. Tests include eight active file clients,
+a refused ninth, last-page task selection, revoked reviews, independent
+copies and two live Notes instances using one volume. Under Wine the
+Windows build imported Notes with Ctrl+Insert, saved a line, opened it
+again, copied the file, tiled four windows, exited, resumed both files
+with independent text and refused deletion of a live executable. A
+separate checkpoint fixture exercised 27 objects across nine realms and
+recovery from corrupt metadata and image bytes. Native Windows hardware
+remains unverified.
+
+QEMU desktop and desktop-files passed fresh and cold with the same six
+stock CXEs as CINE. The latter installed an extra Applications/Scratch
+Notes object only on its test disk and checked that a child could not
+see it. The standard desktop disk verified 1,935 records with 50 realm
+entries and an 88-object user copy. Tests reused the verified EFI kernel
+and startup bundle with the refreshed Matrix and applications. Early
+boots timed out during concurrent builds. The final runs passed with
+the normal deadlines.
+
+**Earlier verification for Files and window placement.** On Linux, Omega
 `a2c7dfc721a` passed the Files model, Matrix policy, CINE Files,
 Folio and [Jot](source/distribution/applications/notes/editor-native/README.md)
 fixtures and desktop suites (50 linked and 70 staged checks). Coverage
@@ -707,10 +754,12 @@ as Windows and Folio in the preview slot. Fresh and cold desktop and
 recursive runs passed, including the disk guards and 1,604 records on
 the desktop run. Earlier compatibility runs below are historical.
 
-**Next.** Separate executable identities from active interpreter slots
-and persisted install records. Account for image bytes, private records,
-surfaces and parked peers before increasing the two-install limit.
-Back the clipboard with durable owner-managed copy handles. Exercise
+**Next.** Give the native guest enough funded listener, placement and
+surface backing to expand beyond its three current positions. Page the
+48-entry metadata snapshot and allow ordinary file objects to be chosen
+as editor and Files providers alongside pins. Keep the authority binding
+to a specific launch. Back the clipboard with durable owner-managed copy
+handles. Exercise
 the update picker and input focus on native Windows and measure
 interaction latency independently of interpreter CPU checks.
 The Store and external agent services remain deferred.

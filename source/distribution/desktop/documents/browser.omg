@@ -1,17 +1,20 @@
 // Files uses the Interaction link of one authorized instance. Listings
 // contain metadata only. A request names the edition that was displayed.
 // Its ticket correlates a decision and carries no storage authority.
+use consent.omg;
 use {omega}/language/core/math/nat.omg;
 
 public const LIST: u64 = 0x315453494c534643;
 public const ITEM: u64 = 0x314d455449534643;
 public const REQUEST: u64 = 0x315145525F534643;
 public const STATUS: u64 = 0x3154415453534643;
+public const WITHDRAW: u64 = 0x31444c4857534643;
 public const OPEN_FILES: u64 = 0x314e45504f534643;
 
 public const PROGRAM: u64 = 1;
 public const FOLDER: u64 = 2;
 public const TEXT: u64 = 3;
+public const EXECUTABLE: u64 = 4;
 public const OPEN: u64 = 1;
 public const CREATE: u64 = 2;
 public const MKDIR: u64 = 3;
@@ -49,16 +52,15 @@ public data Intent [copy] {
 }
 public data Session {
     catalogue: Catalogue;
-    pending: bool;
+    request: |consent|::Request;
     intent: Intent;
-    ticket: u64;
     outcome: u64;
 }
 
 public machine handles(
     op: u64
 ) -> bool {
-    op == LIST || op == ITEM || op == REQUEST || op == STATUS
+    op == LIST || op == ITEM || op == REQUEST || op == STATUS || op == WITHDRAW
 }
 
 public machine supports(
@@ -72,7 +74,7 @@ public machine encode(
     epoch: u64,
     e: Entry
 ) -> [u64; 8] {
-    match e.id != 0 && e.revision != 0 && e.length > 0 && e.length <= 24 && e.parent <= 0xffffffffffff && e.kind >= PROGRAM && e.kind <= TEXT {
+    match e.id != 0 && e.revision != 0 && e.length > 0 && e.length <= 24 && e.parent <= 0xffffffffffff && e.kind >= PROGRAM && e.kind <= EXECUTABLE {
         true -> {
             let details: u64 = e.kind | (e.length << 8) | (e.parent << 16);
             mutable reply: [u64; 8] = [0, epoch, e.id, e.revision, details, 0, 0, 0];
@@ -90,12 +92,8 @@ public machine decode(
     let kind: u64 = frame[4] & 255;
     let size: u64 = (frame[4] >> 8) & 255;
     mutable entry_value: Entry;
-    transition frame[0] == 0 && frame[1] != 0 && frame[2] != 0 && frame[3] != 0 && kind >= PROGRAM && kind <= TEXT && size > 0 && size <= 24 && unpack(
-            frame,
-            @mutable entry_value.name,
-            0,
-            0
-        ) == size {
+    transition frame[0] == 0 && frame[1] != 0 && frame[2] != 0 && frame[3] != 0 && kind >= PROGRAM && kind <= EXECUTABLE && size > 0 && size <= 24
+            && unpack(frame, @mutable entry_value.name, 0, 0) == size {
         true -> {
             entry_value.id = frame[2];
             entry_value.revision = frame[3];
@@ -182,13 +180,13 @@ public machine finish(
     s: @mutable Session,
     success: bool
 ) {
-    match s.pending {
+    match s.request.pending {
         true -> {
-            s.pending = false;
-            s.outcome = match success {
+            s.outcome = match success && s.request.redeemed {
                 true -> DONE,
                 false -> REFUSED
             };
+            |consent|::clear(@mutable s.request);
             let empty: Intent;
             s.intent = empty;
         },
@@ -219,16 +217,18 @@ public machine serve(
         epoch == 0 || count > 48 -> (fail),
         frame[0] == LIST && frame[1] == 0 && i == 0 && tail -> ([0, epoch, count, s.catalogue.flags, 0, 0, 0, 0]),
         frame[0] == ITEM && frame[1] == epoch && i < count && i < 48 && tail -> encode(epoch, s.catalogue.items[i]),
-        frame[0] == STATUS && frame[1] != 0 && frame[1] == s.ticket && i == 0 && tail -> ([0, s.outcome, 0, 0, 0, 0, 0, 0]),
-        frame[0] == REQUEST && frame[1] == epoch && supports(s.catalogue.flags, i) && !s.pending && s.ticket < 0xffffffffffffffff -> {
+        frame[0] == STATUS && frame[1] != 0 && frame[1] == s.request.serial && i == 0 && tail -> ([0, s.outcome, 0, 0, 0, 0, 0, 0]),
+        frame[0] == WITHDRAW && |consent|::withdrawable(@s.request, frame) -> {
+            finish(s, false);
+            [0, REFUSED, 0, 0, 0, 0, 0, 0]
+        },
+        frame[0] == REQUEST && frame[1] == epoch && supports(s.catalogue.flags, i) && !s.request.pending -> {
             let intent: Intent = parse(frame);
-            transition intent.verb != 0 && valid(@s.catalogue, intent) {
+            transition intent.verb != 0 && valid(@s.catalogue, intent) && |consent|::begin(@mutable s.request) {
                 true -> {
-                    s.ticket = s.ticket +| 1;
-                    s.pending = true;
                     s.outcome = PENDING;
                     s.intent = intent;
-                    [0, s.ticket, 0, 0, 0, 0, 0, 0]
+                    [0, s.request.serial, 0, 0, 0, 0, 0, 0]
                 },
                 false -> (fail)
             }
@@ -297,12 +297,12 @@ public machine valid(
         a.id == 0 -> (create && a.revision == 0),
         e.id != a.id || e.revision == 0 || e.revision != a.revision -> (false),
         create -> (e.kind == FOLDER),
-        a.verb == OPEN -> (e.kind == PROGRAM || e.kind == TEXT),
-        e.kind == PROGRAM || (a.verb == COPY && e.kind != TEXT) -> (false),
+        a.verb == OPEN -> (e.kind == PROGRAM || e.kind == TEXT || e.kind == EXECUTABLE),
+        e.kind == PROGRAM || (a.verb == COPY && e.kind != TEXT && e.kind != EXECUTABLE) -> (false),
         a.verb == MOVE && a.destination != 0 -> {
             let folder: Entry = find(c, a.destination);
             folder.kind == FOLDER && a.destination != e.id
         },
-        _ -> (e.kind == FOLDER || e.kind == TEXT)
+        _ -> (e.kind == FOLDER || e.kind == TEXT || e.kind == EXECUTABLE)
     }
 }

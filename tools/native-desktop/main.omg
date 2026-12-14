@@ -421,9 +421,13 @@ machine browse_install(window: u64, d: @mutable Desktop, target: u64) blocks? te
     transition blocks? |selection|::browse(window, @mutable d.inspector.path) {
         |selection|::Outcome::Selected -> {
             blocks? select_image(d);
-            transition target == 0 {
-                true -> blocks? apply_install(window, d, 0),
-                false -> blocks? review_update(window, d, target)
+            transition {
+                target == 0 -> blocks? apply_install(window, d, 0),
+                target == 1 -> {
+                    let filed: |packages|::Result = |install|::file(@mutable d.session, @mutable d.surface, @d.inspector.source);
+                    transition { _ -> blocks? outcome(window, d, filed) }
+                },
+                _ -> blocks? review_update(window, d, target)
             }
         },
         |selection|::Outcome::Cancel -> {},
@@ -460,6 +464,7 @@ machine outcome(window: u64, d: @mutable Desktop, result: |packages|::Result) bl
     d.surface.dirty = true;
     transition result {
         |packages|::Result::Added -> { d.inspector.visible = false; },
+        |packages|::Result::Filed -> { d.inspector.visible = false; },
         |packages|::Result::Removed -> {},
         |packages|::Result::Exists -> blocks? |win|::explain(window, "This exact app is already installed here."),
         |packages|::Result::Updated -> {
@@ -472,10 +477,10 @@ machine outcome(window: u64, d: @mutable Desktop, result: |packages|::Result) bl
                 _ -> {}
             }
         },
-        |packages|::Result::Full -> blocks? |win|::explain(window, "Both install slots are in use. Right-click a closed app to update or remove it."),
+        |packages|::Result::Full -> blocks? |win|::explain(window, "This workspace is full. Free a file entry or some executable storage in Files."),
         |packages|::Result::Running -> blocks? |win|::explain(window, "Close this app before updating or removing it."),
         |packages|::Result::Denied -> blocks? |win|::explain(window, "Select a writable Matrix and close Settings first. Updates also require access to app storage."),
-        |packages|::Result::CxeOnly -> blocks? |win|::explain(window, "Only CXE apps can be updated with another CXE. Install other builds separately."),
+        |packages|::Result::CxeOnly -> blocks? |win|::explain(window, "Choose a CXE for a workspace file or a pinned CXE update."),
         |packages|::Result::DifferentServices -> blocks? |win|::explain(window, "This build changes the app's service or resource declaration. Install it separately."),
         |packages|::Result::TooLarge -> blocks? |win|::explain(window, "This desktop accepts apps up to 2 MiB."),
         |packages|::Result::Unsupported -> blocks? |win|::explain(window, "The app needs a valid declaration and services offered by this Matrix."),
@@ -531,7 +536,10 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
             };
             d.surface.dirty = d.surface.dirty || press || kind == 8 || kind == 15;
         },
-        !d.down && !d.inspector.visible && press && key == 45 && d.session.depth > 0 -> blocks? browse_install(window, d, 0),
+        !d.down && !d.inspector.visible && press && key == 45 && d.session.depth > 0 -> {
+            let target: u64 = d.control as u64;
+            transition { _ -> blocks? browse_install(window, d, target) }
+        },
         !d.sample.visible && d.inspector.visible && press && key == 45 && d.session.depth > 0
             && !d.inspector.dialog_error && d.inspector.status in |image|::Result::Loaded -> blocks? apply_install(window, d, 0),
         d.sample.visible && (back || (press && key == 117)) -> {

@@ -18,6 +18,10 @@ icon or startup argument cannot confer that role.
   Press **Enter**, select **Open** or click a row twice to request a launch.
   The same gestures on **Documents** open a folder locally or request a
   document. Use **Left** to return to Documents.
+- Where the owner offers ordinary executable files, each appears in
+  Applications and its own folder. Launch it from either view. Use the
+  folder view to rename, copy, move or delete it when the owner permits.
+  Launch-only entries have no file operations.
 - Use **Backspace** to remove one letter, then go up a folder. Selecting
   the current tab clears a filter. **F1** reloads the listing.
 - On Documents, choose **+ Note** (**F2**) or **+ Folder** (**F3**).

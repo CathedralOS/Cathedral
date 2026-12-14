@@ -13,6 +13,7 @@ use {connections}/storage/storage.omg;
 use {connections}/storage/exchange.omg;
 use {delivery}/browser.omg;
 use {policy}/requests/documents.omg;
+use {policy}/requests/discovery.omg;
 
 public machine list(
     gate: @|kernel|::Gate,
@@ -24,22 +25,32 @@ public machine list(
     terminates?
 {
     let parent: u64 = |listing|::realm(context);
+    let source: u64 = context.store.revision;
     // Files polls LIST before dispatching input. Keep its current selection
     // valid if all visible rows still match the last published snapshot.
     let prior: u64 = context.browser_session.catalogue.count;
-    let old_root: u64 = context.documents_root;
+    let old: |discovery|::Directories = context.directories;
+    let empty: |discovery|::Directories;
     context.browser_session.catalogue.count = 0;
-    context.documents_root = 0;
-    let apps: bool = blocks? page(gate, context, now, parent, 0, 0);
-    let root: u64 = context.documents_root;
-    let complete: bool = apps && (root == 0 || blocks? page(gate, context, now, root, 0, 0));
+    context.directories = empty;
+    let realm: bool = blocks? page(gate, context, now, |discovery|::Area::Realm, parent, 0, 0);
+    let folder: u64 = context.directories.applications;
+    let root: u64 = context.directories.documents;
+    let apps: bool = realm && (folder == 0 || blocks? page(gate, context, now, |discovery|::Area::Applications, folder, 0, 0));
+    let documents: bool = apps && (root == 0 || blocks? page(gate, context, now, |discovery|::Area::Documents, root, 0, 0));
+    // An ENTRIES exchange may refresh the upstream binding. Discard a
+    // mixed scan and require a new selection across binding revisions,
+    // even if the replacement happens to use the same object numbers.
+    let complete: bool = documents && source == context.store.revision && parent == |listing|::realm(context);
+    let same: bool = source == context.browser_source_revision && root == old.documents && folder == old.applications;
     let create: u64 = match root != 0 && context.browser_session.catalogue.count < 48 {
         true -> 1 << |browser|::CREATE,
         false -> 0
     };
     transition {
-        complete && root == old_root && context.browser_session.catalogue.epoch != 0 && prior == context.browser_session.catalogue.count -> (true),
+        complete && same && context.browser_session.catalogue.epoch != 0 && prior == context.browser_session.catalogue.count -> (true),
         complete && context.browser_epoch < 0xffffffffffffffff -> {
+            context.browser_source_revision = source;
             context.browser_epoch = context.browser_epoch + 1;
             context.browser_session.catalogue.epoch = context.browser_epoch;
             context.browser_session.catalogue.flags = (1 << |browser|::OPEN) | create;
@@ -57,6 +68,7 @@ machine page(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
     now: u64,
+    area: |discovery|::Area,
     parent: u64,
     after: u64,
     pages: u64
@@ -79,9 +91,8 @@ machine page(
     let count: u64 = result.words[1];
     let last: u64 = result.words[2];
     let valid: bool = result.words[0] == 0 && count <= |listing|::ROWS && (count == 0 || result.attachment != 0);
-    let apps: bool = parent == |listing|::realm(context);
     let copied: bool = match valid && count > 0 {
-        true -> blocks? rows(gate, context, result.attachment, count, after, 0, apps),
+        true -> blocks? rows(gate, context, result.attachment, count, after, 0, area),
         false -> valid
     };
     blocks? |exchange|::release(gate, result.attachment);
@@ -89,7 +100,7 @@ machine page(
         !copied -> (false),
         count < |listing|::ROWS || context.browser_session.catalogue.count >= 48 -> (true),
         last <= after || pages >= |listing|::PAGES -> (false),
-        _ -> blocks? page(gate, context, now, parent, last, pages + 1)
+        _ -> blocks? page(gate, context, now, area, parent, last, pages + 1)
     }
 }
 
@@ -100,7 +111,7 @@ machine rows(
     count: u64,
     after: u64,
     row: u64,
-    apps: bool
+    area: |discovery|::Area
 ) -> bool
     reaches none
     blocks?
@@ -119,9 +130,9 @@ machine rows(
             let ok: bool = first == 0 && second == 0 && header[0] > after;
             transition ok {
                 true -> {
-                    add(context, @header, @media, apps);
+                    add(context, @header, @media, area);
                     transition {
-                        _ -> blocks? rows(gate, context, sheet, count, header[0], row + 1, apps)
+                        _ -> blocks? rows(gate, context, sheet, count, header[0], row + 1, area)
                     }
                 },
                 false -> (false)
@@ -134,25 +145,14 @@ machine add(
     context: @mutable |shared_state|::State,
     header: @[u64; 8],
     media: @[u64; 8],
-    apps: bool
+    area: |discovery|::Area
 ) {
-    // Exactly application/x-executable. A media type only selects a
-    // candidate. Execution still validates the scoped, revision-pinned CXE.
-    let executable: bool = media[0] == 0x746163696c707061 && media[1] == 0x78652d782f6e6f69 && media[2] == 0x656c626174756365 && media[3] == 0;
-    let text: bool = media[0] == 0x616c702f74786574 && media[1] == 0x6e69 && media[2] == 0 && media[3] == 0;
     let program: u64 = header[0];
-    // Only direct text objects beneath the owner's Documents folder.
-    // A sibling program's private storage is never traversed.
-    match apps && !executable && header[2] == 0x746e656d75636f44 && header[3] == 0x73 && header[4] == 0 && header[5] == 0 {
-        true -> {
-            context.documents_root = program;
-        },
-        false -> {
-        }
-    };
+    let entry: |discovery|::Candidate = |discovery|::classify(@mutable context.directories, area, header, media);
+    let apps: bool = entry in |discovery|::Candidate::Program;
     let public_app: bool = program != context.launcher_object && program != context.background_object && program != context.browser_grant.program;
     let i: u64 = context.browser_session.catalogue.count;
-    match ((apps && executable && public_app) || (!apps && text)) && header[5] == 0 && i < 48 {
+    match ((apps && public_app) || entry in |discovery|::Candidate::Text) && i < 48 {
         true -> {
             let size: u64 = length(header, 0) & 255;
             let kind: u64 = match apps {
@@ -173,7 +173,7 @@ machine add(
             match e.id != 0 && (apps || |documents|::named(@e.name, e.length)) {
                 true -> {
                     let old: |browser|::Entry = context.browser_session.catalogue.items[i];
-                    match old.id != e.id || old.revision != e.revision || old.length != e.length || !same_name(@old.name, @e.name, 0) {
+                    match old.id != e.id || old.kind != e.kind || old.revision != e.revision || old.length != e.length || !same_name(@old.name, @e.name, 0) {
                         true -> {
                             context.browser_session.catalogue.epoch = 0;
                         },

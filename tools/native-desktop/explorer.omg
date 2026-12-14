@@ -8,6 +8,7 @@ use {services}/types.omg;
 use packages.omg;
 use launcher.omg;
 use cabinet.omg;
+use objects.omg;
 use guest.omg;
 use screen.omg;
 
@@ -62,7 +63,12 @@ public machine refresh(c: @mutable Client, bar: @|launcher|::Launcher, docs: @|c
             c.catalogue = bar.catalogue_revision;
             c.locked = bar.directory.read_only;
             c.gesture = false;
-            |files|::finish(@mutable c.process.session.browser, false);
+            // A launch may refresh this listing before its receipt is
+            // recorded. Cancel only requests still awaiting approval.
+            match !c.process.session.browser.request.redeemed {
+                true -> |files|::finish(@mutable c.process.session.browser, false),
+                false -> {}
+            };
             mutable listing: |files|::Catalogue;
             listing.epoch = epoch +| 1;
             listing.flags = match c.locked { true -> 2, false -> 254 };
@@ -85,7 +91,7 @@ machine entries(listing: @mutable |files|::Catalogue, docs: @|cabinet|::Cabinet,
                 true -> {
                     listing.items[k] = |files|::Entry {
                         id: i + 1, revision: item.revision, name: item.name, length: item.length,
-                        kind: match item.folder { true -> |files|::FOLDER, false -> |files|::TEXT },
+                        kind: match { item.folder -> |files|::FOLDER, item.executable -> |files|::EXECUTABLE, _ -> |files|::TEXT },
                         parent: item.parent
                     };
                     listing.count = k + 1;
@@ -100,7 +106,10 @@ machine entries(listing: @mutable |files|::Catalogue, docs: @|cabinet|::Cabinet,
 
 public machine title(bar: @|launcher|::Launcher, slot: u64, name: @mutable [u8; 24]) -> u64
 requires slot < 2 terminates? {
-    transition { _ -> read(@bar.directory.cards[slot].title, name, 0) }
+    transition { _ -> label(@bar.directory.cards[slot], name) }
+}
+public machine label(card: @|packages|::Card, name: @mutable [u8; 24]) -> u64 terminates? {
+    transition { _ -> read(@card.title, name, 0) }
     machine read(words: @[u64; 4], name: @mutable [u8; 24], i: u64) -> u64 terminates? {
         transition i < 13 && words[0] == |assets|::TITLE {
             true -> {
@@ -152,7 +161,7 @@ machine app(listing: @mutable |files|::Catalogue, id: u64, revision: u64, name: 
 
 // The role can propose changes, never publish directly. The caller
 // revalidates the same shelf, epoch and pending ticket after consent.
-public machine mutate(c: @mutable |cabinet|::Cabinet, a: |files|::Intent) -> bool terminates? {
+public machine mutate(c: @mutable |cabinet|::Cabinet, arena: @mutable |objects|::Arena, a: |files|::Intent) -> bool terminates? {
     let n: u64 = a.length;
     let version: u64 = c.revision;
     let source: |cabinet|::Entry = |cabinet|::entry(c, a.id);
@@ -161,9 +170,9 @@ public machine mutate(c: @mutable |cabinet|::Cabinet, a: |files|::Intent) -> boo
         a.verb == |files|::CREATE || a.verb == |files|::MKDIR ->
             (|cabinet|::create(c, a.id, version, @a.name[0..n], a.verb == |files|::MKDIR).status == 0),
         a.verb == |files|::RENAME -> (|cabinet|::rename(c, a.id, a.revision, @a.name[0..n]).status == 0),
-        a.verb == |files|::COPY -> (|cabinet|::copy(c, a.id, a.revision, source.parent, @a.name[0..n]).status == 0),
+        a.verb == |files|::COPY -> (|objects|::copy(c, arena, a.id, a.revision, source.parent, @a.name[0..n]).status == 0),
         a.verb == |files|::MOVE -> (|cabinet|::move(c, a.id, a.revision, a.destination).status == 0),
-        a.verb == |files|::DELETE -> (|cabinet|::remove(c, a.id, a.revision).status == 0),
+        a.verb == |files|::DELETE -> (|objects|::remove(c, arena, a.id, a.revision).status == 0),
         _ -> (false)
     }
 }

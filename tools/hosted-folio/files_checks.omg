@@ -1,5 +1,6 @@
 // The executable only sees display names, identities and revisions.
 // All rows here are owner-supplied metadata. There is no storage volume.
+use {delivery}/consent.omg;
 use {delivery}/browser.omg as api;
 use {engine}/process.omg as runner;
 use {engine}/state.omg as cpu;
@@ -25,7 +26,7 @@ public machine verify(image: @[u8]) -> bool terminates? {
     let revoked: bool = fresh && revoke(@mutable p);
     let ordinary: bool = revoked && start(@mutable p, image, false)
         && |main|::key(@mutable p, 4) && |main|::key(@mutable p, 5) && |main|::key(@mutable p, 6)
-        && !p.session.browser.pending && p.session.browser.ticket == 0
+        && !p.session.browser.request.pending && p.session.browser.request.serial == 0
         && p.session.browser.catalogue.epoch == 0 && p.session.browser.outcome == 0 && isolated(@p);
     match {
         !authority -> |console|::Console::write_line("FAIL: Files launch, paint or owner survey"),
@@ -87,16 +88,17 @@ machine row(id: u64, revision: u64, kind: u64, parent: u64, name: @[u8]) -> |api
 
 machine request(p: @|runner|::Process, ticket: u64, verb: u64, id: u64, revision: u64) -> bool {
     let s: @|api|::Session = @p.session.browser;
-    isolated(p) && s.pending && s.outcome == |api|::PENDING && s.ticket == ticket && s.intent.verb == verb
+    isolated(p) && s.request.pending && s.outcome == |api|::PENDING && s.request.serial == ticket && s.intent.verb == verb
         && s.intent.epoch == s.catalogue.epoch && s.intent.id == id && s.intent.revision == revision
 }
 machine finish(p: @mutable |runner|::Process, success: bool) -> bool terminates? {
-    let ticket: u64 = p.session.browser.ticket;
+    let ticket: u64 = p.session.browser.request.serial;
     let expected: u64 = match success { true -> |api|::DONE, false -> |api|::REFUSED };
     let polls: u64 = p.view.polls;
-    |api|::finish(@mutable p.session.browser, success);
+    let approved: bool = success && |consent|::redeem(@mutable p.session.browser.request, ticket);
+    |api|::finish(@mutable p.session.browser, approved);
     |runner|::wake(p) && p.view.count == 0 && |main|::idle(p, 1000) && p.view.polls > polls
-        && !p.session.browser.pending && p.session.browser.outcome == expected && p.session.browser.ticket == ticket
+        && !p.session.browser.request.pending && p.session.browser.outcome == expected && p.session.browser.request.serial == ticket
 }
 
 // A request only proposes an operation. Refuse each one and reuse
@@ -110,7 +112,7 @@ machine mutations(p: @mutable |runner|::Process) -> bool terminates? {
     // The Delete action needs a separate confirmation before the owner
     // receives a request. A held Enter must not count as the press.
     move && |main|::key(p, 26) && |main|::drag(p, 196, 164, 196, 164)
-        && |runner|::input(p, 2, 5, 2) && |main|::idle(p, 1000) && !p.session.browser.pending
+        && |runner|::input(p, 2, 5, 2) && |main|::idle(p, 1000) && !p.session.browser.request.pending
         && |main|::key(p, 5) && request(p, 7, |api|::DELETE, 17, 9) && finish(p, false)
 }
 machine named(p: @mutable |runner|::Process, key: u64, verb: u64, ticket: u64, id: u64, revision: u64) -> bool terminates? {
@@ -122,7 +124,7 @@ machine named(p: @mutable |runner|::Process, key: u64, verb: u64, ticket: u64, i
 machine folder(p: @mutable |runner|::Process, image: @[u8]) -> bool terminates? {
     // A new owner launch gets fresh tickets. Opening a folder is local.
     // The panel origin is (40,28). Create "a" via its left action button.
-    start(p, image, true) && |main|::key(p, 5) && p.session.browser.ticket == 0
+    start(p, image, true) && |main|::key(p, 5) && p.session.browser.request.serial == 0
         && |main|::key(p, 5) && request(p, 1, |api|::OPEN, 43, 1) && finish(p, true)
         && |main|::drag(p, 76, 148, 76, 148) && |main|::key(p, 15) && |main|::key(p, 5)
         && request(p, 2, |api|::CREATE, 42, 7)
@@ -138,7 +140,7 @@ machine refresh(p: @mutable |runner|::Process) -> bool terminates? {
 }
 machine revoke(p: @mutable |runner|::Process) -> bool terminates? {
     |api|::revoke(@mutable p.session.browser);
-    !p.session.browser.pending && p.session.browser.catalogue.epoch == 0 && |runner|::wake(p)
-        && |main|::idle(p, 1000) && |main|::key(p, 5) && p.session.browser.ticket == 3
-        && !p.session.browser.pending && isolated(p)
+    !p.session.browser.request.pending && p.session.browser.catalogue.epoch == 0 && |runner|::wake(p)
+        && |main|::idle(p, 1000) && |main|::key(p, 5) && p.session.browser.request.serial == 3
+        && !p.session.browser.request.pending && isolated(p)
 }

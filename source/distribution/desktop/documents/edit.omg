@@ -1,12 +1,14 @@
 // One fresh Interaction peer, one owner-selected document. Only the owner
 // knows the source object and can transact against it. Its approval must
 // check both the exact pending bytes and the current source revision.
+use consent.omg;
 use transfer.omg;
 use {omega}/language/core/math/nat.omg;
 
 public const EDIT: u64 = 0x315449444553544e;
 public const STATUS: u64 = 0x315441545353544e;
 public const WRITE: u64 = 0x315449525753544e;
+public const WITHDRAW: u64 = 0x31444c485753544e;
 public const PUBLISH: u64 = 0x314255505353544e;
 
 public const READY: u64 = 1;
@@ -18,9 +20,8 @@ public const REVOKED: u64 = 6;
 
 public data Session {
     enabled: bool;
-    pending: bool;
+    request: |consent|::Request;
     revision: u64;
-    sequence: u64;
     outcome: u64;
     candidate: |transfer|::Offer;
 }
@@ -45,7 +46,7 @@ public machine revoke(
     s: @mutable Session
 ) {
     s.enabled = false;
-    s.pending = false;
+    |consent|::clear(@mutable s.request);
     s.outcome = REVOKED;
     |transfer|::discard(@mutable s.candidate);
 }
@@ -58,18 +59,18 @@ public machine finish(
     revision: u64
 ) -> bool {
     transition {
-        !s.enabled || !s.pending -> (false),
-        outcome == SAVED && revision > s.revision -> {
+        !s.enabled || !s.request.pending -> (false),
+        outcome == SAVED && s.request.redeemed && revision > s.revision -> {
             s.revision = revision;
             s.outcome = SAVED;
-            s.pending = false;
+            |consent|::clear(@mutable s.request);
             |transfer|::discard(@mutable s.candidate);
             true
         },
         (outcome == DENIED || outcome == CONFLICT) && revision == 0 -> {
             s.enabled = outcome == DENIED;
             s.outcome = outcome;
-            s.pending = false;
+            |consent|::clear(@mutable s.request);
             |transfer|::discard(@mutable s.candidate);
             true
         },
@@ -80,7 +81,7 @@ public machine finish(
 public machine handles(
     code: u64
 ) -> bool {
-    code == STATUS || code == WRITE || code == PUBLISH
+    code == STATUS || code == WRITE || code == PUBLISH || code == WITHDRAW
 }
 
 // STATUS is non-consuming. A lost PUBLISH reply can be resolved by polling
@@ -94,11 +95,10 @@ public machine handle(
     let no_tail: bool = frame[3] == 0 && frame[4] == 0 && frame[5] == 0 && frame[6] == 0 && frame[7] == 0;
     transition {
         frame[0] == STATUS && s.revision > 0 && frame[1] == 0 && frame[2] == 0 && no_tail -> response(s),
-        !s.enabled || s.pending -> ([denied, 0, 0, 0, 0, 0, 0, 0]),
+        frame[0] == WITHDRAW && |consent|::withdrawable(@s.request, frame) && finish(s, DENIED, 0) -> response(s),
+        frame[0] == WITHDRAW || !s.enabled || s.request.pending -> ([denied, 0, 0, 0, 0, 0, 0, 0]),
         frame[0] == WRITE && append(@mutable s.candidate, frame) -> response(s),
-        frame[0] == PUBLISH && frame[1] == s.revision && s.sequence < 0xffffffffffffffff && frame[2] == s.sequence +| 1 && no_tail && complete(@s.candidate) -> {
-            s.sequence = frame[2];
-            s.pending = true;
+        frame[0] == PUBLISH && frame[1] == s.revision && s.request.serial < 0xffffffffffffffff && frame[2] == s.request.serial +| 1 && no_tail && complete(@s.candidate) && |consent|::begin(@mutable s.request) -> {
             s.outcome = PENDING;
             transition {
                 _ -> response(s)
@@ -116,7 +116,7 @@ public machine handle(
             0,
             s.outcome,
             s.revision,
-            s.sequence,
+            s.request.serial,
             s.candidate.next,
             0,
             0,
