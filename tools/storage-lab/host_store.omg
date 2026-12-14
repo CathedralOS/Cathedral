@@ -16,6 +16,7 @@ use io.omg;
 use host_volume.omg as hvol;
 use host_engine.omg as heng;
 
+const COPY_LIMIT: u64 = |records|::COPY_LIMIT;
 public const VALID_KEY_MASK: u64 = 4503599627370367u64;
 public const MATRIX_CONFIG_BYTES: u64 = 104u64;
 
@@ -1956,7 +1957,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
     }
 }
 
-// Copy an installed subtree in BFS order (up to 64 objects, matching COPY_LIMIT).
+// Copy an installed subtree in BFS order, bounded by the same COPY_LIMIT as the guest.
 // Returns the count of objects copied (or OptU64::Err on failure).
 public machine store_copy_subtree(
     eng: @mutable |heng|::Engine,
@@ -1968,14 +1969,14 @@ public machine store_copy_subtree(
 ) -> OptU64
 blocks? terminates?
 reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
-    mutable order: [u64; 64];
-    mutable copied_ids: [u64; 64];
+    mutable order: [u64; COPY_LIMIT];
+    mutable copied_ids: [u64; COPY_LIMIT];
     mutable cur_k: |eng_page|::KeyBuf;
     mutable found: |eng_page|::KeyBuf;
     order[0] = source;
     let total: OptU64 = blocks? bfs_collect(eng, vol, root, @mutable order, 0u64, 1u64, @mutable cur_k, @mutable found);
     transition total {
-        OptU64::Some { value } -> match value <= 64u64 {
+        OptU64::Some { value } -> match value <= COPY_LIMIT {
             true -> blocks? emit_copies(eng, vol, root, source, parent, name, @order, @mutable copied_ids, 0u64, value),
             false -> (OptU64::Err)
         },
@@ -1986,13 +1987,13 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         eng: @|heng|::Engine,
         vol: @mutable |hvol|::HostVolume,
         root: u8,
-        order: @mutable [u64; 64],
+        order: @mutable [u64; COPY_LIMIT],
         cursor: u64,
         len: u64,
         cur_k: @mutable |eng_page|::KeyBuf,
         found: @mutable |eng_page|::KeyBuf
     ) -> OptU64
-    requires cursor <= len && len <= 64u64
+    requires cursor <= len && len <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition cursor < len {
@@ -2004,13 +2005,13 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         eng: @|heng|::Engine,
         vol: @mutable |hvol|::HostVolume,
         root: u8,
-        order: @mutable [u64; 64],
+        order: @mutable [u64; COPY_LIMIT],
         cursor: u64,
         len: u64,
         cur_k: @mutable |eng_page|::KeyBuf,
         found: @mutable |eng_page|::KeyBuf
     ) -> OptU64
-    requires cursor < len && len <= 64u64
+    requires cursor < len && len <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let cur_node: u64 = order[cursor];
@@ -2022,14 +2023,14 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         eng: @|heng|::Engine,
         vol: @mutable |hvol|::HostVolume,
         root: u8,
-        order: @mutable [u64; 64],
+        order: @mutable [u64; COPY_LIMIT],
         cursor: u64,
         len: u64,
         node: u64,
         cur_k: @mutable |eng_page|::KeyBuf,
         found: @mutable |eng_page|::KeyBuf
     ) -> OptU64
-    requires cursor < len && len <= 64u64
+    requires cursor < len && len <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let s: |heng|::GetOutcome = blocks? engine_next_gte_keybuf(eng, vol, cur_k, found);
@@ -2043,14 +2044,14 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         eng: @|heng|::Engine,
         vol: @mutable |hvol|::HostVolume,
         root: u8,
-        order: @mutable [u64; 64],
+        order: @mutable [u64; COPY_LIMIT],
         cursor: u64,
         len: u64,
         node: u64,
         cur_k: @mutable |eng_page|::KeyBuf,
         found: @mutable |eng_page|::KeyBuf
     ) -> OptU64
-    requires cursor < len && len <= 64u64
+    requires cursor < len && len <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let is_match: bool = found.len == 18u64 && found.bytes[0] == root && found.bytes[1] == |records|::KIND_EDGE
@@ -2065,7 +2066,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         eng: @|heng|::Engine,
         vol: @mutable |hvol|::HostVolume,
         root: u8,
-        order: @mutable [u64; 64],
+        order: @mutable [u64; COPY_LIMIT],
         cursor: u64,
         len: u64,
         node: u64,
@@ -2073,10 +2074,10 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         found: @mutable |eng_page|::KeyBuf,
         child_id: u64
     ) -> OptU64
-    requires cursor < len && len <= 64u64
+    requires cursor < len && len <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
-        transition len < 64u64 {
+        transition len < COPY_LIMIT {
             true -> blocks? append_ch(eng, vol, root, order, cursor, len, node, cur_k, found, child_id),
             _ -> (OptU64::Err)
         }
@@ -2085,7 +2086,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         eng: @|heng|::Engine,
         vol: @mutable |hvol|::HostVolume,
         root: u8,
-        order: @mutable [u64; 64],
+        order: @mutable [u64; COPY_LIMIT],
         cursor: u64,
         len: u64,
         node: u64,
@@ -2093,7 +2094,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         found: @mutable |eng_page|::KeyBuf,
         child_id: u64
     ) -> OptU64
-    requires cursor < len && len < 64u64
+    requires cursor < len && len < COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         order[len] = child_id;
@@ -2107,7 +2108,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         eng: @|heng|::Engine,
         vol: @mutable |hvol|::HostVolume,
         root: u8,
-        order: @mutable [u64; 64],
+        order: @mutable [u64; COPY_LIMIT],
         cursor: u64,
         len: u64,
         node: u64,
@@ -2115,15 +2116,15 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         found: @mutable |eng_page|::KeyBuf,
         key: |eng_page|::KeyBuf
     ) -> OptU64
-    requires cursor < len && len <= 64u64
+    requires cursor < len && len <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         $cur_k = key;
         blocks? loop_ch(eng, vol, root, order, cursor, len, node, cur_k, found)
     }
 
-    machine find_mapped(order: @[u64; 64], copied: @[u64; 64], count: u64, orig: u64, idx: u64) -> OptU64
-    requires idx <= count && count <= 64u64
+    machine find_mapped(order: @[u64; COPY_LIMIT], copied: @[u64; COPY_LIMIT], count: u64, orig: u64, idx: u64) -> OptU64
+    requires idx <= count && count <= COPY_LIMIT
     reaches none
     terminates by idx -> |nat|::Nat::IncreasingTo(count) {
         transition idx < count {
@@ -2131,8 +2132,8 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
             _ -> (OptU64::Err)
         }
     }
-    machine chk_m(order: @[u64; 64], copied: @[u64; 64], count: u64, orig: u64, idx: u64) -> OptU64
-    requires idx < count && count <= 64u64
+    machine chk_m(order: @[u64; COPY_LIMIT], copied: @[u64; COPY_LIMIT], count: u64, orig: u64, idx: u64) -> OptU64
+    requires idx < count && count <= COPY_LIMIT
     reaches none
     terminates by idx -> |nat|::Nat::IncreasingTo(count) {
         transition order[idx] == orig {
@@ -2148,12 +2149,12 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         source: u64,
         parent: u64,
         name: @[u8],
-        order: @[u64; 64],
-        copied: @mutable [u64; 64],
+        order: @[u64; COPY_LIMIT],
+        copied: @mutable [u64; COPY_LIMIT],
         idx: u64,
         total: u64
     ) -> OptU64
-    requires idx <= total && total <= 64u64
+    requires idx <= total && total <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition idx < total {
@@ -2168,12 +2169,12 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         source: u64,
         parent: u64,
         name: @[u8],
-        order: @[u64; 64],
-        copied: @mutable [u64; 64],
+        order: @[u64; COPY_LIMIT],
+        copied: @mutable [u64; COPY_LIMIT],
         idx: u64,
         total: u64
     ) -> OptU64
-    requires idx < total && total <= 64u64
+    requires idx < total && total <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let node: u64 = order[idx];
@@ -2190,14 +2191,14 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         source: u64,
         parent: u64,
         name: @[u8],
-        order: @[u64; 64],
-        copied: @mutable [u64; 64],
+        order: @[u64; COPY_LIMIT],
+        copied: @mutable [u64; COPY_LIMIT],
         idx: u64,
         total: u64,
         node: u64,
         src_head: |records|::Head
     ) -> OptU64
-    requires idx < total && total <= 64u64
+    requires idx < total && total <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let ek: [u8; 18] = |records|::edge_key(root, src_head.parent, node);
@@ -2215,8 +2216,8 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         source: u64,
         parent: u64,
         name: @[u8],
-        order: @[u64; 64],
-        copied: @mutable [u64; 64],
+        order: @[u64; COPY_LIMIT],
+        copied: @mutable [u64; COPY_LIMIT],
         idx: u64,
         total: u64,
         node: u64,
@@ -2224,7 +2225,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         mbuf: @[u8; 64],
         mlen: u64
     ) -> OptU64
-    requires idx < total && total <= 64u64
+    requires idx < total && total <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition mlen <= 64u64 {
@@ -2239,15 +2240,15 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         source: u64,
         parent: u64,
         name: @[u8],
-        order: @[u64; 64],
-        copied: @mutable [u64; 64],
+        order: @[u64; COPY_LIMIT],
+        copied: @mutable [u64; COPY_LIMIT],
         idx: u64,
         total: u64,
         node: u64,
         src_head: |records|::Head,
         mo: |metadata|::MetadataOutcome
     ) -> OptU64
-    requires idx < total && total <= 64u64
+    requires idx < total && total <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition mo {
@@ -2262,15 +2263,15 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         source: u64,
         parent: u64,
         name: @[u8],
-        order: @[u64; 64],
-        copied: @mutable [u64; 64],
+        order: @[u64; COPY_LIMIT],
+        copied: @mutable [u64; COPY_LIMIT],
         idx: u64,
         total: u64,
         node: u64,
         src_head: |records|::Head,
         entry_meta: |metadata|::Metadata
     ) -> OptU64
-    requires idx < total && total <= 64u64
+    requires idx < total && total <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let new_parent_opt: OptU64 = match node == source {
@@ -2290,8 +2291,8 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         source: u64,
         parent: u64,
         name: @[u8],
-        order: @[u64; 64],
-        copied: @mutable [u64; 64],
+        order: @[u64; COPY_LIMIT],
+        copied: @mutable [u64; COPY_LIMIT],
         idx: u64,
         total: u64,
         node: u64,
@@ -2300,7 +2301,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         new_parent: u64,
         new_id_opt: OptU64
     ) -> OptU64
-    requires idx < total && total <= 64u64
+    requires idx < total && total <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition new_id_opt {
@@ -2315,8 +2316,8 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         source: u64,
         parent: u64,
         name: @[u8],
-        order: @[u64; 64],
-        copied: @mutable [u64; 64],
+        order: @[u64; COPY_LIMIT],
+        copied: @mutable [u64; COPY_LIMIT],
         idx: u64,
         total: u64,
         node: u64,
@@ -2325,7 +2326,7 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         new_parent: u64,
         cid: u64
     ) -> OptU64
-    requires idx < total && total <= 64u64
+    requires idx < total && total <= COPY_LIMIT
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let new_head: |records|::Head = |records|::Head {

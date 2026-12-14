@@ -7,6 +7,12 @@ tree with shared per-root chunk/manifest deduplication, exact quota accounting,
 named hierarchy indices, revision pins, and bounded-workspace reachability
 collection.
 
+The host installer and both object stores use the same
+[`COPY_LIMIT`](format/records.omg) of 96 objects per subtree copy, including
+the source root. The stock desktop template uses 87 with a Preview installed.
+This limit bounds temporary traversal and mapping arrays. Existing quotas,
+record formats and ancestry checks still apply.
+
 - `error.omg`: `StoreError` matching all ten Rust `Error` outcomes.
 - `records.omg`: root-prefixed key encoders (`h`, `e`, `t`, `m`, `c`, `k`, `p`, `d`, `y`, `q`, `n`), 56-byte `Head` and 64-byte `Pin` codecs, quota charge/refund accounting (`ROOT_QUOTA = 8 MiB`), and BLAKE3-authenticated inline/chunked manifest validation (`CHUNK_BYTES = 4032`, `INLINE_BYTES = 128`).
 - `window.omg`: power-of-two bucket window subdivision and `e -> m -> k` retirement order for bounded-workspace reachability collection.
