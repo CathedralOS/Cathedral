@@ -231,3 +231,31 @@ The method-private fixture uses a SystemIO selector and a SystemMemory
 payload. Its 72-bit variant selects the same bank before each of five
 WordAcc reads and returns exactly nine bytes.
 [BankField reader](../pipeline/bank_field_read.omg) · [Native completions](../../../../../tools/acpi-method-canary/bank_read_transfers.omg)
+
+## Indirect fields inside running methods
+
+The [native method suite](../../../../../tools/acpi-method-canary/indirect_field_traces.omg)
+runs the original BankField and five IndexField methods with both AML Integer
+widths. An [explicit handler](../../../../../tools/acpi-method-canary/indirect_words.omg)
+checks each selector and data transfer against the next expected access.
+A missing payload after the selector leaves the method unresolved. These
+fixtures use single-pass Stores and grant no access to physical registers.
+
+All six pinned Rust tests passed. In ACPICA 20250404, the same six TermLists
+returned zero at both widths. The flat SystemMemory simulation returns the
+last data word written at an address even if the index has changed. For the
+aligned two-byte copy, writing 0xb6 then 0xa5 therefore yields two reads of
+0xa5. The indexed replies instead return 0xb6 and 0xa5. Cathedral checks
+both sets of replies, including the resulting writes. The flat cases compare
+all 160 ACPICA accesses across the two widths.
+
+Four scenarios reproduce the pinned Rust command lists after host mutex
+setup. Two remain outside that count under the [compatibility policy](../../../../../wiki/spec/boot/firmware_compatibility.md#resolving-aml-compatibility-questions).
+
+- A ByteAcc IndexField backed by a WordAcc data register steps by one byte.
+  Cathedral and ACPICA access 16 bits at 0x40008 for each step. The Rust
+  handler expects eight bits.
+- The misaligned field requires four Preserve updates. Cathedral and ACPICA
+  write the selector again between each read and write, for 20 accesses.
+  The Rust handler expects 16. The indexed fixture keeps the Rust data
+  replies, including the initial 0x0a that leads to a write of 0x6a.
