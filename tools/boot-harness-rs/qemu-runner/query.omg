@@ -9,6 +9,7 @@
 //         note:<x>,<y>,<cursor:0|1>,<string>
 //   --check-failed-children <serial.log>
 
+use {typeface}/face.omg;
 use png.omg as png;
 use qmp.omg as qmp;
 use scanout.omg as scn;
@@ -301,16 +302,16 @@ reaches none {
                         transition cf.ok && (cf.val == 0 || cf.val == 1) && cf.next < s.length && s[cf.next] == 44 {
                             true -> {
                                 let txt: @[u8] = @s[(cf.next + 1)..s.length];
-                                let ok_b: bool = rx.val <= |scn|::SCENE_W - 180
-                                    && ry.val <= |scn|::SCENE_H - 64
-                                    && txt.length <= 60;
+                                let ok_b: bool = rx.val <= |scn|::SCENE_W - 240
+                                    && ry.val <= |scn|::SCENE_H - 48
+                                    && txt.length <= 90;
                                 transition ok_b && copy_text(q, txt, idx) {
                                     true -> {
                                         q.kind[idx] = 5;
                                         q.x[idx] = rx.val;
                                         q.y[idx] = ry.val;
-                                        q.w[idx] = 180;
-                                        q.h[idx] = 64;
+                                        q.w[idx] = 240;
+                                        q.h[idx] = 48;
                                         q.r[idx] = 255;
                                         q.g[idx] = 255;
                                         q.b[idx] = 255;
@@ -489,7 +490,7 @@ machine check_note_row(
 ) -> bool
 requires row_px.length == |scn|::SCENE_ROW_BYTES
 reaches none {
-    transition x0 <= |scn|::SCENE_W - 180 && ly < 64 && txt.length <= 60 {
+    transition x0 <= |scn|::SCENE_W - 240 && ly < 48 && txt.length <= 90 {
         true -> walk_x(font, row_px, x0, ly, cursor, txt, 0),
         false -> false
     }
@@ -502,27 +503,24 @@ reaches none {
         txt: @[u8],
         lx: u64
     ) -> bool
-    requires row_px.length == |scn|::SCENE_ROW_BYTES && x0 <= |scn|::SCENE_W - 180 && ly < 64 && txt.length <= 60 && lx <= 180
-    terminates by 180 - lx -> |nat|::Nat::Descending
+    requires row_px.length == |scn|::SCENE_ROW_BYTES && x0 <= |scn|::SCENE_W - 240 && ly < 48 && txt.length <= 90 && lx <= 240
+    terminates by 240 - lx -> |nat|::Nat::Descending
     reaches none {
-        transition lx < 180 {
+        transition lx < 240 {
             true -> {
-                let line: u64 = ly / 16;
-                let in_y: u64 = ly % 16;
-                let cell: u64 = lx / 12;
-                let in_x: u64 = lx % 12;
-                let ci: u64 = line * 15 + cell;
-                let is_glyph: bool = match in_y < 14 && in_x < 10 && ci < txt.length {
-                    true -> |scn|::glyph_bit(font, txt[ci], in_y / 2, in_x / 2),
-                    false -> false
+                let cell: u64 = (ly / 16) * 30 + lx / 8;
+                let code: u64 = match cell < txt.length {
+                    true -> txt[cell] as u64, false -> 0
                 };
-                let cx: u64 = (txt.length % 15) * 12;
-                let cy: u64 = (txt.length / 15) * 16 + 14;
-                let is_cur: bool = cursor && ly == cy && lx >= cx && lx < cx + 10;
-                let exp_r: u8 = match is_cur { true -> 102, false -> match is_glyph { true -> 255, false -> 24 } };
-                let exp_g: u8 = match is_cur { true -> 204, false -> match is_glyph { true -> 255, false -> 33 } };
-                let exp_b: u8 = match is_cur { true -> 255, false -> match is_glyph { true -> 255, false -> 50 } };
-                match px_eq(row_px, x0 + lx, exp_r, exp_g, exp_b) {
+                // Verify all pixels, including the empty tail of each line.
+                let color: u64 = match cursor && cell == txt.length && ly % 16 == 14 && lx % 8 < 7 {
+                    true -> 0x66ccff,
+                    false -> match |face|::mask(code, lx % 8, ly % 16) {
+                        3 -> 0xeaf1fe, 2 -> 0xa4acba, 1 -> 0x5e6676, _ -> 0x182132
+                    }
+                };
+                match px_eq(row_px, x0 + lx, ((color >> 16) & 255) as u8,
+                    ((color >> 8) & 255) as u8, (color & 255) as u8) {
                     true -> walk_x(font, row_px, x0, ly, cursor, txt, lx + 1),
                     false -> false
                 }
@@ -616,7 +614,7 @@ reaches none {
     reaches none {
         let x0: u64 = q.x[k];
         let y0: u64 = q.y[k];
-        transition y >= y0 && y0 <= |scn|::SCENE_H - 64 && y < y0 + 64 {
+        transition y >= y0 && y0 <= |scn|::SCENE_H - 48 && y < y0 + 48 {
             true -> {
                 let ly: u64 = y - y0;
                 let ts: u64 = |qmp|::clamp_u64(q.t_start[k], TEXT_CAP);

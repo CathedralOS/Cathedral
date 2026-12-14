@@ -79,17 +79,24 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
             let words: [u64; 8] = |presentation|::paint(b, s, t.epoch, epoch, surface, width, height, color);
             match words[0] == 0 { true -> { t.background = color; }, false -> {} };
             // Repainting the base must preserve unchanged higher surfaces.
-            match words[0] == 0 && t.close_image.epoch == epoch {
-                true -> { _ = draw(@t.app, s, t.close_image, 0, 0); }, false -> {}
-            };
             match words[0] == 0 && t.tabs.epoch == epoch {
                 true -> { _ = draw(@t.app, s, t.tabs, t.tab_kind, 0); }, false -> {}
+            };
+            match words[0] == 0 && t.close_image.epoch == epoch {
+                true -> { _ = draw(@t.app, s, t.close_image, 0, 0); }, false -> {}
             };
             transition { _ -> decode(cmd, words) }
         },
         // The native display reads the app's raster on publication.
         |op|::Command::StageText { offset, words } -> (|op|::Reply::Complete),
         |op|::Command::PublishText { image } -> {
+            // The taller close dialog and wider editor replace each other
+            // on one surface. Remove any part of its old footprint.
+            let old: |op|::Image = t.text_image;
+            match old.epoch == image.epoch && (old.width != image.width || old.height != image.height) {
+                true -> |screen|::fill(s, old.x, old.y, old.width, old.height, t.background),
+                false -> {}
+            };
             t.text_image = image;
             transition { _ -> draw(@t.app, s, image, 3, 0) }
         },
@@ -101,7 +108,14 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
                 true -> { t.close_image = image; },
                 false -> { t.tabs = image; t.tab_kind = kind; }
             };
-            transition { _ -> draw(@t.app, s, image, kind, 0) }
+            // On very narrow panes the close button outranks the toolbar.
+            transition kind != 0 && t.close_image.epoch == image.epoch && t.close_image.x < image.x +| image.width {
+                true -> {
+                    _ = draw(@t.app, s, image, kind, 0);
+                    transition { _ -> draw(@t.app, s, t.close_image, 0, 0) }
+                },
+                false -> draw(@t.app, s, image, kind, 0)
+            }
         },
         |op|::Command::Cursor { epoch, channel, hidden } -> (|op|::Reply::Cursor { status: |protocol|::DENIED }),
         _ -> match !|acquisition|::available(b, @t.rights, true) {
@@ -139,7 +153,7 @@ public machine repaint(t: @Task, s: @mutable |screen|::Screen) terminates? {
     let w: u64 = s.area.width;
     let h: u64 = s.area.height;
     |screen|::fill(s, 0, 0, w, h, t.background);
-    _ = draw(@t.app, s, t.close_image, 0, 0);
-    _ = draw(@t.app, s, t.tabs, t.tab_kind, 0);
     _ = draw(@t.app, s, t.text_image, 3, 0);
+    _ = draw(@t.app, s, t.tabs, t.tab_kind, 0);
+    _ = draw(@t.app, s, t.close_image, 0, 0);
 }

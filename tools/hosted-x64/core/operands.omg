@@ -45,6 +45,29 @@ public machine decode(m: @mutable |cpu|::Cpu, rex: u64, rn: u64, mn: u64) -> Pai
     };
     Pair { extension: extension, reg: reg(r, rn == 1, rex), rm: other }
 }
+// The fast window has already fetched a memory ModR/M byte. MOV and
+// LEA have no trailing immediate, so resolve RIP after the displacement.
+// Preserve the ordinary addressing and permission checks.
+public machine memory_move(m: @mutable |cpu|::Cpu, rex: u64, code: u64, selector: u64, n: u64) {
+    let low: u64 = selector & 7;
+    let index: u64 = low | ((rex & 1) << 3);
+    let reg_index: u64 = (((selector >> 3) & 7) | ((rex & 4) << 1)) & 15;
+    m.next = m.next +% 1;
+    let mem: Operand = address(m, selector >> 6, low, index, rex);
+    let addr: u64 = location(m, mem);
+    transition {
+        m.status != |cpu|::RUN -> {},
+        code == 0x89 -> {
+            let v: u64 = m.regs[reg_index];
+            |cpu|::write(m, addr, n, v);
+        },
+        code == 0x8d -> { m.regs[reg_index] = addr & mask(n); },
+        _ -> {
+            let v: u64 = |cpu|::read(m, addr, n);
+            match m.status == |cpu|::RUN { true -> { m.regs[reg_index] = v; }, false -> {} };
+        }
+    }
+}
 machine address(m: @mutable |cpu|::Cpu, mode: u64, low: u64, index: u64, rex: u64) -> Operand {
     let sib: bool = low == 4;
     let extra: u64 = match sib { true -> |cpu|::take(m, 1), false -> 0 };

@@ -1,0 +1,104 @@
+use {system}/console.omg;
+use {folio}/files.omg;
+use {folio}/input.omg;
+use {folio}/page.omg;
+use {folio}/raster.omg;
+use {notes}/operations.omg as op;
+
+machine entry()
+    crashes? Trap
+    terminates?
+{
+    mutable b: |files|::Cabinet;
+    mutable p: |page|::Page;
+    mutable words: [u64; 1024];
+    // Both an untouched cell and a literal space must be pure background
+    // on all sixteen scanlines, including a cell with a nonzero palette.
+    p.cells[1] = 32;
+    p.cells[2] = 0x100;
+    p.cells[3] = 0x120;
+    |raster|::chunk(@mutable words, @p, 0, 0);
+    check(backgrounds(@words, 0));
+    |raster|::chunk(@mutable words, @p, 8, 0);
+    check(backgrounds(@words, 0));
+    b.editor.realm = 42;
+    b.editor.width = 640;
+    b.editor.height = 480;
+    check(key(@mutable b, 15) == 0 && |files|::changed(@b));
+    check(key(@mutable b, 9) == 0 && b.reminder && b.editor.length == 1);
+    check(key(@mutable b, 6) == |input|::SAVE && request(@b, 0, 0, 42));
+    check(|files|::saved(@mutable b, 501, 3) && !|files|::changed(@b));
+    check(key(@mutable b, 16) == 0 && request(@b, 501, 3, 0));
+    check(|files|::saved(@mutable b, 501, 4) && b.shelf.count == 1);
+    check(key(@mutable b, 9) == 0 && b.editor.length == 0);
+    check(key(@mutable b, 17) == 0 && |files|::saved(@mutable b, 502, 1));
+    check(key(@mutable b, 10) == 0 && b.listing && b.selected == 1);
+    |page|::compose(@mutable p, @b);
+    check((p.cells[64] & 255) == 97 && (p.cells[94] & 255) == 99);
+    |raster|::chunk(@mutable words, @p, 0, 0);
+    check(words[0] != 0 && words[959] != 0 && words[960] == 0);
+    check(|input|::event(@mutable b, |op|::Input::Pointer { channel: 1, group: 1, buttons: 1, x: 270, y: 207 }) == 0);
+    check(!b.listing && b.editor.length == 2 && b.editor.revision == 4 && b.editor.current == 0);
+    check(key(@mutable b, 52) == 0 && key(@mutable b, 7) == 0 && b.confirming);
+    check(key(@mutable b, 7) == |input|::RELOAD);
+    check(!|files|::saved(@mutable b, 502, 5) && b.blocked && |files|::changed(@b));
+    check(!|files|::writable(@b) && key(@mutable b, 6) == 0);
+    let original: |files|::File = b.shelf.items[0];
+    check(!|files|::append(@mutable b.shelf, original));
+    mutable bad: |files|::File = original;
+    bad.object = 503;
+    bad.record.bytes[0] = 0;
+    check(!|files|::append(@mutable b.shelf, bad));
+    |console|::Console::write_line("PASS: Folio files, revision guards, selection, editing and display");
+}
+
+machine backgrounds(
+    words: @[u64; 1024],
+    i: u64
+) -> bool
+    terminates?
+{
+    let expected: u64 = match i % 16 < 8 {
+        true -> 0x00111d2d00111d2d,
+        false -> 0x0023365300233653
+    };
+    transition {
+        i >= 128 -> (true),
+        words[(i / 16) * 120 + i % 16] != expected -> (false),
+        _ -> backgrounds(words, i + 1)
+    }
+}
+
+machine check(
+    ok: bool
+)
+    crashes? Trap
+{
+    match ok {
+        true -> {
+        },
+        false -> {
+            crash Trap;
+        }
+    };
+}
+machine key(
+    b: @mutable |files|::Cabinet,
+    code: u64
+) -> u64
+    terminates?
+{
+    |input|::event(b, |op|::Input::Key { group: 1, code: code, action: 1 })
+}
+machine request(
+    b: @|files|::Cabinet,
+    id: u64,
+    rev: u64,
+    scope: u64
+) -> bool {
+    transition |files|::publication(b) {
+        |op|::Command::Publish { object, realm, revision, record } ->
+            (object == id && revision == rev && scope == realm && record.length == b.editor.length +| 4),
+        _ -> (false)
+    }
+}

@@ -16,6 +16,8 @@ use viewport.omg;
 use {matrix}/children/configuration/placement.omg;
 use bus.omg;
 use backdrop.omg;
+use wallpaper.omg;
+use hosted_chooser.omg;
 use launcher.omg;
 use tasks.omg;
 use routing.omg;
@@ -102,6 +104,13 @@ public machine idle() -> |screen|::Event {
 public machine start(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
     match w.io.kernel.tasks_count == 0 {
         true -> { _ = |bus|::start(@mutable w.io); },
+        false -> {}
+    };
+    match w.library.shell_ready && !w.picker.interpreted {
+        true -> {
+            let prepared: bool = |hosted_chooser|::prepare(@mutable w.picker, @w.library);
+            w.io.failed = w.io.failed || !prepared;
+        },
         false -> {}
     };
     let size: |viewport|::Size = match |viewport|::supported(s.size) { true -> s.size, false -> |viewport|::baseline() };
@@ -460,6 +469,15 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
                     |launcher|::discover(@mutable w.levels[i].bar, @w.shelves[realm]);
                     w.levels[i].bar.pair = 1 + i * 3;
                     w.levels[i].background.pair = 10 + i;
+                    match w.library.shell_ready {
+                        true -> {
+                            s.area = bounds;
+                            let ready: bool = |hosted_chooser|::prepare(@mutable w.levels[i].bar, @w.library)
+                                && |wallpaper|::launch(@mutable w.levels[i].wall, @w.library, s);
+                            w.io.failed = w.io.failed || !ready;
+                        },
+                        false -> {}
+                    };
                     transition { _ -> boot(@mutable w.io, @mutable w.levels[i], s, backing, bounds, i < 2) }
                 }
             }
@@ -483,7 +501,15 @@ machine boot(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |scr
 }
 machine show(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen) terminates? {
     s.area = l.bar.view.bounds;
-    |backdrop|::show(b, @mutable l.background, s);
+    match {
+        b.failed -> {},
+        l.bar.interpreted -> {
+            let ready: bool = |wallpaper|::resize(@mutable l.wall, s);
+            b.failed = !ready;
+            match ready { true -> |wallpaper|::draw(@l.wall, s), false -> {} };
+        },
+        _ -> |backdrop|::show(b, @mutable l.background, s)
+    };
     l.bar.epoch = l.bar.epoch +| 1;
     |launcher|::run(b, @mutable l.bar, s, idle());
     transition { _ -> resume(b, l, s, idle(), true) }

@@ -30,7 +30,7 @@ Close the previous window before starting another run.
 **Windows** opens the [native workspace](../native-desktop/README.md).
 Fresh sessions live in memory. Saved sessions use `build/native-workspace.bin`.
 With `clang.exe` and `ld.lld.exe` in `LLVM_BIN` or `C:\Program Files\LLVM\bin`,
-F5 also prepares Notes and Colors for CINE. Without LLVM it launches
+F5 also prepares Notes, Colors, Background and Chooser for CINE. Without LLVM it launches
 the built-in versions. See [stock application builds](#stock-application-builds).
 
 **QEMU** runs the full distribution with AC'97 audio. Windows starts QEMU
@@ -62,9 +62,9 @@ Interactive QEMU builds link the shipped desktop apps directly as
 The installer takes the decorated files in `<mode>/programs/`. Startup
 components, Matrix, drivers, services and the automated probe modes
 keep their existing ELF path. Both installers use the same title and
-artwork packaging for Notes and Colors.
+artwork packaging. Chooser has the stock title `LAUNCHER`.
 
-To stage just those two files for the native desktop, run
+To stage the four files for the native desktop, run
 
 ```sh
 build/tools/harness/omega-program --stock-apps "$PWD" "$OMEGA_BIN" linux_x86_64
@@ -75,12 +75,19 @@ are the Omega library directory (or `-` for the default) and the LLVM binary
 directory. The first run builds any missing host tools. Later runs check
 the cached build inputs. No QEMU, firmware or disk is required.
 
-A successful build writes `build/apps/Notes.cxe` and `build/apps/Colors.cxe`
-and prints `--stock=` followed by the two BLAKE3 digests in that order
-(64 lowercase hex digits each). Windows F5 passes this final line to
-the native desktop for this launch only. This pins the bytes from a
-trusted local build. A filename or a title alone cannot select that
-role. Missing LLVM skips staging and produces no launch argument.
+A successful build writes four files in `build/apps/`. The last line of
+output contains two space-separated options. Each contains two BLAKE3
+digests of the packaged files, each encoded as 64 lowercase hex digits.
+
+| Option | First digest | Second digest |
+| --- | --- | --- |
+| `--stock=` | `Notes.cxe` | `Colors.cxe` |
+| `--shell=` | `Background.cxe` | `Chooser.cxe` |
+
+Windows F5 validates both options together, then passes them as separate
+arguments to the native desktop for this launch only. This pins the
+bytes from a trusted local build. A filename or a title alone cannot
+select that role. Missing LLVM skips staging and produces no launch arguments.
 If staging fails after LLVM is found, F5 stops with the build error. The next launch cannot pick up old files by accident.
 
 ### Optional QEMU modes

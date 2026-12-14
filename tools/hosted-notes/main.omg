@@ -7,12 +7,15 @@ use {session}/session.omg;
 use {app}/state.omg as local_state;
 use {app}/operations.omg as op;
 use {app}/document/document.omg;
+use {app}/document/lines.omg;
+use {app}/rendering/pixels.omg;
+use {app}/session/input.omg as clicks;
 use {app}/main.omg as notes;
 use {protocol}/main.omg as protocol;
 use survey.omg;
 
 machine entry() reaches |auth|::StandardOutput crashes? Trap terminates? {
-    transition run(true) && run(false) {
+    transition run(true) && run(false) && toolbar() && pending_write() && scroll() {
         true -> |console|::Console::write_line("PASS: Notes save, uncertain create and nested Matrix loss surveys"),
         false -> { crash Trap; }
     }
@@ -44,6 +47,63 @@ machine poll(editor: @mutable |local_state|::State, input: |op|::Input) -> |op|:
 
 machine key(editor: @mutable |local_state|::State, code: u64) -> |op|::Command {
     poll(editor, |op|::Input::Key { group: 1, code: code, action: |protocol|::PRESS })
+}
+
+machine pointer(editor: @mutable |local_state|::State, x: u64, y: u64, buttons: u64) -> |op|::Command {
+    poll(editor, |op|::Input::Pointer { channel: 1, group: 1, buttons: buttons, x: x, y: y })
+}
+
+// Click between the two letters, hold while crossing the toolbar, release
+// and insert. Only the next down edge can actually publish the new draft.
+machine toolbar() -> bool {
+    mutable e: |local_state|::State;
+    transition {
+        !load_empty(@mutable e) || !(key(@mutable e, 22) in |op|::Command::Poll)
+            || !(key(@mutable e, 23) in |op|::Command::Poll) -> false,
+        !(pointer(@mutable e, 18, 24, 1) in |op|::Command::Poll) || e.cursor != 1 -> false,
+        !(pointer(@mutable e, 30, 8, 1) in |op|::Command::Poll)
+            || !(pointer(@mutable e, 30, 8, 0) in |op|::Command::Poll) -> false,
+        !(key(@mutable e, 19) in |op|::Command::Poll) || e.cursor != 2 -> false,
+        _ -> match pointer(@mutable e, 30, 8, 1) {
+            |op|::Command::Publish { object, revision, realm, record } ->
+                object == 0 && revision == 0 && realm == 43 && record.length == 7
+                && record.bytes[4] == 104 && record.bytes[5] == 101 && record.bytes[6] == 105
+                && |clicks|::toolbar(320, 90, 2) == 9 && |clicks|::toolbar(320, 249, 17) == 10
+                && |clicks|::toolbar(200, 180, 8) == 0 && |clicks|::toolbar(320, 90, 18) == 0,
+            _ -> false
+        }
+    }
+}
+
+// Neither disabled Copy nor Next supplies evidence that the first write
+// failed. The next Save must read back the result, never create again.
+machine pending_write() -> bool {
+    mutable e: |local_state|::State;
+    let lost: |op|::Completion = |op|::Completion { transport_status: |protocol|::IO_ERROR, reply: |op|::Reply::Complete };
+    load_empty(@mutable e)
+        && key(@mutable e, 22) in |op|::Command::Poll
+        && key(@mutable e, 6) in |op|::Command::Publish
+        && |notes|::advance(@mutable e, @lost) in |op|::Command::Poll
+        && pointer(@mutable e, 120, 8, 1) in |op|::Command::Poll
+        && pointer(@mutable e, 120, 8, 0) in |op|::Command::Poll
+        && key(@mutable e, 10) in |op|::Command::Poll
+        && e.error == |protocol|::IO_ERROR && e.length == 1 && e.draft[0] == 104
+        && pointer(@mutable e, 35, 8, 1) in |op|::Command::BindStorage
+}
+
+machine scroll() -> bool {
+    mutable e: |local_state|::State;
+    e.length = 95;
+    e.cursor = 95;
+    e.draft[30] = 97;
+    e.draft[94] = 98;
+    |pixels|::layout(@mutable e);
+    let visible: bool = e.cells[0] == 97 && e.cells[64] == 98 && e.caret == 65
+        && |pixels|::text_pixel(@e, 46 * 240 + 40) == 0x66ccff;
+    |lines|::place(@mutable e, 8, 0);
+    let placed: bool = e.cursor == 31;
+    |lines|::vertical(@mutable e, true);
+    visible && placed && e.cursor == 61
 }
 
 machine bind(editor: @mutable |local_state|::State) -> bool {

@@ -5,6 +5,7 @@ use stock.omg;
 use documents.omg;
 use swatches.omg;
 use screen.omg;
+use wallpaper.omg;
 
 public machine verify() -> bool terminates? {
     mutable notes: |documents|::Files;
@@ -59,6 +60,33 @@ data Desktop {
     notes: |documents|::Files;
     colors: |swatches|::Task;
 }
+// Staging the shell separately also exercises Background's independent
+// launch contract. A retained frame must neither wake the guest nor paint
+// beyond the Matrix rectangle. A new size requires a fresh guest paint.
+public machine shell(lib: @|stock|::Library) -> bool terminates? {
+    mutable t: |wallpaper|::Task;
+    mutable s: |screen|::Screen;
+    s.size.width = 640;
+    s.size.height = 480;
+    s.area.width = 320;
+    s.area.height = 200;
+    let started: bool = lib.shell_ready && lib.shell[1].length > 0
+        && |wallpaper|::launch(@mutable t, lib, @mutable s)
+        && t.app.view.color == 0x101827 && t.app.view.epoch == 1 && t.app.view.refused
+        && !t.app.session.storage.enabled;
+    let before: u64 = t.app.machine_state.steps;
+    |wallpaper|::draw(@t, @mutable s);
+    let replayed: bool = s.dirty && s.landscape.width == 320 && s.pixels[319] != 0 && s.pixels[320] == 0
+        && |wallpaper|::resize(@mutable t, @mutable s) && t.app.machine_state.steps == before;
+    s.area.width = 500;
+    s.area.height = 300;
+    let resized: bool = |wallpaper|::resize(@mutable t, @mutable s)
+        && t.app.view.epoch == 2 && t.app.machine_state.steps > before && t.app.view.painted;
+    |wallpaper|::draw(@t, @mutable s);
+    started && replayed && resized && s.landscape.width == 500 && s.pixels[499] != 0 && s.pixels[500] == 0
+        && !t.app.session.storage.enabled && t.app.session.storage.scope.volume.count == 0
+}
+
 public machine exercise(lib: @|stock|::Library) -> bool terminates? {
     mutable d: Desktop;
     d.s.size.width = 800;
@@ -99,8 +127,11 @@ machine editor(d: @mutable Desktop, lib: @|stock|::Library) -> bool terminates? 
     let temporary: bool = open(d, lib, 3, false) && !d.pair.apps[1].session.storage.enabled
         && d.pair.apps[1].session.storage.scope.volume.count == 0;
     key(d, 3, 18);
-    key(d, 3, 6);
-    started && saved && pending && committed && restored && temporary
+    // A hit on the toolbar's Save button counts as a request. With no
+    // write grant even an accepted click must keep the draft protected.
+    |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000101, a: 30, b: 9 }, false);
+    |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000001, a: 30, b: 9 }, false);
+    started && saved && pending && committed && restored && temporary && d.pair.final_save[1]
         && drive(d, 3, false, 2000) && d.pair.uncertain[1] && d.notes.writes == 3 && d.colors.revision == 2
 }
 machine open(d: @mutable Desktop, lib: @|stock|::Library, id: u64, storage: bool) -> bool terminates? {

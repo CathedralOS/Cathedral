@@ -12,6 +12,7 @@ public const PARKED: u64 = 2;
 public const EXITED: u64 = 3;
 public const FAULT: u64 = 4;
 public const LIMIT: u64 = 5;
+public const REQUEST: u64 = 6;
 
 public data Process {
     machine_state: |cpu|::Cpu;
@@ -32,7 +33,35 @@ public machine start(p: @mutable Process, width: u64, height: u64) {
     p.session.tick = 1;
     p.session.storage.scope.serial = 0x4000000000000000;
     p.state = ACTIVE;
-    p.limit = 16000000;
+    p.limit = budget(false);
+}
+
+// The owner alone selects this provider after admitting the stock
+// launcher. An application cannot opt in by setting an entry argument.
+public machine start_chooser(p: @mutable Process, width: u64, height: u64, argument: u64) -> bool {
+    transition p.machine_state.status == |cpu|::RUN && p.machine_state.steps == 0
+        && p.machine_state.pc == p.machine_state.image.entry
+        && (argument == 1 || argument == 256 || argument == 260) {
+        true -> {
+            start(p, width, height);
+            p.machine_state.regs[6] = argument;
+            p.session.chooser = true;
+            p.session.storage.enabled = true;
+            p.limit = budget(true);
+            true
+        },
+        false -> (false)
+    }
+}
+machine budget(chooser: bool) -> u64 {
+    match chooser { true -> 256000000, false -> 16000000 }
+}
+public machine respond(p: @mutable Process, frame: @[u64; 8], payload: @[u64; 510], bytes: u64) -> bool {
+    transition p.state == REQUEST && |mail|::respond(@mutable p.machine_state, @mutable p.session,
+        @mutable p.view, frame, payload, bytes) {
+        true -> { p.state = ACTIVE; true },
+        false -> (false)
+    }
 }
 
 public machine input(p: @mutable Process, kind: u64, a: u64, b: u64) -> bool {
@@ -42,11 +71,13 @@ public machine input(p: @mutable Process, kind: u64, a: u64, b: u64) -> bool {
             p.view.queue[slot] = |mail|::Event { kind: kind, a: a, b: b };
             p.view.count = p.view.count +| 1;
             p.session.wake = true;
-            p.session.tick = p.session.tick +| 1;
+            // Chooser refreshes task tickets every ten ticks before polling.
+            let advance: u64 = match p.session.chooser { true -> 11, false -> 1 };
+            p.session.tick = p.session.tick +| advance;
             match p.state == PARKED {
                 true -> {
                     p.state = ACTIVE;
-                    p.limit = p.machine_state.steps +| 16000000;
+                    p.limit = p.machine_state.steps +| budget(p.session.chooser);
                 },
                 false -> {}
             };
@@ -75,10 +106,14 @@ public machine slice(p: @mutable Process, fuel: u64) terminates? {
                     |bridge|::handle(@mutable p.machine_state, @mutable p.session)
                         || |mail|::dispatch(@mutable p.machine_state, @mutable p.session, @mutable p.view)
                         -> {
+                            match p.session.request.id != 0 {
+                                true -> { p.state = REQUEST; },
+                                false -> {}
+                            };
                             // A busy editor can drain several batches before parking.
                             // Only a consumed host event renews its instruction budget.
                             match p.view.count < queued {
-                                true -> { p.limit = p.machine_state.steps +| 16000000; },
+                                true -> { p.limit = p.machine_state.steps +| budget(p.session.chooser); },
                                 false -> {}
                             };
                             transition { _ -> run(p, last, calls -| 1) }

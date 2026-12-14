@@ -1,0 +1,186 @@
+// Shared hit geometry with page.omg. Background clicks never edit a file.
+use files.omg;
+use {notes}/operations.omg as op;
+use {notes}/state.omg as editor_state;
+use {notes}/document/document.omg;
+use {notes}/document/lines.omg;
+
+public const SAVE: u64 = 6;
+public const RELOAD: u64 = 7;
+const NEW: u64 = 9;
+const BROWSE: u64 = 10;
+
+public machine left(
+    w: u64
+) -> u64 {
+    (w -| 240) / 2
+}
+public machine top(
+    h: u64
+) -> u64 {
+    (h -| 144) / 2
+}
+public machine first(
+    b: @|files|::Cabinet
+) -> u64 {
+    b.selected -| 5
+}
+public machine scroll(
+    s: @|editor_state|::State
+) -> u64 {
+    ((|lines|::position(s) / 30) -| 5) *| 30
+}
+
+public machine event(
+    b: @mutable |files|::Cabinet,
+    input: |op|::Input
+) -> u64
+    terminates?
+{
+    transition input {
+        |op|::Input::Key { group, code, action } -> {
+            transition action == 1 || (action == 2 && (code < 6 || code > 14)) {
+                true -> key(b, code),
+                false -> (0)
+            }
+        },
+        |op|::Input::Pointer { channel, group, buttons, x, y } -> {
+            let down: bool = (buttons & 1) == 1;
+            let start: bool = down && !b.pressed;
+            match start || channel == b.pointer {
+                true -> {
+                    b.pressed = down;
+                    b.pointer = channel;
+                },
+                false -> {
+                }
+            };
+            let dx: u64 = left(b.editor.width);
+            let dy: u64 = top(b.editor.height);
+            transition start && x >= dx && y >= dy && x < dx +| 240 && y < dy +| 144 {
+                true -> click(b, (x - dx) / 8, (y - dy) / 16),
+                false -> (0)
+            }
+        },
+        |op|::Input::Cancel { channel, retire } -> {
+            match channel == b.pointer {
+                true -> {
+                    b.pressed = false;
+                },
+                false -> {
+                }
+            };
+            0
+        },
+        _ -> (0)
+    }
+}
+
+machine click(
+    b: @mutable |files|::Cabinet,
+    x: u64,
+    y: u64
+) -> u64
+    terminates?
+{
+    let i: u64 = first(b) +| (y -| 2);
+    transition {
+        y == 0 && x >= 23 -> key(b, RELOAD),
+        y == 0 && x >= 17 -> key(b, SAVE),
+        y == 0 && x >= 13 -> key(b, NEW),
+        y == 0 && x >= 7 -> key(b, BROWSE),
+        b.listing && y == 8 && x < 6 -> key(b, 1),
+        b.listing && y == 8 && x < 12 -> key(b, 2),
+        y < 2 || y >= 8 -> (0),
+        b.listing && i < b.shelf.count -> {
+            |files|::open(b, i);
+            0
+        },
+        b.listing -> (0),
+        _ -> {
+            let target: u64 = scroll(@b.editor) +| (y -| 2) *| 30 +| x;
+            b.editor.cursor = locate(@b.editor, target, 0, 0);
+            b.editor.dirty = true;
+            b.editor.moving_vertically = false;
+            b.confirming = false;
+            0
+        }
+    }
+}
+machine locate(
+    s: @|editor_state|::State,
+    target: u64,
+    i: u64,
+    pos: u64
+) -> u64
+    terminates?
+{
+    transition {
+        i >= s.length || i >= 240 || pos >= target -> (i),
+        s.draft[i] == 10 && pos / 30 == target / 30 -> (i),
+        _ -> locate(s, target, i + 1, |lines|::advance(pos, s.draft[i]))
+    }
+}
+
+machine key(
+    b: @mutable |files|::Cabinet,
+    code: u64
+) -> u64 {
+    let confirmed: bool = b.confirming;
+    let dirty: bool = |files|::changed(b);
+    b.editor.dirty = true;
+    b.confirming = false;
+    b.reminder = false;
+    transition {
+        code == RELOAD && dirty && !confirmed -> {
+            b.confirming = true;
+            0
+        },
+        code == RELOAD -> (RELOAD),
+        (code == NEW || code == BROWSE) && dirty -> {
+            b.reminder = true;
+            0
+        },
+        code == SAVE ->
+            match |files|::writable(b) {
+                true -> SAVE,
+                false -> 0
+            },
+        code == NEW && b.shelf.count < 8 && !b.blocked -> {
+            let index: u64 = b.shelf.count;
+            |files|::open(b, index);
+            0
+        },
+        code == BROWSE && b.listing && b.selected < b.shelf.count -> {
+            let selected: u64 = b.selected;
+            |files|::open(b, selected);
+            0
+        },
+        code == BROWSE -> {
+            b.listing = !b.listing;
+            b.selected = match b.editor.current < b.shelf.count {
+                true -> b.editor.current,
+                false -> 0
+            };
+            0
+        },
+        b.listing && code == 1 -> {
+            b.selected = b.selected -| 1;
+            0
+        },
+        b.listing && code == 2 && b.selected +| 1 < b.shelf.count -> {
+            b.selected = b.selected +| 1;
+            0
+        },
+        b.listing && code == 5 && b.selected < b.shelf.count -> {
+            let selected: u64 = b.selected;
+            |files|::open(b, selected);
+            0
+        },
+        b.listing || b.blocked || code == NEW -> (0),
+        _ -> {
+            |document|::edit(@mutable b.editor, code);
+            0
+        }
+    }
+}

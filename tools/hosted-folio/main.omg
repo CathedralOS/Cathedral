@@ -1,0 +1,100 @@
+// Drive the built Cathedral executable through the same CINE interpreter
+// as an independent install. No imports of Folio, Notes or the desktop.
+use {engine}/volume.omg;
+use {engine}/process.omg as runner;
+use {engine}/state.omg as cpu;
+use {system}/console.omg;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {omega}/language/core/process/process_exit.omg as process;
+
+machine entry() blocks? terminates? {
+    mutable file: [u8; 2097152];
+    let path: @[u8] = "build/omega-cxe/distribution/applications/folio/native/program.cxe";
+    let ok: bool = match blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable file[..], 2097152) {
+        |fs|::IoResult::Ok { count } -> match count > 0 && count < 2097152 {
+            true -> verify(@file[0..count]),
+            false -> false
+        },
+        _ -> { |console|::Console::write_line("Build Folio with --build-cxe first."); false }
+    };
+    |process|::ProcessExit::exit_process(match ok { true -> 0, false -> 1 });
+}
+
+machine verify(image: @[u8]) -> bool terminates? {
+    mutable p: |runner|::Process;
+    let empty: |volume|::Volume;
+    let clean: bool = launch(@mutable p, image, true, empty) && p.view.layers[1].width == 240
+        && p.view.layers[1].height == 48 && blank_line(@p, 7680);
+    let created: bool = clean
+        && key(@mutable p, 15) && key(@mutable p, 16) && key(@mutable p, 6)
+        && p.session.storage.scope.volume.count == 1
+        && key(@mutable p, 9) && key(@mutable p, 17) && key(@mutable p, 6)
+        && p.session.storage.scope.volume.count == 2 && p.session.storage.scope.volume.writes == 2;
+    let saved: |volume|::Volume = p.session.storage.scope.volume;
+    let reopened: bool = created && launch(@mutable p, image, true, saved)
+        && first_row(@mutable p) && key(@mutable p, 18) && key(@mutable p, 6)
+        && updated(@p.session.storage.scope.volume);
+    let denied: bool = reopened && protected(@mutable p);
+    let withheld: bool = denied && launch(@mutable p, image, false, empty) && p.view.refused
+        && key(@mutable p, 15) && key(@mutable p, 6)
+        && !p.session.storage.scope.bound && p.session.storage.scope.volume.count == 0
+        && p.session.storage.scope.volume.writes == 0;
+    match {
+        !clean -> |console|::Console::write_line("FAIL: Folio did not present an empty editor with a single caret"),
+        !created -> |console|::Console::write_line("FAIL: Folio did not save two files"),
+        !reopened -> |console|::Console::write_line("FAIL: Folio did not reopen and edit the selected file"),
+        !denied -> |console|::Console::write_line("FAIL: Folio retried an uncertain publication"),
+        !withheld -> |console|::Console::write_line("FAIL: Folio did not isolate its memory-only session"),
+        _ -> |console|::Console::write_line("PASS: Folio CXE create, reopen, edit, denied save and withheld storage")
+    };
+    withheld
+}
+
+// First edit line of the actual retained image. Every pixel should be
+// plain editor background or the initial caret, with no fallback glyphs.
+machine blank_line(p: @|runner|::Process, i: u64) -> bool terminates? {
+    let expected: u32 = match i % 240 < 8 { true -> 0x9ccaff, false -> 0x111d2d };
+    transition {
+        i >= 11520 -> (true),
+        p.view.layers[1].pixels[i] != expected -> (false),
+        _ -> blank_line(p, i + 1)
+    }
+}
+
+// The first NTS1 record held "ab", then acquired "d". The second held "c".
+machine updated(v: @|volume|::Volume) -> bool {
+    v.count == 2 && v.writes == 3 && v.items[0].revision == 2 && v.items[0].length == 7
+        && v.items[0].words[0] == 0x6462613153544e && v.items[1].revision == 1
+        && v.items[1].length == 5 && v.items[1].words[0] == 0x633153544e
+}
+machine protected(p: @mutable |runner|::Process) -> bool terminates? {
+    p.session.storage.scope.read_only = true;
+    let refused: bool = key(p, 19) && key(p, 6) && updated(@p.session.storage.scope.volume);
+    p.session.storage.scope.read_only = false;
+    refused && key(p, 6) && updated(@p.session.storage.scope.volume)
+}
+machine launch(p: @mutable |runner|::Process, image: @[u8], enabled: bool, files: |volume|::Volume) -> bool terminates? {
+    transition |cpu|::load(@mutable p.machine_state, image) {
+        true -> {
+            |runner|::start(p, 320, 200);
+            p.session.storage.enabled = enabled;
+            p.session.storage.scope.volume = files;
+            idle(p, 1000) && p.view.painted && p.view.frames > 0 && p.view.images > 0
+                && p.session.storage.scope.bound == enabled
+        },
+        false -> (false)
+    }
+}
+machine key(p: @mutable |runner|::Process, code: u64) -> bool terminates? {
+    |runner|::input(p, 2, code, 1) && |runner|::input(p, 2, code, 0) && idle(p, 1000)
+}
+machine first_row(p: @mutable |runner|::Process) -> bool terminates? {
+    |runner|::input(p, 0x100000101, 125, 68) && |runner|::input(p, 0x100000001, 125, 68) && idle(p, 1000)
+}
+machine idle(p: @mutable |runner|::Process, turns: u64) -> bool terminates? {
+    transition turns > 0 && p.state == |runner|::ACTIVE {
+        true -> { |runner|::slice(p, 50000); transition { _ -> idle(p, turns - 1) } },
+        false -> (p.state == |runner|::PARKED && p.view.count == 0)
+    }
+}

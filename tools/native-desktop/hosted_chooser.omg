@@ -1,0 +1,157 @@
+// Interpreted Chooser is a local client of the directory and instance
+// catalogue. Only the pinned shell path starts it with this provider.
+use {engine}/process.omg as runner;
+use {engine}/state.omg as cpu;
+use {chooser}/operations.omg as op;
+use {chooser}/dock_report.omg as dock;
+use {protocol}/main.omg as protocol;
+use {protocol}/storage/operations.omg as code;
+use directory.omg;
+use settings.omg;
+use launcher.omg;
+use stock.omg;
+use screen.omg;
+
+public machine prepare(l: @mutable |launcher|::Launcher, lib: @|stock|::Library) -> bool terminates? {
+    let n: u64 = lib.shell[1].length;
+    transition lib.shell_ready && n >= 64 && n < 2097152 && !l.interpreted
+        && |cpu|::load(@mutable l.interpreter.machine_state, @lib.shell[1].bytes[0..n]) {
+        true -> { l.interpreted = true; true },
+        false -> (false)
+    }
+}
+public machine run(l: @mutable |launcher|::Launcher, s: @mutable |screen|::Screen, e: |screen|::Event) -> bool terminates? {
+    let picker: bool = l.directory.picker;
+    let width: u64 = s.area.width;
+    let height: u64 = s.area.height;
+    let argument: u64 = match picker { true -> 1, false -> 256 | |dock|::ROLE };
+    let refresh: bool = l.refresh;
+    l.refresh = false;
+    let starting: bool = l.interpreter.state == |runner|::EMPTY;
+    let ready: bool = match l.interpreter.state {
+        |runner|::EMPTY -> |runner|::start_chooser(@mutable l.interpreter, width, height, argument),
+        |runner|::PARKED -> wake(@mutable l.interpreter, width, height, l.epoch, e, refresh),
+        _ -> false
+    };
+    match starting && ready { true -> { l.interpreter.view.epoch = l.epoch; }, false -> {} };
+    transition {
+        !ready -> (false),
+        l.interpreter.state == |runner|::PARKED -> (true),
+        _ -> {
+            l.reported = false;
+            transition { _ -> serve(l, s, 4096) }
+        }
+    }
+}
+// The owner can invalidate a catalogue or a viewport. Neither action
+// supplies a pointer press. Wait for a new poll at the new epoch.
+machine wake(p: @mutable |runner|::Process, width: u64, height: u64, epoch: u64, e: |screen|::Event, refresh: bool) -> bool {
+    let resize: bool = p.view.epoch != epoch || p.view.width != width || p.view.height != height;
+    match resize {
+        true -> {
+            p.view.width = width;
+            p.view.height = height;
+            p.view.epoch = epoch;
+            p.view.surfaces = 0;
+            p.view.ticket = 0;
+        },
+        false -> {}
+    };
+    transition {
+        e.kind != 0 -> |runner|::input(p, e.kind, e.a, e.b),
+        resize || refresh -> |runner|::input(p, 0x100000000 | |protocol|::CANCEL, 0, 0),
+        _ -> (true)
+    }
+}
+machine serve(l: @mutable |launcher|::Launcher, s: @mutable |screen|::Screen, left: u64) -> bool terminates? {
+    transition {
+        l.interpreter.state == |runner|::PARKED ->
+            (l.interpreter.view.count == 0 && (l.directory.picker || l.reported)),
+        left == 0 -> (false),
+        l.interpreter.state == |runner|::ACTIVE -> {
+            |runner|::slice(@mutable l.interpreter, 128000);
+            transition { _ -> serve(l, s, left -| 1) }
+        },
+        l.interpreter.state == |runner|::REQUEST -> {
+            let f: [u64; 8] = l.interpreter.session.request.frame;
+            |op|::message(@mutable l.p, 0, 0, 0, 0, 0, 0, 0, 0);
+            match l.interpreter.session.request.storage {
+                true -> files(l, @f),
+                false -> interaction(l, s, @f)
+            };
+            transition |runner|::respond(@mutable l.interpreter, @l.p.frame, @l.p.payload, l.p.payload_bytes) {
+                true -> serve(l, s, left -| 1),
+                false -> (false)
+            }
+        },
+        _ -> (false)
+    }
+}
+machine files(l: @mutable |launcher|::Launcher, f: @[u64; 8]) {
+    l.p.frame = $f;
+    l.p.payload_bytes = l.interpreter.session.request.payload_bytes;
+    l.p.payload = l.interpreter.session.request.payload;
+    // The native adapter uses an attachment for the lookup name. A
+    // storage publication is possible only for the owner's layout object.
+    transition !l.directory.picker && f[0] == |code|::PUBLISH && f[1] != |settings|::OBJECT {
+        true -> |op|::message(@mutable l.p, |protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0),
+        false -> |directory|::serve(@mutable l.directory, @mutable l.p)
+    }
+}
+machine interaction(l: @mutable |launcher|::Launcher, s: @mutable |screen|::Screen, f: @[u64; 8]) terminates? {
+    transition f[0] {
+        |protocol|::MATRIX_PAINT -> |screen|::fill(s, f[3], f[4], f[5], f[6], f[7]),
+        |protocol|::SURFACE_IMAGE -> {
+            transition f[5] > 0 && f[6] > 0 && f[5] *| f[6] <= 16384 && f[3] +| f[5] <= s.area.width
+                && f[4] +| f[6] <= s.area.height && f[1] == l.epoch {
+                true -> tile(s, @l.interpreter.machine_state, f, 0),
+                false -> { l.p.frame[0] = |protocol|::DENIED; }
+            }
+        },
+        |dock|::REPORT -> report(l, f, s.area.width),
+        _ -> |launcher|::owner_command(l, f)
+    }
+}
+machine tile(s: @mutable |screen|::Screen, cpu: @|cpu|::Cpu, f: @[u64; 8], i: u64) terminates? {
+    let w: u64 = f[5];
+    transition w > 0 && i < 16384 && i < w *| f[6] {
+        true -> {
+            |screen|::point(s, f[3] +| i % w, f[4] +| i / w, |cpu|::pixel(cpu, i) as u64);
+            transition { _ -> tile(s, cpu, f, i + 1) }
+        },
+        false -> {}
+    }
+}
+// The report only supplies hit-test hints and a loss indication. No
+// lifecycle, storage or native file operation is performed on its behalf.
+machine report(l: @mutable |launcher|::Launcher, f: @[u64; 8], width: u64) {
+    let cells: u64 = f[7];
+    let count: u64 = cells & 255;
+    let editing: bool = (f[2] & |dock|::EDITING) != 0;
+    let pending: bool = (f[2] & |dock|::PENDING) != 0;
+    transition !l.directory.picker && f[1] == l.epoch && f[2] <= 7 && (!pending || editing)
+        && f[3] <= f[4] && f[4] <= f[6] && f[5] <= 96 && f[6] <= width
+        && count <= 6 && cells >> 48 == 0 {
+        true -> {
+            l.app.expanded = f[2] & |dock|::EXPANDED != 0;
+            l.app.editing = editing;
+            l.has_draft = pending;
+            l.app.dock.left = f[3];
+            l.app.dock.pins = f[4];
+            l.app.dock.pitch = f[5];
+            l.app.dock.end = f[6];
+            l.app.entries.count = count;
+            l.app.entries.ids = [0, (cells >> 8) & 255, (cells >> 16) & 255, (cells >> 24) & 255,
+                (cells >> 32) & 255, (cells >> 40) & 255];
+            l.reported = !l.relist;
+            match l.relist && !editing {
+                true -> {
+                    l.relist = false;
+                    l.p.frame[1] = |dock|::RELOAD;
+                },
+                false -> {}
+            };
+        },
+        false -> { l.p.frame[0] = |protocol|::DENIED; }
+    }
+}

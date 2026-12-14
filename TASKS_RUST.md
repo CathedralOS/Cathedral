@@ -594,13 +594,21 @@ focus, and an in-memory decision history. They have no external planner
 or shell. Do not count these panels as independent guest executables.
 
 Use [stock staging](tools/native-desktop/STOCK.md) to run the same
-Notes and Colors executables in CINE and on a fresh interactive guest
-disk. Direct launches without pins use linked adapters. Chooser and
-Background remain linked in Windows. The next parity work is a broker
-for the owner's catalogue and placement requests and a measured path
-for background rendering. Preserve the distinction between a stock
-storage binding and an install's private data, including when a
-third-party title matches a stock app.
+Notes, Colors, Chooser and Background executables in CINE and on a fresh
+interactive guest disk. Direct launches without pins use linked adapters.
+The picker and each bar have separate interpreter state. Only the pinned
+Chooser receives the local directory and instance provider. The launcher
+reports pin geometry and pending settings to its immediate owner and can
+refresh the catalogue after an install. Background gets presentation only.
+Layout records and installed app metadata have separate object numbers.
+
+[Folio](source/distribution/applications/folio/README.md) is an independent
+CXE with a private eight-file directory. Its [CINE check](tools/hosted-folio/README.md)
+exercises save, reopen, failed publication, withheld storage and the pixels
+of an empty row. Notes and Folio share the [desktop typeface](source/distribution/libraries/typography).
+Notes now supports pointer placement and Save, Copy and Next on its toolbar.
+Copy and Next preserve an unresolved save. Generic installed apps still
+need loss surveys to avoid conservative close prompts after input.
 
 The [interpreter](tools/hosted-x64/README.md) now batches bounded REP
 operations and recognizes repeated compare/branch sequences. Five
@@ -609,11 +617,41 @@ reduced median user CPU for the standalone Notes test from 3.372 s to
 1.446 s, with identical logs. Wall time varied with compiler load.
 The Windows runner under Wine and the Linux runner matched baseline
 output for Notes, Colors and Background. The [portable runtime
-experiment](wiki/drafts/portable_app_execution.md) records a freestanding
-WebAssembly check of the driver and the missing native entry provider.
+experiment](wiki/drafts/portable_app_execution.md) now drives the real
+Colors state machine in freestanding WebAssembly. All six exports passed
+under WABT. Its process timings include startup. A long-lived interpreter
+and a Matrix adapter would be needed for an interactive comparison.
 No additional runtime or execution format has been selected.
 
-The fresh interactive staging test reused the compatibility UEFI kernel
+The updated interactive staging test reused the compatibility UEFI kernel
+and startup bundle. The installer verified 1,177 records. All eleven
+placements of the four Windows apps matched. QEMU 8.2 TCG booted a fresh
+disk, created a user, opened Notes, saved text with the toolbar and passed
+the exact text raster check. A prior run before the final lost-save fix
+also reached three visible Matrix bars and opened a separate child Notes.
+The workspace passed 40 linked checks and 50 with all four apps pinned.
+Under Wine the Windows desktop opened three nested levels, launched
+Colors, installed Folio and displayed its two saved files. The updated
+harness self-tests passed on Linux and under Wine. Source layout passed
+with 867 Omega edges and the ABI boundary check passed.
+
+The Folio Preview disk verified 1,267 records. The same Folio executable
+listed its private files after restarting both the saved Windows workspace
+under Wine and a writable QEMU guest. Each retained its own data. A second
+fresh guest with the optimized Chooser booted and launched Folio. The
+second launcher page matched its prior QEMU screenshot pixel for pixel.
+
+Five interleaved Linux runs per build on one CPU measured the standalone
+Chooser picker, launcher, input and resize test. Median user CPU was
+2.570 s before interpreter changes, 2.123 s with the new interpreter and
+1.291 s after also caching caption lengths and pruning interior pixel work.
+These are whole-test times. One click takes only part of that work.
+Interpreter checks compare 330 more cases against the general decoder.
+Monitor includes the current Matrix's staged launcher and wallpaper.
+
+#### Previous desktop baseline
+
+The previous interactive staging test reused the compatibility UEFI kernel
 (`4f91fecd`) and startup executables. It verified 1,169 records. The
 Preview template verified 1,177. Both root and nested Notes and Colors
 matched the Windows stages byte for byte. QEMU 8.2 TCG booted both disks.

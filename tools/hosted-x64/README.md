@@ -26,6 +26,42 @@ file, writes diagnostics to the console and exits with a failing status on
 load failure, an unexpected trap or a failed check. A different app may
 legitimately have a different startup sequence.
 
+## Chooser provider
+
+Build [Chooser](../../source/distribution/applications/chooser/README.md) as a CXE
+and place it at `build/preview.cxe`. Run the same checker with `--chooser`
+to give it a disposable directory and task list. The [provider checks](provider_checks.omg)
+use the picker to copy a user template, launch the new user, then exercise
+both the ordinary bar and the bar with [dock reports](../../source/distribution/applications/chooser/app/dock_report.omg).
+They check task tickets, resize each viewport and verify that a subsequent
+ordinary start refuses a launch request. These checks never create a host
+user or start a host app.
+
+For the desktop, only the supervisor can select `start_chooser` after it
+admits the stock program. The process gets a second entry argument in RSI
+of 1 for the picker, 256 for the launcher or 260 for a launcher with dock
+reports. No guest argument, service declaration or file name enables the
+provider. Ordinary `start` clears the provider and all pending requests.
+
+The [mailbox](core/mail.omg) checks the publication and any attachment
+before the [provider](core/provider.omg) can hand a request to the owner.
+During `REQUEST` the process remains at its signal trap. The owner reads
+`session.request`, handles the scoped operation and calls `respond` once.
+Storage bodies are bounded to 4080 bytes. An ENTRIES reply must contain
+ordered, valid records. Its read-only page has a zeroed tail and a new
+handle. Paint and image requests name existing surfaces in the current
+epoch. The owner clips to the assigned region and consumes frozen pixels
+before replying. A launcher can use all eight surfaces without retaining
+an image per surface in the interpreter.
+
+Each accepted Chooser event advances the virtual clock by 11 ticks so the
+launcher can refresh task tickets before polling. The launcher starts with
+a limit of 256 million instructions. The limit renews on wake and when the
+guest consumes input. The caller controls instruction slices. Ordinary apps
+keep their limit of 16 million instructions.
+
+## Execution and checks
+
 * [Loader and memory](core/state.omg) use the kernel [program decoder](../../source/kernel/core/user_tasks/program.omg) and
   per-image stack geometry. Reset clears the whole backing. Every memory
   operation checks its full extent and permission, including instruction
@@ -41,6 +77,14 @@ legitimately have a different startup sequence.
   Each instruction or REP element consumes one step. A slice can yield
   with RUN, stop at INT 80 with TRAP, or fault. Only an explicit reply
   resumes a trap. Discard the machine on fault.
+* [Saturating arithmetic](core/saturating.omg) recognizes two common
+  Omega instruction sequences used in drawing. The interpreter checks
+  every opcode and register, including possible aliasing, before doing
+  the equivalent unsigned arithmetic. It preserves the final SUB flags
+  and charges all four or six steps. Short slices and incomplete fetch
+  windows use ordinary decoding. [Memory moves](core/operands.omg)
+  reuse the fetched selector and keep the same address and permission
+  checks for loads and stores.
 * [Integer switches](core/ladder.omg) can execute consecutive comparisons
   of a register with increasing signed bytes, each followed by a near JE,
   in one pass. A 16-entry cache holds only start addresses and pair
@@ -81,7 +125,8 @@ legitimately have a different startup sequence.
   protection at both edges of the code range, a partial-copy attempt,
   instruction length and step limits, and arithmetic.
   [Execution tests](block_checks.omg) compare switch results against
-  ordinary decoding at every slice boundary and check a truncated branch,
+  ordinary decoding at every slice boundary. They also exercise arithmetic
+  overflow, aliasing, stack operands, conditional jumps, truncated fetches,
   overlapping copies, partial faults, large repeats and zero-count completion.
   [Mapping tests](limits.omg) cover guard pages, out-of-order publication,
   freeze, stale handles and zeroing on reuse. Each sample starts again

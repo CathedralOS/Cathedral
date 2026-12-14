@@ -1,0 +1,170 @@
+// An in-process directory of validated private records. Object numbers are
+// learned only from the bound store, never from text input or launch data.
+use {notes}/operations.omg as op;
+use {notes}/state.omg as editor_state;
+use {notes}/document/document.omg;
+use {notes}/document/encoding.omg;
+
+public data File [copy] {
+    object: u64;
+    revision: u64;
+    record: |op|::Record;
+}
+public data Shelf [copy] {
+    items: [File; 8];
+    count: u64;
+}
+public data Cabinet {
+    editor: |editor_state|::State;
+    shelf: Shelf;
+    listing: bool;
+    selected: u64;
+    blocked: bool;
+    confirming: bool;
+    reminder: bool;
+    pressed: bool;
+    pointer: u64;
+}
+
+// A repeated or stale catalogue cannot turn a "new" operation into an update.
+public machine append(
+    s: @mutable Shelf,
+    item: File
+) -> bool
+    terminates?
+{
+    let n: u64 = s.count;
+    transition n < 8 && item.object > 0 && item.revision > 0 && |encoding|::valid(@item.record) && unique(s, item.object, 0) {
+        true -> {
+            s.items[n] = item;
+            s.count = n + 1;
+            true
+        },
+        false -> (false)
+    }
+    machine unique(
+        s: @Shelf,
+        id: u64,
+        i: u64
+    ) -> bool
+        terminates?
+    {
+        transition {
+            i >= s.count -> (true),
+            i >= 8 || s.items[i].object == id -> (false),
+            _ -> unique(s, id, i + 1)
+        }
+    }
+}
+
+// Keep the old shelf and draft until the entire replacement is available.
+public machine loaded(
+    b: @mutable Cabinet,
+    shelf: @Shelf
+) {
+    b.shelf = $shelf;
+    b.editor.count = shelf.count;
+    b.blocked = false;
+    b.editor.error = 0;
+    b.editor.loaded = true;
+    let index: u64 = match b.editor.current < shelf.count {
+        true -> b.editor.current,
+        false -> 0
+    };
+    open(b, index);
+    b.listing = shelf.count > 0;
+}
+public machine failed(
+    b: @mutable Cabinet
+) {
+    b.blocked = true;
+    b.editor.error = 1;
+    b.editor.dirty = true;
+    b.confirming = false;
+}
+public machine open(
+    b: @mutable Cabinet,
+    position: u64
+) {
+    let index: u64 = match position < b.shelf.count {
+        true -> position,
+        false -> b.shelf.count
+    };
+    b.listing = false;
+    b.selected = index;
+    b.editor.current = index;
+    b.editor.loading = |editor_state|::LoadMode::ReplaceDraft;
+    b.editor.dirty = true;
+    b.confirming = false;
+    b.reminder = false;
+    transition index < b.shelf.count && index < 8 {
+        true -> {
+            b.editor.revision = b.shelf.items[index].revision;
+            |encoding|::decode(@mutable b.editor, @b.shelf.items[index].record);
+        },
+        false -> {
+            b.editor.revision = 0;
+            |encoding|::empty(@mutable b.editor);
+        }
+    }
+}
+public machine changed(
+    b: @Cabinet
+) -> bool {
+    |document|::changed(@b.editor)
+}
+
+public machine writable(
+    b: @Cabinet
+) -> bool {
+    !b.listing && !b.blocked && b.editor.current < 8 && (changed(b) || b.editor.revision == 0)
+}
+public machine publication(
+    b: @Cabinet
+) -> |op|::Command {
+    let i: u64 = b.editor.current;
+    let record: |op|::Record = |encoding|::encode(@b.editor);
+    transition {
+        !writable(b) -> (|op|::Command::Exit),
+        i == b.shelf.count -> (|op|::Command::Publish { object: 0, realm: b.editor.realm, revision: 0, record: record }),
+        i < 8 && i < b.shelf.count -> (|op|::Command::Publish { object: b.shelf.items[i].object, realm: 0, revision: b.editor.revision, record: record }),
+        _ -> (|op|::Command::Exit)
+    }
+}
+public machine saved(
+    b: @mutable Cabinet,
+    object: u64,
+    revision: u64
+) -> bool
+    terminates?
+{
+    let i: u64 = b.editor.current;
+    let item: File = File {
+        object: object,
+        revision: revision,
+        record: |encoding|::encode(@b.editor)
+    };
+    let accepted: bool = match {
+        !writable(b) -> false,
+        i == b.shelf.count -> append(@mutable b.shelf, item),
+        i < 8 && i < b.shelf.count && b.shelf.items[i].object == object && revision > b.shelf.items[i].revision -> {
+            b.shelf.items[i] = item;
+            true
+        },
+        _ -> false
+    };
+    transition accepted {
+        true -> {
+            b.editor.revision = revision;
+            b.editor.count = b.shelf.count;
+            b.editor.dirty = true;
+            b.reminder = false;
+            |document|::confirm(@mutable b.editor);
+            true
+        },
+        false -> {
+            failed(b);
+            false
+        }
+    }
+}
