@@ -1,0 +1,115 @@
+// A present manifest must describe exactly one pair of passive CXE slots.
+// Decode the complete object before touching the pending image. The same
+// record writer as elf-trim decides title validity and permitted artwork.
+use parse.omg;
+use {artwork}/records.omg;
+use {artwork}/hex.omg;
+
+public const LIMIT: u64 = 4096;
+data Token {
+    bytes: [u8; 48];
+    length: u64;
+}
+data Fields {
+    title: Token;
+    icon: Token;
+}
+
+public machine apply(raw: @[u8], slot: @mutable [u8]) -> bool reaches none terminates? {
+    mutable fields: Fields;
+    transition raw.length <= LIMIT && slot.length == 64 {
+        true -> {
+            let start: u64 = space(raw, 0);
+            transition start < raw.length && raw[start] == 123
+                && member(raw, @mutable fields, space(raw, start + 1)) {
+                true -> render(@fields.title, @fields.icon, slot),
+                false -> (false)
+            }
+        },
+        false -> (false)
+    }
+}
+
+machine render(title: @Token, icon: @Token, slot: @mutable [u8]) -> bool reaches none terminates? {
+    transition title.length > 0 && title.length <= 48 && (icon.length == 0 || icon.length == 48) {
+        true -> |records|::write(@title.bytes[0..title.length], @icon.bytes[0..icon.length], slot),
+        false -> (false)
+    }
+}
+
+// Both members have nonempty values. A nonzero length therefore also
+// records presence and rejects duplicates after JSON escape decoding.
+machine member(raw: @[u8], fields: @mutable Fields, pos: u64) -> bool reaches none terminates? {
+    mutable key: Token;
+    let colon: u64 = space(raw, string(raw, @mutable key, pos));
+    transition colon < raw.length && raw[colon] == 58 && key.length <= 48 {
+        true -> value(raw, fields, @key.bytes[0..key.length], space(raw, colon + 1)),
+        false -> (false)
+    }
+}
+machine value(raw: @[u8], fields: @mutable Fields, key: @[u8], pos: u64) -> bool reaches none terminates? {
+    let end: u64 = match {
+        fields.title.length == 0 && |parse|::bytes_eq(key, "title") -> string(raw, @mutable fields.title, pos),
+        fields.icon.length == 0 && |parse|::bytes_eq(key, "icon_hex") -> string(raw, @mutable fields.icon, pos),
+        _ -> raw.length
+    };
+    let at: u64 = space(raw, end);
+    transition {
+        at >= raw.length -> (false),
+        raw[at] == 125 -> (space(raw, at + 1) == raw.length),
+        raw[at] == 44 -> member(raw, fields, space(raw, at + 1)),
+        _ -> (false)
+    }
+}
+
+machine space(raw: @[u8], pos: u64) -> u64 reaches none terminates? {
+    transition pos < raw.length && (raw[pos] == 32 || raw[pos] == 9 || raw[pos] == 10 || raw[pos] == 13) {
+        true -> space(raw, pos + 1),
+        false -> (pos)
+    }
+}
+
+// Every string must be followed by a delimiter, so raw.length denotes a
+// parse failure. Only printable ASCII can occur in either name or value.
+machine string(raw: @[u8], out: @mutable Token, pos: u64) -> u64 reaches none terminates? {
+    transition pos < raw.length && raw[pos] == 34 {
+        true -> scan(raw, out, pos + 1),
+        false -> (raw.length)
+    }
+}
+machine scan(raw: @[u8], out: @mutable Token, pos: u64) -> u64 reaches none terminates? {
+    transition {
+        pos >= raw.length -> (raw.length),
+        raw[pos] == 34 && out.length != 0 -> (pos + 1),
+        raw[pos] == 34 || out.length >= 48 -> (raw.length),
+        raw[pos] == 92 -> escape(raw, out, pos + 1),
+        _ -> append(raw, out, raw[pos], pos + 1)
+    }
+}
+machine escape(raw: @[u8], out: @mutable Token, pos: u64) -> u64 reaches none terminates? {
+    transition {
+        pos >= raw.length -> (raw.length),
+        raw[pos] == 34 || raw[pos] == 47 || raw[pos] == 92 -> append(raw, out, raw[pos], pos + 1),
+        raw[pos] == 117 && pos < LIMIT && pos + 4 < raw.length
+            && raw[pos + 1] == 48 && raw[pos + 2] == 48 -> {
+            let hi: i32 = |hex|::hex_nibble(raw[pos + 3]);
+            let lo: i32 = |hex|::hex_nibble(raw[pos + 4]);
+            transition hi >= 0 && lo >= 0 {
+                true -> append(raw, out, ((hi as u64) * 16 + lo as u64) as u8, pos + 5),
+                false -> (raw.length)
+            }
+        },
+        _ -> (raw.length)
+    }
+}
+machine append(raw: @[u8], out: @mutable Token, byte: u8, next: u64) -> u64 reaches none terminates? {
+    let i: u64 = out.length;
+    transition byte >= 32 && byte <= 126 && i < 48 {
+        true -> {
+            out.bytes[i] = byte;
+            out.length = i + 1;
+            transition { _ -> scan(raw, out, next) }
+        },
+        false -> (raw.length)
+    }
+}

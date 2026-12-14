@@ -172,7 +172,7 @@ reaches |proc_auth|::StandardError
         mutable expected: |u|::PathBuf;
         expected.len = 0;
         let got_digest: bool = match ok_exists {
-            true -> blocks? digest_tree(|u|::pslice(@ok_bin_path), repo, pkg_dir, target, @mutable expected),
+            true -> blocks? tool_digest(|u|::pslice(@ok_bin_path), repo, pkg_dir, target, tool_idx, @mutable expected),
             false -> false
         };
         let bin_exists: bool = blocks? |u|::is_regular_file(bin_path);
@@ -197,8 +197,29 @@ reaches |proc_auth|::StandardError
         }
     }
 
-    machine digest_tree<'a>(
-        ok_exe: @[u8], repo: @'a [u8], pkg_dir: @'a [u8], target: @[u8], out: @mutable |u|::PathBuf
+    // The trimmer and user linker also compile the shared display record
+    // writer and the same presentation policy used by the app catalogue.
+    machine tool_digest(
+        ok_exe: @[u8], repo: @[u8], pkg_dir: @[u8], target: @[u8], tool_idx: u64, out: @mutable |u|::PathBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let own: bool = |u|::p_set(out, target) && (blocks? append_digest(ok_exe, repo, pkg_dir, out));
+        transition own && (tool_idx == 16 || tool_idx == 23) {
+            true -> {
+                mutable writer: |u|::PathBuf;
+                mutable policy: |u|::PathBuf;
+                |u|::p_join(repo, "tools/presentation", @mutable writer)
+                    && |u|::p_join(repo, "source/distribution/applications/chooser/policy", @mutable policy)
+                    && (blocks? append_digest(ok_exe, repo, |u|::pslice(@writer), out))
+                    && (blocks? append_digest(ok_exe, repo, |u|::pslice(@policy), out))
+            },
+            false -> own
+        }
+    }
+
+    machine append_digest<'a>(
+        ok_exe: @[u8], repo: @'a [u8], pkg_dir: @'a [u8], out: @mutable |u|::PathBuf
     ) -> bool
     blocks? terminates?
     reaches |launch_auth|::ProgramLaunch {
@@ -210,7 +231,7 @@ reaches |proc_auth|::StandardError
             true -> {
                 let raw: @[u8] = |u|::oslice(@cap);
                 let trimmed: @[u8] = @raw[0..|u|::trim_right(raw)];
-                |u|::p_set(out, target) && |u|::p_append(out, ":") && |u|::p_append(out, trimmed)
+                trimmed.length == 64 && |u|::p_append(out, ":") && |u|::p_append(out, trimmed)
             },
             false -> false
         }
@@ -242,7 +263,7 @@ reaches |proc_auth|::StandardError
                         let wrote: bool = match have_digest {
                             true -> blocks? |u|::write_file(stamp_path, digest_val),
                             false -> match tool_idx == 10 {
-                                true -> match blocks? digest_tree(bin_path, repo, pkg_dir, target, @mutable d2) {
+                                true -> match blocks? tool_digest(bin_path, repo, pkg_dir, target, tool_idx, @mutable d2) {
                                     true -> blocks? |u|::write_file(stamp_path, |u|::pslice(@d2)),
                                     false -> true
                                 },

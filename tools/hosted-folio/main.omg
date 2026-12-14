@@ -21,10 +21,37 @@ machine entry() blocks? terminates? {
     |process|::ProcessExit::exit_process(match ok { true -> 0, false -> 1 });
 }
 
+// Keep the wire fixture independent of both the linker and the catalogue.
+// The reserved slots are the last 64 bytes of the file, outside the loads.
+machine presentation(image: @[u8]) -> bool terminates? {
+    let expected: [u8; 64] = [
+        67, 84, 72, 73, 67, 79, 48, 49,
+        0x44, 0x12, 0x6b, 0x23, 0xd9, 0x14, 0x6b, 0x23,
+        0x97, 0x33, 0xff, 0x2d, 0xd7, 0x16, 0xdc, 0x25,
+        0x60, 0x48, 0x36, 0x12, 0x40, 0x4a, 0x36, 0x12,
+        67, 84, 72, 84, 73, 84, 48, 49,
+        70, 111, 108, 105, 111, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    transition image.length >= 64 {
+        true -> compare(@image[image.length - 64..image.length], @expected[..], 0),
+        false -> (false)
+    }
+    machine compare(actual: @[u8], expected: @[u8], i: u64) -> bool terminates? {
+        transition {
+            i >= actual.length || i >= expected.length -> (actual.length == expected.length),
+            actual[i] != expected[i] -> (false),
+            _ -> compare(actual, expected, i + 1)
+        }
+    }
+}
+
 machine verify(image: @[u8]) -> bool terminates? {
     mutable p: |runner|::Process;
     let empty: |volume|::Volume;
-    let clean: bool = launch(@mutable p, image, true, empty) && p.view.layers[1].width == 240
+    let decorated: bool = presentation(image);
+    let clean: bool = decorated && launch(@mutable p, image, true, empty) && p.view.layers[1].width == 240
         && p.view.layers[1].height == 48 && blank_line(@p, 7680);
     let created: bool = clean && loss(@mutable p, false)
         && key(@mutable p, 15) && loss(@mutable p, true) && key(@mutable p, 16) && key(@mutable p, 6)
@@ -45,13 +72,14 @@ machine verify(image: @[u8]) -> bool terminates? {
         && !p.session.storage.scope.bound && p.session.storage.scope.volume.count == 0
         && p.session.storage.scope.volume.writes == 0;
     match {
+        !decorated -> |console|::Console::write_line("FAIL: linked Folio title or icon differs from the expected records"),
         !clean -> |console|::Console::write_line("FAIL: Folio did not present an empty editor with a single caret"),
         !created -> |console|::Console::write_line("FAIL: Folio save or draft loss survey"),
         !reopened -> |console|::Console::write_line("FAIL: Folio did not reopen and edit the selected file"),
         !denied -> |console|::Console::write_line("FAIL: Folio denied write or recovery after readback"),
         !uncertain -> |console|::Console::write_line("FAIL: Folio lost track of an unresolved empty create"),
         !withheld -> |console|::Console::write_line("FAIL: Folio did not isolate its memory-only session"),
-        _ -> |console|::Console::write_line("PASS: Folio CXE create, reopen, edit and owner loss surveys for drafts, uncertain saves and session files")
+        _ -> |console|::Console::write_line("PASS: Folio CXE title, icon, create, reopen, edit and owner loss surveys for drafts, uncertain saves and session files")
     };
     withheld
 }

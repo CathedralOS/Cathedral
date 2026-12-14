@@ -110,10 +110,13 @@ Acceleration requires Windows Hypervisor Platform on x86-64 Windows
 ## Try an independently built app
 
 [Build one app with `--build-cxe`](../omega-user/README.md#build-a-cathedral-executable)
-and [add a title and optional artwork](../elf-trim/README.md#build-a-cathedral-image)
-at `build/preview.cxe`. The harness checks the app and stages the complete
-file with its original title and icon. Use a fresh full build the first
-time so the kernel and Matrix both understand the new format.
+and copy its `program.cxe` to `build/preview.cxe`. An app such as
+[Folio](../../source/distribution/applications/folio/README.md#build-and-run)
+already includes its title and icon. For an unlabelled app you can also
+[decorate the copy](../elf-trim/README.md#build-a-cathedral-image).
+The harness checks the app and stages the entire file, including both
+display records. Use a fresh full build the first time so the kernel
+and Matrix both understand the new format.
 
 Only if the file is missing does the harness try `build/preview.cth`
 and then `build/preview.elf`. A malformed preferred file stops staging.
