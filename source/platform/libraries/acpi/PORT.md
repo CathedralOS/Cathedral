@@ -2,9 +2,9 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 854
-translated, 35 omitted and 692 pending source anchors. The fixture inventory
-records 61 native translations, one Rust-only omission and four pending
+The pinned corpus contains 52 Rust files. Its current source map records 855
+translated, 35 omitted and 691 pending source anchors. The fixture inventory
+records 62 native translations, one Rust-only omission and three pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
@@ -793,8 +793,22 @@ All four original tests passed at the Rust pin. On Linux x86-64 with Omega
 verified uncontended and nested ownership with simulated FACS words.
 It also replayed the two callers' ordered requests, including the failed poll
 and a 10,000 ms wait request. This replay does not test concurrent execution.
-The multithreaded test and the serialized AML test remain pending. A failed
-compare on either acquisition or release returns only a retry decision.
+The multithreaded test remains pending. A failed compare on either
+acquisition or release returns only a retry decision.
+
+The [single-caller simulation](../../../../tools/acpi-method-canary/global_lock_execution.omg)
+executes the original Rust fixture with both serialization flags intact.
+The harness admits MAIN at level 0 and each of four CHEK calls at level
+15. Each Acquire stops with timeout 65535 and contributes zero after the
+simulated acquisition. The harness verifies depths 1 through 4 and 3
+through 0, two simulated FACS exchanges, preservation of the reserved
+bits and an empty method lock stack at return. The whole run shares a
+256-turn budget. No firmware, scheduler or shared host mutex participates.
+
+The original returns zero. Changing only CHEK's success result at
+TermList offset 58 from zero to two yields eight. ACPIExec 20250404
+returns the same results with iASL `-oa`. The two 193-byte DSDTs differ
+at byte offsets 9 (checksum) and 94 (result).
 
 ### Hosted command and response traces
 

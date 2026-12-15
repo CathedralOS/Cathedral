@@ -830,6 +830,15 @@ method. The hosted comparisons check both AML widths, argument-count errors,
 a Timer in the argument, skipped calls, private calls and two levels of Load.
 [Native method checks](../../../../../../tools/acpi-method-canary/private_serialized_methods.omg)
 
+The [frame constructor](frames.omg) retains the evaluated arguments while
+waiting for serialization. The [engine](engine.omg) keeps a nested callee
+at the first inactive stack index. This preserves the declaration scope,
+argument identities and initial program counter without advancing the
+active depth. An invocation-private method consumes that same frame after
+its local gate succeeds. A shared request still stops ordinary execution.
+The [single-caller test](../../../../../../tools/acpi-method-canary/global_lock_execution.omg)
+supplies simulated completions for the pinned Global Lock fixture only.
+
 ## Values written to Debug
 
 With a debugger service selected, execution first evaluates the source of a

@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Single-caller test model for the serialized AML in tests/global_lock.rs
+// at rust-osdev/acpi 257aa561. No threads, firmware memory or host mutex.
+use {aml}/model.omg;
+use {aml}/bytes.omg;
+use {aml}/namespace.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/runtime_model.omg as rt;
+use {execution}/engine.omg;
+use {execution}/frames.omg;
+use {execution}/operands.omg;
+use {execution}/private_sync.omg;
+use {integers}/integers.omg;
+use {pipeline}/program.omg;
+use {pipeline}/module_initialization.omg as init;
+use {tables}/global_lock.omg as lock;
+use method_regions.omg as methods;
+use pci_addresses.omg as fixture;
+
+const MAIN: u32 = 0x4e49414d;
+const CHEK: u32 = 0x4b454843;
+const RESERVED: u32 = 0x12345678;
+data Simulation [copy] {
+    ownership: |lock|::Ownership;
+    word: u32;
+    exchanges: u64;
+}
+
+machine run(body: @[u8], size: |integers|::IntegerSize, expected: u64) -> bool {
+    mutable loaded: |init|::Initialized = |fixture|::load(body, size);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    let main: |model|::Lookup = |namespace|::get_in(@state.store.space, |methods|::path(MAIN));
+    let id: u64 = main.object;
+    transition loaded.outcome in |init|::InitializationOutcome::Loaded && main.outcome == |model|::Outcome::Success
+            && id < state.store.space.object_count && id < 64 {
+        false -> false,
+        true -> {
+            mutable runtime: |rt|::Runtime;
+            mutable args: [|exec|::Operand; 7];
+            let entry: |exec|::FrameResult = |frames|::observed_frame(state.store.space.objects[id].value,
+                id, @state.definitions.entries, @args, 0, size, state.unit, state.length);
+            runtime.length = state.length;
+            runtime.unit = state.unit;
+            runtime.outcome = entry.outcome;
+            runtime.frames[0] = entry.frame;
+            runtime.frames[0].namespace_base = state.store.space.count;
+            entry.outcome == |exec|::ExecutionOutcome::UnresolvedSynchronization
+                && gate(state, @mutable runtime, 0, MAIN, 0)
+                && sequence(state, @mutable runtime, size, expected)
+        }
+    }
+}
+
+// Only this fixture supplies a simulated successful serialized entry.
+// At every CHEK stop the caller remains active and the child is still idle.
+machine gate(state: @|program|::Program, runtime: @mutable |rt|::Runtime, at: u64, name: u32, level: u8) -> bool
+    requires at <= 1
+{
+    let target: |model|::Lookup = |namespace|::get_in(@state.store.space, |methods|::path(name));
+    let frame: @|exec|::Frame = @runtime.frames[at];
+    let requested: bool = match frame.host_request {
+        |exec|::HostRequest::SerializedMethod { path, sync_level } -> path.absolute && path.count == 1
+            && path.segments[0] == name && sync_level == level,
+        _ -> false
+    };
+    let bound: bool = match frame.arguments[0] {
+        |exec|::Binding::Uninitialized -> at == 0,
+        |exec|::Binding::Integer { number } -> at == 1 && number == 0,
+        _ -> false
+    };
+    transition requested && bound && runtime.count == at && runtime.locks.count == at && frame.pc == frame.body.start
+        && frame.method_gate in |exec|::MethodGate::None && target.outcome == |model|::Outcome::Success && target.object < 64
+        && |private_sync|::enter(@mutable runtime.locks, target.object, level) == |exec|::ExecutionOutcome::Success {
+        false -> false,
+        true -> {
+            runtime.frames[0].host_request = |exec|::HostRequest::None;
+            runtime.frames[at].host_request = |exec|::HostRequest::None;
+            runtime.frames[at].method_gate = |exec|::MethodGate::Held { object: target.object };
+            runtime.count = at + 1;
+            runtime.outcome = |exec|::ExecutionOutcome::Success;
+            true
+        }
+    }
+}
+
+machine sequence(state: @mutable |program|::Program, runtime: @mutable |rt|::Runtime,
+    size: |integers|::IntegerSize, expected: u64) -> bool {
+    mutable sim: Simulation;
+    sim.word = RESERVED;
+    let base: u64 = state.store.space.count;
+    let acquired: bool = acquire(state, runtime, @mutable sim, 1) && acquire(state, runtime, @mutable sim, 2)
+        && acquire(state, runtime, @mutable sim, 3) && acquire(state, runtime, @mutable sim, 4);
+    let released: bool = acquired && release(state, runtime, @mutable sim, 3) && release(state, runtime, @mutable sim, 2)
+        && release(state, runtime, @mutable sim, 1) && release(state, runtime, @mutable sim, 0);
+    released && sim.ownership in |lock|::Ownership::Free && sim.exchanges == 2 && sim.word == RESERVED
+        && advance(state, runtime) == |exec|::ExecutionOutcome::Success && runtime.finished && runtime.count == 0
+        && runtime.locks.count == 0 && state.store.space.count == base
+        && |methods|::number(|engine|::finish_method_with_source(@state.source, @mutable state.store, runtime, size), expected)
+}
+
+machine advance(state: @mutable |program|::Program, runtime: @mutable |rt|::Runtime) -> |exec|::ExecutionOutcome {
+    let used: u64 = runtime.steps;
+    |engine|::execution_run_scan(@state.source, @mutable state.store, @state.definitions.entries, runtime, used, 256)
+}
+
+machine acquire(state: @mutable |program|::Program, runtime: @mutable |rt|::Runtime,
+    sim: @mutable Simulation, depth: u64) -> bool {
+    let stopped: bool = advance(state, runtime) == |exec|::ExecutionOutcome::UnresolvedSynchronization;
+    let global: bool = match runtime.frames[0].host_request {
+        |exec|::HostRequest::MutexAcquire { target, timeout } -> target in |exec|::MutexTarget::FirmwareGlobal && timeout == 0xffff,
+        _ -> false
+    };
+    let word: |model|::Read = |bytes|::read_le(@state.source, runtime.frames[0].end, runtime.frames[0].pc, 2);
+    let plan: |lock|::Plan = |lock|::acquire(sim.ownership, 1, 0xffff, sim.word);
+    transition stopped && global && runtime.count == 1 && runtime.locks.count == 1
+        && word.outcome == |model|::Outcome::Success && word.value == 0xffff && apply(sim, plan, depth) {
+        false -> false,
+        true -> {
+            runtime.frames[0].pc = word.next;
+            runtime.frames[0].host_request = |exec|::HostRequest::None;
+            runtime.outcome = |operands|::contribute_integer(@mutable runtime.frames[0], 0);
+            advance(state, runtime) == |exec|::ExecutionOutcome::UnresolvedSynchronization
+                && runtime.frames[0].host_request in |exec|::HostRequest::SerializedMethod
+                && gate(state, runtime, 1, CHEK, 15)
+        }
+    }
+}
+
+machine release(state: @mutable |program|::Program, runtime: @mutable |rt|::Runtime,
+    sim: @mutable Simulation, depth: u64) -> bool {
+    let stopped: bool = advance(state, runtime) == |exec|::ExecutionOutcome::UnresolvedSynchronization;
+    let global: bool = match runtime.frames[0].host_request {
+        |exec|::HostRequest::MutexRelease { target } -> target in |exec|::MutexTarget::FirmwareGlobal,
+        _ -> false
+    };
+    let plan: |lock|::Plan = |lock|::release(sim.ownership, 1, sim.word);
+    transition stopped && global && runtime.count == 1 && runtime.locks.count == 1 && apply(sim, plan, depth) {
+        false -> false,
+        true -> {
+            runtime.frames[0].host_request = |exec|::HostRequest::None;
+            runtime.outcome = |exec|::ExecutionOutcome::Success;
+            true
+        }
+    }
+}
+
+machine apply(sim: @mutable Simulation, plan: |lock|::Plan, expected: u64) -> bool {
+    let accepted: bool = match plan {
+        |lock|::Plan::Local { next } -> {
+            sim.ownership = next;
+            true
+        },
+        |lock|::Plan::Compare { caller, exchange } -> {
+            match |lock|::after_exchange(plan, exchange.expected == sim.word) {
+                |lock|::Result::Updated { next, notify } -> {
+                    sim.word = exchange.desired;
+                    sim.ownership = next;
+                    let count: u64 = sim.exchanges;
+                    match count < 2 {
+                        true -> {
+                            sim.exchanges = count + 1;
+                            !notify && caller == 1
+                        },
+                        false -> false
+                    }
+                },
+                _ -> false
+            }
+        },
+        _ -> false
+    };
+    accepted && match sim.ownership {
+        |lock|::Ownership::Free -> expected == 0 && sim.word == RESERVED,
+        |lock|::Ownership::Held { owner, depth } -> owner == 1 && depth == expected && sim.word == (RESERVED | 2)
+    }
+}
