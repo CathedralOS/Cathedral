@@ -433,6 +433,10 @@ tracks nested ownership and separates local contention from a pending
 firmware release. Native tests cover simulated exchanges and retries.
 Concurrent execution and a live synchronization provider remain open.
 
+The [hosted adapter path test](tools/acpi-method-canary/adapter_path.omg)
+covers the Rust adapter's filename replacement and byte limits. It does
+not run the external uACPI suite.
+
 Pending normal, banked and indexed Field stores retain the evaluated String
 or Buffer before its declaring method retires. The runner reports the source
 and target registers at both AML widths. [Execution and fixtures](source/platform/libraries/acpi/interpreter/execution/PORT.md)
