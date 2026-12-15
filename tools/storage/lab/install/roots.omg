@@ -1,0 +1,419 @@
+// Shared stock roots and object writes for labels, hierarchy migration and realm programs.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {eng}/page.omg as eng_page;
+use {db}/error.omg as db_err;
+use {db}/records.omg;
+use io.omg;
+use host_volume.omg as hvol;
+use host_engine.omg as heng;
+use host_store.omg as hst;
+
+public const MAX_USERS: u64 = 64u64;
+
+public data U64List [copy] {
+    count: u64;
+    items: [u64; 64];
+}
+
+// Check if `manifest` appears in any event `0 'e' <template_id> <rev>` in `eng`.
+public machine manifest_in_template_events(
+    eng: @|heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    template_id: u64,
+    manifest: @[u8; 32]
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    let ek: [u8; 18] = |records|::event_key(0u8, template_id, 0u64);
+    mutable cur: |eng_page|::KeyBuf = |hst|::keybuf_from(@ek[..]);
+    mutable found: |eng_page|::KeyBuf;
+    mutable vbuf: [u8; 56];
+    blocks? loop_e(eng, vol, @ek[0..10], manifest, @mutable cur, @mutable found, @mutable vbuf)
+
+    machine loop_e(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        prefix: @[u8],
+        manifest: @[u8; 32],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        vbuf: @mutable [u8; 56]
+    ) -> bool
+        requires prefix.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let s: |heng|::GetOutcome = blocks? |hst|::engine_next_gte_keybuf(eng, vol, cur, found);
+        transition s {
+            |heng|::GetOutcome::Found { len } -> blocks? check_e(eng, vol, prefix, manifest, cur, found, vbuf, len),
+            _ -> (false)
+        }
+    }
+    machine check_e(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        prefix: @[u8],
+        manifest: @[u8; 32],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        vbuf: @mutable [u8; 56],
+        vlen: u64
+    ) -> bool
+        requires prefix.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let in_pfx: bool = found.len == 18u64 && |io|::bytes_eq(@found.bytes[0..10], prefix);
+        transition in_pfx {
+            true -> blocks? read_v(eng, vol, prefix, manifest, cur, found, vbuf, vlen),
+            _ -> (false)
+        }
+    }
+    machine read_v(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        prefix: @[u8],
+        manifest: @[u8; 32],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        vbuf: @mutable [u8; 56],
+        vlen: u64
+    ) -> bool
+        requires prefix.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition vlen == 56u64 {
+            true -> blocks? cmp_v(eng, vol, prefix, manifest, cur, found, vbuf),
+            _ -> blocks? adv_e(eng, vol, prefix, manifest, cur, found, vbuf)
+        }
+    }
+    machine cmp_v(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        prefix: @[u8],
+        manifest: @[u8; 32],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        vbuf: @mutable [u8; 56]
+    ) -> bool
+        requires prefix.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let g: |heng|::GetOutcome = blocks? |hst|::engine_get_keybuf(eng, vol, found, @mutable vbuf[..]);
+        let eq: bool = match g {
+            |heng|::GetOutcome::Found { len } -> len == 56u64 && |io|::bytes_eq(@vbuf[8..40], @manifest[..]),
+            _ -> false
+        };
+        transition eq {
+            true -> (true),
+            _ -> blocks? adv_e(eng, vol, prefix, manifest, cur, found, vbuf)
+        }
+    }
+    machine adv_e(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        prefix: @[u8],
+        manifest: @[u8; 32],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        vbuf: @mutable [u8; 56]
+    ) -> bool
+        requires prefix.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let nxt: |hst|::NextKeyOutcome = |hst|::next_key_after(found);
+        transition nxt {
+            |hst|::NextKeyOutcome::Ok { key } -> blocks? cont_e(eng, vol, prefix, manifest, cur, found, vbuf, key),
+            _ -> (false)
+        }
+    }
+    machine cont_e(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        prefix: @[u8],
+        manifest: @[u8; 32],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        vbuf: @mutable [u8; 56],
+        key: |eng_page|::KeyBuf
+    ) -> bool
+        requires prefix.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        $cur = key;
+        blocks? loop_e(eng, vol, prefix, manifest, cur, found, vbuf)
+    }
+}
+
+public machine put_object_bytes(
+    eng: @mutable |heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    id: u64,
+    parent: u64,
+    data: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    let pr: |hst|::PutContentOutcome = blocks? |hst|::store_put_bytes(eng, vol, 0u8, data);
+    transition pr {
+        |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? write_h(eng, vol, id, parent, @manifest, len),
+        _ -> (false)
+    }
+    machine write_h(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        manifest: @[u8; 32],
+        len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, id);
+        let rev: u64 = match hr {
+            |records|::HeadOutcome::Valid { head } ->
+                match head.revision < 0xFFFF_FFFF_FFFF_FFFFu64 {
+                    true -> head.revision + 1u64,
+                    false -> 1u64
+                },
+            _ -> 1u64
+        };
+        let is_new: bool = match hr {
+            |records|::HeadOutcome::Err { error } ->
+                match error {
+                    |db_err|::StoreError::Missing -> true,
+                    _ -> false
+                },
+            _ -> false
+        };
+        let h: |records|::Head = |records|::Head { revision: rev, manifest: $manifest, len: len, parent: parent };
+        let enc: [u8; 56] = |records|::encode_head(@h);
+        let hk: [u8; 10] = |records|::head_key(0u8, id);
+        let ek: [u8; 18] = |records|::event_key(0u8, id, rev);
+        let o1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @enc[..]);
+        let o2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @ek[..], @enc[..]);
+        let ok1: bool = match o1 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        let ok2: bool = match o2 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        let ok3: bool = match is_new {
+            true -> blocks? put_edge(eng, vol, parent, id),
+            false -> true
+        };
+        ok1 && ok2 && ok3
+    }
+    machine put_edge(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        parent: u64,
+        id: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let tk: [u8; 18] = |records|::edge_key(0u8, parent, id);
+        let empty: [u8; 0] = "";
+        let o: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @tk[..], @empty[..]);
+        match o {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        }
+    }
+}
+
+// Collect all recognized stock user matrix roots: `[3, ...]` where `id > 3`,
+// `parent == 2`, and `manifest` matches template 3 event history.
+public machine collect_stock_roots(
+    eng: @|heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    out: @mutable U64List
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    out.items[0] = 3u64;
+    out.count = 1u64;
+    let hk0: [u8; 10] = |records|::head_key(0u8, 4u64);
+    mutable cur: |eng_page|::KeyBuf = |hst|::keybuf_from(@hk0[..]);
+    mutable found: |eng_page|::KeyBuf;
+    mutable hbuf: [u8; 56];
+    blocks? loop_h(eng, vol, @mutable cur, @mutable found, @mutable hbuf, out)
+
+    machine loop_h(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        out: @mutable U64List
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let s: |heng|::GetOutcome = blocks? |hst|::engine_next_gte_keybuf(eng, vol, cur, found);
+        transition s {
+            |heng|::GetOutcome::Found { len } -> blocks? check_h(eng, vol, cur, found, hbuf, out, len),
+            _ -> (true)
+        }
+    }
+    machine check_h(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        out: @mutable U64List,
+        vlen: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let is_h: bool = found.len == 10u64 && found.bytes[0] == 0u8 && found.bytes[1] == 104u8;
+        transition is_h {
+            true -> blocks? read_h(eng, vol, cur, found, hbuf, out, vlen),
+            _ -> (true)
+        }
+    }
+    machine read_h(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        out: @mutable U64List,
+        vlen: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition vlen == 56u64 {
+            true -> blocks? inspect_h(eng, vol, cur, found, hbuf, out),
+            _ -> blocks? adv(eng, vol, cur, found, hbuf, out)
+        }
+    }
+    machine inspect_h(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        out: @mutable U64List
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let g: |heng|::GetOutcome = blocks? |hst|::engine_get_keybuf(eng, vol, found, @mutable hbuf[..]);
+        let id: u64 = |io|::get_u64_be(@found.bytes[..], 2u64);
+        let parent: u64 = |io|::get_u64_le(@hbuf[..], 48u64);
+        let ok: bool = match g {
+            |heng|::GetOutcome::Found { len } -> len == 56u64 && id > 3u64 && parent == 2u64,
+            _ -> false
+        };
+        transition ok {
+            true -> blocks? check_tpl3(eng, vol, cur, found, hbuf, out, id),
+            _ -> blocks? adv(eng, vol, cur, found, hbuf, out)
+        }
+    }
+    machine check_tpl3(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        out: @mutable U64List,
+        id: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        mutable dig: [u8; 32];
+        |io|::copy_bytes(@mutable dig[..], 0u64, @hbuf[..], 8u64, 32u64);
+        let known: bool = blocks? manifest_in_template_events(eng, vol, 3u64, @dig);
+        let cnt: u64 = out.count;
+        transition known && cnt < MAX_USERS {
+            true -> blocks? push_u(eng, vol, cur, found, hbuf, out, cnt, id),
+            _ -> blocks? adv(eng, vol, cur, found, hbuf, out)
+        }
+    }
+    machine push_u(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        out: @mutable U64List,
+        cnt: u64,
+        id: u64
+    ) -> bool
+        requires cnt < MAX_USERS
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        out.items[cnt] = id;
+        out.count = cnt + 1u64;
+        blocks? adv(eng, vol, cur, found, hbuf, out)
+    }
+    machine adv(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        out: @mutable U64List
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let nxt: |hst|::NextKeyOutcome = |hst|::next_key_after(found);
+        transition nxt {
+            |hst|::NextKeyOutcome::Ok { key } -> blocks? cont(eng, vol, cur, found, hbuf, out, key),
+            _ -> (true)
+        }
+    }
+    machine cont(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        out: @mutable U64List,
+        key: |eng_page|::KeyBuf
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        $cur = key;
+        blocks? loop_h(eng, vol, cur, found, hbuf, out)
+    }
+}

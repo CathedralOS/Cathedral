@@ -23,6 +23,21 @@ A warm `--boot` verifies the UEFI image against the compiler and builder executa
 
 For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
 
+## Follow a boot in code
+
+1. [main.omg](../../../tools/boot/harness/main.omg) parses the command.
+   [modes.omg](../../../tools/boot/harness/modes.omg) selects the profile,
+   expected marker, disk lifetime and window policy.
+2. [cmd_boot](../../../tools/boot/harness/boot.omg) prepares the image
+   and resolves firmware. In the same file, `dispatch_qemu` selects the
+   first matching workload. Start there when adding a mode.
+3. Each [workload](../../../tools/boot/harness/workloads/) owns its
+   own sequence of boots, inputs and checks. For example, follow
+   [matrix-desktop-test](../../../tools/boot/harness/workloads/matrix.omg)
+   through the first launch and the cold restart.
+4. [qemu.omg](../../../tools/boot/harness/qemu.omg) encodes the drive,
+   firmware and audio arguments for the [QEMU runner](../../../tools/boot/qemu/).
+
 ## VS Code launches
 
 Select **QEMU** or **Windows** in [Run and Debug](../../../.vscode/launch.json).
@@ -367,9 +382,16 @@ build/host/resource-budgets/omega-program --plan-startup tools/boot/profiles/ome
 build/host/resource-budgets/omega-program --plan-entries tools/boot/profiles/omega-chooser.json
 ```
 
-Startup checks the budgets, including the combined seven-grant limit for
-catalogue executables and static launches. Entry planning resolves package
-directories. An executable entry must end with `/main.omg`.
+[Startup](../../../tools/boot/image/budgets/profile/startup.omg) checks the
+budgets, including the combined seven-grant limit for catalogue executables
+and [static launches](../../../tools/boot/image/budgets/profile/launch.omg).
+[Entry planning](../../../tools/boot/image/budgets/profile/entries.omg) resolves
+package directories. An executable entry must end with `/main.omg`.
+
+For installation issues, trace [stored programs](../../../tools/boot/image/budgets/profile/programs.omg)
+and [realm paths](../../../tools/boot/image/budgets/profile/realm.omg).
+All four planners use the same [output writer](../../../tools/boot/image/budgets/profile/output.omg)
+to produce the tab-separated records read by the image builder.
 
 For `smoke`, `launch_to_marker_ms` measures spawning the guest through the
 successful serial check. For QMP tests each boot emits three measurements.

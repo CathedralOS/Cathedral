@@ -1,0 +1,1356 @@
+// Install into a scratch volume, update the hierarchy and verify publication. See main.omg for command routing.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/filesystem.omg as fs;
+use {vol}/header.omg as vol_hdr;
+use {eng}/page.omg as eng_page;
+use {db}/records.omg;
+use {wire}/metadata.omg;
+use io.omg;
+use host_volume.omg as hvol;
+use host_engine.omg as heng;
+use host_store.omg as hst;
+use install/compact.omg;
+use install/hierarchy.omg;
+use install/labels.omg;
+use install/realms.omg;
+use install/seed.omg;
+
+const MAX_SCRATCH_BYTES: u64 = 67117056u64; // 16384 * 4096 + 8192
+
+// --- Full `install` command ---
+// install IMAGE OFFSET BYTES MIGRATION_OR_- APP_CLOSE COUNT (PARENT FILE)... [PATH SOURCE PREVIOUS_MANIFEST]...
+public machine cmd_install(
+    args: @|io|::ArgList,
+    base: u64
+) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= args.count
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    transition base + 6u64 <= args.count {
+        true -> blocks? parse_hdr(args, base),
+        _ -> fail("install IMAGE OFFSET BYTES MIGRATION_OR_- APP_CLOSE COUNT (PARENT FILE)... [PATH SOURCE PREVIOUS_MANIFEST]...")
+    }
+    machine fail(
+        msg: @[u8]
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+    machine parse_hdr(
+        args: @|io|::ArgList,
+        base: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 6u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let s0: u64 = args.starts[base];
+        let l0: u64 = args.lens[base];
+        let s1: u64 = args.starts[base + 1u64];
+        let l1: u64 = args.lens[base + 1u64];
+        let s2: u64 = args.starts[base + 2u64];
+        let l2: u64 = args.lens[base + 2u64];
+        let s3: u64 = args.starts[base + 3u64];
+        let l3: u64 = args.lens[base + 3u64];
+        let s4: u64 = args.starts[base + 4u64];
+        let l4: u64 = args.lens[base + 4u64];
+        let s5: u64 = args.starts[base + 5u64];
+        let l5: u64 = args.lens[base + 5u64];
+        transition s0 <= |io|::ARG_BUF_CAP && l0 <= |io|::ARG_BUF_CAP && s0 + l0 <= |io|::ARG_BUF_CAP && s1 <= |io|::ARG_BUF_CAP && l1 <= |io|::ARG_BUF_CAP
+                && s1 + l1 <= |io|::ARG_BUF_CAP && s2 <= |io|::ARG_BUF_CAP && l2 <= |io|::ARG_BUF_CAP && s2 + l2 <= |io|::ARG_BUF_CAP && s3 <= |io|::ARG_BUF_CAP
+                && l3 <= |io|::ARG_BUF_CAP && s3 + l3 <= |io|::ARG_BUF_CAP && s4 <= |io|::ARG_BUF_CAP && l4 <= |io|::ARG_BUF_CAP && s4 + l4 <= |io|::ARG_BUF_CAP
+                && s5 <= |io|::ARG_BUF_CAP && l5 <= |io|::ARG_BUF_CAP && s5 + l5 <= |io|::ARG_BUF_CAP {
+            true ->
+                blocks? validate_args(
+                    args,
+                    base,
+                    @args.buf[s0..s0 + l0],
+                    @args.buf[s1..s1 + l1],
+                    @args.buf[s2..s2 + l2],
+                    @args.buf[s3..s3 + l3],
+                    @args.buf[s4..s4 + l4],
+                    @args.buf[s5..s5 + l5]
+                ),
+            _ -> fail("install: invalid arg slice")
+        }
+    }
+    machine validate_args(
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        off_s: @[u8],
+        bytes_s: @[u8],
+        mig_path: @[u8],
+        close_s: @[u8],
+        cnt_s: @[u8]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 6u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let p_off: |io|::ParseU64Outcome = |io|::parse_u64(off_s);
+        let p_bytes: |io|::ParseU64Outcome = |io|::parse_u64(bytes_s);
+        let p_cnt: |io|::ParseU64Outcome = |io|::parse_u64(cnt_s);
+        let is_t: bool = |io|::bytes_eq(close_s, "true");
+        let is_f: bool = |io|::bytes_eq(close_s, "false");
+        transition p_off {
+            |io|::ParseU64Outcome::Ok { value as offset } -> blocks? val2(args, base, image_path, offset, p_bytes, p_cnt, mig_path, is_t, is_f),
+            _ -> fail("install: invalid offset")
+        }
+    }
+    machine val2(
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        p_bytes: |io|::ParseU64Outcome,
+        p_cnt: |io|::ParseU64Outcome,
+        mig_path: @[u8],
+        is_t: bool,
+        is_f: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 6u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition p_bytes {
+            |io|::ParseU64Outcome::Ok { value as bytes } -> blocks? val3(args, base, image_path, offset, bytes, p_cnt, mig_path, is_t, is_f),
+            _ -> fail("install: invalid bytes")
+        }
+    }
+    machine val3(
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        p_cnt: |io|::ParseU64Outcome,
+        mig_path: @[u8],
+        is_t: bool,
+        is_f: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 6u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition p_cnt {
+            |io|::ParseU64Outcome::Ok { value as count } -> blocks? val4(args, base, image_path, offset, bytes, count, mig_path, is_t, is_f),
+            _ -> fail("install: invalid program count")
+        }
+    }
+    machine val4(
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        mig_path: @[u8],
+        is_t: bool,
+        is_f: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 6u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let g: |vol_hdr|::GeometryOutcome = |vol_hdr|::geometry(bytes);
+        let g_ok: bool = match g {
+            |vol_hdr|::GeometryOutcome::Ok -> true,
+            _ -> false
+        };
+        let has_mig: bool = !|io|::bytes_eq(mig_path, "-");
+        transition (is_t || is_f) && g_ok && count <= 64u64 && base + 6u64 + count * 2u64 <= args.count {
+            true -> blocks? check_mig_rule(args, base, image_path, offset, bytes, count, mig_path, has_mig, is_t),
+            _ -> fail("install: invalid arguments or geometry")
+        }
+    }
+    machine check_mig_rule(
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        mig_path: @[u8],
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let end: u64 = base + 6u64 + count * 2u64;
+        transition !has_mig && end != args.count {
+            true -> fail("named additions require the stock migration"),
+            _ -> blocks? load_legacy_and_open(args, base, image_path, offset, bytes, count, end, mig_path, has_mig, app_close)
+        }
+    }
+    machine load_legacy_and_open(
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        end: u64,
+        mig_path: @[u8],
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable legacy: |labels|::LegacyList;
+        legacy.count = 0u64;
+        let leg_ok: bool = match has_mig {
+            true -> blocks? |labels|::parse_legacy_file(mig_path, @mutable legacy),
+            false -> true
+        };
+        transition leg_ok {
+            true -> blocks? open_and_backup(args, base, image_path, offset, bytes, count, end, @legacy, has_mig, app_close),
+            _ -> fail("install: invalid legacy migration file")
+        }
+    }
+    machine open_and_backup(
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oa: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> blocks? stat_and_bak(file, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+            _ -> fail("install: cannot open image")
+        }
+    }
+    machine close_fail(
+        f: |fs|::File,
+        msg: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError
+    {
+        _ = blocks? |fs|::Filesystem::close(f);
+        fail(msg)
+    }
+    machine stat_and_bak(
+        f: |fs|::File,
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let fl: |io|::FileLenOutcome = blocks? |io|::file_len(f);
+        let hr: |hvol|::HeaderReadOutcome = blocks? |hvol|::read_headers(f, offset, bytes);
+        transition fl {
+            |io|::FileLenOutcome::Ok { len as orig_len } ->
+                blocks? check_hdr(f, orig_len, hr, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+            _ -> blocks? close_fail(f, "install: cannot stat image")
+        }
+    }
+    machine check_hdr(
+        f: |fs|::File,
+        orig_len: u64,
+        hr: |hvol|::HeaderReadOutcome,
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition hr {
+            |hvol|::HeaderReadOutcome::Ok { header } ->
+                blocks? do_bak(f, orig_len, @header, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+            _ -> blocks? close_fail(f, "install: invalid volume header")
+        }
+    }
+    machine do_bak(
+        f: |fs|::File,
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ready: bool = hdr.ready && hdr.length > 0u64 && offset <= orig_len && bytes <= orig_len - offset;
+        transition ready {
+            true -> blocks? hash_bak(f, orig_len, hdr, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+            _ -> blocks? close_fail(f, "install: incomplete volume")
+        }
+    }
+    machine hash_bak(
+        f: |fs|::File,
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let h: |io|::HashOutcome = blocks? |io|::hash_file_blake3(f, orig_len);
+        transition h {
+            |io|::HashOutcome::Ok { digest, total_len } ->
+                blocks? mk_paths(f, orig_len, hdr, @digest, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+            _ -> blocks? close_fail(f, "install: failed hashing image")
+        }
+    }
+    machine mk_paths(
+        f: |fs|::File,
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        digest: @[u8; 32],
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable bak: |io|::PathBuf;
+        mutable scr: |io|::PathBuf;
+        mutable stg: |io|::PathBuf;
+        mutable gc_p: |io|::PathBuf;
+        mutable lbl_p: |io|::PathBuf;
+        let ok1: bool = |compact|::make_compact_backup_path(image_path, digest, @mutable bak);
+        let ok2: bool = |io|::make_sibling_path(image_path, ".scratch.tmp", @mutable scr);
+        let ok3: bool = |io|::make_sibling_path(image_path, ".stage.tmp", @mutable stg);
+        let ok4: bool = |io|::make_sibling_path(image_path, ".gc.tmp", @mutable gc_p);
+        let ok5: bool = |io|::make_sibling_path(image_path, ".lbl.tmp", @mutable lbl_p);
+        let bak_ok: bool = match ok1 && ok2 && ok3 && ok4 && ok5 && bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP
+                && gc_p.len <= |io|::PATH_CAP && lbl_p.len <= |io|::PATH_CAP {
+            true -> blocks? |compact|::create_or_verify_backup(f, orig_len, digest, @bak.bytes[0..bak.len]),
+            false -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(f);
+        transition bak_ok && bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP
+                && lbl_p.len <= |io|::PATH_CAP {
+            true ->
+                blocks? run_scratch(
+                    orig_len,
+                    hdr,
+                    @bak,
+                    @scr,
+                    @stg,
+                    @gc_p,
+                    @lbl_p,
+                    args,
+                    base,
+                    image_path,
+                    offset,
+                    bytes,
+                    count,
+                    end,
+                    legacy,
+                    has_mig,
+                    app_close
+                ),
+            _ -> fail("install: backup failed or existing backup differs")
+        }
+    }
+    machine run_scratch(
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        bak: @|io|::PathBuf,
+        scr: @|io|::PathBuf,
+        stg: @|io|::PathBuf,
+        gc_p: @|io|::PathBuf,
+        lbl_p: @|io|::PathBuf,
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && base <= |io|::MAX_ARGS
+            && count <= 64u64
+            && base + 6u64 + count * 2u64 == end
+            && end <= args.count
+            && bak.len <= |io|::PATH_CAP
+            && scr.len <= |io|::PATH_CAP
+            && stg.len <= |io|::PATH_CAP
+            && gc_p.len <= |io|::PATH_CAP
+            && lbl_p.len <= |io|::PATH_CAP
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        |io|::out_str("COMPACT: backup ");
+        |io|::out_str(@bak.bytes[0..bak.len]);
+        |io|::out_nl();
+        let scr_bytes: u64 = match bytes <= MAX_SCRATCH_BYTES / 4u64 {
+            true -> bytes * 4u64,
+            false -> MAX_SCRATCH_BYTES
+        };
+        let id: [u8; 16] = hdr.id;
+        let copied: |compact|::CopyCountOutcome = blocks? |compact|::build_compact_stage(
+            image_path,
+            offset,
+            bytes,
+            @scr.bytes[0..scr.len],
+            scr_bytes,
+            @id,
+            match hdr.generation < 0xFFFF_FFFF_FFFF_FFFFu64 {
+                true -> hdr.generation + 1u64,
+                false -> 1u64
+            }
+        );
+        let ok: bool = match copied {
+            |compact|::CopyCountOutcome::Ok { count as initial_cnt } ->
+                blocks? edit_and_publish(
+                    orig_len,
+                    hdr,
+                    bak,
+                    scr,
+                    stg,
+                    gc_p,
+                    lbl_p,
+                    scr_bytes,
+                    args,
+                    base,
+                    image_path,
+                    offset,
+                    bytes,
+                    count,
+                    end,
+                    legacy,
+                    has_mig,
+                    app_close
+                ),
+            |compact|::CopyCountOutcome::Err -> fail("install: failed creating scratch volume")
+        };
+        _ = blocks? |io|::remove_path(@scr.bytes[0..scr.len]);
+        _ = blocks? |io|::remove_path(@stg.bytes[0..stg.len]);
+        _ = blocks? |io|::remove_path(@gc_p.bytes[0..gc_p.len]);
+        _ = blocks? |io|::remove_path(@lbl_p.bytes[0..lbl_p.len]);
+        ok
+    }
+    machine edit_and_publish(
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        bak: @|io|::PathBuf,
+        scr: @|io|::PathBuf,
+        stg: @|io|::PathBuf,
+        gc_p: @|io|::PathBuf,
+        lbl_p: @|io|::PathBuf,
+        scr_bytes: u64,
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && base <= |io|::MAX_ARGS
+            && count <= 64u64
+            && base + 6u64 + count * 2u64 == end
+            && end <= args.count
+            && bak.len <= |io|::PATH_CAP
+            && scr.len <= |io|::PATH_CAP
+            && stg.len <= |io|::PATH_CAP
+            && gc_p.len <= |io|::PATH_CAP
+            && lbl_p.len <= |io|::PATH_CAP
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let edited: bool = blocks? edit_scratch(
+            @scr.bytes[0..scr.len],
+            scr_bytes,
+            @gc_p.bytes[0..gc_p.len],
+            @lbl_p.bytes[0..lbl_p.len],
+            args,
+            base,
+            count,
+            end,
+            legacy,
+            has_mig,
+            app_close
+        );
+        transition edited {
+            true -> blocks? compact_and_publish(orig_len, hdr, bak, scr, stg, scr_bytes, image_path, offset, bytes),
+            _ -> (false)
+        }
+    }
+    machine edit_scratch(
+        scr_path: @[u8],
+        scr_bytes: u64,
+        gc_path: @[u8],
+        lbl_path: @[u8],
+        args: @|io|::ArgList,
+        base: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oa: |fs|::OpenResult = blocks? |io|::open_rw(scr_path);
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> blocks? run_edits(file, scr_bytes, gc_path, lbl_path, args, base, count, end, legacy, has_mig, app_close),
+            _ -> fail("install: cannot reopen scratch volume")
+        }
+    }
+    machine run_edits(
+        sf: |fs|::File,
+        scr_bytes: u64,
+        gc_path: @[u8],
+        lbl_path: @[u8],
+        args: @|io|::ArgList,
+        base: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ok: bool = blocks? do_tx(sf, scr_bytes, gc_path, lbl_path, args, base, count, end, legacy, has_mig, app_close);
+        _ = blocks? |fs|::Filesystem::sync_data(sf);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        ok
+    }
+    machine do_tx(
+        sf: |fs|::File,
+        scr_bytes: u64,
+        gc_path: @[u8],
+        lbl_path: @[u8],
+        args: @|io|::ArgList,
+        base: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable vol: |hvol|::HostVolume;
+        let vo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(sf, 0u64, scr_bytes, @mutable vol);
+        let ok_v: bool = match vo {
+            |hvol|::VolumeOpenOutcome::Ready -> true,
+            _ -> false
+        };
+        transition ok_v {
+            true -> blocks? open_e(@mutable vol, gc_path, lbl_path, args, base, count, end, legacy, has_mig, app_close),
+            _ -> fail("install: scratch volume open failed")
+        }
+    }
+    machine open_e(
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @[u8],
+        lbl_path: @[u8],
+        args: @|io|::ArgList,
+        base: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable eng: |heng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let eo: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eng, vol, @vid, pages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable eng);
+        let ok1: bool = match eo {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        let ok2: bool = match bw {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        transition ok1 && ok2 {
+            true -> blocks? apply_steps(@mutable eng, vol, gc_path, lbl_path, args, base, count, end, legacy, has_mig, app_close),
+            _ -> fail("install: scratch engine open failed")
+        }
+    }
+    machine apply_steps(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @[u8],
+        lbl_path: @[u8],
+        args: @|io|::ArgList,
+        base: u64,
+        count: u64,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        has_mig: bool,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let pstart: u64 = base + 6u64;
+        let s_ok: bool = blocks? |seed|::do_seed(eng, vol, args, pstart, count);
+        let m_ok: bool = match s_ok && has_mig {
+            true -> blocks? do_migrations(eng, vol, gc_path, lbl_path, args, end, legacy, app_close),
+            false -> s_ok
+        };
+        transition m_ok {
+            true -> blocks? commit_scr(eng, vol),
+            _ -> (false)
+        }
+    }
+    machine do_migrations(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @[u8],
+        lbl_path: @[u8],
+        args: @|io|::ArgList,
+        end: u64,
+        legacy: @|labels|::LegacyList,
+        app_close: bool
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && end <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let l_ok: bool = blocks? |labels|::do_labels_stage(eng, vol, legacy, app_close, lbl_path);
+        let h_ok: bool = match l_ok {
+            true -> blocks? |hierarchy|::do_hierarchy_plan(eng, vol),
+            false -> false
+        };
+        let r_ok: bool = match h_ok {
+            true -> blocks? |realms|::do_realm_programs(eng, vol, args, end),
+            false -> false
+        };
+        let q_ok: bool = match r_ok {
+            true -> blocks? |hierarchy|::enforce_root_quota(eng, vol, gc_path, "HIERARCHY"),
+            false -> false
+        };
+        q_ok
+    }
+    machine commit_scr(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let cm: |heng|::TxOutcome = blocks? |heng|::engine_commit(eng, vol);
+        match cm {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> fail("install: scratch commit failed")
+        }
+    }
+    machine compact_and_publish(
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        bak: @|io|::PathBuf,
+        scr: @|io|::PathBuf,
+        stg: @|io|::PathBuf,
+        scr_bytes: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64
+    ) -> bool
+        requires bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let id: [u8; 16] = hdr.id;
+        let next_gen: u64 = match hdr.generation < 0xFFFF_FFFF_FFFF_FFFFu64 {
+            true -> hdr.generation + 1u64,
+            false -> 1u64
+        };
+        let cr: |compact|::CopyCountOutcome = blocks? |compact|::build_compact_stage(
+            @scr.bytes[0..scr.len],
+            0u64,
+            scr_bytes,
+            @stg.bytes[0..stg.len],
+            bytes,
+            @id,
+            next_gen
+        );
+        transition cr {
+            |compact|::CopyCountOutcome::Ok { count } ->
+                blocks? |compact|::publish_stage_and_verify(
+                    image_path,
+                    offset,
+                    bytes,
+                    bytes,
+                    orig_len,
+                    hdr.length,
+                    @id,
+                    count,
+                    @stg.bytes[0..stg.len],
+                    @bak.bytes[0..bak.len]
+                ),
+            |compact|::CopyCountOutcome::Err -> fail("install: compacted records do not fit assigned volume")
+        }
+    }
+}
+
+// --- Standalone `upgrade-hierarchy` command ---
+// upgrade-hierarchy IMAGE OFFSET BYTES [PATH SOURCE PREVIOUS_MANIFEST]...
+public machine cmd_upgrade_hierarchy(
+    args: @|io|::ArgList,
+    base: u64
+) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= args.count
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    transition base + 3u64 <= args.count {
+        true -> blocks? parse_h(args, base),
+        _ -> fail("upgrade-hierarchy IMAGE OFFSET BYTES [PATH SOURCE PREVIOUS_MANIFEST]...")
+    }
+    machine fail(
+        msg: @[u8]
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+    machine parse_h(
+        args: @|io|::ArgList,
+        base: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 3u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let s0: u64 = args.starts[base];
+        let l0: u64 = args.lens[base];
+        let s1: u64 = args.starts[base + 1u64];
+        let l1: u64 = args.lens[base + 1u64];
+        let s2: u64 = args.starts[base + 2u64];
+        let l2: u64 = args.lens[base + 2u64];
+        transition s0 <= |io|::ARG_BUF_CAP && l0 <= |io|::ARG_BUF_CAP && s0 + l0 <= |io|::ARG_BUF_CAP && s1 <= |io|::ARG_BUF_CAP && l1 <= |io|::ARG_BUF_CAP
+                && s1 + l1 <= |io|::ARG_BUF_CAP && s2 <= |io|::ARG_BUF_CAP && l2 <= |io|::ARG_BUF_CAP && s2 + l2 <= |io|::ARG_BUF_CAP {
+            true -> blocks? parse_nums(args, base, @args.buf[s0..s0 + l0], @args.buf[s1..s1 + l1], @args.buf[s2..s2 + l2]),
+            _ -> fail("upgrade-hierarchy: invalid arg slice")
+        }
+    }
+    machine parse_nums(
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        off_s: @[u8],
+        bytes_s: @[u8]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 3u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let p_off: |io|::ParseU64Outcome = |io|::parse_u64(off_s);
+        let p_bytes: |io|::ParseU64Outcome = |io|::parse_u64(bytes_s);
+        transition p_off {
+            |io|::ParseU64Outcome::Ok { value as offset } -> blocks? p2(args, base, image_path, offset, p_bytes),
+            _ -> fail("upgrade-hierarchy: invalid offset")
+        }
+    }
+    machine p2(
+        args: @|io|::ArgList,
+        base: u64,
+        image_path: @[u8],
+        offset: u64,
+        p_bytes: |io|::ParseU64Outcome
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 3u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition p_bytes {
+            |io|::ParseU64Outcome::Ok { value as bytes } -> blocks? open_img(args, base + 3u64, image_path, offset, bytes),
+            _ -> fail("upgrade-hierarchy: invalid bytes")
+        }
+    }
+    machine open_img(
+        args: @|io|::ArgList,
+        add_start: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && add_start <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oa: |fs|::OpenResult = blocks? |io|::open_rw(image_path);
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> blocks? run_on(file, args, add_start, image_path, offset, bytes),
+            _ -> fail("upgrade-hierarchy: cannot open image")
+        }
+    }
+    machine run_on(
+        f: |fs|::File,
+        args: @|io|::ArgList,
+        add_start: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && add_start <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ok: bool = blocks? do_upg(f, args, add_start, image_path, offset, bytes);
+        _ = blocks? |fs|::Filesystem::sync_data(f);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine do_upg(
+        f: |fs|::File,
+        args: @|io|::ArgList,
+        add_start: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && add_start <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let fl: |io|::FileLenOutcome = blocks? |io|::file_len(f);
+        transition fl {
+            |io|::FileLenOutcome::Ok { len as orig_len } -> blocks? make_bak(f, orig_len, args, add_start, image_path, offset, bytes),
+            _ -> fail("upgrade-hierarchy: cannot stat image")
+        }
+    }
+    machine make_bak(
+        f: |fs|::File,
+        orig_len: u64,
+        args: @|io|::ArgList,
+        add_start: u64,
+        image_path: @[u8],
+        offset: u64,
+        bytes: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && add_start <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable bak: |io|::PathBuf;
+        mutable gc_p: |io|::PathBuf;
+        let has_adds: bool = add_start < args.count;
+        let ok1: bool = match has_adds {
+            true -> |io|::make_sibling_path(image_path, ".before-realm-programs.raw", @mutable bak),
+            false -> |io|::make_sibling_path(image_path, ".before-hierarchy.raw", @mutable bak)
+        };
+        let ok2: bool = |io|::make_sibling_path(image_path, ".gc.tmp", @mutable gc_p);
+        transition ok1 && ok2 && bak.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP {
+            true -> blocks? do_bak_and_edit(f, orig_len, @bak, @gc_p, args, add_start, offset, bytes),
+            _ -> fail("upgrade-hierarchy: path too long")
+        }
+    }
+    machine do_bak_and_edit(
+        f: |fs|::File,
+        orig_len: u64,
+        bak: @|io|::PathBuf,
+        gc_p: @|io|::PathBuf,
+        args: @|io|::ArgList,
+        add_start: u64,
+        offset: u64,
+        bytes: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && add_start <= args.count && bak.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let bak_ok: bool = blocks? |compact|::create_length_backup(f, orig_len, @bak.bytes[0..bak.len]);
+        transition bak_ok {
+            true -> blocks? open_v(f, bak, gc_p, args, add_start, offset, bytes),
+            _ -> fail("upgrade-hierarchy: backup failed")
+        }
+    }
+    machine open_v(
+        f: |fs|::File,
+        bak: @|io|::PathBuf,
+        gc_p: @|io|::PathBuf,
+        args: @|io|::ArgList,
+        add_start: u64,
+        offset: u64,
+        bytes: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && add_start <= args.count && bak.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable vol: |hvol|::HostVolume;
+        let vo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(f, offset, bytes, @mutable vol);
+        let ok: bool = match vo {
+            |hvol|::VolumeOpenOutcome::Ready -> true,
+            _ -> false
+        };
+        transition ok {
+            true -> blocks? open_e(@mutable vol, bak, gc_p, args, add_start),
+            _ -> fail("upgrade-hierarchy: invalid volume")
+        }
+    }
+    machine open_e(
+        vol: @mutable |hvol|::HostVolume,
+        bak: @|io|::PathBuf,
+        gc_p: @|io|::PathBuf,
+        args: @|io|::ArgList,
+        add_start: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && add_start <= args.count && bak.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable eng: |heng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let eo: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eng, vol, @vid, pages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable eng);
+        let ok1: bool = match eo {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        let ok2: bool = match bw {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        transition ok1 && ok2 {
+            true -> blocks? apply_h(@mutable eng, vol, bak, gc_p, args, add_start),
+            _ -> fail("upgrade-hierarchy: cannot open CoW engine")
+        }
+    }
+    machine apply_h(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        bak: @|io|::PathBuf,
+        gc_p: @|io|::PathBuf,
+        args: @|io|::ArgList,
+        add_start: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && add_start <= args.count && bak.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let h_ok: bool = blocks? |hierarchy|::do_hierarchy_plan(eng, vol);
+        let r_ok: bool = match h_ok {
+            true -> blocks? |realms|::do_realm_programs(eng, vol, args, add_start),
+            false -> false
+        };
+        let q_ok: bool = match r_ok {
+            true -> blocks? |hierarchy|::enforce_root_quota(eng, vol, @gc_p.bytes[0..gc_p.len], "HIERARCHY"),
+            false -> false
+        };
+        _ = blocks? |io|::remove_path(@gc_p.bytes[0..gc_p.len]);
+        let cm_ok: bool = match q_ok {
+            true ->
+                match blocks? |heng|::engine_commit(eng, vol) {
+                    |heng|::TxOutcome::Ok -> true,
+                    _ -> false
+                },
+            false -> false
+        };
+        transition cm_ok {
+            true -> done_h(bak),
+            _ -> fail("upgrade-hierarchy: commit failed")
+        }
+    }
+    machine done_h(
+        bak: @|io|::PathBuf
+    ) -> bool
+        requires bak.len <= |io|::PATH_CAP
+        reaches |proc_auth|::StandardOutput
+    {
+        |io|::out_str("HIERARCHY: installed names, media indexes and matrix configuration; backup ");
+        |io|::out_str(@bak.bytes[0..bak.len]);
+        |io|::out_nl();
+        true
+    }
+}
+
+// --- `inspect-hierarchy IMAGE OFFSET BYTES` ---
+public machine cmd_inspect_hierarchy(
+    image_path: @[u8],
+    offset: u64,
+    bytes: u64
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let oa: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
+    transition oa {
+        |fs|::OpenResult::Ok { file } -> blocks? with_f(file, offset, bytes),
+        _ -> fail("inspect-hierarchy: cannot open image")
+    }
+    machine fail(
+        msg: @[u8]
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+    machine with_f(
+        f: |fs|::File,
+        offset: u64,
+        bytes: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery
+    {
+        let ok: bool = blocks? do_insp(f, offset, bytes);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine do_insp(
+        f: |fs|::File,
+        offset: u64,
+        bytes: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery
+    {
+        mutable vol: |hvol|::HostVolume;
+        let vo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(f, offset, bytes, @mutable vol);
+        let ok: bool = match vo {
+            |hvol|::VolumeOpenOutcome::Ready -> true,
+            _ -> false
+        };
+        transition ok {
+            true -> blocks? open_e(@mutable vol),
+            _ -> fail("inspect-hierarchy: invalid volume")
+        }
+    }
+    machine open_e(
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        mutable eng: |heng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let eo: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eng, vol, @vid, pages);
+        let ok: bool = match eo {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        transition ok {
+            true -> blocks? dump(@eng, vol),
+            _ -> fail("inspect-hierarchy: cannot open CoW engine")
+        }
+    }
+    machine dump(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let qk: [u8; 2] = |records|::quota_key(0u8);
+        let qr: |hst|::OptU64 = blocks? |hst|::store_read_word(eng, vol, @qk[..]);
+        transition qr {
+            |hst|::OptU64::Some { value as charged } -> blocks? print_q_and_scan(eng, vol, charged),
+            _ -> fail("inspect-hierarchy: missing root quota")
+        }
+    }
+    machine print_q_and_scan(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        charged: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        |io|::out_str("QUOTA root=0 charged=");
+        |io|::out_u64(charged);
+        |io|::out_str(" limit=");
+        |io|::out_u64(|records|::ROOT_QUOTA);
+        |io|::out_nl();
+        let hk0: [u8; 10] = |records|::head_key(0u8, 0u64);
+        mutable cur: |eng_page|::KeyBuf = |hst|::keybuf_from(@hk0[..]);
+        mutable found: |eng_page|::KeyBuf;
+        mutable hbuf: [u8; 56];
+        mutable mbuf: [u8; 64];
+        blocks? scan(eng, vol, @mutable cur, @mutable found, @mutable hbuf, @mutable mbuf)
+    }
+    machine scan(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        mbuf: @mutable [u8; 64]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let s: |heng|::GetOutcome = blocks? |hst|::engine_next_gte_keybuf(eng, vol, cur, found);
+        transition s {
+            |heng|::GetOutcome::Found { len } -> blocks? chk(eng, vol, cur, found, hbuf, mbuf, len),
+            _ -> (true)
+        }
+    }
+    machine chk(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        mbuf: @mutable [u8; 64],
+        vlen: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let is_h: bool = found.len == 10u64 && found.bytes[0] == 0u8 && found.bytes[1] == 104u8;
+        transition is_h {
+            true -> blocks? show_one(eng, vol, cur, found, hbuf, mbuf, vlen),
+            _ -> (true)
+        }
+    }
+    machine show_one(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        mbuf: @mutable [u8; 64],
+        vlen: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition vlen == 56u64 {
+            true -> blocks? print_obj(eng, vol, cur, found, hbuf, mbuf),
+            _ -> blocks? adv(eng, vol, cur, found, hbuf, mbuf)
+        }
+    }
+    machine print_obj(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        mbuf: @mutable [u8; 64]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let g: |heng|::GetOutcome = blocks? |hst|::engine_get_keybuf(eng, vol, found, @mutable hbuf[..]);
+        let id: u64 = |io|::get_u64_be(@found.bytes[..], 2u64);
+        let parent: u64 = |io|::get_u64_le(@hbuf[..], 48u64);
+        let tk: [u8; 18] = |records|::edge_key(0u8, parent, id);
+        let mg: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @tk[..], @mutable mbuf[..]);
+        |io|::out_str("OBJECT ");
+        |io|::out_u64(id);
+        |io|::out_str(" parent=");
+        |io|::out_u64(parent);
+        |io|::out_str(" manifest=");
+        |io|::out_hex(@hbuf[8..40]);
+        |io|::out_str(" name=");
+        print_name(mg, mbuf);
+        |io|::out_nl();
+        blocks? adv(eng, vol, cur, found, hbuf, mbuf)
+    }
+    machine print_name(
+        mg: |heng|::GetOutcome,
+        mbuf: @[u8; 64]
+    )
+        reaches |proc_auth|::StandardOutput
+    {
+        transition mg {
+            |heng|::GetOutcome::Found { len } -> print_meta(mbuf, len),
+            _ -> |io|::out_str("None")
+        }
+    }
+    machine print_meta(
+        mbuf: @[u8; 64],
+        len: u64
+    )
+        reaches |proc_auth|::StandardOutput
+    {
+        transition len == 64u64 {
+            true -> decode_and_print(mbuf),
+            _ -> |io|::out_str("None")
+        }
+    }
+    machine decode_and_print(
+        mbuf: @[u8; 64]
+    )
+        reaches |proc_auth|::StandardOutput
+    {
+        let dec: |metadata|::MetadataOutcome = |metadata|::decode(@mbuf[..]);
+        transition dec {
+            |metadata|::MetadataOutcome::Valid { value } -> print_some(@value.name),
+            _ -> |io|::out_str("None")
+        }
+    }
+    machine print_some(
+        name: @[u8; 32]
+    )
+        reaches |proc_auth|::StandardOutput
+    {
+        let nlen: u64 = |metadata|::text_len(name);
+        |io|::out_str("Some(\"");
+        |io|::out_str(@name[0..nlen]);
+        |io|::out_str("\")");
+    }
+    machine adv(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        mbuf: @mutable [u8; 64]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let nxt: |hst|::NextKeyOutcome = |hst|::next_key_after(found);
+        transition nxt {
+            |hst|::NextKeyOutcome::Ok { key } -> blocks? cont(eng, vol, cur, found, hbuf, mbuf, key),
+            _ -> (true)
+        }
+    }
+    machine cont(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        hbuf: @mutable [u8; 56],
+        mbuf: @mutable [u8; 64],
+        key: |eng_page|::KeyBuf
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        $cur = key;
+        blocks? scan(eng, vol, cur, found, hbuf, mbuf)
+    }
+}

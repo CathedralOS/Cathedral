@@ -1,0 +1,103 @@
+use budgets.omg as bud;
+use profile/fields.omg;
+use profile/output.omg;
+use profile/programs.omg;
+use profile/realm.omg;
+use profile/startup.omg;
+
+public machine profile_self_test(
+) -> bool
+    reaches none
+    terminates?
+{
+    let ok1: bool = test_programs();
+    let ok2: bool = test_realm();
+    let ok3: bool = test_startup();
+    ok1 && ok2 && ok3
+
+    machine test_programs(
+    ) -> bool
+        terminates?
+    {
+        mutable out: |output|::PlanOut;
+        |programs|::plan_programs(
+            "{\"startup\": {\"programs\": [{\"folder\": true}, {\"package\": \"app-a\", \"inside\": 0, \"display_title\": \"APP A\"}]}}",
+            @mutable out
+        );
+        let n0: u64 = |fields|::clamp_u64(out.len, |output|::PLAN_OUT_CAP);
+        let good: bool = out.err == |output|::PERR_OK && |bud|::slice_eq(@out.bytes[0..n0], "0\t0\t1\t\n1\t1\t0\tapp-a\n");
+
+        |programs|::plan_programs("{\"startup\": {\"programs\": [{\"package\": \"a\", \"inside\": 0}]}}", @mutable out);
+        let b_in: bool = out.err == |output|::PERR_INSIDE;
+
+        |programs|::plan_programs("{\"startup\": {\"programs\": [{\"package\": \"a\", \"clock\": true}]}}", @mutable out);
+        let b_res: bool = out.err == |output|::PERR_STORE_RESOURCES;
+
+        |programs|::plan_programs("{\"startup\": {\"programs\": [{\"package\": \"a\", \"display_title\": \" BAD\"}]}}", @mutable out);
+        let b_tit: bool = out.err == |output|::PERR_TITLE;
+
+        good && b_in && b_res && b_tit
+    }
+
+    machine test_realm(
+    ) -> bool
+        terminates?
+    {
+        mutable out: |output|::PlanOut;
+        |realm|::plan_realm(
+            "{\"startup\": {\"realm_programs\": [{\"path\": \"Apps\", \"folder\": true}, {\"path\": \"Apps/Notes\", \"package\": \"cathedral-notes\", \"display_title\": \"NOTES\"}, {\"path\": \"Apps/Cfg\", \"matrix_config\": true}, {\"path\": \"Nested\", \"copy\": \"Apps\"}, {\"path\": \"Nested/Apps\", \"copy\": \"Nested\"}, {\"path\": \"Nested/Apps/Extra\", \"folder\": true}]}}",
+            @mutable out
+        );
+        let n0: u64 = |fields|::clamp_u64(out.len, |output|::PLAN_OUT_CAP);
+        let good: bool = out.err == |output|::PERR_OK && |bud|::slice_eq(
+            @out.bytes[0..n0],
+            "0\tApps\tdir\t@folder\n1\tApps/Notes\tpkg\tcathedral-notes\n2\tApps/Cfg\tdir\t@matrix-config\n3\tNested\tdir\t@copy=Apps\n4\tNested/Apps\tdir\t@copy=Nested\n5\tNested/Apps/Extra\tdir\t@folder\n"
+        );
+
+        |realm|::plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A/B\", \"folder\": true}]}}", @mutable out);
+        let b_par: bool = out.err == |output|::PERR_REALM_PARENT;
+
+        |realm|::plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\", \"folder\": true}, {\"path\": \"A\", \"folder\": true}]}}", @mutable out);
+        let b_dup: bool = out.err == |output|::PERR_REALM_PATH;
+
+        |realm|::plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\", \"package\": \"p\", \"folder\": true}]}}", @mutable out);
+        let b_both: bool = out.err == |output|::PERR_REALM_BOTH;
+
+        |realm|::plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\"}]}}", @mutable out);
+        let b_nodir: bool = out.err == |output|::PERR_REALM_NO_DIR;
+
+        |realm|::plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\", \"copy\": \"Missing\"}]}}", @mutable out);
+        let b_copy: bool = out.err == |output|::PERR_REALM_COPY;
+
+        |realm|::plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\", \"package\": \"p\", \"disk\": true}]}}", @mutable out);
+        let b_res: bool = out.err == |output|::PERR_REALM_RESOURCES;
+
+        good && b_par && b_dup && b_both && b_nodir && b_copy && b_res
+    }
+
+    machine test_startup(
+    ) -> bool
+        terminates?
+    {
+        mutable out: |output|::PlanOut;
+        |startup|::plan_startup(
+            "{\"initial\": {\"private_pages\": 8, \"shared_pages\": 16, \"clock\": true}, \"launches\": [{\"framebuffer\": true, \"private_pages\": 4, \"argument\": 42}], \"executables\": [{\"package\": \"x\", \"argument\": 7}], \"links\": [[1, 2], [3, 4]], \"dynamic_tasks\": 2}",
+            @mutable out
+        );
+        let good: bool = out.err == |output|::PERR_OK && out.len > 0;
+
+        |startup|::plan_startup("{\"initial\": {\"private_pages\": 1025}}", @mutable out);
+        let b_ip: bool = out.err == |output|::PERR_INIT_PRIVATE;
+
+        |startup|::plan_startup("{\"initial\": {}, \"executables\": [{},{},{},{},{},{},{},{}]}", @mutable out);
+        let b_gr: bool = out.err == |output|::PERR_GRANTS;
+
+        |startup|::plan_startup("{\"initial\": {}, \"executables\": [{\"clock\": true}]}", @mutable out);
+        let b_er: bool = out.err == |output|::PERR_EXEC_RESOURCES;
+
+        |startup|::plan_startup("{\"initial\": {}, \"launches\": [{\"argument\": -1}]}", @mutable out);
+        let b_la: bool = out.err == |output|::PERR_LAUNCH_ARG;
+
+        good && b_ip && b_gr && b_er && b_la
+    }
+}

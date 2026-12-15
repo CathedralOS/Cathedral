@@ -1,0 +1,514 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {eng}/page.omg as eng_page;
+use {db}/records.omg;
+use io.omg;
+use host_volume.omg as hvol;
+use host_engine.omg as heng;
+use host_store.omg as hst;
+use install/roots.omg;
+
+public machine do_hierarchy_plan(
+    eng: @mutable |heng|::Engine,
+    vol: @mutable |hvol|::HostVolume
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    let d1: bool = blocks? |hst|::store_describe(eng, vol, 0u8, 1u64, "Login", "application/x-executable");
+    let d2: bool = blocks? |hst|::store_describe(eng, vol, 0u8, 2u64, "Users", "");
+    let d3: bool = blocks? |hst|::store_describe(eng, vol, 0u8, 3u64, "Template", "application/x-executable");
+    let d4: bool = blocks? |hst|::store_describe(eng, vol, 0u8, 4u64, "Desktop", "application/x-executable");
+    let d5: bool = blocks? |hst|::store_describe(eng, vol, 0u8, 5u64, "Notes", "application/x-executable");
+    let d6: bool = blocks? |hst|::store_describe(eng, vol, 0u8, 6u64, "Colors", "application/x-executable");
+    transition d1 && d2 && d3 && d4 && d5 && d6 {
+        true -> blocks? find_users(eng, vol),
+        _ -> fail("hierarchy: failed describing stock roots 1..6")
+    }
+    machine fail(
+        msg: @[u8]
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+    machine find_users(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        mutable users: |roots|::U64List;
+        let ok: bool = blocks? |roots|::collect_stock_roots(eng, vol, @mutable users);
+        transition ok && users.count <= |roots|::MAX_USERS {
+            true -> blocks? describe_users(eng, vol, @users, 1u64),
+            _ -> fail("hierarchy: failed collecting users")
+        }
+    }
+    machine describe_users(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        users: @|roots|::U64List,
+        idx: u64
+    ) -> bool
+        requires users.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition idx < users.count {
+            true -> blocks? desc_one_user(eng, vol, users, idx),
+            _ -> blocks? process_each_user(eng, vol, users, 0u64)
+        }
+    }
+    machine desc_one_user(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        users: @|roots|::U64List,
+        idx: u64
+    ) -> bool
+        requires idx < users.count && users.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        mutable name: [u8; 32];
+        let pfx: [u8; 5] = "User ";
+        |io|::copy_bytes(@mutable name[..], 0u64, @pfx[..], 0u64, 5u64);
+        mutable d_buf: [u8; 24];
+        let d_len: u64 = |io|::fmt_u64(idx, @mutable d_buf);
+        let n_len: u64 = 5u64 + d_len;
+        blocks? do_desc_u(eng, vol, users, idx, @mutable name, @d_buf, d_len, n_len)
+    }
+    machine do_desc_u(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        users: @|roots|::U64List,
+        idx: u64,
+        name: @mutable [u8; 32],
+        d_buf: @[u8; 24],
+        d_len: u64,
+        n_len: u64
+    ) -> bool
+        requires idx < users.count && users.count <= |roots|::MAX_USERS && d_len <= 24u64 && n_len == 5u64 + d_len && n_len <= 32u64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        |io|::copy_bytes(@mutable name[..], 5u64, @d_buf[..], 0u64, d_len);
+        let ok: bool = blocks? |hst|::store_describe(eng, vol, 0u8, users.items[idx], @name[0..n_len], "application/x-executable");
+        transition ok {
+            true -> blocks? describe_users(eng, vol, users, idx + 1u64),
+            _ -> fail("hierarchy: failed describing user")
+        }
+    }
+    machine process_each_user(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        users: @|roots|::U64List,
+        idx: u64
+    ) -> bool
+        requires users.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition idx < users.count {
+            true -> blocks? proc_user(eng, vol, users, idx),
+            _ -> blocks? recompute_q(eng, vol)
+        }
+    }
+    machine recompute_q(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let qr: |hst|::OptU64 = blocks? |hst|::store_recompute_quota(eng, vol, 0u8);
+        match qr {
+            |hst|::OptU64::Some { value } -> true,
+            _ -> fail("hierarchy: failed recomputing quota")
+        }
+    }
+    machine proc_user(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        users: @|roots|::U64List,
+        idx: u64
+    ) -> bool
+        requires idx < users.count && users.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let user: u64 = users.items[idx];
+        let ok1: bool = blocks? desc_user_children(eng, vol, user);
+        let ok2: bool = match ok1 {
+            true -> blocks? ensure_matrix_config(eng, vol, user),
+            false -> false
+        };
+        transition ok2 {
+            true -> blocks? process_each_user(eng, vol, users, idx + 1u64),
+            _ -> fail("hierarchy: failed describing user children or Matrix config")
+        }
+    }
+    machine desc_user_children(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        mutable kids: |roots|::U64List;
+        kids.count = 0u64;
+        let tk0: [u8; 18] = |records|::edge_key(0u8, user, 0u64);
+        mutable cur: |eng_page|::KeyBuf = |hst|::keybuf_from(@tk0[..]);
+        mutable found: |eng_page|::KeyBuf;
+        blocks? scan_kids(eng, vol, @tk0[0..10], @mutable cur, @mutable found, @mutable kids)
+    }
+    machine scan_kids(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        pfx: @[u8],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        kids: @mutable |roots|::U64List
+    ) -> bool
+        requires pfx.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let s: |heng|::GetOutcome = blocks? |hst|::engine_next_gte_keybuf(eng, vol, cur, found);
+        transition s {
+            |heng|::GetOutcome::Found { len } -> blocks? check_kid(eng, vol, pfx, cur, found, kids),
+            _ -> blocks? name_kids(eng, vol, kids, 0u64)
+        }
+    }
+    machine check_kid(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        pfx: @[u8],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        kids: @mutable |roots|::U64List
+    ) -> bool
+        requires pfx.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let ok: bool = found.len == 18u64 && |io|::bytes_eq(@found.bytes[0..10], pfx);
+        transition ok {
+            true -> blocks? push_kid(eng, vol, pfx, cur, found, kids),
+            _ -> blocks? name_kids(eng, vol, kids, 0u64)
+        }
+    }
+    machine push_kid(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        pfx: @[u8],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        kids: @mutable |roots|::U64List
+    ) -> bool
+        requires pfx.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let cid: u64 = |io|::get_u64_be(@found.bytes[..], 10u64);
+        let cnt: u64 = kids.count;
+        transition cnt < |roots|::MAX_USERS {
+            true -> blocks? do_pk(eng, vol, pfx, cur, found, kids, cnt, cid),
+            _ -> blocks? adv_k(eng, vol, pfx, cur, found, kids)
+        }
+    }
+    machine do_pk(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        pfx: @[u8],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        kids: @mutable |roots|::U64List,
+        cnt: u64,
+        cid: u64
+    ) -> bool
+        requires pfx.length == 10u64 && cnt < |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        kids.items[cnt] = cid;
+        kids.count = cnt + 1u64;
+        blocks? adv_k(eng, vol, pfx, cur, found, kids)
+    }
+    machine adv_k(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        pfx: @[u8],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        kids: @mutable |roots|::U64List
+    ) -> bool
+        requires pfx.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let nxt: |hst|::NextKeyOutcome = |hst|::next_key_after(found);
+        transition nxt {
+            |hst|::NextKeyOutcome::Ok { key } -> blocks? cont_k(eng, vol, pfx, cur, found, kids, key),
+            _ -> blocks? name_kids(eng, vol, kids, 0u64)
+        }
+    }
+    machine cont_k(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        pfx: @[u8],
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        kids: @mutable |roots|::U64List,
+        key: |eng_page|::KeyBuf
+    ) -> bool
+        requires pfx.length == 10u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        $cur = key;
+        blocks? scan_kids(eng, vol, pfx, cur, found, kids)
+    }
+    machine name_kids(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        kids: @|roots|::U64List,
+        idx: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition idx < kids.count && kids.count <= |roots|::MAX_USERS {
+            true -> blocks? name_one_kid(eng, vol, kids, idx),
+            _ -> (true)
+        }
+    }
+    machine name_one_kid(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        kids: @|roots|::U64List,
+        idx: u64
+    ) -> bool
+        requires idx < kids.count && kids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let cid: u64 = kids.items[idx];
+        let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, cid);
+        transition hr {
+            |records|::HeadOutcome::Valid { head } -> blocks? match_kid_tpl(eng, vol, kids, idx, cid, @head.manifest),
+            _ -> blocks? name_kids(eng, vol, kids, idx + 1u64)
+        }
+    }
+    machine match_kid_tpl(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        kids: @|roots|::U64List,
+        idx: u64,
+        cid: u64,
+        dig: @[u8; 32]
+    ) -> bool
+        requires idx < kids.count && kids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let m4: bool = blocks? |roots|::manifest_in_template_events(eng, vol, 4u64, dig);
+        let m5: bool = match m4 {
+            true -> false,
+            false -> blocks? |roots|::manifest_in_template_events(eng, vol, 5u64, dig)
+        };
+        let m6: bool = match m4 || m5 {
+            true -> false,
+            false -> blocks? |roots|::manifest_in_template_events(eng, vol, 6u64, dig)
+        };
+        let ok: bool = match {
+            m4 -> blocks? |hst|::store_describe(eng, vol, 0u8, cid, "Desktop", "application/x-executable"),
+            m5 -> blocks? |hst|::store_describe(eng, vol, 0u8, cid, "Notes", "application/x-executable"),
+            m6 -> blocks? |hst|::store_describe(eng, vol, 0u8, cid, "Colors", "application/x-executable"),
+            _ -> true
+        };
+        transition ok {
+            true -> blocks? name_kids(eng, vol, kids, idx + 1u64),
+            _ -> (false)
+        }
+    }
+    machine ensure_matrix_config(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let ex: |hst|::OptU64 = blocks? |hst|::store_named(eng, vol, 0u8, user, "Matrix");
+        transition ex {
+            |hst|::OptU64::Some { value } -> (true),
+            |hst|::OptU64::None -> blocks? insert_default_cfg(eng, vol, user),
+            _ -> (false)
+        }
+    }
+    machine insert_default_cfg(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? put_cfg(eng, vol, id, user),
+            _ -> (false)
+        }
+    }
+    machine put_cfg(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        user: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let cfg: |hst|::MatrixConfig = |hst|::matrix_config_default();
+        let enc: [u8; 104] = |hst|::matrix_config_encode(@cfg);
+        let p: bool = blocks? |roots|::put_object_bytes(eng, vol, id, user, @enc[..]);
+        let d: bool = match p {
+            true -> blocks? |hst|::store_describe(eng, vol, 0u8, id, "Matrix", "application/x-matrix-config"),
+            false -> false
+        };
+        d
+    }
+}
+
+// --- Realm program installation (matching realm_programs::install) ---
+
+// Collect unreachable revisions while charged > ROOT_QUOTA.
+public machine enforce_root_quota(
+    eng: @mutable |heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    gc_path: @[u8],
+    tag: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let qr: |hst|::OptU64 = blocks? |hst|::store_recompute_quota(eng, vol, 0u8);
+    transition qr {
+        |hst|::OptU64::Some { value as initial } -> blocks? loop_q(eng, vol, gc_path, tag, initial, initial),
+        _ -> fail("quota: failed reading root quota")
+    }
+    machine fail(
+        msg: @[u8]
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+    machine loop_q(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @[u8],
+        tag: @[u8],
+        initial: u64,
+        charged: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition charged <= |records|::ROOT_QUOTA {
+            true -> finish_q(tag, initial, charged),
+            _ -> blocks? gc_pass(eng, vol, gc_path, tag, initial)
+        }
+    }
+    machine finish_q(
+        tag: @[u8],
+        initial: u64,
+        charged: u64
+    ) -> bool
+        reaches |proc_auth|::StandardOutput
+    {
+        transition charged != initial {
+            true -> print_gc(tag, initial, charged),
+            _ -> (true)
+        }
+    }
+    machine print_gc(
+        tag: @[u8],
+        initial: u64,
+        charged: u64
+    ) -> bool
+        reaches |proc_auth|::StandardOutput
+    {
+        |io|::out_str(tag);
+        |io|::out_str(": collected unreachable revisions; charged bytes ");
+        |io|::out_u64(initial);
+        |io|::out_str(" -> ");
+        |io|::out_u64(charged);
+        |io|::out_nl();
+        true
+    }
+    machine gc_pass(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @[u8],
+        tag: @[u8],
+        initial: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let r: |hst|::CollectOutcome = blocks? |hst|::store_collect_root(eng, vol, 0u8, gc_path);
+        transition r {
+            |hst|::CollectOutcome::Ok { removed, charged } -> blocks? check_prog(eng, vol, gc_path, tag, initial, removed, charged),
+            _ -> fail("quota: reachability collection failed")
+        }
+    }
+    machine check_prog(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @[u8],
+        tag: @[u8],
+        initial: u64,
+        removed: u64,
+        charged: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition {
+            charged <= |records|::ROOT_QUOTA -> finish_q(tag, initial, charged),
+            removed == 0u64 -> fail("live/pinned content exceeds root quota; no upgrade changes published"),
+            _ -> blocks? loop_q(eng, vol, gc_path, tag, initial, charged)
+        }
+    }
+}

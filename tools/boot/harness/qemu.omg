@@ -1,0 +1,594 @@
+// Resolve firmware, encode QEMU arguments and launch the selected runner.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use util.omg as u;
+use modes.omg;
+
+// Parse newline-separated OVMF flags from `qemu-runner --resolve-ovmf` (up to 4 tokens).
+public data OvmfArgs {
+    toks: [|u|::PathBuf; 4];
+    count: u64;
+}
+
+public machine parse_lines_4(
+    raw: @[u8],
+    dst: @mutable OvmfArgs
+)
+    reaches none
+{
+    dst.count = 0;
+    walk(raw, 0, raw.length, dst)
+    machine walk(
+        raw: @[u8],
+        pos: u64,
+        fuel: u64,
+        dst: @mutable OvmfArgs
+    )
+        requires pos <= raw.length
+        terminates by fuel
+    {
+        transition fuel > 0 && pos < raw.length && dst.count < 4 {
+            true -> {
+                let nl: u64 = |u|::find_byte(raw, pos, 10);
+                let end: u64 = match nl > pos && raw[nl - 1] == 13 {
+                    true -> nl - 1,
+                    false -> nl
+                };
+                let line: @[u8] = @raw[pos..end];
+                match line.length > 0 {
+                    true -> {
+                        let idx: u64 = dst.count;
+                        _ = |u|::p_set(@mutable dst.toks[idx], line);
+                        dst.count = idx + 1;
+                    },
+                    false -> {}
+                };
+                let next: u64 = match nl < raw.length {
+                    true -> nl + 1,
+                    false -> raw.length
+                };
+                transition next > pos && next <= raw.length {
+                    true -> walk(raw, next, fuel - 1, dst),
+                    false -> {}
+                }
+            },
+            false -> {}
+        }
+    }
+}
+
+// The verified Preview disk is an immutable base for disposable runs.
+public machine format_disk_drive_arg(
+    disk_path: @[u8],
+    snapshot: bool,
+    dst: @mutable |u|::PathBuf
+) -> bool
+    reaches none
+{
+    let ok0: bool = |u|::p_set(
+        dst,
+        match snapshot {
+            true -> "if=none,id=cathedral-data,format=raw,snapshot=on,file=",
+            false -> "if=none,id=cathedral-data,format=raw,cache=writeback,file="
+        }
+    );
+    match ok0 {
+        true -> append_escaped(dst, disk_path, 0),
+        false -> false
+    }
+    machine append_escaped(
+        dst: @mutable |u|::PathBuf,
+        s: @[u8],
+        i: u64
+    ) -> bool
+        requires i <= s.length
+        terminates by s.length - i
+    {
+        transition i < s.length {
+            true -> {
+                let ok: bool = match s[i] == 44 {
+                    true -> |u|::p_append(dst, ",,"),
+                    false -> |u|::p_append(dst, @s[i..(i + 1)])
+                };
+                match ok {
+                    true -> append_escaped(dst, s, i + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+// Assemble `<prefix...> -- <qemu ...> [ovmf] [esp] [ata-disk] [-nographic]` and spawn `exe`
+// without mutating an array of borrowed slices.
+public machine spawn_with_qemu<'a>(
+    exe: @[u8],
+    prefix: @[@'a[u8]],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    oa: @'a OvmfArgs,
+    has_disk: bool,
+    disk_drive_arg: @'a[u8],
+    nographic: bool,
+    repo: @[u8]
+) -> i32
+    requires prefix.length <= 7 && (oa.count == 2 || oa.count == 4)
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+{
+    blocks? spawn_machine(exe, prefix, memory_mib, qemu_exe, oa, has_disk, disk_drive_arg, nographic, repo, "tcg")
+}
+
+public machine spawn_machine<'a>(
+    exe: @[u8],
+    prefix: @[@'a[u8]],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    oa: @'a OvmfArgs,
+    has_disk: bool,
+    disk_drive_arg: @'a[u8],
+    nographic: bool,
+    repo: @[u8],
+    accelerator: @'a[u8]
+) -> i32
+    requires prefix.length <= 7 && (oa.count == 2 || oa.count == 4)
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+{
+    let cpu: @'a[u8] = match |u|::bytes_eq(accelerator, "kvm") {
+        true -> "host",
+        false -> "Haswell"
+    };
+    // The ordinary desktop uses QEMU's host display and sound backend. Keep
+    // automated suites headless; audio-test owns its own captured WAV backend.
+    let windowed: bool = prefix.length == 2 && (|u|::bytes_eq(prefix[0], "--interactive") || |u|::bytes_eq(prefix[0], "--stage-interactive"));
+    let uart: bool = prefix.length == 5 && |u|::bytes_eq(prefix[0], "--uart-protocol");
+    let edu: bool = prefix.length == 5 && |u|::bytes_eq(prefix[0], "--edu-protocol");
+    let chat: bool = prefix.length == 5 && |u|::bytes_eq(prefix[4], |modes|::protocol_marker("network-chat"));
+    let alice: bool = prefix.length == 5 && |u|::bytes_eq(prefix[4], |modes|::protocol_marker("chat-alice"));
+    let bob: bool = prefix.length == 5 && |u|::bytes_eq(prefix[4], |modes|::protocol_marker("chat-bob"));
+    let network: bool = alice || bob || chat || (prefix.length == 5 && |u|::bytes_eq(prefix[4], |modes|::protocol_marker("network-test")));
+    let net_option: @'a[u8] = match network {
+        true -> "-netdev",
+        false -> "-nic"
+    };
+    let net_value: @'a[u8] = match {
+        alice || bob -> "stream,id=lab,addr.type=unix,addr.path=chat.sock,server=off",
+        chat -> "socket,id=lab,udp=127.0.0.1:41670,localaddr=127.0.0.1:41671",
+        network -> "user,id=lab,restrict=on,ipv6=off",
+        _ -> "none"
+    };
+    let device_option: @'a[u8] = match windowed || uart || edu || network {
+        true -> "-device",
+        false -> "-display"
+    };
+    let device_value: @'a[u8] = match {
+        bob -> "virtio-net-pci,netdev=lab,addr=19.0,disable-modern=on,disable-legacy=off,romfile=,mac=52:54:00:12:34:57",
+        network -> "virtio-net-pci,netdev=lab,addr=19.0,disable-modern=on,disable-legacy=off,romfile=,mac=52:54:00:12:34:56",
+        windowed -> "AC97",
+        uart -> "isa-serial,index=1",
+        edu -> "edu,addr=19.0",
+        _ -> "none"
+    };
+    let env: [@'a[u8]; 0] = [];
+    let start: u64 = 7 - prefix.length;
+    let p0: @'a[u8] = p_at(prefix, start, 0);
+    let p1: @'a[u8] = p_at(prefix, start, 1);
+    let p2: @'a[u8] = p_at(prefix, start, 2);
+    let p3: @'a[u8] = p_at(prefix, start, 3);
+    let p4: @'a[u8] = p_at(prefix, start, 4);
+    let p5: @'a[u8] = p_at(prefix, start, 5);
+    let p6: @'a[u8] = p_at(prefix, start, 6);
+    let o0: @'a[u8] = |u|::pslice(@oa.toks[0]);
+    let o1: @'a[u8] = |u|::pslice(@oa.toks[1]);
+    let o2: @'a[u8] = |u|::pslice(@oa.toks[2]);
+    let o3: @'a[u8] = |u|::pslice(@oa.toks[3]);
+    let ng_trim: u64 = match nographic {
+        true -> 0,
+        false -> 1
+    };
+    match oa.count == 4 {
+        true ->
+            match has_disk {
+                true -> {
+                    let av: [@'a[u8]; 41] = [
+                        p0,
+                        p1,
+                        p2,
+                        p3,
+                        p4,
+                        p5,
+                        p6,
+                        "--",
+                        qemu_exe,
+                        "-machine",
+                        "q35",
+                        "-cpu",
+                        cpu,
+                        "-accel",
+                        accelerator,
+                        "-smp",
+                        "1",
+                        "-m",
+                        memory_mib,
+                        "-device",
+                        "virtio-tablet-pci",
+                        o0,
+                        o1,
+                        o2,
+                        o3,
+                        "-drive",
+                        "format=raw,snapshot=on,file=fat:esp",
+                        net_option,
+                        net_value,
+                        "-monitor",
+                        "none",
+                        "-no-reboot",
+                        device_option,
+                        device_value,
+                        "-device",
+                        "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
+                        "-drive",
+                        disk_drive_arg,
+                        "-device",
+                        "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA",
+                        "-nographic"
+                    ];
+                    blocks? |u|::spawn_inherit(exe, @av[start..(41 - ng_trim)], repo, @env[..])
+                },
+                false -> {
+                    let av: [@'a[u8]; 35] = [
+                        p0,
+                        p1,
+                        p2,
+                        p3,
+                        p4,
+                        p5,
+                        p6,
+                        "--",
+                        qemu_exe,
+                        "-machine",
+                        "q35",
+                        "-cpu",
+                        cpu,
+                        "-accel",
+                        accelerator,
+                        "-smp",
+                        "1",
+                        "-m",
+                        memory_mib,
+                        "-device",
+                        "virtio-tablet-pci",
+                        o0,
+                        o1,
+                        o2,
+                        o3,
+                        "-drive",
+                        "format=raw,snapshot=on,file=fat:esp",
+                        net_option,
+                        net_value,
+                        "-monitor",
+                        "none",
+                        "-no-reboot",
+                        device_option,
+                        device_value,
+                        "-nographic"
+                    ];
+                    blocks? |u|::spawn_inherit(exe, @av[start..(35 - ng_trim)], repo, @env[..])
+                }
+            },
+        false ->
+            match has_disk {
+                true -> {
+                    let av: [@'a[u8]; 39] = [
+                        p0,
+                        p1,
+                        p2,
+                        p3,
+                        p4,
+                        p5,
+                        p6,
+                        "--",
+                        qemu_exe,
+                        "-machine",
+                        "q35",
+                        "-cpu",
+                        cpu,
+                        "-accel",
+                        accelerator,
+                        "-smp",
+                        "1",
+                        "-m",
+                        memory_mib,
+                        "-device",
+                        "virtio-tablet-pci",
+                        o0,
+                        o1,
+                        "-drive",
+                        "format=raw,snapshot=on,file=fat:esp",
+                        net_option,
+                        net_value,
+                        "-monitor",
+                        "none",
+                        "-no-reboot",
+                        device_option,
+                        device_value,
+                        "-device",
+                        "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
+                        "-drive",
+                        disk_drive_arg,
+                        "-device",
+                        "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA",
+                        "-nographic"
+                    ];
+                    blocks? |u|::spawn_inherit(exe, @av[start..(39 - ng_trim)], repo, @env[..])
+                },
+                false -> {
+                    let av: [@'a[u8]; 33] = [
+                        p0,
+                        p1,
+                        p2,
+                        p3,
+                        p4,
+                        p5,
+                        p6,
+                        "--",
+                        qemu_exe,
+                        "-machine",
+                        "q35",
+                        "-cpu",
+                        cpu,
+                        "-accel",
+                        accelerator,
+                        "-smp",
+                        "1",
+                        "-m",
+                        memory_mib,
+                        "-device",
+                        "virtio-tablet-pci",
+                        o0,
+                        o1,
+                        "-drive",
+                        "format=raw,snapshot=on,file=fat:esp",
+                        net_option,
+                        net_value,
+                        "-monitor",
+                        "none",
+                        "-no-reboot",
+                        device_option,
+                        device_value,
+                        "-nographic"
+                    ];
+                    blocks? |u|::spawn_inherit(exe, @av[start..(33 - ng_trim)], repo, @env[..])
+                }
+            }
+    }
+
+    machine p_at<'b>(
+        src: @[@'b[u8]],
+        start: u64,
+        slot: u64
+    ) -> @'b[u8]
+        requires start <= 7 && slot < 7
+        reaches none
+    {
+        match slot >= start {
+            true ->
+                match slot - start < src.length {
+                    true -> src[slot - start],
+                    false -> ""
+                },
+            false -> ""
+        }
+    }
+}
+
+// Format QEMU `-audiodev wav,id=snd0,out.frequency=48000,out.channels=2,out.format=s16,path=<escaped>` value.
+public machine format_audio_dev_arg(
+    wav_path: @[u8],
+    dst: @mutable |u|::PathBuf
+) -> bool
+    reaches none
+{
+    let ok0: bool = |u|::p_set(dst, "wav,id=snd0,out.frequency=48000,out.channels=2,out.format=s16,path=");
+    match ok0 {
+        true -> append_escaped(dst, wav_path, 0),
+        false -> false
+    }
+    machine append_escaped(
+        dst: @mutable |u|::PathBuf,
+        s: @[u8],
+        i: u64
+    ) -> bool
+        requires i <= s.length
+        terminates by s.length - i
+    {
+        transition i < s.length {
+            true -> {
+                let ok: bool = match s[i] == 44 {
+                    true -> |u|::p_append(dst, ",,"),
+                    false -> |u|::p_append(dst, @s[i..(i + 1)])
+                };
+                match ok {
+                    true -> append_escaped(dst, s, i + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+// Assemble `<prefix...> -- <qemu ...> [ovmf] [esp] -audiodev <audio_arg> -device ac97,audiodev=snd0 -nographic`
+// and spawn `exe` for the live AC'97 audio suite.
+public machine spawn_with_qemu_audio<'a>(
+    exe: @[u8],
+    prefix: @[@'a[u8]],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    oa: @'a OvmfArgs,
+    audio_arg: @'a[u8],
+    has_disk: bool,
+    disk_arg: @'a[u8],
+    repo: @[u8]
+) -> i32
+    requires prefix.length <= 7 && (oa.count == 2 || oa.count == 4)
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+{
+    let env: [@'a[u8]; 0] = [];
+    let start: u64 = 7 - prefix.length;
+    let p0: @'a[u8] = p_at(prefix, start, 0);
+    let p1: @'a[u8] = p_at(prefix, start, 1);
+    let p2: @'a[u8] = p_at(prefix, start, 2);
+    let p3: @'a[u8] = p_at(prefix, start, 3);
+    let p4: @'a[u8] = p_at(prefix, start, 4);
+    let p5: @'a[u8] = p_at(prefix, start, 5);
+    let p6: @'a[u8] = p_at(prefix, start, 6);
+    let o0: @'a[u8] = |u|::pslice(@oa.toks[0]);
+    let o1: @'a[u8] = |u|::pslice(@oa.toks[1]);
+    let o2: @'a[u8] = |u|::pslice(@oa.toks[2]);
+    let o3: @'a[u8] = |u|::pslice(@oa.toks[3]);
+    let trim: u64 = match has_disk {
+        true -> 0,
+        false -> 6
+    };
+    match oa.count == 4 {
+        true -> {
+            let av: [@'a[u8]; 45] = [
+                p0,
+                p1,
+                p2,
+                p3,
+                p4,
+                p5,
+                p6,
+                "--",
+                qemu_exe,
+                "-machine",
+                "q35",
+                "-cpu",
+                "Haswell",
+                "-accel",
+                "tcg",
+                "-smp",
+                "1",
+                "-m",
+                memory_mib,
+                "-device",
+                "virtio-tablet-pci",
+                o0,
+                o1,
+                o2,
+                o3,
+                "-drive",
+                "format=raw,snapshot=on,file=fat:esp",
+                "-nic",
+                "none",
+                "-monitor",
+                "none",
+                "-no-reboot",
+                "-display",
+                "none",
+                "-audiodev",
+                audio_arg,
+                "-device",
+                "ac97,audiodev=snd0",
+                "-nographic",
+                "-device",
+                "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
+                "-drive",
+                disk_arg,
+                "-device",
+                "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA"
+            ];
+            blocks? |u|::spawn_inherit(exe, @av[start..(45 - trim)], repo, @env[..])
+        },
+        false -> {
+            let av: [@'a[u8]; 43] = [
+                p0,
+                p1,
+                p2,
+                p3,
+                p4,
+                p5,
+                p6,
+                "--",
+                qemu_exe,
+                "-machine",
+                "q35",
+                "-cpu",
+                "Haswell",
+                "-accel",
+                "tcg",
+                "-smp",
+                "1",
+                "-m",
+                memory_mib,
+                "-device",
+                "virtio-tablet-pci",
+                o0,
+                o1,
+                "-drive",
+                "format=raw,snapshot=on,file=fat:esp",
+                "-nic",
+                "none",
+                "-monitor",
+                "none",
+                "-no-reboot",
+                "-display",
+                "none",
+                "-audiodev",
+                audio_arg,
+                "-device",
+                "ac97,audiodev=snd0",
+                "-nographic",
+                "-device",
+                "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
+                "-drive",
+                disk_arg,
+                "-device",
+                "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA"
+            ];
+            blocks? |u|::spawn_inherit(exe, @av[start..(43 - trim)], repo, @env[..])
+        }
+    }
+
+    machine p_at<'b>(
+        src: @[@'b[u8]],
+        start: u64,
+        slot: u64
+    ) -> @'b[u8]
+        requires start <= 7 && slot < 7
+        reaches none
+    {
+        match slot >= start {
+            true ->
+                match slot - start < src.length {
+                    true -> src[slot - start],
+                    false -> ""
+                },
+            false -> ""
+        }
+    }
+}
+
+public machine preserve_first_boot_serial(
+    out_dir: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable src_log: |u|::PathBuf;
+    mutable dst_log: |u|::PathBuf;
+    |u|::p_join(out_dir, "serial.log", @mutable src_log) && |u|::p_join(out_dir, "first-boot-serial.log", @mutable dst_log) && (blocks? |u|::copy_file(
+        |u|::pslice(@src_log),
+        |u|::pslice(@dst_log)
+    ))
+}

@@ -6,7 +6,7 @@ To change how a command works, follow its owner below. Open the project's
 
 | Working on | Start in | Follow |
 | --- | --- | --- |
-| Building or booting a guest | [boot](boot/) | [Command dispatch](boot/harness/main.omg) → [tool registry](boot/harness/projects/tools.omg) → [image](boot/image/), [QEMU](boot/qemu/) or [desktop scenarios](boot/desktop/) |
+| Building or booting a guest | [boot](boot/) | [Command dispatch](boot/harness/main.omg) → [boot](boot/harness/boot.omg) → [workloads](boot/harness/workloads/) or [QEMU](boot/qemu/) |
 | A Windows workspace | [desktop](desktop/) | [Entry](desktop/main.omg) → [workspace](desktop/workspace/), [windows](desktop/windows/) or [apps](desktop/apps/) |
 | Replaying guest behavior on the host | [hosted](hosted/) | [Kernel sessions](hosted/session/), [apps](hosted/apps/), [Matrix](hosted/matrix/) or [x64 interpreter](hosted/x64/) |
 | Compiler and hardware contracts | [checks](checks/) | [Canary registry](boot/harness/projects/canary.omg), [source layout](checks/source-layout/) or [process boundary](checks/boundary/) |
@@ -14,7 +14,7 @@ To change how a command works, follow its owner below. Open the project's
 | Disk state | [storage](storage/) | [Volume commands](storage/volume/main.omg) or [install and cold verification](storage/lab/main.omg) |
 | Network tests and chat | [network](network/) | [Lab](network/main.omg) or [nodes](network/nodes/) |
 
-The [boot harness](boot/harness/build.omg) coordinates builds and tests.
+The [boot harness](boot/harness/build.omg) coordinates builds and tests through its [tool registry](boot/harness/projects/tools.omg).
 The smaller [firmware harness](hosted/boot/harness-cli/) runs isolated
 entry fixtures. Code shipped in Cathedral lives in [source](../source/).
 Host binaries go under `build/host/`. The existing saved guest disk in

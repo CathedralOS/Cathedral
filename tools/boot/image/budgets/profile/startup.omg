@@ -1,0 +1,1688 @@
+use budgets.omg as bud;
+use profile/fields.omg;
+use profile/launch.omg;
+use profile/output.omg;
+
+const MAX_LINKS: u64 = 64;
+
+data StartupPlan {
+    err: u64;
+    has_initial: bool;
+    init_priv: u64;
+    init_shrd: u64;
+    init_clock: bool;
+    dynamic_tasks: u64;
+    has_launches: bool;
+    has_launch: bool;
+    launch_count: u64;
+    launches: [|launch|::LaunchSpec; 8];
+    single_launch: |launch|::LaunchSpec;
+    exec_count: u64;
+    exec_args: [u64; 8];
+    link_count: u64;
+    link_a: [u64; 64];
+    link_b: [u64; 64];
+}
+
+machine parse_initial_obj(
+    s: @[u8],
+    pos: u64,
+    sp: @mutable StartupPlan
+) -> |bud|::PosRes
+    reaches none
+    requires pos <= s.length
+    ensures result.next <= s.length
+    terminates?
+{
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, sp),
+        false -> fail_init(sp, |output|::PERR_JSON, p)
+    }
+
+    machine fail_init(
+        sp: @mutable StartupPlan,
+        code: u64,
+        next: u64
+    ) -> |bud|::PosRes
+        ensures result.next == next
+    {
+        sp.err = code;
+        |bud|::PosRes { ok: false, next: next }
+    }
+
+    machine chk_open(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 123 {
+            true -> start_f(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> fail_init(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine start_f(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_empty(s, p, sp),
+            false -> fail_init(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 125 {
+            true -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            false -> read_f(s, p, sp)
+        }
+    }
+
+    machine read_f(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), sp),
+            false -> fail_init(sp, |output|::PERR_JSON, kr.next)
+        }
+    }
+
+    machine chk_c(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires ks <= ke && ke <= s.length && p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p, sp),
+            false -> fail_init(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine ver_c(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires ks <= ke && ke <= s.length && p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, sp),
+            false -> fail_init(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine read_val(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires ks <= ke && ke <= s.length && p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "private_pages") -> do_priv(s, p, sp),
+            |bud|::slice_eq(k, "shared_pages") -> do_shrd(s, p, sp),
+            |bud|::slice_eq(k, "clock") -> do_clock(s, p, sp),
+            _ -> do_skip(s, p, sp)
+        }
+    }
+
+    machine do_priv(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, |launch|::MAX_PRIVATE_PAGES);
+        transition ir.ok {
+            true -> set_priv(s, ir.val, ir.next, sp),
+            false -> fail_init(sp, |output|::PERR_INIT_PRIVATE, ir.next)
+        }
+    }
+
+    machine set_priv(
+        s: @[u8],
+        v: u64,
+        next: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires next <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        sp.init_priv = v;
+        after_v(s, |bud|::skip_ws(s, next), sp)
+    }
+
+    machine do_shrd(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, |launch|::MAX_SHARED_PAGES);
+        transition ir.ok {
+            true -> set_shrd(s, ir.val, ir.next, sp),
+            false -> fail_init(sp, |output|::PERR_INIT_SHARED, ir.next)
+        }
+    }
+
+    machine set_shrd(
+        s: @[u8],
+        v: u64,
+        next: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires next <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        sp.init_shrd = v;
+        after_v(s, |bud|::skip_ws(s, next), sp)
+    }
+
+    machine do_clock(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let tr: |fields|::TruthyRes = |fields|::json_value_truthy(s, p);
+        transition tr.ok {
+            true -> set_clock(s, tr.truthy, tr.next, sp),
+            false -> fail_init(sp, |output|::PERR_JSON, tr.next)
+        }
+    }
+
+    machine set_clock(
+        s: @[u8],
+        v: bool,
+        next: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires next <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        sp.init_clock = v;
+        after_v(s, |bud|::skip_ws(s, next), sp)
+    }
+
+    machine do_skip(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, vr.next), sp),
+            false -> fail_init(sp, |output|::PERR_JSON, vr.next)
+        }
+    }
+
+    machine after_v(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> sep(s, p, sp),
+            false -> fail_init(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine sep(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            c == 44 -> read_f(s, p + 1, sp),
+            _ -> fail_init(sp, |output|::PERR_JSON, p)
+        }
+    }
+}
+
+machine parse_exec_obj(
+    s: @[u8],
+    pos: u64,
+    arg_out: @mutable u64,
+    err_out: @mutable u64
+) -> |bud|::PosRes
+    reaches none
+    requires pos <= s.length
+    ensures result.next <= s.length
+    terminates?
+{
+    $arg_out = 0;
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, arg_out, err_out),
+        false -> fail_e(err_out, |output|::PERR_JSON, p)
+    }
+
+    machine fail_e(
+        err_out: @mutable u64,
+        code: u64,
+        next: u64
+    ) -> |bud|::PosRes
+        ensures result.next == next
+    {
+        $err_out = code;
+        |bud|::PosRes { ok: false, next: next }
+    }
+
+    machine chk_open(
+        s: @[u8],
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 123 {
+            true -> start_f(s, |bud|::skip_ws(s, p + 1), arg_out, err_out),
+            false -> fail_e(err_out, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine start_f(
+        s: @[u8],
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_empty(s, p, arg_out, err_out),
+            false -> fail_e(err_out, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(
+        s: @[u8],
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 125 {
+            true -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            false -> read_f(s, p, arg_out, err_out)
+        }
+    }
+
+    machine read_f(
+        s: @[u8],
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), arg_out, err_out),
+            false -> fail_e(err_out, |output|::PERR_JSON, kr.next)
+        }
+    }
+
+    machine chk_c(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires ks <= ke && ke <= s.length && p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p, arg_out, err_out),
+            false -> fail_e(err_out, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine ver_c(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires ks <= ke && ke <= s.length && p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, arg_out, err_out),
+            false -> fail_e(err_out, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine read_val(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires ks <= ke && ke <= s.length && p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "argument") -> do_arg(s, p, arg_out, err_out),
+            |fields|::is_exec_resource_key(k) -> do_forbidden(s, p, arg_out, err_out),
+            _ -> do_skip(s, p, arg_out, err_out)
+        }
+    }
+
+    machine do_arg(
+        s: @[u8],
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, |fields|::MAX_U64);
+        transition ir.ok {
+            true -> set_arg(s, ir.val, ir.next, arg_out, err_out),
+            false -> fail_e(err_out, |output|::PERR_EXEC_ARG, ir.next)
+        }
+    }
+
+    machine set_arg(
+        s: @[u8],
+        v: u64,
+        next: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires next <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        $arg_out = v;
+        after_v(s, |bud|::skip_ws(s, next), arg_out, err_out)
+    }
+
+    machine do_forbidden(
+        s: @[u8],
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let tr: |fields|::TruthyRes = |fields|::json_value_truthy(s, p);
+        transition {
+            !tr.ok -> fail_e(err_out, |output|::PERR_JSON, tr.next),
+            tr.truthy -> fail_e(err_out, |output|::PERR_EXEC_RESOURCES, tr.next),
+            _ -> after_v(s, |bud|::skip_ws(s, tr.next), arg_out, err_out)
+        }
+    }
+
+    machine do_skip(
+        s: @[u8],
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, vr.next), arg_out, err_out),
+            false -> fail_e(err_out, |output|::PERR_JSON, vr.next)
+        }
+    }
+
+    machine after_v(
+        s: @[u8],
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> sep(s, p, arg_out, err_out),
+            false -> fail_e(err_out, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine sep(
+        s: @[u8],
+        p: u64,
+        arg_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            c == 44 -> read_f(s, p + 1, arg_out, err_out),
+            _ -> fail_e(err_out, |output|::PERR_JSON, p)
+        }
+    }
+}
+
+machine parse_links_array(
+    s: @[u8],
+    pos: u64,
+    sp: @mutable StartupPlan
+) -> |bud|::PosRes
+    reaches none
+    requires pos <= s.length
+    ensures result.next <= s.length
+    terminates?
+{
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, sp),
+        false -> fail_lk(sp, |output|::PERR_JSON, p)
+    }
+
+    machine fail_lk(
+        sp: @mutable StartupPlan,
+        code: u64,
+        next: u64
+    ) -> |bud|::PosRes
+        ensures result.next == next
+    {
+        sp.err = code;
+        |bud|::PosRes { ok: false, next: next }
+    }
+
+    machine chk_open(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 91 {
+            true -> start_e(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine start_e(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_empty(s, p, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 93 {
+            true -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            false -> read_pair(s, p, sp)
+        }
+    }
+
+    machine read_pair(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let p0: u64 = |bud|::skip_ws(s, p);
+        transition p0 < s.length {
+            true -> open_pair(s, p0, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, p0)
+        }
+    }
+
+    machine open_pair(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 91 {
+            true -> read_a(s, p + 1, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine read_a(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let ia: |bud|::IntRes = |bud|::parse_strict_int(s, p, |fields|::MAX_U64);
+        transition ia.ok {
+            true -> chk_comma(s, |bud|::skip_ws(s, ia.next), ia.val, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, ia.next)
+        }
+    }
+
+    machine chk_comma(
+        s: @[u8],
+        p: u64,
+        a: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> ver_comma(s, p, a, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine ver_comma(
+        s: @[u8],
+        p: u64,
+        a: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 44 {
+            true -> read_b(s, p + 1, a, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine read_b(
+        s: @[u8],
+        p: u64,
+        a: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let ib: |bud|::IntRes = |bud|::parse_strict_int(s, p, |fields|::MAX_U64);
+        transition ib.ok {
+            true -> chk_close(s, |bud|::skip_ws(s, ib.next), a, ib.val, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, ib.next)
+        }
+    }
+
+    machine chk_close(
+        s: @[u8],
+        p: u64,
+        a: u64,
+        b: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> ver_close(s, p, a, b, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine ver_close(
+        s: @[u8],
+        p: u64,
+        a: u64,
+        b: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 93 {
+            true -> store_pair(s, p + 1, a, b, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine store_pair(
+        s: @[u8],
+        next: u64,
+        a: u64,
+        b: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires next <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let cnt: u64 = sp.link_count;
+        transition cnt < MAX_LINKS {
+            true -> put_pair(s, next, cnt, a, b, sp),
+            false -> fail_lk(sp, |output|::PERR_OVERFLOW, next)
+        }
+    }
+
+    machine put_pair(
+        s: @[u8],
+        next: u64,
+        cnt: u64,
+        a: u64,
+        b: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires next <= s.length && cnt < MAX_LINKS
+        ensures result.next <= s.length
+        terminates?
+    {
+        sp.link_a[cnt] = a;
+        sp.link_b[cnt] = b;
+        sp.link_count = cnt + 1;
+        after_pair(s, |bud|::skip_ws(s, next), sp)
+    }
+
+    machine after_pair(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> sep(s, p, sp),
+            false -> fail_lk(sp, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine sep(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            c == 44 -> read_pair(s, p + 1, sp),
+            _ -> fail_lk(sp, |output|::PERR_JSON, p)
+        }
+    }
+}
+
+machine parse_startup_plan_obj(
+    s: @[u8],
+    pos: u64,
+    sp: @mutable StartupPlan
+)
+    reaches none
+    requires pos <= s.length
+    terminates?
+{
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, sp),
+        false -> set_err(sp, |output|::PERR_JSON)
+    }
+
+    machine set_err(
+        sp: @mutable StartupPlan,
+        code: u64
+    ) {
+        sp.err = code;
+    }
+
+    machine chk_open(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 123 {
+            true -> start_f(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine start_f(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_empty(s, p, sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine chk_empty(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 125 {
+            true -> {},
+            false -> read_f(s, p, sp)
+        }
+    }
+
+    machine read_f(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine chk_c(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires ks <= ke && ke <= s.length && p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p, sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine ver_c(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires ks <= ke && ke <= s.length && p < s.length
+        terminates?
+    {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine read_val(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires ks <= ke && ke <= s.length && p <= s.length
+        terminates?
+    {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "initial") -> do_initial(s, p, sp),
+            |bud|::slice_eq(k, "dynamic_tasks") -> do_dynamic(s, p, sp),
+            |bud|::slice_eq(k, "links") -> do_links(s, p, sp),
+            |bud|::slice_eq(k, "executables") -> do_execs(s, p, sp),
+            |bud|::slice_eq(k, "launches") -> do_launches(s, p, sp),
+            |bud|::slice_eq(k, "launch") -> do_single_launch(s, p, sp),
+            _ -> do_skip(s, p, sp)
+        }
+    }
+
+    machine do_initial(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        sp.has_initial = true;
+        let r: |bud|::PosRes = parse_initial_obj(s, p, sp);
+        transition r.ok {
+            true -> after_v(s, |bud|::skip_ws(s, r.next), sp),
+            false -> {}
+        }
+    }
+
+    machine do_dynamic(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, |bud|::MAX_DYNAMIC);
+        transition ir.ok {
+            true -> set_dyn(s, ir.val, ir.next, sp),
+            false -> set_err(sp, |output|::PERR_BUDGET_BASE + |bud|::ERR_DYNAMIC)
+        }
+    }
+
+    machine set_dyn(
+        s: @[u8],
+        v: u64,
+        next: u64,
+        sp: @mutable StartupPlan
+    )
+        requires next <= s.length
+        terminates?
+    {
+        sp.dynamic_tasks = v;
+        after_v(s, |bud|::skip_ws(s, next), sp);
+    }
+
+    machine do_links(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        sp.link_count = 0;
+        let r: |bud|::PosRes = parse_links_array(s, p, sp);
+        transition r.ok {
+            true -> after_v(s, |bud|::skip_ws(s, r.next), sp),
+            false -> {}
+        }
+    }
+
+    machine do_execs(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        sp.exec_count = 0;
+        let p0: u64 = |bud|::skip_ws(s, p);
+        transition p0 < s.length {
+            true -> execs_open(s, p0, sp),
+            false -> set_err(sp, |output|::PERR_GRANTS)
+        }
+    }
+
+    machine execs_open(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 91 {
+            true -> execs_start(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> set_err(sp, |output|::PERR_GRANTS)
+        }
+    }
+
+    machine execs_start(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> execs_empty(s, p, sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine execs_empty(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 93 {
+            true -> after_v(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> execs_elem(s, p, sp)
+        }
+    }
+
+    machine execs_elem(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        mutable arg: u64 = 0;
+        mutable ec: u64 = |output|::PERR_OK;
+        let r: |bud|::PosRes = parse_exec_obj(s, p, @mutable arg, @mutable ec);
+        transition r.ok {
+            true -> execs_store(s, arg, r.next, sp),
+            false -> set_err(sp, ec)
+        }
+    }
+
+    machine execs_store(
+        s: @[u8],
+        arg: u64,
+        next: u64,
+        sp: @mutable StartupPlan
+    )
+        requires next <= s.length
+        terminates?
+    {
+        let cnt: u64 = sp.exec_count;
+        transition cnt < |launch|::MAX_GRANTS {
+            true -> execs_put(s, cnt, arg, next, sp),
+            false -> set_err(sp, |output|::PERR_GRANTS)
+        }
+    }
+
+    machine execs_put(
+        s: @[u8],
+        cnt: u64,
+        arg: u64,
+        next: u64,
+        sp: @mutable StartupPlan
+    )
+        requires cnt < |launch|::MAX_GRANTS && next <= s.length
+        terminates?
+    {
+        sp.exec_args[cnt] = arg;
+        sp.exec_count = cnt + 1;
+        execs_after(s, |bud|::skip_ws(s, next), sp);
+    }
+
+    machine execs_after(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> execs_sep(s, p, sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine execs_sep(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p < s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> after_v(s, |bud|::skip_ws(s, p + 1), sp),
+            c == 44 -> execs_elem(s, p + 1, sp),
+            _ -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine do_launches(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        sp.has_launches = true;
+        sp.launch_count = 0;
+        let p0: u64 = |bud|::skip_ws(s, p);
+        transition p0 < s.length {
+            true -> launches_open(s, p0, sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine launches_open(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 91 {
+            true -> launches_start(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine launches_start(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> launches_empty(s, p, sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine launches_empty(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 93 {
+            true -> after_v(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> launches_elem(s, p, sp)
+        }
+    }
+
+    machine launches_elem(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        mutable spec: |launch|::LaunchSpec;
+        mutable ec: u64 = |output|::PERR_OK;
+        let r: |bud|::PosRes = |launch|::parse_launch_obj(s, p, @mutable spec, @mutable ec);
+        transition r.ok {
+            true -> launches_store(s, spec, r.next, sp),
+            false -> set_err(sp, ec)
+        }
+    }
+
+    machine launches_store(
+        s: @[u8],
+        spec: |launch|::LaunchSpec,
+        next: u64,
+        sp: @mutable StartupPlan
+    )
+        requires next <= s.length
+        terminates?
+    {
+        let cnt: u64 = sp.launch_count;
+        transition cnt < |launch|::MAX_GRANTS {
+            true -> launches_put(s, cnt, spec, next, sp),
+            false -> set_err(sp, |output|::PERR_GRANTS)
+        }
+    }
+
+    machine launches_put(
+        s: @[u8],
+        cnt: u64,
+        spec: |launch|::LaunchSpec,
+        next: u64,
+        sp: @mutable StartupPlan
+    )
+        requires cnt < |launch|::MAX_GRANTS && next <= s.length
+        terminates?
+    {
+        sp.launches[cnt] = spec;
+        sp.launch_count = cnt + 1;
+        launches_after(s, |bud|::skip_ws(s, next), sp);
+    }
+
+    machine launches_after(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> launches_sep(s, p, sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine launches_sep(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p < s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> after_v(s, |bud|::skip_ws(s, p + 1), sp),
+            c == 44 -> launches_elem(s, p + 1, sp),
+            _ -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine do_single_launch(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let vp: u64 = |bud|::skip_ws(s, p);
+        let nr: |bud|::PosRes = |bud|::starts_lit(s, vp, "null");
+        transition nr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, nr.next), sp),
+            false -> parse_one_launch(s, vp, sp)
+        }
+    }
+
+    machine parse_one_launch(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        mutable spec: |launch|::LaunchSpec;
+        mutable ec: u64 = |output|::PERR_OK;
+        let r: |bud|::PosRes = |launch|::parse_launch_obj(s, p, @mutable spec, @mutable ec);
+        transition r.ok {
+            true -> set_one_launch(s, spec, r.next, sp),
+            false -> set_err(sp, ec)
+        }
+    }
+
+    machine set_one_launch(
+        s: @[u8],
+        spec: |launch|::LaunchSpec,
+        next: u64,
+        sp: @mutable StartupPlan
+    )
+        requires next <= s.length
+        terminates?
+    {
+        sp.has_launch = true;
+        sp.single_launch = spec;
+        after_v(s, |bud|::skip_ws(s, next), sp);
+    }
+
+    machine do_skip(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, vr.next), sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine after_v(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> sep(s, p, sp),
+            false -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+
+    machine sep(
+        s: @[u8],
+        p: u64,
+        sp: @mutable StartupPlan
+    )
+        requires p < s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> {},
+            c == 44 -> read_f(s, p + 1, sp),
+            _ -> set_err(sp, |output|::PERR_JSON)
+        }
+    }
+}
+
+public machine plan_startup(
+    s: @[u8],
+    out: @mutable |output|::PlanOut
+)
+    reaches none
+    terminates?
+{
+    out.len = 0;
+    out.err = |output|::PERR_OK;
+    out.overflow = false;
+    let br: |bud|::BudgetResult = |bud|::validate_json(s);
+    transition br.err == |bud|::ERR_OK {
+        true -> parse_and_emit(s, br, out),
+        false -> fail_budget(out, br.err)
+    }
+
+    machine fail_budget(
+        out: @mutable |output|::PlanOut,
+        code: u64
+    ) {
+        out.err = |output|::PERR_BUDGET_BASE + |fields|::clamp_u64(code, 50);
+    }
+
+    machine fail_out(
+        out: @mutable |output|::PlanOut,
+        code: u64
+    ) {
+        out.err = code;
+    }
+
+    machine parse_and_emit(
+        s: @[u8],
+        br: |bud|::BudgetResult,
+        out: @mutable |output|::PlanOut
+    )
+        terminates?
+    {
+        let st: |bud|::PosRes = |bud|::find_startup_field(s);
+        let base: u64 = pick_base(st);
+        mutable sp: StartupPlan;
+        parse_startup_plan_obj(s, base, @mutable sp);
+        transition {
+            sp.err != |output|::PERR_OK -> fail_out(out, sp.err),
+            !sp.has_initial -> fail_out(out, |output|::PERR_JSON),
+            _ -> check_grants(br, @sp, out)
+        }
+    }
+
+    machine pick_base(
+        st: |bud|::PosRes
+    ) -> u64
+        ensures result == st.next || result == 0
+    {
+        transition st.ok {
+            true -> st.next,
+            false -> 0
+        }
+    }
+
+    machine effective_launch_count(
+        sp: @StartupPlan
+    ) -> u64
+        ensures result <= |launch|::MAX_GRANTS
+    {
+        transition {
+            sp.has_launches -> |fields|::clamp_u64(sp.launch_count, |launch|::MAX_GRANTS),
+            sp.has_launch -> 1,
+            _ -> 0
+        }
+    }
+
+    machine check_grants(
+        br: |bud|::BudgetResult,
+        sp: @StartupPlan,
+        out: @mutable |output|::PlanOut
+    )
+        terminates?
+    {
+        let lcnt: u64 = effective_launch_count(sp);
+        let ecnt: u64 = |fields|::clamp_u64(sp.exec_count, |launch|::MAX_GRANTS);
+        transition ecnt + lcnt <= |launch|::MAX_GRANTS {
+            true -> emit_env(br, sp, ecnt, lcnt, out),
+            false -> fail_out(out, |output|::PERR_GRANTS)
+        }
+    }
+
+    machine emit_flag(
+        out: @mutable |output|::PlanOut,
+        b: bool
+    ) {
+        transition b {
+            true -> |output|::pout_byte(out, 49),
+            false -> |output|::pout_byte(out, 48)
+        }
+    }
+
+    machine emit_env(
+        br: |bud|::BudgetResult,
+        sp: @StartupPlan,
+        ecnt: u64,
+        lcnt: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires ecnt <= |launch|::MAX_GRANTS && lcnt <= |launch|::MAX_GRANTS
+        terminates?
+    {
+        let bcnt: u64 = |fields|::clamp_u64(br.count, 31);
+        |output|::pout_slice(out, "CATHEDRAL_CHANNEL_LIMITS=");
+        |output|::pout_u64_list(out, @br.channels, bcnt);
+        |output|::pout_slice(out, "\nCATHEDRAL_CPU_LIMITS=");
+        |output|::pout_u64_list(out, @br.cpu, bcnt);
+        |output|::pout_slice(out, "\nCATHEDRAL_DYNAMIC_TASKS=");
+        |output|::pout_u64(out, sp.dynamic_tasks);
+        |output|::pout_slice(out, "\nCATHEDRAL_INIT_PRIVATE_PAGES=");
+        |output|::pout_u64(out, sp.init_priv);
+        |output|::pout_slice(out, "\nCATHEDRAL_INIT_SHARED_PAGES=");
+        |output|::pout_u64(out, sp.init_shrd);
+        |output|::pout_slice(out, "\nCATHEDRAL_INIT_CLOCK=");
+        emit_flag(out, sp.init_clock);
+        |output|::pout_slice(out, "\nCATHEDRAL_LINKS=");
+        emit_links(sp, 0, |fields|::clamp_u64(sp.link_count, MAX_LINKS), out);
+        |output|::pout_slice(out, "\nCATHEDRAL_IMAGE_COUNT=");
+        |output|::pout_u64(out, ecnt);
+        |output|::pout_byte(out, 10);
+        emit_execs(sp, 0, ecnt, out);
+        |output|::pout_slice(out, "CATHEDRAL_LAUNCH_COUNT=");
+        |output|::pout_u64(out, lcnt);
+        |output|::pout_byte(out, 10);
+        emit_launches(sp, 0, lcnt, out);
+        finalize_overflow(out);
+    }
+
+    machine finalize_overflow(
+        out: @mutable |output|::PlanOut
+    ) {
+        transition out.overflow {
+            true -> fail_out(out, |output|::PERR_OVERFLOW),
+            false -> {}
+        }
+    }
+
+    machine emit_links(
+        sp: @StartupPlan,
+        i: u64,
+        cnt: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires i <= cnt && cnt <= MAX_LINKS
+        terminates?
+    {
+        transition i < cnt {
+            true -> emit_one_link(sp, i, cnt, out),
+            false -> {}
+        }
+    }
+
+    machine emit_one_link(
+        sp: @StartupPlan,
+        i: u64,
+        cnt: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires i < cnt && cnt <= MAX_LINKS
+        terminates?
+    {
+        maybe_comma(out, i);
+        |output|::pout_u64(out, sp.link_a[i]);
+        |output|::pout_byte(out, 58);
+        |output|::pout_u64(out, sp.link_b[i]);
+        emit_links(sp, i + 1, cnt, out);
+    }
+
+    machine maybe_comma(
+        out: @mutable |output|::PlanOut,
+        i: u64
+    ) {
+        transition i > 0 {
+            true -> |output|::pout_byte(out, 44),
+            false -> {}
+        }
+    }
+
+    machine emit_execs(
+        sp: @StartupPlan,
+        i: u64,
+        cnt: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires i <= cnt && cnt <= |launch|::MAX_GRANTS
+        terminates?
+    {
+        transition i < cnt {
+            true -> emit_one_exec(sp, i, cnt, out),
+            false -> {}
+        }
+    }
+
+    machine emit_one_exec(
+        sp: @StartupPlan,
+        i: u64,
+        cnt: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires i < cnt && cnt <= |launch|::MAX_GRANTS
+        terminates?
+    {
+        |output|::pout_slice(out, "CATHEDRAL_IMAGE_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_ARGUMENT=");
+        |output|::pout_u64(out, sp.exec_args[i]);
+        |output|::pout_byte(out, 10);
+        emit_execs(sp, i + 1, cnt, out);
+    }
+
+    machine pick_launch_spec(
+        sp: @StartupPlan,
+        i: u64
+    ) -> |launch|::LaunchSpec
+        requires i < |launch|::MAX_GRANTS
+    {
+        transition sp.has_launches {
+            true -> sp.launches[i],
+            false -> sp.single_launch
+        }
+    }
+
+    machine emit_launches(
+        sp: @StartupPlan,
+        i: u64,
+        cnt: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires i <= cnt && cnt <= |launch|::MAX_GRANTS
+        terminates?
+    {
+        transition i < cnt {
+            true -> emit_one_launch(sp, i, cnt, out),
+            false -> {}
+        }
+    }
+
+    machine emit_one_launch(
+        sp: @StartupPlan,
+        i: u64,
+        cnt: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires i < cnt && cnt <= |launch|::MAX_GRANTS
+        terminates?
+    {
+        let ls: |launch|::LaunchSpec = pick_launch_spec(sp, i);
+        |output|::pout_slice(out, "CATHEDRAL_LAUNCH_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_FRAMEBUFFER=");
+        emit_flag(out, ls.fb);
+        |output|::pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_KEYBOARD=");
+        emit_flag(out, ls.kbd);
+        |output|::pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_DISK=");
+        emit_flag(out, ls.disk);
+        |output|::pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_CLOCK=");
+        emit_flag(out, ls.clock);
+        |output|::pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_DEVICE=");
+        emit_flag(out, ls.dev);
+        match ls.device_if_present {
+            true -> {
+                |output|::pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+                |output|::pout_u64(out, i);
+                |output|::pout_slice(out, "_DEVICE_IF_PRESENT=1");
+            },
+            _ -> {}
+        };
+        |output|::pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_DEVICE_ID=");
+        |output|::pout_u64(out, ls.dev_id);
+        |output|::pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_PRIVATE_PAGES=");
+        |output|::pout_u64(out, ls.priv);
+        |output|::pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_SHARED_PAGES=");
+        |output|::pout_u64(out, ls.shrd);
+        |output|::pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        |output|::pout_u64(out, i);
+        |output|::pout_slice(out, "_ARGUMENT=");
+        |output|::pout_u64(out, ls.arg);
+        |output|::pout_byte(out, 10);
+        emit_launches(sp, i + 1, cnt, out);
+    }
+}

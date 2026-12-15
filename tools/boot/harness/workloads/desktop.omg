@@ -1,0 +1,325 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use image/bundle.omg as bnd;
+use projects/tools.omg as reg;
+use util.omg as u;
+use modes.omg;
+use qemu.omg;
+
+public machine run_qmp_suite<'a>(
+    repo: @[u8],
+    qr_bin: @[u8],
+    mode: @[u8],
+    out_dir: @'a[u8],
+    timeout_ms: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    oa: @'a |qemu|::OvmfArgs,
+    has_disk: bool,
+    disk_arg: @'a[u8]
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
+    mutable font_hex: |u|::PathBuf;
+    transition |u|::p_join(repo, "source/platform/libraries/bitmap-font/font.hex", @mutable font_hex) {
+        true -> blocks? launch_qmp(repo, qr_bin, mode, out_dir, timeout_ms, |u|::pslice(@font_hex), memory_mib, qemu_exe, oa, has_disk, disk_arg),
+        false -> |u|::fail("boot: failed building font.hex path")
+    }
+    machine launch_qmp<'b>(
+        repo: @[u8],
+        qr_bin: @[u8],
+        mode: @[u8],
+        out_dir: @'b[u8],
+        timeout_ms: @'b[u8],
+        font_hex: @'b[u8],
+        memory_mib: @'b[u8],
+        qemu_exe: @'b[u8],
+        oa: @'b |qemu|::OvmfArgs,
+        has_disk: bool,
+        disk_arg: @'b[u8]
+    ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks?
+        terminates?
+        reaches |launch_auth|::ProgramLaunch
+    {
+        match |u|::bytes_eq(mode, "session-test") {
+            true -> {
+                let pre: [@'b[u8]; 5] = ["--run-session-test", "0", out_dir, timeout_ms, font_hex];
+                blocks? |qemu|::spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo)
+            },
+            false -> {
+                let flag: @'b[u8] = match |u|::bytes_eq(mode, "compositor-test") {
+                    true -> "--run-compositor-test",
+                    false ->
+                        match |u|::bytes_eq(mode, "pointer-test") {
+                            true -> "--run-pointer-test",
+                            false ->
+                                match |u|::bytes_eq(mode, "desktop-audio") {
+                                    true -> "--run-desktop-audio-test",
+                                    false -> "--run-omega-desktop-test"
+                                }
+                        }
+                };
+                let pre: [@'b[u8]; 4] = [flag, out_dir, timeout_ms, font_hex];
+                match |u|::bytes_eq(mode, "desktop-audio") {
+                    true -> blocks? |qemu|::spawn_with_qemu_audio(qr_bin, @pre[..], memory_mib, qemu_exe, oa, "none,id=snd0", has_disk, disk_arg, repo),
+                    false -> blocks? |qemu|::spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo)
+                }
+            }
+        }
+    }
+}
+
+public machine dispatch_desktop<'a>(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    mode: @'a[u8],
+    timeout_ms: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    lib_root: @[u8],
+    out_dir: @'a[u8],
+    oa: @'a |qemu|::OvmfArgs,
+    staged: @|bnd|::StageResult,
+    disk_arg: @'a[u8]
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable dr_bin: |u|::PathBuf;
+    mutable aux_bin: |u|::PathBuf;
+    mutable slab_bin: |u|::PathBuf;
+    mutable vcli_bin: |u|::PathBuf;
+    mutable font_hex: |u|::PathBuf;
+    let ok_dr: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 5, @mutable dr_bin)) && |u|::p_join(
+        repo,
+        "source/platform/libraries/bitmap-font/font.hex",
+        @mutable font_hex
+    );
+    let ok_aux: bool = match |modes|::is_desktop_latency(mode) {
+        true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 7, @mutable aux_bin),
+        false ->
+            match |u|::bytes_eq(mode, "desktop-soak") {
+                true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 6, @mutable aux_bin),
+                false -> |u|::p_set(@mutable aux_bin, "-")
+            }
+    };
+    let ok_sl: bool = match staged.has_verify {
+        true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 27, @mutable slab_bin),
+        false -> true
+    };
+    let ok_vc: bool = match |u|::bytes_eq(mode, "desktop-storage-capacity") {
+        true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli_bin),
+        false -> true
+    };
+    transition ok_dr && ok_aux && ok_sl && ok_vc {
+        true ->
+            match |u|::bytes_eq(mode, "desktop-storage-capacity") {
+                true ->
+                    blocks? run_storage_capacity_boots(
+                        repo,
+                        |u|::pslice(@dr_bin),
+                        |u|::pslice(@vcli_bin),
+                        out_dir,
+                        timeout_ms,
+                        |u|::pslice(@font_hex),
+                        memory_mib,
+                        qemu_exe,
+                        oa,
+                        staged,
+                        disk_arg
+                    ),
+                false ->
+                    blocks? run_desktop_boots(
+                        repo,
+                        |u|::pslice(@dr_bin),
+                        |u|::pslice(@aux_bin),
+                        |u|::pslice(@slab_bin),
+                        mode,
+                        out_dir,
+                        timeout_ms,
+                        |u|::pslice(@font_hex),
+                        memory_mib,
+                        qemu_exe,
+                        oa,
+                        staged,
+                        disk_arg
+                    )
+            },
+        false -> |u|::fail("boot: failed to build desktop-runner or helper tools")
+    }
+}
+
+machine run_storage_capacity_boots<'a>(
+    repo: @[u8],
+    dr_bin: @[u8],
+    vcli_bin: @[u8],
+    out_dir: @'a[u8],
+    timeout_ms: @'a[u8],
+    font_hex: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    oa: @'a |qemu|::OvmfArgs,
+    staged: @|bnd|::StageResult,
+    disk_arg: @'a[u8]
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    // Boot 1: run ordinary desktop boot to establish a real 1-user fixture.
+    let pre0: [@'a[u8]; 7] = [
+        "--run",
+        out_dir,
+        timeout_ms,
+        font_hex,
+        "-",
+        "default",
+        "0,1,0,8,80,0,0,0||"
+    ];
+    let rc0: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre0[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+    transition rc0 == 0 {
+        true -> {
+            mutable full_p: |u|::PathBuf;
+            let dp: @[u8] = |u|::pslice(@staged.disk_path);
+            let ok_cap: bool = (blocks? run_vcli_cap(repo, vcli_bin, dp)) && |u|::p_join(out_dir, "full-before.raw", @mutable full_p) && (blocks? |u|::copy_file(
+                dp,
+                |u|::pslice(@full_p)
+            ));
+            transition ok_cap {
+                true -> {
+                    let pre1: [@'a[u8]; 7] = [
+                        "--run",
+                        out_dir,
+                        timeout_ms,
+                        font_hex,
+                        "-",
+                        "storage-capacity",
+                        "1,1,0,8,80,0,0,0||"
+                    ];
+                    let rc1: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre1[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+                    transition rc1 == 0 {
+                        true -> {
+                            let rc2: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre1[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+                            transition rc2 == 0 {
+                                true -> blocks? run_vcli_unchanged(repo, vcli_bin, |u|::pslice(@full_p), dp),
+                                false -> rc2
+                            }
+                        },
+                        false -> rc1
+                    }
+                },
+                false -> |u|::fail("boot: capacity-fixture preparation failed")
+            }
+        },
+        false -> rc0
+    }
+
+    machine run_vcli_cap<'b>(
+        repo: @[u8],
+        vcli: @[u8],
+        dp: @'b[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |launch_auth|::ProgramLaunch
+    {
+        let env: [@'b[u8]; 0] = [];
+        let av: [@'b[u8]; 4] = ["capacity-fixture", dp, "4096", "33554432"];
+        blocks? |u|::spawn_inherit(vcli, @av[..], repo, @env[..]) == 0
+    }
+
+    machine run_vcli_unchanged<'b>(
+        repo: @[u8],
+        vcli: @[u8],
+        before_p: @'b[u8],
+        after_p: @'b[u8]
+    ) -> i32
+        blocks?
+        terminates?
+        reaches |launch_auth|::ProgramLaunch
+    {
+        let env: [@'b[u8]; 0] = [];
+        let av: [@'b[u8]; 5] = ["verify-unchanged", before_p, after_p, "4096", "33554432"];
+        blocks? |u|::spawn_inherit(vcli, @av[..], repo, @env[..])
+    }
+}
+
+machine run_desktop_boots<'a>(
+    repo: @[u8],
+    dr_bin: @[u8],
+    aux_bin: @'a[u8],
+    slab_bin: @[u8],
+    mode: @'a[u8],
+    out_dir: @'a[u8],
+    timeout_ms: @'a[u8],
+    font_hex: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    oa: @'a |qemu|::OvmfArgs,
+    staged: @|bnd|::StageResult,
+    disk_arg: @'a[u8]
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let wl: @'a[u8] = |modes|::desktop_workload_name(mode);
+    let sp1: @'a[u8] = |modes|::desktop_spec_for_mode(mode, false);
+    let pre1: [@'a[u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp1];
+    let rc1: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre1[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+    transition {
+        rc1 != 0 -> rc1,
+        |modes|::is_desktop_latency(mode) && !(blocks? |qemu|::preserve_first_boot_serial(out_dir)) ->
+            |u|::fail("boot: failed copying latency first-boot serial.log"),
+        _ -> {
+            let sp2: @'a[u8] = |modes|::desktop_spec_for_mode(mode, true);
+            let pre2: [@'a[u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp2];
+            let rc2: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre2[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+            transition rc2 == 0 && staged.has_verify {
+                true -> blocks? run_verify_desktop(repo, slab_bin, |u|::pslice(@staged.verify_args_path)),
+                false -> rc2
+            }
+        }
+    }
+}
+
+machine run_verify_desktop(
+    repo: @[u8],
+    slab_bin: @[u8],
+    args_path: @[u8]
+) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
+    mutable at_arg: |u|::PathBuf;
+    let ok: bool = |u|::p_set(@mutable at_arg, "@") && |u|::p_append(@mutable at_arg, args_path);
+    transition ok {
+        true -> blocks? launch_v(repo, slab_bin, |u|::pslice(@at_arg)),
+        false -> |u|::fail("boot: failed building verify-desktop arg path")
+    }
+    machine launch_v<'b>(
+        repo: @[u8],
+        slab_bin: @[u8],
+        at_arg: @'b[u8]
+    ) -> i32
+        blocks?
+        terminates?
+        reaches |launch_auth|::ProgramLaunch
+    {
+        let env: [@'b[u8]; 0] = [];
+        let av: [@'b[u8]; 4] = ["engines", "volume", "verify-desktop", at_arg];
+        blocks? |u|::spawn_inherit(slab_bin, @av[..], repo, @env[..])
+    }
+}

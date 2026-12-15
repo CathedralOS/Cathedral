@@ -10,7 +10,7 @@
 //   meta\t<label_migration_or_->\t<app_close_0_or_1>\t<has_disk_0_or_1>
 
 use budgets.omg as bud;
-use profile.omg as prof;
+use profile/output.omg;
 
 const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 const STR_CAP: u64 = 512;
@@ -54,129 +54,9 @@ machine clamp_u64(
     }
 }
 
-machine po_byte(
-    out: @mutable |prof|::PlanOut,
-    b: u8
-)
-    reaches none
-{
-    let n: u64 = out.len;
-    transition n < |prof|::PLAN_OUT_CAP {
-        true -> {
-            out.bytes[n] = b;
-            out.len = n + 1;
-        },
-        false -> {
-            out.overflow = true;
-        }
-    }
-}
-
-machine po_slice(
-    out: @mutable |prof|::PlanOut,
-    s: @[u8]
-)
-    reaches none
-{
-    walk(out, s, 0);
-    machine walk(
-        out: @mutable |prof|::PlanOut,
-        s: @[u8],
-        i: u64
-    )
-        requires i <= s.length
-        terminates by s.length - i
-    {
-        transition i < s.length {
-            true -> step(out, s, i),
-            false -> {}
-        }
-    }
-    machine step(
-        out: @mutable |prof|::PlanOut,
-        s: @[u8],
-        i: u64
-    )
-        requires i < s.length
-        terminates by s.length - i
-    {
-        po_byte(out, s[i]);
-        walk(out, s, i + 1)
-    }
-}
-
-machine po_u64(
-    out: @mutable |prof|::PlanOut,
-    v: u64
-)
-    reaches none
-{
-    transition v == 0 {
-        true -> po_byte(out, 48),
-        false -> {
-            mutable tmp: [u8; 24];
-            let n: u64 = fmt(v, @mutable tmp, 0, 24);
-            emit_rev(out, @tmp[..], n);
-        }
-    }
-    machine fmt(
-        cur: u64,
-        tmp: @mutable [u8; 24],
-        idx: u64,
-        fuel: u64
-    ) -> u64
-        requires idx <= 24
-        ensures result <= 24
-        terminates by fuel
-    {
-        transition fuel > 0 && cur > 0 && idx < 24 {
-            true -> step_fmt(cur, tmp, idx, fuel),
-            false -> idx
-        }
-    }
-    machine step_fmt(
-        cur: u64,
-        tmp: @mutable [u8; 24],
-        idx: u64,
-        fuel: u64
-    ) -> u64
-        requires idx < 24 && fuel > 0
-        ensures result <= 24
-        terminates by fuel
-    {
-        tmp[idx] = ((cur % 10) + 48) as u8;
-        fmt(cur / 10, tmp, idx + 1, fuel - 1)
-    }
-    machine emit_rev(
-        out: @mutable |prof|::PlanOut,
-        tmp: @[u8],
-        n: u64
-    )
-        requires n <= tmp.length
-        terminates by n
-    {
-        transition n > 0 {
-            true -> step_rev(out, tmp, n),
-            false -> {}
-        }
-    }
-    machine step_rev(
-        out: @mutable |prof|::PlanOut,
-        tmp: @[u8],
-        n: u64
-    )
-        requires n > 0 && n <= tmp.length
-        terminates by n
-    {
-        po_byte(out, tmp[n - 1]);
-        emit_rev(out, tmp, n - 1)
-    }
-}
-
-// Return prefix length before trailing `/main.omg`, or 0 on invalid suffix.
 machine entry_dir_len(
     raw: @[u8],
-    out: @mutable |prof|::PlanOut
+    out: @mutable |output|::PlanOut
 ) -> u64
     reaches none
     ensures result <= raw.length
@@ -194,11 +74,11 @@ machine entry_dir_len(
         false -> missing_path(out)
     }
     machine missing_path(
-        out: @mutable |prof|::PlanOut
+        out: @mutable |output|::PlanOut
     ) -> u64
         ensures result == 0
     {
-        out.err = |prof|::PERR_ENTRY;
+        out.err = |output|::PERR_ENTRY;
         0
     }
 }
@@ -557,7 +437,7 @@ machine parse_obj_fields(
 }
 
 machine emit_simple_entry(
-    out: @mutable |prof|::PlanOut,
+    out: @mutable |output|::PlanOut,
     tag: @[u8],
     has_idx: bool,
     idx: u64,
@@ -569,17 +449,17 @@ machine emit_simple_entry(
     let dlen: u64 = entry_dir_len(raw_entry, out);
     transition dlen > 0 {
         true -> {
-            po_slice(out, tag);
-            po_byte(out, 9);
+            |output|::pout_slice(out, tag);
+            |output|::pout_byte(out, 9);
             match has_idx {
                 true -> {
-                    po_u64(out, idx);
-                    po_byte(out, 9);
+                    |output|::pout_u64(out, idx);
+                    |output|::pout_byte(out, 9);
                 },
                 false -> {}
             };
-            po_slice(out, @raw_entry[0..dlen]);
-            po_byte(out, 10);
+            |output|::pout_slice(out, @raw_entry[0..dlen]);
+            |output|::pout_byte(out, 10);
             !out.overflow
         },
         false -> false
@@ -592,7 +472,7 @@ machine emit_one_simple(
     tag: @[u8],
     has_idx: bool,
     idx: u64,
-    out: @mutable |prof|::PlanOut,
+    out: @mutable |output|::PlanOut,
     meta: @mutable MetaState
 ) -> |bud|::PosRes
     reaches none
@@ -615,7 +495,7 @@ machine emit_one_prog(
     s: @[u8],
     p: u64,
     idx: u64,
-    out: @mutable |prof|::PlanOut
+    out: @mutable |output|::PlanOut
 ) -> |bud|::PosRes
     reaches none
     requires p <= s.length
@@ -636,29 +516,29 @@ machine emit_one_prog(
     let valid: bool = f.ok && parent_ok && (f.is_folder || (f.entry.present && dlen > 0));
     match valid {
         true -> {
-            po_slice(out, "prog\t");
-            po_u64(out, idx);
-            po_byte(out, 9);
-            po_u64(out, parent);
-            po_byte(out, 9);
-            po_byte(
+            |output|::pout_slice(out, "prog\t");
+            |output|::pout_u64(out, idx);
+            |output|::pout_byte(out, 9);
+            |output|::pout_u64(out, parent);
+            |output|::pout_byte(out, 9);
+            |output|::pout_byte(
                 out,
                 match f.is_folder {
                     true -> 49,
                     false -> 48
                 }
             );
-            po_byte(out, 9);
+            |output|::pout_byte(out, 9);
             match f.is_folder {
-                true -> po_byte(out, 45),
-                false -> po_slice(out, @es[0..dlen])
+                true -> |output|::pout_byte(out, 45),
+                false -> |output|::pout_slice(out, @es[0..dlen])
             };
-            po_byte(out, 9);
+            |output|::pout_byte(out, 9);
             match f.title.present && f.title.len > 0 {
-                true -> po_slice(out, sv_slice(@f.title)),
-                false -> po_byte(out, 45)
+                true -> |output|::pout_slice(out, sv_slice(@f.title)),
+                false -> |output|::pout_byte(out, 45)
             };
-            po_byte(out, 10);
+            |output|::pout_byte(out, 10);
         },
         false -> {}
     };
@@ -672,7 +552,7 @@ machine emit_one_realm(
     s: @[u8],
     p: u64,
     idx: u64,
-    out: @mutable |prof|::PlanOut
+    out: @mutable |output|::PlanOut
 ) -> |bud|::PosRes
     reaches none
     requires p <= s.length
@@ -689,36 +569,36 @@ machine emit_one_realm(
     let valid: bool = f.ok && f.path.present && f.path.len > 0 && (is_dir || (f.entry.present && dlen > 0));
     match valid {
         true -> {
-            po_slice(out, "realm\t");
-            po_u64(out, idx);
-            po_byte(out, 9);
-            po_slice(out, sv_slice(@f.path));
-            po_byte(out, 9);
+            |output|::pout_slice(out, "realm\t");
+            |output|::pout_u64(out, idx);
+            |output|::pout_byte(out, 9);
+            |output|::pout_slice(out, sv_slice(@f.path));
+            |output|::pout_byte(out, 9);
             match is_dir {
                 true -> {
-                    po_slice(out, "dir\t");
+                    |output|::pout_slice(out, "dir\t");
                     match f.is_folder {
-                        true -> po_slice(out, "@folder"),
+                        true -> |output|::pout_slice(out, "@folder"),
                         false ->
                             match f.is_matrix_config {
-                                true -> po_slice(out, "@matrix-config"),
+                                true -> |output|::pout_slice(out, "@matrix-config"),
                                 false -> {
-                                    po_slice(out, "@copy=");
-                                    po_slice(out, sv_slice(@f.copy_origin));
+                                    |output|::pout_slice(out, "@copy=");
+                                    |output|::pout_slice(out, sv_slice(@f.copy_origin));
                                 }
                             }
                     };
-                    po_slice(out, "\t-\n");
+                    |output|::pout_slice(out, "\t-\n");
                 },
                 false -> {
-                    po_slice(out, "pkg\t");
-                    po_slice(out, @es[0..dlen]);
-                    po_byte(out, 9);
+                    |output|::pout_slice(out, "pkg\t");
+                    |output|::pout_slice(out, @es[0..dlen]);
+                    |output|::pout_byte(out, 9);
                     match f.title.present && f.title.len > 0 {
-                        true -> po_slice(out, sv_slice(@f.title)),
-                        false -> po_byte(out, 45)
+                        true -> |output|::pout_slice(out, sv_slice(@f.title)),
+                        false -> |output|::pout_byte(out, 45)
                     };
-                    po_byte(out, 10);
+                    |output|::pout_byte(out, 10);
                 }
             };
         },
@@ -734,7 +614,7 @@ machine walk_simple_arr(
     s: @[u8],
     p: u64,
     tag: @[u8],
-    out: @mutable |prof|::PlanOut,
+    out: @mutable |output|::PlanOut,
     meta: @mutable MetaState
 ) -> |bud|::PosRes
     reaches none
@@ -749,7 +629,7 @@ machine walk_simple_arr(
         s: @[u8],
         p: u64,
         tag: @[u8],
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p <= s.length
@@ -764,7 +644,7 @@ machine walk_simple_arr(
         s: @[u8],
         p: u64,
         tag: @[u8],
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p < s.length
@@ -780,7 +660,7 @@ machine walk_simple_arr(
         p: u64,
         idx: u64,
         tag: @[u8],
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p <= s.length
@@ -797,7 +677,7 @@ machine walk_simple_arr(
         p: u64,
         idx: u64,
         tag: @[u8],
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p <= s.length
@@ -813,7 +693,7 @@ machine walk_simple_arr(
         p: u64,
         idx: u64,
         tag: @[u8],
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p < s.length
@@ -830,7 +710,7 @@ machine walk_simple_arr(
         p: u64,
         idx: u64,
         tag: @[u8],
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     ) -> |bud|::PosRes
         requires p <= s.length
@@ -847,7 +727,7 @@ machine walk_prog_or_realm_arr(
     s: @[u8],
     p: u64,
     is_realm: bool,
-    out: @mutable |prof|::PlanOut
+    out: @mutable |output|::PlanOut
 ) -> |bud|::PosRes
     reaches none
     requires p <= s.length
@@ -861,7 +741,7 @@ machine walk_prog_or_realm_arr(
         s: @[u8],
         p: u64,
         is_realm: bool,
-        out: @mutable |prof|::PlanOut
+        out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p <= s.length
         terminates?
@@ -875,7 +755,7 @@ machine walk_prog_or_realm_arr(
         s: @[u8],
         p: u64,
         is_realm: bool,
-        out: @mutable |prof|::PlanOut
+        out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p < s.length
         terminates?
@@ -890,7 +770,7 @@ machine walk_prog_or_realm_arr(
         p: u64,
         idx: u64,
         is_realm: bool,
-        out: @mutable |prof|::PlanOut
+        out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p <= s.length
         terminates?
@@ -909,7 +789,7 @@ machine walk_prog_or_realm_arr(
         p: u64,
         idx: u64,
         is_realm: bool,
-        out: @mutable |prof|::PlanOut
+        out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p <= s.length
         terminates?
@@ -924,7 +804,7 @@ machine walk_prog_or_realm_arr(
         p: u64,
         idx: u64,
         is_realm: bool,
-        out: @mutable |prof|::PlanOut
+        out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p < s.length
         terminates?
@@ -940,7 +820,7 @@ machine walk_prog_or_realm_arr(
         p: u64,
         idx: u64,
         is_realm: bool,
-        out: @mutable |prof|::PlanOut
+        out: @mutable |output|::PlanOut
     ) -> |bud|::PosRes
         requires p <= s.length
         terminates?
@@ -954,13 +834,13 @@ machine walk_prog_or_realm_arr(
 
 public machine plan_entries(
     s: @[u8],
-    out: @mutable |prof|::PlanOut
+    out: @mutable |output|::PlanOut
 )
     reaches none
     terminates?
 {
     out.len = 0;
-    out.err = |prof|::PERR_OK;
+    out.err = |output|::PERR_OK;
     out.overflow = false;
     let sf: |bud|::PosRes = |bud|::find_startup_field(s);
     let base: u64 = match sf.ok {
@@ -969,33 +849,33 @@ public machine plan_entries(
     };
     mutable meta: MetaState;
     parse_startup(s, base, out, @mutable meta);
-    transition out.err == |prof|::PERR_OK {
+    transition out.err == |output|::PERR_OK {
         true -> {
-            po_slice(out, "meta\t");
+            |output|::pout_slice(out, "meta\t");
             match meta.label_migration.present && meta.label_migration.len > 0 {
-                true -> po_slice(out, sv_slice(@meta.label_migration)),
-                false -> po_byte(out, 45)
+                true -> |output|::pout_slice(out, sv_slice(@meta.label_migration)),
+                false -> |output|::pout_byte(out, 45)
             };
-            po_byte(out, 9);
-            po_byte(
+            |output|::pout_byte(out, 9);
+            |output|::pout_byte(
                 out,
                 match meta.app_close {
                     true -> 49,
                     false -> 48
                 }
             );
-            po_byte(out, 9);
-            po_byte(
+            |output|::pout_byte(out, 9);
+            |output|::pout_byte(
                 out,
                 match meta.has_disk {
                     true -> 49,
                     false -> 48
                 }
             );
-            po_byte(out, 10);
+            |output|::pout_byte(out, 10);
             match out.overflow {
                 true -> {
-                    out.err = |prof|::PERR_OVERFLOW;
+                    out.err = |output|::PERR_OVERFLOW;
                 },
                 false -> {}
             }
@@ -1004,11 +884,11 @@ public machine plan_entries(
     }
 
     machine set_err(
-        out: @mutable |prof|::PlanOut
+        out: @mutable |output|::PlanOut
     ) {
-        match out.err == |prof|::PERR_OK {
+        match out.err == |output|::PERR_OK {
             true -> {
-                out.err = |prof|::PERR_JSON;
+                out.err = |output|::PERR_JSON;
             },
             false -> {}
         };
@@ -1016,7 +896,7 @@ public machine plan_entries(
     machine parse_startup(
         s: @[u8],
         pos: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires pos <= s.length
@@ -1031,7 +911,7 @@ public machine plan_entries(
     machine start_f(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires p <= s.length
@@ -1045,7 +925,7 @@ public machine plan_entries(
     machine chk_empty(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires p < s.length
@@ -1059,7 +939,7 @@ public machine plan_entries(
     machine read_f(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires p <= s.length
@@ -1076,7 +956,7 @@ public machine plan_entries(
         ks: u64,
         ke: u64,
         cp: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires ks <= ke && ke <= s.length && cp <= s.length
@@ -1092,7 +972,7 @@ public machine plan_entries(
         ks: u64,
         ke: u64,
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires ks <= ke && ke <= s.length && p <= s.length
@@ -1115,7 +995,7 @@ public machine plan_entries(
     machine do_skip(
         s: @[u8],
         vp: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires vp <= s.length
@@ -1130,7 +1010,7 @@ public machine plan_entries(
     machine do_single(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState,
         tag: @[u8],
         has_idx: bool
@@ -1147,7 +1027,7 @@ public machine plan_entries(
     machine do_simple_arr(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState,
         tag: @[u8]
     )
@@ -1163,7 +1043,7 @@ public machine plan_entries(
     machine do_pr_arr(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState,
         is_realm: bool
     )
@@ -1179,7 +1059,7 @@ public machine plan_entries(
     machine do_label_mig(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires p <= s.length
@@ -1194,7 +1074,7 @@ public machine plan_entries(
     machine do_label_str(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires p <= s.length
@@ -1209,7 +1089,7 @@ public machine plan_entries(
     machine do_app_close(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires p <= s.length
@@ -1225,7 +1105,7 @@ public machine plan_entries(
         s: @[u8],
         v: bool,
         nxt: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires nxt <= s.length
@@ -1237,7 +1117,7 @@ public machine plan_entries(
     machine after_f(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires p <= s.length
@@ -1251,7 +1131,7 @@ public machine plan_entries(
     machine step_after_f(
         s: @[u8],
         p: u64,
-        out: @mutable |prof|::PlanOut,
+        out: @mutable |output|::PlanOut,
         meta: @mutable MetaState
     )
         requires p < s.length
@@ -1270,22 +1150,22 @@ public machine entries_self_test(
     reaches none
     terminates?
 {
-    mutable out: |prof|::PlanOut;
+    mutable out: |output|::PlanOut;
     let sample: @[u8] = "{\"startup\":{\"label_migration\":\"distribution/migrations/readable-labels.txt\",\"app_close_migration\":true,\"initial\":{\"entry\":\"distribution/matrix/boot/native/main.omg\"},\"executables\":[{\"entry\":\"distribution/desktop/recovery/native/main.omg\"}],\"launches\":[{\"entry\":\"platform/services/display/native/main.omg\"},{\"entry\":\"platform/services/storage/native/main.omg\",\"disk\":true}],\"programs\":[{\"folder\":true},{\"entry\":\"distribution/applications/notes/native/main.omg\",\"inside\":0,\"display_title\":\"NOTES\"}],\"realm_programs\":[{\"path\":\"Apps\",\"folder\":true},{\"path\":\"Apps/Notes\",\"entry\":\"distribution/applications/notes/native/main.omg\",\"display_title\":\"NOTES\"},{\"path\":\"Apps/Matrix\",\"matrix_config\":true},{\"path\":\"Nested\",\"copy\":\"Apps\"}]}}";
     plan_entries(sample, @mutable out);
-    let n0: u64 = clamp_u64(out.len, |prof|::PLAN_OUT_CAP);
+    let n0: u64 = clamp_u64(out.len, |output|::PLAN_OUT_CAP);
     let expected: @[u8] = "init\tdistribution/matrix/boot/native\nexec\t0\tdistribution/desktop/recovery/native\nlaunch\t0\tplatform/services/display/native\nlaunch\t1\tplatform/services/storage/native\nprog\t0\t0\t1\t-\t-\nprog\t1\t1\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tApps\tdir\t@folder\t-\nrealm\t1\tApps/Notes\tpkg\tdistribution/applications/notes/native\tNOTES\nrealm\t2\tApps/Matrix\tdir\t@matrix-config\t-\nrealm\t3\tNested\tdir\t@copy=Apps\t-\nmeta\tdistribution/migrations/readable-labels.txt\t1\t1\n";
-    let ok1: bool = out.err == |prof|::PERR_OK && |bud|::slice_eq(@out.bytes[0..n0], expected);
+    let ok1: bool = out.err == |output|::PERR_OK && |bud|::slice_eq(@out.bytes[0..n0], expected);
 
     // Negative twin: missing /main.omg suffix must fail.
     plan_entries("{\"startup\":{\"initial\":{\"entry\":\"distribution/matrix/boot/native\"}}}", @mutable out);
-    let ok2: bool = out.err == |prof|::PERR_ENTRY;
+    let ok2: bool = out.err == |output|::PERR_ENTRY;
     plan_entries("{\"startup\":{\"launches\":[{}]}}", @mutable out);
-    let missing: bool = out.err == |prof|::PERR_ENTRY;
+    let missing: bool = out.err == |output|::PERR_ENTRY;
     plan_entries("{\"programs\":[{\"entry\":\"/main.omg\"}]}", @mutable out);
-    let no_dir: bool = out.err == |prof|::PERR_ENTRY;
+    let no_dir: bool = out.err == |output|::PERR_ENTRY;
     plan_entries("{\"realm_programs\":[{\"path\":\"Apps\",\"entry\":\"app/other.omg\"}]}", @mutable out);
-    let bad_realm: bool = out.err == |prof|::PERR_ENTRY;
+    let bad_realm: bool = out.err == |output|::PERR_ENTRY;
     plan_entries("{\"initial\":", @mutable out);
-    ok1 && ok2 && missing && no_dir && bad_realm && out.err == |prof|::PERR_JSON
+    ok1 && ok2 && missing && no_dir && bad_realm && out.err == |output|::PERR_JSON
 }

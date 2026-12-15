@@ -1,0 +1,144 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use workloads/audio_wav.omg as awav;
+use util.omg as u;
+use modes.omg;
+use qemu.omg;
+
+public machine run_smoke<'a>(
+    repo: @[u8],
+    qr_bin: @[u8],
+    out_dir: @'a[u8],
+    timeout_ms: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    oa: @'a |qemu|::OvmfArgs,
+    disk_arg: @'a[u8]
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+{
+    let pre: [@'a[u8]; 5] = ["--protocol", out_dir, timeout_ms, "0", "Ring-3 fault ok"];
+    let rc: i32 = blocks? |qemu|::spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, false, disk_arg, true, repo);
+    transition rc == 0 {
+        true -> {
+            mutable slog: |u|::PathBuf;
+            _ = |u|::p_join(out_dir, "serial.log", @mutable slog);
+            let env_v: [@[u8]; 0] = [];
+            let av_v: [@[u8]; 2] = ["--verify-smoke", |u|::pslice(@slog)];
+            blocks? |u|::spawn_inherit(qr_bin, @av_v[..], repo, @env_v[..])
+        },
+        false -> rc
+    }
+}
+
+public machine run_protocol_mode<'a>(
+    repo: @[u8],
+    qr_bin: @[u8],
+    mode: @'a[u8],
+    out_dir: @'a[u8],
+    timeout_ms: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    oa: @'a |qemu|::OvmfArgs,
+    has_disk: bool,
+    disk_arg: @'a[u8]
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+{
+    let marker: @'a[u8] = |modes|::protocol_marker(mode);
+    let op: @'a[u8] = match {
+        |u|::bytes_eq(mode, "uart-test") -> "--uart-protocol",
+        |u|::bytes_eq(mode, "edu-window-test") -> "--edu-protocol",
+        _ -> "--protocol"
+    };
+    let pre: [@'a[u8]; 5] = match |u|::bytes_eq(mode, "omega-apps-test") {
+        true -> [
+                "--witness-protocol",
+                out_dir,
+                timeout_ms,
+                "Omega Colors storage/control/images PASS\nOmega Notes storage/control/images PASS\n",
+                marker
+            ],
+        false -> [op, out_dir, timeout_ms, "0", marker]
+    };
+    let nographic: bool = !|u|::bytes_eq(mode, "cursor-test") && !|u|::bytes_eq(mode, "drawing-test") && !|u|::bytes_eq(mode, "database-recovery-test");
+    let rc: i32 = blocks? |qemu|::spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, nographic, repo);
+    transition rc == 0 && (|u|::bytes_eq(mode, "matrix-test") || |u|::bytes_eq(mode, "matrix-storage-test")) {
+        true -> {
+            mutable slog: |u|::PathBuf;
+            _ = |u|::p_join(out_dir, "serial.log", @mutable slog);
+            let vm: @[u8] = match |u|::bytes_eq(mode, "matrix-storage-test") {
+                true -> "matrix-storage",
+                false -> "matrix"
+            };
+            let env_v: [@[u8]; 0] = [];
+            let av_v: [@[u8]; 3] = ["--verify-matrix", vm, |u|::pslice(@slog)];
+            blocks? |u|::spawn_inherit(qr_bin, @av_v[..], repo, @env_v[..])
+        },
+        false -> rc
+    }
+}
+
+public machine run_audio_mode<'a>(
+    repo: @[u8],
+    qr_bin: @[u8],
+    mode: @'a[u8],
+    out_dir: @'a[u8],
+    timeout_ms: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    oa: @'a |qemu|::OvmfArgs
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable wav_p: |u|::PathBuf;
+    mutable audio_arg: |u|::PathBuf;
+    let ok_p: bool = |u|::p_join(out_dir, "audio.wav", @mutable wav_p) && (blocks? |u|::remove_file_if_exists(|u|::pslice(@wav_p))) && |qemu|::format_audio_dev_arg(
+        |u|::pslice(@wav_p),
+        @mutable audio_arg
+    );
+    transition ok_p {
+        true -> blocks? launch_audio(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, |u|::pslice(@audio_arg), |u|::pslice(@wav_p)),
+        false -> |u|::fail("boot: failed preparing audio.wav path")
+    }
+
+    machine launch_audio<'b>(
+        repo: @[u8],
+        qr_bin: @[u8],
+        mode: @'b[u8],
+        out_dir: @'b[u8],
+        timeout_ms: @'b[u8],
+        memory_mib: @'b[u8],
+        qemu_exe: @'b[u8],
+        oa: @'b |qemu|::OvmfArgs,
+        audio_arg: @'b[u8],
+        wav_p: @[u8]
+    ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let marker: @'b[u8] = |modes|::protocol_marker(mode);
+        let pre: [@'b[u8]; 5] = ["--protocol", out_dir, timeout_ms, "0", marker];
+        let rc: i32 = blocks? |qemu|::spawn_with_qemu_audio(qr_bin, @pre[..], memory_mib, qemu_exe, oa, audio_arg, false, "", repo);
+        transition rc == 0 {
+            true ->
+                match blocks? |awav|::verify_wav_file(wav_p) {
+                    true -> 0,
+                    false -> 1
+                },
+            false -> rc
+        }
+    }
+}
