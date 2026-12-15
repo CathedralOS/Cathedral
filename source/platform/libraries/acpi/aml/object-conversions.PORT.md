@@ -26,6 +26,28 @@ omega build --target linux_x86_64 --build-dir build/native-operator tools/acpi-o
 build/native-operator/omega-program
 ```
 
+## Pinned Integer conversion
+
+`integer_with_rule` selects the pinned Object behavior explicitly with
+`IntegerRule::PinnedObject`. The default `to_integer` entry still selects
+`Strict` for existing AML callers.
+
+| Input | PinnedObject | Strict |
+| --- | --- | --- |
+| Integer | Original 64 bits | Normalize to the selected width |
+| String | Leading whitespace and a decimal or 0x prefix, zero for no digits, checked u64 range | Entire decimal or hexadecimal string within the selected width |
+| Buffer | First 4 or 8 bytes, zero for empty | Same width, reject empty |
+| BufferField | Check all bits and convert the low 4 or 8 bytes of a wide result | Require a numeric result |
+
+Both rules require validated ASCII String storage and reject a direct Reference.
+The pinned field path uses [bounded field reads](buffer_field_values.omg)
+with Cathedral's nonzero extent and backing bounds. It uses integer widths in
+bits for the intermediate shape. A wide result goes through the same
+little-endian conversion as a Buffer. The [native controls](../../../../../tools/acpi-operator-canary/pinned_integers.omg)
+pair both policies, including a 65-bit unaligned field with a named backing,
+a field extending one bit past the end, a raw 33-bit Integer, a hexadecimal
+prefix, u64 overflow, invalid trailing data and empty inputs.
+
 ## Original conversion preflight
 
 The original pure bounded adapter verification
@@ -74,12 +96,11 @@ trims whitespace, accepts decimal / 0x numeric prefixes, returns 0 for empty inp
 and retains raw 64-bit Integer/String values under FourBytes. These differences
 are recorded, not hidden behind a generic implicit policy.
 
-BufferField uses read_field_integer; direct metadata must fit the validated byte
+The strict BufferField path uses read_field_integer. Direct metadata must fit the validated byte
 backing and have nonzero length, and length must not exceed selected integer bits.
 Backing references follow the existing reader's bounded transparent-reference
 rules. Wider fields return UnsupportedValue even though the pin can read a Buffer
-then convert its prefix. Full Field Unit service behavior is absent. This does not
-complete the generic upstream to_integer operation.
+then convert its prefix. Field Unit service behavior is outside this adapter.
 
 ConversionFailure preserves Capacity, Bounds, Encoding, UnsupportedValue,
 ReferenceCycle, WorkLimit, Empty and Overflow distinctions; remaining malformed
