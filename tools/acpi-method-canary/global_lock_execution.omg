@@ -29,31 +29,86 @@ data Simulation [copy] {
 machine run(body: @[u8], size: |integers|::IntegerSize, expected: u64) -> bool {
     mutable loaded: |init|::Initialized = |fixture|::load(body, size);
     let state: @mutable |program|::Program = @mutable loaded.program;
-    let main: |model|::Lookup = |namespace|::get_in(@state.store.space, |methods|::path(MAIN));
-    let id: u64 = main.object;
-    transition loaded.outcome in |init|::InitializationOutcome::Loaded && main.outcome == |model|::Outcome::Success
-            && id < state.store.space.object_count && id < 64 {
+    mutable runtime: |rt|::Runtime;
+    loaded.outcome in |init|::InitializationOutcome::Loaded
+        && start(state, @mutable runtime, size, MAIN, 0)
+        && sequence(state, @mutable runtime, size, expected)
+}
+
+// Invoke the original serialized helper directly, without claiming a timeout
+// on a request whose timeout is actually infinite.
+machine diagnostics(body: @[u8], size: |integers|::IntegerSize) -> bool {
+    let loaded: |init|::Initialized = |fixture|::load(body, size);
+    let mask: u64 = |integers|::integer_mask(size);
+    loaded.outcome in |init|::InitializationOutcome::Loaded
+        && response(loaded.program, size, 0, true, 0)
+        && response(loaded.program, size, 1, true, 1)
+        && response(loaded.program, size, mask, true, 1)
+        && response(loaded.program, size, 1, false, 1)
+}
+
+machine response(initial: |program|::Program, size: |integers|::IntegerSize,
+    argument: u64, debugger: bool, expected: u64) -> bool {
+    mutable state: |program|::Program = initial;
+    mutable runtime: |rt|::Runtime;
+    state.store.debug_output = match debugger {
+        true -> |model|::DebugOutput::RequireService,
+        false -> |model|::DebugOutput::NoDebugger
+    };
+    let entered: bool = start(@state, @mutable runtime, size, CHEK, argument);
+    let status: |exec|::ExecutionOutcome = advance(@mutable state, @mutable runtime);
+    let result: |engine|::ExecutionResult = |engine|::finish_method_with_source(@state.source, @mutable state.store, @runtime, size);
+    entered && state.store.space.count == initial.store.space.count && match debugger && argument != 0 {
+        true -> status == |exec|::ExecutionOutcome::UnresolvedService && !runtime.finished
+            && |methods|::error(result, |exec|::ExecutionOutcome::UnresolvedService)
+            && match result.host_request {
+                |exec|::HostRequest::DebugBytes { string, length, bytes } ->
+                    string && length == 34 && message(@bytes, "Failed to acquire the global lock!", 0),
+                _ -> false
+            },
+        false -> status == |exec|::ExecutionOutcome::Success && runtime.finished && runtime.locks.count == 0
+            && result.host_request in |exec|::HostRequest::None && |methods|::number(result, expected)
+    }
+}
+
+machine message(actual: @[u8; 256], expected: @[u8], at: u64) -> bool
+    requires at <= 34
+    terminates by 34 - at
+{
+    transition {
+        at == 34 -> expected.length == 34,
+        at >= expected.length || actual[at] != expected[at] -> false,
+        _ -> message(actual, expected, at + 1)
+    }
+}
+
+machine start(state: @|program|::Program, runtime: @mutable |rt|::Runtime,
+    size: |integers|::IntegerSize, name: u32, argument: u64) -> bool {
+    let target: |model|::Lookup = |namespace|::get_in(@state.store.space, |methods|::path(name));
+    let id: u64 = target.object;
+    transition target.outcome == |model|::Outcome::Success && id < state.store.space.object_count && id < 64 {
         false -> false,
         true -> {
-            mutable runtime: |rt|::Runtime;
             mutable args: [|exec|::Operand; 7];
+            let count: u64 = match name == MAIN { true -> 0, false -> 1 };
+            let level: u8 = match name == MAIN { true -> 0, false -> 15 };
+            args[0] = |exec|::Operand::Integer { number: argument };
             let entry: |exec|::FrameResult = |frames|::observed_frame(state.store.space.objects[id].value,
-                id, @state.definitions.entries, @args, 0, size, state.unit, state.length);
+                id, @state.definitions.entries, @args, count, size, state.unit, state.length);
             runtime.length = state.length;
             runtime.unit = state.unit;
             runtime.outcome = entry.outcome;
             runtime.frames[0] = entry.frame;
             runtime.frames[0].namespace_base = state.store.space.count;
             entry.outcome == |exec|::ExecutionOutcome::UnresolvedSynchronization
-                && gate(state, @mutable runtime, 0, MAIN, 0)
-                && sequence(state, @mutable runtime, size, expected)
+                && gate(state, runtime, 0, name, level, argument)
         }
     }
 }
 
 // Only this fixture supplies a simulated successful serialized entry.
 // At every CHEK stop the caller remains active and the child is still idle.
-machine gate(state: @|program|::Program, runtime: @mutable |rt|::Runtime, at: u64, name: u32, level: u8) -> bool
+machine gate(state: @|program|::Program, runtime: @mutable |rt|::Runtime, at: u64, name: u32, level: u8, argument: u64) -> bool
     requires at <= 1
 {
     let target: |model|::Lookup = |namespace|::get_in(@state.store.space, |methods|::path(name));
@@ -64,8 +119,8 @@ machine gate(state: @|program|::Program, runtime: @mutable |rt|::Runtime, at: u6
         _ -> false
     };
     let bound: bool = match frame.arguments[0] {
-        |exec|::Binding::Uninitialized -> at == 0,
-        |exec|::Binding::Integer { number } -> at == 1 && number == 0,
+        |exec|::Binding::Uninitialized -> name == MAIN && at == 0,
+        |exec|::Binding::Integer { number } -> name == CHEK && number == argument,
         _ -> false
     };
     transition requested && bound && runtime.count == at && runtime.locks.count == at && frame.pc == frame.body.start
@@ -121,7 +176,7 @@ machine acquire(state: @mutable |program|::Program, runtime: @mutable |rt|::Runt
             runtime.outcome = |operands|::contribute_integer(@mutable runtime.frames[0], 0);
             advance(state, runtime) == |exec|::ExecutionOutcome::UnresolvedSynchronization
                 && runtime.frames[0].host_request in |exec|::HostRequest::SerializedMethod
-                && gate(state, runtime, 1, CHEK, 15)
+                && gate(state, runtime, 1, CHEK, 15, 0)
         }
     }
 }

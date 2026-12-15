@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 862
-translated, 35 omitted and 684 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 863
+translated, 35 omitted and 683 pending source anchors. The fixture inventory
 records 63 native translations, one Rust-only omission and two pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
@@ -834,6 +834,14 @@ The original returns zero. Changing only CHEK's success result at
 TermList offset 58 from zero to two yields eight. ACPIExec 20250404
 returns the same results with iASL `-oa`. The two 193-byte DSDTs differ
 at byte offsets 9 (checksum) and 94 (result).
+
+The same simulation enters the original serialized CHEK directly at
+level 15. With ACPIExec 20250404 on revisions 1 and 2, zero returned zero
+without a diagnostic. One and the selected width's Ones returned one
+and emitted `Failed to acquire the global lock!`. Cathedral checks every
+byte of that 34-byte String in the pending Debug request. With no
+debugger, CHEK(1) completes with one and releases its serialized entry.
+This tests the failure branch independently of MAIN's infinite timeout.
 
 ### Hosted command and response traces
 
