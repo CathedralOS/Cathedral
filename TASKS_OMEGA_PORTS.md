@@ -1485,6 +1485,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [Latin-1 and UCS-2 characters and terminated input](source/platform/libraries/uefi/text.PORT.md)
     use checked values and caller-owned storage. Native checks cover the
     complete 16-bit range and packed strings at odd byte offsets.
+  - [x] [Device paths](source/platform/libraries/uefi/device_paths.PORT.md)
+    support checked node and instance walks, exact or prefix framing and
+    file path extraction into caller-owned text storage.
 - [ ] Build an Omega-authored UEFI implementation against the same raw contracts
   and producer fixtures used by the Cathedral consumer.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
