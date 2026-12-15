@@ -2,30 +2,56 @@
 use state.omg as cpu;
 use operands.omg as op;
 
-public machine condition(f: @|cpu|::Flags, cc: u64) -> bool {
+public machine condition(
+    f: @|cpu|::Flags,
+    cc: u64
+) -> bool {
     let even: bool = match (cc >> 1) & 7 {
-        0 -> f.overflow, 1 -> f.carry, 2 -> f.zero, 3 -> f.zero || f.carry,
-        4 -> f.sign, 5 -> f.parity, 6 -> f.sign != f.overflow,
+        0 -> f.overflow,
+        1 -> f.carry,
+        2 -> f.zero,
+        3 -> f.zero || f.carry,
+        4 -> f.sign,
+        5 -> f.parity,
+        6 -> f.sign != f.overflow,
         _ -> f.zero || f.sign != f.overflow
     };
     even != ((cc & 1) != 0)
 }
-machine flags(f: @mutable |cpu|::Flags, v: u64, n: u64) {
+machine flags(
+    f: @mutable |cpu|::Flags,
+    v: u64,
+    n: u64
+) {
     f.zero = v == 0;
     f.sign = (v & |op|::sign(n)) != 0;
     let low: u64 = (v ^ (v >> 4)) & 15;
-    f.parity = ((0x9669u64 >> (low & 15)) & 1) != 0;
+    f.parity = ((0x9669u64 >>(low & 15)) & 1) != 0;
 }
 
-public machine calculate(f: @mutable |cpu|::Flags, action: u64, a: u64, b: u64, n: u64) -> u64 {
+public machine calculate(
+    f: @mutable |cpu|::Flags,
+    action: u64,
+    a: u64,
+    b: u64,
+    n: u64
+) -> u64 {
     let mask: u64 = |op|::mask(n);
     let bit: u64 = |op|::sign(n);
     let x: u64 = a & mask;
     let y: u64 = b & mask;
-    let extra: u64 = match f.carry && (action == 2 || action == 3) { true -> 1, false -> 0 };
+    let extra: u64 = match f.carry && (action == 2 || action == 3) {
+        true -> 1,
+        false -> 0
+    };
     let v: u64 = match action {
-        0 -> (x +% y) & mask, 1 -> x | y, 2 -> (x +% y +% extra) & mask,
-        3 -> (x -% y -% extra) & mask, 4 -> x & y, 6 -> x ^ y, _ -> (x -% y) & mask
+        0 -> (x +% y) & mask,
+        1 -> x | y,
+        2 -> (x +% y +% extra) & mask,
+        3 -> (x -% y -% extra) & mask,
+        4 -> x & y,
+        6 -> x ^ y,
+        _ -> (x -% y) & mask
     };
     flags(f, v, n);
     match {
@@ -37,23 +63,59 @@ public machine calculate(f: @mutable |cpu|::Flags, action: u64, a: u64, b: u64, 
             f.carry = x < y || (x == y && extra != 0);
             f.overflow = ((x ^ v) & (x ^ y) & bit) != 0;
         },
-        _ -> { f.carry = false; f.overflow = false; }
+        _ -> {
+            f.carry = false;
+            f.overflow = false;
+        }
     };
     v
 }
 
-public machine binary(m: @mutable |cpu|::Cpu, dst: |op|::Operand, n: u64, action: u64, rhs: u64) {
+public machine binary(
+    m: @mutable |cpu|::Cpu,
+    dst: |op|::Operand,
+    n: u64,
+    action: u64,
+    rhs: u64
+) {
     let left: u64 = |op|::get(m, dst, n);
     let value: u64 = calculate(@mutable m.flags, action, left, rhs, n);
-    transition action != 7 { true -> |op|::put(m, dst, n, value), false -> {} }
+    transition action != 7 {
+        true -> |op|::put(m, dst, n, value),
+        false -> {}
+    }
 }
-public machine inc(m: @mutable |cpu|::Cpu, dst: |op|::Operand, n: u64, minus: bool) {
+public machine inc(
+    m: @mutable |cpu|::Cpu,
+    dst: |op|::Operand,
+    n: u64,
+    minus: bool
+) {
     let old: bool = m.flags.carry;
-    binary(m, dst, n, match minus { true -> 5, false -> 0 }, 1);
+    binary(
+        m,
+        dst,
+        n,
+        match minus {
+            true -> 5,
+            false -> 0
+        },
+        1
+    );
     m.flags.carry = old;
 }
-public machine shift(m: @mutable |cpu|::Cpu, p: |op|::Pair, n: u64, count: u64) {
-    let c: u64 = count & (match n == 8 { true -> 63, false -> 31 });
+public machine shift(
+    m: @mutable |cpu|::Cpu,
+    p: |op|::Pair,
+    n: u64,
+    count: u64
+) {
+    let c: u64 = count & (
+        match n == 8 {
+            true -> 63,
+            false -> 31
+        }
+    );
     let width: u64 = n *| 8;
     let left: bool = p.extension == 4;
     let signed: bool = p.extension == 7;
@@ -65,18 +127,24 @@ public machine shift(m: @mutable |cpu|::Cpu, p: |op|::Pair, n: u64, count: u64) 
             let y: u64 = match {
                 left -> (x <<% (c & 63)) & |op|::mask(n),
                 signed -> |op|::arithmetic_right(x, n, c),
-                _ -> x >> (c & 63)
+                _ -> x >>(c & 63)
             };
-            let last: u64 = match left { true -> width -| c, false -> c -| 1 };
+            let last: u64 = match left {
+                true -> width -| c,
+                false -> c -| 1
+            };
             m.flags.carry = match c <= width {
-                true -> ((x >> (last & 63)) & 1) != 0,
+                true -> ((x >>(last & 63)) & 1) != 0,
                 false -> signed && (x & |op|::sign(n)) != 0
             };
             flags(@mutable m.flags, y, n);
             m.flags.overflow = match left {
-                true -> m.flags.sign != m.flags.carry, false -> !signed && (x & |op|::sign(n)) != 0
+                true -> m.flags.sign != m.flags.carry,
+                false -> !signed && (x & |op|::sign(n)) != 0
             };
-            transition { _ -> |op|::put(m, p.rm, n, y) }
+            transition {
+                _ -> |op|::put(m, p.rm, n, y)
+            }
         }
     }
 }

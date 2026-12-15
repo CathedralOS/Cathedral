@@ -11,15 +11,34 @@ data Trace {
     invalid: bool;
 }
 
-machine stage(i: u64) -> @[u8] {
-    match i { 0 -> "open", 1 -> "toggle", 2 -> "reopen", _ -> "end" }
+machine stage(
+    i: u64
+) -> @[u8] {
+    match i {
+        0 -> "open",
+        1 -> "toggle",
+        2 -> "reopen",
+        _ -> "end"
+    }
 }
 
-machine expected(i: u64) -> @[u8] {
-    match i { 0 -> "d18b35", 1 -> "315ca8", 2 -> "315ca8", _ -> "end" }
+machine expected(
+    i: u64
+) -> @[u8] {
+    match i {
+        0 -> "d18b35",
+        1 -> "315ca8",
+        2 -> "315ca8",
+        _ -> "end"
+    }
 }
 
-machine write_observed(t: @Trace, i: u64) reaches |proc_auth|::StandardError {
+machine write_observed(
+    t: @Trace,
+    i: u64
+)
+    reaches |proc_auth|::StandardError
+{
     transition {
         i < t.count && i < 3 -> |stderr|::ErrorConsole::write(@t.rgb[i][..]),
         t.invalid -> |stderr|::ErrorConsole::write("invalid"),
@@ -28,7 +47,11 @@ machine write_observed(t: @Trace, i: u64) reaches |proc_auth|::StandardError {
     }
 }
 
-machine record(t: @mutable Trace, line: @[u8], prefix: @[u8]) -> bool {
+machine record(
+    t: @mutable Trace,
+    line: @[u8],
+    prefix: @[u8]
+) -> bool {
     let tag: @[u8] = stage(t.count);
     transition t.count < 3 && prefix.length <= line.length && |u|::starts_with(line, prefix) {
         true -> {
@@ -37,7 +60,10 @@ machine record(t: @mutable Trace, line: @[u8], prefix: @[u8]) -> bool {
                 true -> {
                     let color: @[u8] = @rest[(rest.length - 6)..rest.length];
                     transition read_hex(color, @mutable t.rgb[t.count], 0) {
-                        true -> { t.count = t.count + 1; true },
+                        true -> {
+                            t.count = t.count + 1;
+                            true
+                        },
                         false -> false
                     }
                 },
@@ -47,9 +73,14 @@ machine record(t: @mutable Trace, line: @[u8], prefix: @[u8]) -> bool {
         false -> false
     }
 
-    machine read_hex(src: @[u8], dst: @mutable [u8; 6], i: u64) -> bool
-    requires src.length == 6 && i <= 6
-    terminates by 6 - i {
+    machine read_hex(
+        src: @[u8],
+        dst: @mutable [u8; 6],
+        i: u64
+    ) -> bool
+        requires src.length == 6 && i <= 6
+        terminates by 6 - i
+    {
         transition i < 6 {
             true -> {
                 let b: u8 = src[i];
@@ -64,20 +95,35 @@ machine record(t: @mutable Trace, line: @[u8], prefix: @[u8]) -> bool {
     }
 }
 
-machine scan(log: @[u8], prefix: @[u8], t: @mutable Trace) {
+machine scan(
+    log: @[u8],
+    prefix: @[u8],
+    t: @mutable Trace
+) {
     walk(log, prefix, t, 0, log.length)
 
-    machine walk(log: @[u8], prefix: @[u8], t: @mutable Trace, start: u64, fuel: u64)
-    requires start <= log.length
-    terminates by fuel {
+    machine walk(
+        log: @[u8],
+        prefix: @[u8],
+        t: @mutable Trace,
+        start: u64,
+        fuel: u64
+    )
+        requires start <= log.length
+        terminates by fuel
+    {
         transition start < log.length && fuel > 0 {
             true -> {
                 let end: u64 = |u|::find_byte(log, start, 10);
-                let stop: u64 = match end > start && log[end - 1] == 13 { true -> end - 1, false -> end };
+                let stop: u64 = match end > start && log[end - 1] == 13 {
+                    true -> end - 1,
+                    false -> end
+                };
                 let line: @[u8] = @log[start..stop];
                 transition {
-                    (|u|::starts_with(line, "COLORS_HOST") || |u|::starts_with(line, "COLORS_GUEST"))
-                        && (end == log.length || !record(t, line, prefix)) -> { t.invalid = true; },
+                    (|u|::starts_with(line, "COLORS_HOST") || |u|::starts_with(line, "COLORS_GUEST")) && (end == log.length || !record(t, line, prefix)) -> {
+                        t.invalid = true;
+                    },
                     end < log.length -> walk(log, prefix, t, end + 1, fuel - 1),
                     _ -> {}
                 }
@@ -87,26 +133,38 @@ machine scan(log: @[u8], prefix: @[u8], t: @mutable Trace) {
     }
 }
 
-machine first_difference(host: @Trace, guest: @Trace, i: u64) -> u64
-requires i <= 3
-terminates by 3 - i {
+machine first_difference(
+    host: @Trace,
+    guest: @Trace,
+    i: u64
+) -> u64
+    requires i <= 3
+    terminates by 3 - i
+{
     transition {
         i == 3 && !host.invalid && !guest.invalid -> 4,
-        i < 3 && i < host.count && i < guest.count && |u|::bytes_eq(@host.rgb[i][..], expected(i))
-            && |u|::bytes_eq(@guest.rgb[i][..], @host.rgb[i][..]) -> first_difference(host, guest, i + 1),
+        i < 3 && i < host.count && i < guest.count && |u|::bytes_eq(@host.rgb[i][..], expected(i)) && |u|::bytes_eq(@guest.rgb[i][..], @host.rgb[i][..]) ->
+            first_difference(host, guest, i + 1),
         _ -> i
     }
 }
 
-machine compare(a: @[u8], b: @[u8]) -> i32
-reaches |proc_auth|::StandardError + |proc_auth|::StandardOutput {
+machine compare(
+    a: @[u8],
+    b: @[u8]
+) -> i32
+    reaches |proc_auth|::StandardError + |proc_auth|::StandardOutput
+{
     mutable host: Trace;
     mutable guest: Trace;
     scan(a, "COLORS_HOST ", @mutable host);
     scan(b, "COLORS_GUEST ", @mutable guest);
     let i: u64 = first_difference(@host, @guest, 0);
     transition i == 4 {
-        true -> { |u|::info("Colors traces match at open, toggle and reopen"); 0 },
+        true -> {
+            |u|::info("Colors traces match at open, toggle and reopen");
+            0
+        },
         false -> {
             |stderr|::ErrorConsole::write("Colors first difference at ");
             |stderr|::ErrorConsole::write(stage(i));
@@ -121,11 +179,12 @@ reaches |proc_auth|::StandardError + |proc_auth|::StandardOutput {
     }
 }
 
-public machine dispatch() -> i32
-blocks? terminates?
-reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError
-      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+public machine dispatch(
+) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable a: |u|::PathBuf;
     mutable b: |u|::PathBuf;
     mutable extra: |u|::PathBuf;
@@ -134,27 +193,36 @@ reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth
     transition {
         |u|::read_arg(2, @mutable a) != 1 || |u|::read_arg(3, @mutable b) != 1 || |u|::read_arg(4, @mutable extra) != 0 ->
             |u|::fail("usage: --compare-colors <host-log> <guest-log>"),
-        !(blocks? |u|::read_file_out(|u|::pslice(@a), @mutable host)) || host.len >= |u|::OUT_CAP ->
-            |u|::fail("Colors host log unreadable or too large"),
-        !(blocks? |u|::read_file_out(|u|::pslice(@b), @mutable guest)) || guest.len >= |u|::OUT_CAP ->
-            |u|::fail("Colors guest log unreadable or too large"),
+        !(blocks? |u|::read_file_out(|u|::pslice(@a), @mutable host)) || host.len >= |u|::OUT_CAP -> |u|::fail("Colors host log unreadable or too large"),
+        !(blocks? |u|::read_file_out(|u|::pslice(@b), @mutable guest)) || guest.len >= |u|::OUT_CAP -> |u|::fail("Colors guest log unreadable or too large"),
         _ -> compare(|u|::oslice(@host), |u|::oslice(@guest))
     }
 }
 
-public machine self_test() -> bool {
+public machine self_test(
+) -> bool {
     mutable host: Trace;
     scan("suite\nCOLORS_HOST open d18b35\r\nCOLORS_HOST toggle 315ca8\nCOLORS_HOST reopen 315ca8\n", "COLORS_HOST ", @mutable host);
-    check(@host, "COLORS_GUEST open d18b35\nwait\nCOLORS_GUEST toggle 315ca8\nCOLORS_GUEST reopen 315ca8\n", 4)
-        && check(@host, "COLORS_GUEST open 315ca8\n", 0)
-        && check(@host, "COLORS_GUEST open d18b35\nCOLORS_GUEST toggle 315ca9\n", 1)
-        && check(@host, "COLORS_GUEST open d18b35\nCOLORS_GUEST reopen 315ca8\n", 1)
-        && check(@host, "COLORS_GUEST open d18b35\nCOLORS_GUEST toggle 315ca8\n", 2)
-        && check(@host, "COLORS_GUEST open d18b35\nCOLORS_GUEST toggle 315ca8\nCOLORS_GUEST reopen 315ca8", 2)
-        && check(@host, "COLORS_GUEST open d18b35\nCOLORS_GUEST toggle 315ca8\nCOLORS_GUEST reopen 315ca8\nCOLORS_GUEST reopen 315ca8\n", 3)
-        && check(@host, "COLORS_HOST open d18b35\n", 0)
+    check(@host, "COLORS_GUEST open d18b35\nwait\nCOLORS_GUEST toggle 315ca8\nCOLORS_GUEST reopen 315ca8\n", 4) && check(@host, "COLORS_GUEST open 315ca8\n", 0)
+        && check(@host, "COLORS_GUEST open d18b35\nCOLORS_GUEST toggle 315ca9\n", 1) && check(
+        @host,
+        "COLORS_GUEST open d18b35\nCOLORS_GUEST reopen 315ca8\n",
+        1
+    ) && check(@host, "COLORS_GUEST open d18b35\nCOLORS_GUEST toggle 315ca8\n", 2) && check(
+        @host,
+        "COLORS_GUEST open d18b35\nCOLORS_GUEST toggle 315ca8\nCOLORS_GUEST reopen 315ca8",
+        2
+    ) && check(@host, "COLORS_GUEST open d18b35\nCOLORS_GUEST toggle 315ca8\nCOLORS_GUEST reopen 315ca8\nCOLORS_GUEST reopen 315ca8\n", 3) && check(
+        @host,
+        "COLORS_HOST open d18b35\n",
+        0
+    )
 
-    machine check(host: @Trace, log: @[u8], want: u64) -> bool {
+    machine check(
+        host: @Trace,
+        log: @[u8],
+        want: u64
+    ) -> bool {
         mutable guest: Trace;
         scan(log, "COLORS_GUEST ", @mutable guest);
         first_difference(host, @guest, 0) == want

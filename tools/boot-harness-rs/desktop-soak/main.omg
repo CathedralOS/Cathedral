@@ -6,8 +6,8 @@ use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
 use {system}/arguments.omg as args_svc;
-use {system}/console.omg as console;
-use {system}/stderr.omg as stderr;
+use {system}/console.omg;
+use {system}/stderr.omg;
 
 const ARGS_CAP: u64 = 4096;
 const MAX_ARGS: u64 = 32;
@@ -24,27 +24,40 @@ data ParsedArgs {
     count: u64;
 }
 
-machine parse_argv(out: @mutable ParsedArgs)
-reaches |proc_auth|::ProcessArguments
-terminates? {
+machine parse_argv(
+    out: @mutable ParsedArgs
+)
+    reaches |proc_auth|::ProcessArguments
+    terminates?
+{
     out.raw_len = 0;
     out.count = 0;
     load(out, 0, 0);
 
-    machine load(out: @mutable ParsedArgs, idx: u64, pos: u64)
-    requires idx <= MAX_ARGS && pos <= ARGS_CAP
-    reaches |proc_auth|::ProcessArguments
-    terminates by MAX_ARGS - idx {
+    machine load(
+        out: @mutable ParsedArgs,
+        idx: u64,
+        pos: u64
+    )
+        requires idx <= MAX_ARGS && pos <= ARGS_CAP
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
         transition idx < MAX_ARGS {
             true -> read_one(out, idx, pos),
             false -> finish(out, idx, pos)
         }
     }
 
-    machine read_one(out: @mutable ParsedArgs, idx: u64, pos: u64)
-    requires idx < MAX_ARGS && pos <= ARGS_CAP
-    reaches |proc_auth|::ProcessArguments
-    terminates by MAX_ARGS - idx {
+    machine read_one(
+        out: @mutable ParsedArgs,
+        idx: u64,
+        pos: u64
+    )
+        requires idx < MAX_ARGS && pos <= ARGS_CAP
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
         let res: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.raw[pos..ARGS_CAP]);
         transition res {
             |args_svc|::ArgumentRead::Ok { length } -> store(out, idx, pos, length),
@@ -53,25 +66,41 @@ terminates? {
         }
     }
 
-    machine store(out: @mutable ParsedArgs, idx: u64, pos: u64, length: u64)
-    requires idx < MAX_ARGS && pos <= ARGS_CAP
-    reaches |proc_auth|::ProcessArguments
-    terminates by MAX_ARGS - idx {
+    machine store(
+        out: @mutable ParsedArgs,
+        idx: u64,
+        pos: u64,
+        length: u64
+    )
+        requires idx < MAX_ARGS && pos <= ARGS_CAP
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
         let rem: u64 = ARGS_CAP - pos;
         let clen: u64 = |an|::clamp_u64(length, rem);
         out.spans[idx] = ArgSpan { start: pos, end: pos + clen };
         load(out, idx + 1, pos + clen);
     }
 
-    machine finish(out: @mutable ParsedArgs, cnt: u64, pos: u64) {
+    machine finish(
+        out: @mutable ParsedArgs,
+        cnt: u64,
+        pos: u64
+    ) {
         out.count = cnt;
         out.raw_len = pos;
     }
 }
 
-machine arg_eq(a: @ParsedArgs, idx: u64, lit: @[u8]) -> bool
-requires idx < MAX_ARGS
-reaches none terminates? {
+machine arg_eq(
+    a: @ParsedArgs,
+    idx: u64,
+    lit: @[u8]
+) -> bool
+    requires idx < MAX_ARGS
+    reaches none
+    terminates?
+{
     let st: u64 = |an|::clamp_u64(a.spans[idx].start, ARGS_CAP);
     let en: u64 = |an|::clamp_u64(a.spans[idx].end, ARGS_CAP);
     transition st <= en {
@@ -81,45 +110,41 @@ reaches none terminates? {
 }
 
 public machine main()
-blocks?
-reaches |proc_auth|::ProcessArguments
-    + |proc_auth|::StandardOutput
-    + |proc_auth|::StandardError
-    + |proc_exit|::ProcessExit
-    + |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-terminates? {
+    blocks?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |proc_exit|::ProcessExit + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates?
+{
     mutable a: ParsedArgs;
     parse_argv(@mutable a);
     let code: i32 = blocks? dispatch(@a);
     |proc_exit|::ProcessExit::exit_process(code);
 
-    machine usage() -> i32
-    reaches |proc_auth|::StandardError {
+    machine usage(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write("usage: desktop-soak [--self-test | analyze <serial.log> [offset] | resume <soak-boot-1.json> | report <json>... | report-dir <dir>]\n");
         2
     }
 
-    machine dispatch(a: @ParsedArgs) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine dispatch(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition a.count == 2 && arg_eq(a, 1, "--self-test") {
             true -> run_self_test(),
             false -> blocks? check_analyze(a)
         }
     }
 
-    machine run_self_test() -> i32
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
-    terminates? {
+    machine run_self_test(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
         let t1: bool = |an|::run_analyze_self_tests();
         let t2: bool = |rep|::run_report_self_tests();
         transition t1 && t2 {
@@ -128,40 +153,42 @@ terminates? {
         }
     }
 
-    machine pass_st() -> i32 reaches |proc_auth|::StandardOutput {
+    machine pass_st(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput
+    {
         |console|::Console::write("PASS: desktop-soak self-test (7/7)\n");
         0
     }
 
-    machine fail_st() -> i32 reaches |proc_auth|::StandardError {
+    machine fail_st(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write("FAIL: desktop-soak self-test\n");
         1
     }
 
-    machine check_analyze(a: @ParsedArgs) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine check_analyze(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition (a.count == 3 || a.count == 4) && arg_eq(a, 1, "analyze") {
             true -> blocks? do_analyze(a),
             false -> blocks? check_resume(a)
         }
     }
 
-    machine do_analyze(a: @ParsedArgs) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine do_analyze(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let st2: u64 = |an|::clamp_u64(a.spans[2].start, ARGS_CAP);
         let en2: u64 = |an|::clamp_u64(a.spans[2].end, ARGS_CAP);
         transition st2 <= en2 {
@@ -170,30 +197,28 @@ terminates? {
         }
     }
 
-    machine parse_off(a: @ParsedArgs, path: @[u8]) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine parse_off(
+        a: @ParsedArgs,
+        path: @[u8]
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition a.count == 4 {
             true -> blocks? with_off(a, path),
             false -> blocks? exec_analyze(path, 0)
         }
     }
 
-    machine with_off(a: @ParsedArgs, path: @[u8]) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine with_off(
+        a: @ParsedArgs,
+        path: @[u8]
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let st3: u64 = |an|::clamp_u64(a.spans[3].start, ARGS_CAP);
         let en3: u64 = |an|::clamp_u64(a.spans[3].end, ARGS_CAP);
         transition st3 <= en3 {
@@ -202,30 +227,28 @@ terminates? {
         }
     }
 
-    machine check_off(path: @[u8], nr: |an|::NumRes) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine check_off(
+        path: @[u8],
+        nr: |an|::NumRes
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition nr.ok {
             true -> blocks? exec_analyze(path, nr.value),
             false -> usage()
         }
     }
 
-    machine exec_analyze(path: @[u8], off: u64) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine exec_analyze(
+        path: @[u8],
+        off: u64
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         mutable st: |an|::AnalyzeState;
         let ok: bool = blocks? |an|::analyze_file(path, off, @mutable st);
         transition ok {
@@ -234,37 +257,36 @@ terminates? {
         }
     }
 
-    machine emit_ok(st: @|an|::AnalyzeState) -> i32
-    reaches |proc_auth|::StandardOutput
-    terminates? {
+    machine emit_ok(
+        st: @|an|::AnalyzeState
+    ) -> i32
+        reaches |proc_auth|::StandardOutput
+        terminates?
+    {
         |an|::emit_analyze_json(st);
         0
     }
 
-    machine check_resume(a: @ParsedArgs) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine check_resume(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition a.count == 3 && arg_eq(a, 1, "resume") {
             true -> blocks? do_resume(a),
             false -> blocks? check_report_dir(a)
         }
     }
 
-    machine do_resume(a: @ParsedArgs) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine do_resume(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let st2: u64 = |an|::clamp_u64(a.spans[2].start, ARGS_CAP);
         let en2: u64 = |an|::clamp_u64(a.spans[2].end, ARGS_CAP);
         transition st2 <= en2 {
@@ -273,43 +295,40 @@ terminates? {
         }
     }
 
-    machine exec_resume(path: @[u8]) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine exec_resume(
+        path: @[u8]
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let ok: bool = blocks? |rep|::run_resume_file(path);
-        match ok { true -> 0, false -> 1 }
+        match ok {
+            true -> 0,
+            false -> 1
+        }
     }
 
-    machine check_report_dir(a: @ParsedArgs) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine check_report_dir(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition a.count == 3 && arg_eq(a, 1, "report-dir") {
             true -> blocks? do_report_dir(a),
             false -> blocks? check_report_files(a)
         }
     }
 
-    machine do_report_dir(a: @ParsedArgs) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine do_report_dir(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let st2: u64 = |an|::clamp_u64(a.spans[2].start, ARGS_CAP);
         let en2: u64 = |an|::clamp_u64(a.spans[2].end, ARGS_CAP);
         transition st2 <= en2 {
@@ -318,28 +337,27 @@ terminates? {
         }
     }
 
-    machine exec_report_dir(dir: @[u8]) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine exec_report_dir(
+        dir: @[u8]
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let ok: bool = blocks? |rep|::run_report_dir(dir);
-        match ok { true -> 0, false -> 1 }
+        match ok {
+            true -> 0,
+            false -> 1
+        }
     }
 
-    machine check_report_files(a: @ParsedArgs) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine check_report_files(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let cnt: u64 = |an|::clamp_u64(a.count, MAX_ARGS);
         transition cnt >= 3 && arg_eq(a, 1, "report") {
             true -> blocks? loop_report(a, cnt, 2),
@@ -347,32 +365,32 @@ terminates? {
         }
     }
 
-    machine loop_report(a: @ParsedArgs, cnt: u64, i: u64) -> i32
-    requires cnt <= MAX_ARGS && i <= cnt
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine loop_report(
+        a: @ParsedArgs,
+        cnt: u64,
+        i: u64
+    ) -> i32
+        requires cnt <= MAX_ARGS && i <= cnt
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition i < cnt {
             true -> blocks? one_report(a, cnt, i),
             false -> 0
         }
     }
 
-    machine one_report(a: @ParsedArgs, cnt: u64, i: u64) -> i32
-    requires cnt <= MAX_ARGS && i < cnt
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine one_report(
+        a: @ParsedArgs,
+        cnt: u64,
+        i: u64
+    ) -> i32
+        requires cnt <= MAX_ARGS && i < cnt
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let st: u64 = |an|::clamp_u64(a.spans[i].start, ARGS_CAP);
         let en: u64 = |an|::clamp_u64(a.spans[i].end, ARGS_CAP);
         transition st <= en {
@@ -381,16 +399,17 @@ terminates? {
         }
     }
 
-    machine call_report(a: @ParsedArgs, cnt: u64, i: u64, path: @[u8]) -> i32
-    requires cnt <= MAX_ARGS && i < cnt
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine call_report(
+        a: @ParsedArgs,
+        cnt: u64,
+        i: u64,
+        path: @[u8]
+    ) -> i32
+        requires cnt <= MAX_ARGS && i < cnt
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let ok: bool = blocks? |rep|::run_report_file(path, false);
         transition ok {
             true -> blocks? loop_report(a, cnt, i + 1),

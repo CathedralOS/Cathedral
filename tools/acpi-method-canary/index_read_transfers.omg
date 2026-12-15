@@ -7,82 +7,133 @@ use {pipeline}/fields/index_field_read.omg as indexed;
 use {field_writes}/transfer_model.omg as write;
 use {integers}/integers.omg;
 
-public machine original(request:@|fields|::Request,size:|integers|::IntegerSize) -> bool {
+public machine original(
+    request: @|fields|::Request,
+    size: |integers|::IntegerSize
+) -> bool {
     match request {
-        |fields|::Request::Index {selector,data_register,field,access} -> {
-            let read: |fields|::Request = |fields|::Request::Index {selector:selector,data_register:data_register,field:field,access:|fields|::Access::Read};
-            match |indexed|::begin(@read,size,31) {
-                |indexed|::Start::Ready {pass as initial} -> {
+        |fields|::Request::Index { selector, data_register, field, access } -> {
+            let read: |fields|::Request = |fields|::Request::Index {
+                selector: selector,
+                data_register: data_register,
+                field: field,
+                access: |fields|::Access::Read
+            };
+            match |indexed|::begin(@read, size, 31) {
+                |indexed|::Start::Ready { pass as initial } -> {
                     mutable pass: |indexed|::Pass = initial;
                     let denied: bool = decline(initial);
-                    denied && select(@mutable pass,0,0x40000,8,1) && supply(@mutable pass,0,0x40009,1,0x60)
-                        && select(@mutable pass,1,0x40000,8,2) && supply(@mutable pass,1,0x40009,1,0x0b)
-                        && integer(@pass,0xb6)
-                }, _ -> false
+                    denied && select(@mutable pass, 0, 0x40000, 8, 1) && supply(@mutable pass, 0, 0x40009, 1, 0x60) && select(@mutable pass, 1, 0x40000, 8, 2)
+                        && supply(@mutable pass, 1, 0x40009, 1, 0x0b) && integer(@pass, 0xb6)
+                },
+                _ -> false
             }
-        }, _ -> false
-    }
-}
-machine private_words(request:@|fields|::Request,size:|integers|::IntegerSize,wide:bool) -> bool {
-    match |indexed|::begin(request,size,31) {
-        |indexed|::Start::Ready {pass as initial} -> {
-            mutable pass: |indexed|::Pass=initial;
-            select(@mutable pass,0,0x80,1,0) && supply(@mutable pass,0,0x50004,4,0x12345600)
-                && (!wide || (supply(@mutable pass,0,0x50008,4,0xfeedabcd) && supply(@mutable pass,0,0x5000c,4,0xcc)))
-                && select(@mutable pass,1,0x80,1,4) && supply(@mutable pass,1,0x50004,4,0x78)
-                && (!wide || (supply(@mutable pass,1,0x50008,4,0xcafebeef) && supply(@mutable pass,1,0x5000c,4,0xdd)))
-                && integer(@pass,0x78123456)
-        }, _ -> false
-    }
-}
-machine integer(pass:@|indexed|::Pass, value:u64) -> bool {
-    match |indexed|::step(pass) {
-        |indexed|::Step::Integer {value as number} -> number==value,
+        },
         _ -> false
     }
 }
-machine decline(initial: |indexed|::Pass) -> bool {
-    mutable pass: |indexed|::Pass=initial;
+machine private_words(
+    request: @|fields|::Request,
+    size: |integers|::IntegerSize,
+    wide: bool
+) -> bool {
+    match |indexed|::begin(request, size, 31) {
+        |indexed|::Start::Ready { pass as initial } -> {
+            mutable pass: |indexed|::Pass = initial;
+            select(@mutable pass, 0, 0x80, 1, 0) && supply(@mutable pass, 0, 0x50004, 4, 0x12345600) && (!wide || (supply(
+                @mutable pass,
+                0,
+                0x50008,
+                4,
+                0xfeedabcd
+            ) && supply(@mutable pass, 0, 0x5000c, 4, 0xcc))) && select(@mutable pass, 1, 0x80, 1, 4) && supply(@mutable pass, 1, 0x50004, 4, 0x78)
+                && (!wide || (supply(@mutable pass, 1, 0x50008, 4, 0xcafebeef) && supply(@mutable pass, 1, 0x5000c, 4, 0xdd))) && integer(@pass, 0x78123456)
+        },
+        _ -> false
+    }
+}
+machine integer(
+    pass: @|indexed|::Pass,
+    value: u64
+) -> bool {
+    match |indexed|::step(pass) {
+        |indexed|::Step::Integer { value as number } -> number == value,
+        _ -> false
+    }
+}
+machine decline(
+    initial: |indexed|::Pass
+) -> bool {
+    mutable pass: |indexed|::Pass = initial;
     match |indexed|::step(@pass) {
-        |indexed|::Step::Select {datum,region,request} -> |indexed|::complete_selector(@mutable pass,datum,
-            |write|::Completion::Failure {request:request,cause:|write|::ProviderFailure::Denied}) == |write|::Acceptance::Accepted
-            && |indexed|::step(@pass) in |indexed|::Step::SelectorFailed && pass.reader.count==0,
+        |indexed|::Step::Select { datum, region, request } ->
+            |indexed|::complete_selector(@mutable pass, datum, |write|::Completion::Failure { request: request, cause: |write|::ProviderFailure::Denied }) == |write|::Acceptance::Accepted
+                && |indexed|::step(@pass) in |indexed|::Step::SelectorFailed && pass.reader.count == 0,
         _ -> false
     }
 }
-machine select(pass:@mutable |indexed|::Pass, index:u64, base:u64, offset:u64, value:u64) -> bool {
+machine select(
+    pass: @mutable |indexed|::Pass,
+    index: u64,
+    base: u64,
+    offset: u64,
+    value: u64
+) -> bool {
     match |indexed|::step(pass) {
-        |indexed|::Step::Select {datum,region,request} -> datum==index && region.base==base && request.offset==offset
-            && request.kind==|write|::RequestKind::Write && request.value==value && request.correlation==31
-            && |indexed|::complete_selector(pass,257,|write|::Completion::Written {request:request})==|write|::Acceptance::Rejected
-            && |indexed|::complete_selector(pass,index,|write|::Completion::Written {request:request})==|write|::Acceptance::Accepted
-            && |indexed|::complete_selector(pass,index,|write|::Completion::Written {request:request})==|write|::Acceptance::Rejected,
+        |indexed|::Step::Select { datum, region, request } ->
+            datum == index && region.base == base && request.offset == offset && request.kind == |write|::RequestKind::Write && request.value == value
+                && request.correlation == 31 && |indexed|::complete_selector(pass, 257, |write|::Completion::Written { request: request }) == |write|::Acceptance::Rejected
+                && |indexed|::complete_selector(pass, index, |write|::Completion::Written { request: request }) == |write|::Acceptance::Accepted
+                && |indexed|::complete_selector(pass, index, |write|::Completion::Written { request: request }) == |write|::Acceptance::Rejected,
         _ -> false
     }
 }
-machine supply(pass:@mutable |indexed|::Pass, index:u64, addr:u64, width:u64, value:u64) -> bool {
+machine supply(
+    pass: @mutable |indexed|::Pass,
+    index: u64,
+    addr: u64,
+    width: u64,
+    value: u64
+) -> bool {
     match |indexed|::step(pass) {
-        |indexed|::Step::Read {datum,region,request} -> datum==index && request.correlation==31 && request.address==addr && request.width==width
-            && !|indexed|::supply_word(pass,257,request,value) && |indexed|::supply_word(pass,index,request,value)
-            && !|indexed|::supply_word(pass,index,request,value),
+        |indexed|::Step::Read { datum, region, request } ->
+            datum == index && request.correlation == 31 && request.address == addr && request.width == width && !|indexed|::supply_word(
+                pass,
+                257,
+                request,
+                value
+            ) && |indexed|::supply_word(pass, index, request, value) && !|indexed|::supply_word(pass, index, request, value),
         _ -> false
     }
 }
 
-public machine private_read(request:@|fields|::Request,size:|integers|::IntegerSize) -> bool {
+public machine private_read(
+    request: @|fields|::Request,
+    size: |integers|::IntegerSize
+) -> bool {
     match request {
-        |fields|::Request::Index {selector,data_register,field,access} -> {
-            mutable wider:|fields|::Register=data_register;
-            wider.field.bit_length=72;
-            let wide:|fields|::Request=|fields|::Request::Index {selector:selector,data_register:wider,field:field,access:access};
-            private_words(request,size,false) && private_words(@wide,size,true) && high_selector(data_register, field, size)
-        }, _ -> false
+        |fields|::Request::Index { selector, data_register, field, access } -> {
+            mutable wider: |fields|::Register = data_register;
+            wider.field.bit_length = 72;
+            let wide: |fields|::Request = |fields|::Request::Index {
+                selector: selector,
+                data_register: wider,
+                field: field,
+                access: access
+            };
+            private_words(request, size, false) && private_words(@wide, size, true) && high_selector(data_register, field, size)
+        },
+        _ -> false
     }
 }
 
 // An index is a byte offset. A revision-1 table can use a 64-bit selector
 // even though its ordinary AML Integers only hold 32 bits.
-machine high_selector(reg: |fields|::Register, field: |field_model|::Field, size: |integers|::IntegerSize) -> bool {
+machine high_selector(
+    reg: |fields|::Register,
+    field: |field_model|::Field,
+    size: |integers|::IntegerSize
+) -> bool {
     mutable target: |field_model|::Field = field;
     target.bit_offset = 0x800000020;
     mutable index_reg: |fields|::Register = reg;
@@ -90,11 +141,17 @@ machine high_selector(reg: |fields|::Register, field: |field_model|::Field, size
     index_reg.field.bit_length = 64;
     index_reg.field.access.kind = |field_model|::AccessType::QWord;
     index_reg.field.access.flags = 4;
-    let req: |fields|::Request = |fields|::Request::Index {selector:index_reg,data_register:reg,field:target,access:|fields|::Access::Read};
-    match |indexed|::begin(@req,size,31) {
-        |indexed|::Start::Ready {pass as initial} -> {
+    let req: |fields|::Request = |fields|::Request::Index {
+        selector: index_reg,
+        data_register: reg,
+        field: target,
+        access: |fields|::Access::Read
+    };
+    match |indexed|::begin(@req, size, 31) {
+        |indexed|::Start::Ready { pass as initial } -> {
             mutable pass: |indexed|::Pass = initial;
-            select(@mutable pass,0,0x50000,0,0x100000004)
-        }, _ -> false
+            select(@mutable pass, 0, 0x50000, 0, 0x100000004)
+        },
+        _ -> false
     }
 }

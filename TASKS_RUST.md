@@ -4,6 +4,12 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The harness formatter now covers changed Omega tools as well as source.
+The complete tools tree passes format check. Updated build plans check
+with alpha.5. The timer canary isolates acknowledgement transfer and its
+two rejected callers. It no longer attempts to construct a standalone
+legacy timer root. The firmware handoff check uses the real UEFI build.
+
 Address bounds now spell out the exclusive 64-bit limit as `0x1_0000_0000_0000_0000`.
 Grouped hexadecimal also identifies related masks and width limits. Numeric
 values were compared before and after formatting. Source layout, boundary,

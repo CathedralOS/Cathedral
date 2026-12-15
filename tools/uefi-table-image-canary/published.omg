@@ -5,11 +5,13 @@ use {cathedral_uefi_raw}/revision.omg;
 use {cathedral_uefi_raw}/tables.omg;
 use {system}/targets/uefi_x86_64/integrity.omg;
 
-public machine check() -> bool {
+public machine check(
+) -> bool {
     service_tables() && system_table() && invalid_system() && linked_tables()
 }
 
-machine linked_tables() -> bool {
+machine linked_tables(
+) -> bool {
     mutable images: |linked|::Images;
     let version: |revision|::Revision = |revision|::REVISION_EFI_2_100;
     let where: |linked|::Locations = |linked|::Locations { system: 0x1000, boot: 0x1078, runtime: 0x100000000 };
@@ -21,75 +23,94 @@ machine linked_tables() -> bool {
     images.boot[167] = 1;
     let reserved: bool = !|linked|::publish(@mutable images, where, version);
     images.boot[167] = 0;
-    let rejected: bool = invalid_locations(@mutable images, 0) && invalid_locations(@mutable images, 0x1070)
-        && invalid_locations(@mutable images, 0x1079) && invalid_locations(@mutable images, 0xfffffffffffffff8)
-        && invalid_locations(@mutable images, 0x100000008)
-        && !|linked|::publish(@mutable images, where, |revision|::REVISION_EFI_1_10)
-        && images.system[96] == 0 && images.system[92] == 0 && images.boot[0] == 0 && images.runtime[0] == 0;
-    let valid: bool = |linked|::publish(@mutable images, where, version) && |linked|::ready(@images)
-        && images.system[96] == 0x78 && images.system[97] == 0x10 && images.system[92] == 1
-        && |integrity|::validate_table(@images.system[..], |tables|::SYSTEM_TABLE_SIGNATURE, 0x20064, 120)
-        && |integrity|::validate_table(@images.boot[..], |tables|::BOOT_SERVICES_SIGNATURE, 0x20064, 376)
-        && |integrity|::validate_table(@images.runtime[..], |tables|::RUNTIME_SERVICES_SIGNATURE, 0x20064, 136);
+    let rejected: bool = invalid_locations(@mutable images, 0) && invalid_locations(@mutable images, 0x1070) && invalid_locations(@mutable images, 0x1079)
+        && invalid_locations(@mutable images, 0xfffffffffffffff8) && invalid_locations(@mutable images, 0x100000008) && !|linked|::publish(
+        @mutable images,
+        where,
+        |revision|::REVISION_EFI_1_10
+    ) && images.system[96] == 0 && images.system[92] == 0 && images.boot[0] == 0 && images.runtime[0] == 0;
+    let valid: bool = |linked|::publish(@mutable images, where, version) && |linked|::ready(@images) && images.system[96] == 0x78 && images.system[97] == 0x10
+        && images.system[92] == 1 && |integrity|::validate_table(@images.system[..], |tables|::SYSTEM_TABLE_SIGNATURE, 0x20064, 120) && |integrity|::validate_table(
+        @images.boot[..],
+        |tables|::BOOT_SERVICES_SIGNATURE,
+        0x20064,
+        376
+    ) && |integrity|::validate_table(@images.runtime[..], |tables|::RUNTIME_SERVICES_SIGNATURE, 0x20064, 136);
     images.boot[8] = 90;
-    let mismatched: bool = |checksums|::seal_table(@mutable images.boot[..])
-        && |integrity|::validate_table(@images.boot[..], |tables|::BOOT_SERVICES_SIGNATURE, 0x20000, 376)
-        && !|linked|::ready(@images);
+    let mismatched: bool = |checksums|::seal_table(@mutable images.boot[..]) && |integrity|::validate_table(
+        @images.boot[..],
+        |tables|::BOOT_SERVICES_SIGNATURE,
+        0x20000,
+        376
+    ) && !|linked|::ready(@images);
     images.boot[8] = 100;
     images.boot[160] = 1;
     let slot: bool = |checksums|::seal_table(@mutable images.boot[..]) && !|linked|::ready(@images);
     images.boot[160] = 0;
     let restored: bool = |checksums|::seal_table(@mutable images.boot[..]) && |linked|::ready(@images);
     images.system[92] = 2;
-    incomplete && reserved && rejected && valid && mismatched && slot && restored
-        && |checksums|::seal_table(@mutable images.system[..]) && !|linked|::ready(@images)
+    incomplete && reserved && rejected && valid && mismatched && slot && restored && |checksums|::seal_table(@mutable images.system[..]) && !|linked|::ready(@images)
 }
 
-machine invalid_locations(images: @mutable |linked|::Images, boot: u64) -> bool {
+machine invalid_locations(
+    images: @mutable |linked|::Images,
+    boot: u64
+) -> bool {
     let locations: |linked|::Locations = |linked|::Locations { system: 0x1000, boot: boot, runtime: 0x100000000 };
     !|linked|::publish(images, locations, |revision|::REVISION_EFI_2_100)
 }
 
-machine service_tables() -> bool {
+machine service_tables(
+) -> bool {
     mutable boot: [u8; 376];
     mutable runtime: [u8; 136];
     boot[0] = 42;
     boot[167] = 1;
-    let reserved: bool = !|producer|::publish(@mutable boot[..], |producer|::Kind::Boot, |revision|::REVISION_EFI_2_100)
-        && boot[0] == 42 && boot[167] == 1;
+    let reserved: bool = !|producer|::publish(@mutable boot[..], |producer|::Kind::Boot, |revision|::REVISION_EFI_2_100) && boot[0] == 42 && boot[167] == 1;
     boot[167] = 0;
     boot[375] = 73;
     runtime[135] = 99;
-    let sizes: bool = !|producer|::publish(@mutable runtime[..], |producer|::Kind::System, |revision|::REVISION_EFI_2_00)
-        && !|producer|::publish(@mutable boot[0..375], |producer|::Kind::Boot, |revision|::REVISION_EFI_2_00)
-        && !|producer|::publish(@mutable boot[..], |producer|::Kind::Boot, |revision|::REVISION_EFI_1_10)
-        && boot[0] == 42 && runtime[0] == 0;
-    let valid: bool = |producer|::publish(@mutable boot[..], |producer|::Kind::Boot, |revision|::REVISION_EFI_2_100)
-        && |producer|::publish(@mutable runtime[..], |producer|::Kind::Runtime, |revision|::REVISION_EFI_2_00)
-        && |integrity|::validate_table(@boot[..], |tables|::BOOT_SERVICES_SIGNATURE, 0x20064, 376)
-        && |integrity|::validate_table(@runtime[..], |tables|::RUNTIME_SERVICES_SIGNATURE, 0x20000, 136)
-        && !|integrity|::validate_table(@runtime[..], |tables|::RUNTIME_SERVICES_SIGNATURE, 0x20001, 136)
-        && boot[375] == 73 && runtime[135] == 99;
+    let sizes: bool = !|producer|::publish(@mutable runtime[..], |producer|::Kind::System, |revision|::REVISION_EFI_2_00) && !|producer|::publish(
+        @mutable boot[0..375],
+        |producer|::Kind::Boot,
+        |revision|::REVISION_EFI_2_00
+    ) && !|producer|::publish(@mutable boot[..], |producer|::Kind::Boot, |revision|::REVISION_EFI_1_10) && boot[0] == 42 && runtime[0] == 0;
+    let valid: bool = |producer|::publish(@mutable boot[..], |producer|::Kind::Boot, |revision|::REVISION_EFI_2_100) && |producer|::publish(
+        @mutable runtime[..],
+        |producer|::Kind::Runtime,
+        |revision|::REVISION_EFI_2_00
+    ) && |integrity|::validate_table(@boot[..], |tables|::BOOT_SERVICES_SIGNATURE, 0x20064, 376) && |integrity|::validate_table(
+        @runtime[..],
+        |tables|::RUNTIME_SERVICES_SIGNATURE,
+        0x20000,
+        136
+    ) && !|integrity|::validate_table(@runtime[..], |tables|::RUNTIME_SERVICES_SIGNATURE, 0x20001, 136) && boot[375] == 73 && runtime[135] == 99;
     runtime[135] = 0;
     reserved && sizes && valid && !|integrity|::validate_table(@runtime[..], |tables|::RUNTIME_SERVICES_SIGNATURE, 0x20000, 136)
 }
 
-machine system_table() -> bool {
+machine system_table(
+) -> bool {
     mutable system: [u8; 120];
     fill(@mutable system, 0);
-    let admission: bool = |producer|::publish(@mutable system[..], |producer|::Kind::System, |revision|::REVISION_EFI_2_90)
-        && |integrity|::validate_table(@system[..], 0x5453595320494249, 0x2005a, 120)
-        && body(@system, 24, false);
+    let admission: bool = |producer|::publish(@mutable system[..], |producer|::Kind::System, |revision|::REVISION_EFI_2_90) && |integrity|::validate_table(
+        @system[..],
+        0x5453595320494249,
+        0x2005a,
+        120
+    ) && body(@system, 24, false);
     system[119] = 0;
     let refused: bool = !|producer|::detach_boot_services(@mutable system[..]) && system[40] == 41 && system[96] == 97;
     system[119] = 120;
-    admission && refused && |producer|::detach_boot_services(@mutable system[..])
-        && !|producer|::detach_boot_services(@mutable system[..])
-        && body(@system, 24, true)
-        && |integrity|::validate_table(@system[..], 0x5453595320494249, 0x2005a, 120)
+    admission && refused && |producer|::detach_boot_services(@mutable system[..]) && !|producer|::detach_boot_services(@mutable system[..]) && body(
+        @system,
+        24,
+        true
+    ) && |integrity|::validate_table(@system[..], 0x5453595320494249, 0x2005a, 120)
 }
 
-machine invalid_system() -> bool {
+machine invalid_system(
+) -> bool {
     mutable system: [u8; 120];
     system[96] = 8;
     let valid: bool = |producer|::publish(@mutable system[..], |producer|::Kind::System, |revision|::REVISION_EFI_2_00);
@@ -100,11 +121,13 @@ machine invalid_system() -> bool {
     let short: bool = |checksums|::seal_table(@mutable system[..]) && !|producer|::detach_boot_services(@mutable system[..]);
     system[12] = 120;
     system[0] = 0;
-    valid && reserved && short && |checksums|::seal_table(@mutable system[..])
-        && !|producer|::detach_boot_services(@mutable system[..]) && system[96] == 8
+    valid && reserved && short && |checksums|::seal_table(@mutable system[..]) && !|producer|::detach_boot_services(@mutable system[..]) && system[96] == 8
 }
 
-machine fill(bytes: @mutable [u8; 120], at: u64)
+machine fill(
+    bytes: @mutable [u8; 120],
+    at: u64
+)
     requires at <= 120
     terminates by 120 - at
 {
@@ -117,12 +140,19 @@ machine fill(bytes: @mutable [u8; 120], at: u64)
     }
 }
 
-machine body(bytes: @[u8; 120], at: u64, exited: bool) -> bool
+machine body(
+    bytes: @[u8; 120],
+    at: u64,
+    exited: bool
+) -> bool
     requires at <= 120
     terminates by 120 - at
 {
     let cleared: bool = exited && ((at >= 40 && at < 88) || (at >= 96 && at < 104));
-    let expected: u8 = match cleared { true -> 0, false -> (at + 1) as u8 };
+    let expected: u8 = match cleared {
+        true -> 0,
+        false -> (at + 1) as u8
+    };
     transition {
         at == 120 -> true,
         at < 120 && bytes[at] == expected -> body(bytes, at + 1, exited),

@@ -8,10 +8,10 @@ use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/collections/byte_observation.omg as byte_obs;
 use {omega}/language/core/math/nat.omg;
-use {system}/console.omg as console;
+use {system}/console.omg;
 use {system}/filesystem.omg as fs;
 use {system}/filesystem_host.omg as paths;
-use {system}/stderr.omg as stderr;
+use {system}/stderr.omg;
 
 const TEXT_CAP: u64 = 65536;
 const CHUNK_CAP: u64 = 16384;
@@ -33,14 +33,20 @@ data HexOut [copy] {
     hex: [u8; 64];
 }
 
-machine fail(msg: @[u8]) -> i32
-reaches |proc_auth|::StandardError {
+machine fail(
+    msg: @[u8]
+) -> i32
+    reaches |proc_auth|::StandardError
+{
     |stderr|::ErrorConsole::write_line(msg);
     1
 }
 
-machine hex_digit(n: u8) -> u8
-reaches none {
+machine hex_digit(
+    n: u8
+) -> u8
+    reaches none
+{
     let v: u8 = n & 15;
     match v < 10 {
         true -> v + 48,
@@ -48,32 +54,52 @@ reaches none {
     }
 }
 
-machine format_hex(d: @|oi|::DigestBytes, out: @mutable [u8; 64])
-reaches none {
+machine format_hex(
+    d: @|oi|::DigestBytes,
+    out: @mutable [u8; 64]
+)
+    reaches none
+{
     walk(d, out, 0);
-    machine walk(d: @|oi|::DigestBytes, out: @mutable [u8; 64], i: u64)
-    requires i <= 32
-    terminates by 32 - i -> |nat|::Nat::Descending
-    reaches none {
+    machine walk(
+        d: @|oi|::DigestBytes,
+        out: @mutable [u8; 64],
+        i: u64
+    )
+        requires i <= 32
+        terminates by 32 - i -> |nat|::Nat::Descending
+        reaches none
+    {
         transition i < 32 {
             true -> step(d, out, i),
             false -> done()
         }
     }
-    machine step(d: @|oi|::DigestBytes, out: @mutable [u8; 64], i: u64)
-    requires i < 32
-    terminates by 32 - i -> |nat|::Nat::Descending
-    reaches none {
+    machine step(
+        d: @|oi|::DigestBytes,
+        out: @mutable [u8; 64],
+        i: u64
+    )
+        requires i < 32
+        terminates by 32 - i -> |nat|::Nat::Descending
+        reaches none
+    {
         let b: u8 = d.bytes[i];
         out[i * 2] = hex_digit(b >> 4);
         out[i * 2 + 1] = hex_digit(b);
         walk(d, out, i + 1);
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine sha256_str_hex(s: @[u8]) -> HexOut
-reaches none {
+machine sha256_str_hex(
+    s: @[u8]
+) -> HexOut
+    reaches none
+{
     let d: |oi|::DigestBytes = |oi|::sha256_raw(s);
     mutable out: HexOut;
     out.ok = true;
@@ -81,26 +107,26 @@ reaches none {
     out
 }
 
-machine sha256_file_hex(path: @[u8]) -> HexOut
-blocks?
-terminates?
-reaches |fs_auth|::FilesystemContentRead
-      + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataMutation
-      + |fs_auth|::FilesystemNamespaceMutation {
+machine sha256_file_hex(
+    path: @[u8]
+) -> HexOut
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable empty: HexOut;
     transition path.length > 0 && |byte_obs|::no_nul(path) {
         true -> blocks? do_open(path),
         false -> empty
     }
-    machine do_open(path: @[u8]) -> HexOut
-    requires |byte_obs|::no_nul(path)
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+    machine do_open(
+        path: @[u8]
+    ) -> HexOut
+        requires |byte_obs|::no_nul(path)
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         mutable empty: HexOut;
         let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
         transition o {
@@ -108,10 +134,13 @@ reaches |fs_auth|::FilesystemContentRead
             _ -> empty
         }
     }
-    machine hash_open(file: |fs|::File) -> HexOut
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead {
+    machine hash_open(
+        file: |fs|::File
+    ) -> HexOut
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
         mutable st: |oi|::Sha256 = |oi|::sha256_init();
         mutable chunk: [u8; 16384];
         let ok: bool = blocks? loop_r(file, @mutable st, @mutable chunk);
@@ -127,80 +156,137 @@ reaches |fs_auth|::FilesystemContentRead
             false -> res
         }
     }
-    machine loop_r(file: |fs|::File, st: @mutable |oi|::Sha256, chunk: @mutable [u8; 16384]) -> bool
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead {
+    machine loop_r(
+        file: |fs|::File,
+        st: @mutable |oi|::Sha256,
+        chunk: @mutable [u8; 16384]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
         let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable chunk[..], CHUNK_CAP);
         transition r {
-            |fs|::IoResult::Ok { count } -> match count == 0 {
-                true -> true,
-                false -> {
-                    let n: u64 = |oi|::clamp_u64(count, CHUNK_CAP);
-                    |oi|::sha256_update(st, @chunk[0..n]);
-                    blocks? loop_r(file, st, chunk)
-                }
-            },
+            |fs|::IoResult::Ok { count } ->
+                match count == 0 {
+                    true -> true,
+                    false -> {
+                        let n: u64 = |oi|::clamp_u64(count, CHUNK_CAP);
+                        |oi|::sha256_update(st, @chunk[0..n]);
+                        blocks? loop_r(file, st, chunk)
+                    }
+                },
             _ -> false
         }
     }
 }
 
-machine tb_reset(t: @mutable TextBuf) reaches none {
+machine tb_reset(
+    t: @mutable TextBuf
+)
+    reaches none
+{
     t.len = 0;
     t.overflow = false;
 }
 
-machine tb_slice(t: @TextBuf) -> @[u8] reaches none {
+machine tb_slice(
+    t: @TextBuf
+) -> @[u8]
+    reaches none
+{
     @t.bytes[0..|oi|::clamp_u64(t.len, TEXT_CAP)]
 }
 
-machine tb_byte(t: @mutable TextBuf, b: u8) reaches none {
+machine tb_byte(
+    t: @mutable TextBuf,
+    b: u8
+)
+    reaches none
+{
     let cur: u64 = t.len;
     transition cur < TEXT_CAP {
-        true -> { t.bytes[cur] = b; t.len = cur + 1; },
-        false -> { t.overflow = true; }
+        true -> {
+            t.bytes[cur] = b;
+            t.len = cur + 1;
+        },
+        false -> {
+            t.overflow = true;
+        }
     }
 }
 
-machine tb_append(t: @mutable TextBuf, s: @[u8]) reaches none {
+machine tb_append(
+    t: @mutable TextBuf,
+    s: @[u8]
+)
+    reaches none
+{
     walk(t, s, 0);
-    machine walk(t: @mutable TextBuf, s: @[u8], i: u64)
-    requires i <= s.length
-    terminates by s.length - i -> |nat|::Nat::Descending
-    reaches none {
+    machine walk(
+        t: @mutable TextBuf,
+        s: @[u8],
+        i: u64
+    )
+        requires i <= s.length
+        terminates by s.length - i -> |nat|::Nat::Descending
+        reaches none
+    {
         transition i < s.length {
             true -> step(t, s, i),
             false -> done()
         }
     }
-    machine step(t: @mutable TextBuf, s: @[u8], i: u64)
-    requires i < s.length
-    terminates by s.length - i -> |nat|::Nat::Descending
-    reaches none {
+    machine step(
+        t: @mutable TextBuf,
+        s: @[u8],
+        i: u64
+    )
+        requires i < s.length
+        terminates by s.length - i -> |nat|::Nat::Descending
+        reaches none
+    {
         tb_byte(t, s[i]);
         walk(t, s, i + 1);
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine tb_json_str(t: @mutable TextBuf, s: @[u8]) reaches none {
+machine tb_json_str(
+    t: @mutable TextBuf,
+    s: @[u8]
+)
+    reaches none
+{
     tb_byte(t, 34);
     walk(t, s, 0);
     tb_byte(t, 34);
-    machine walk(t: @mutable TextBuf, s: @[u8], i: u64)
-    requires i <= s.length
-    terminates by s.length - i -> |nat|::Nat::Descending
-    reaches none {
+    machine walk(
+        t: @mutable TextBuf,
+        s: @[u8],
+        i: u64
+    )
+        requires i <= s.length
+        terminates by s.length - i -> |nat|::Nat::Descending
+        reaches none
+    {
         transition i < s.length {
             true -> step(t, s, i),
             false -> done()
         }
     }
-    machine step(t: @mutable TextBuf, s: @[u8], i: u64)
-    requires i < s.length
-    terminates by s.length - i -> |nat|::Nat::Descending
-    reaches none {
+    machine step(
+        t: @mutable TextBuf,
+        s: @[u8],
+        i: u64
+    )
+        requires i < s.length
+        terminates by s.length - i -> |nat|::Nat::Descending
+        reaches none
+    {
         let b: u8 = s[i];
         match b {
             34 -> tb_append(t, "\\\""),
@@ -212,39 +298,48 @@ machine tb_json_str(t: @mutable TextBuf, s: @[u8]) reaches none {
         };
         walk(t, s, i + 1);
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine read_text_file(path: @[u8], out: @mutable TextBuf) -> bool
-blocks?
-terminates?
-reaches |fs_auth|::FilesystemContentRead
-      + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataMutation
-      + |fs_auth|::FilesystemNamespaceMutation {
+machine read_text_file(
+    path: @[u8],
+    out: @mutable TextBuf
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     tb_reset(out);
     transition path.length > 0 && |byte_obs|::no_nul(path) {
         true -> blocks? do_open(path, out),
         false -> false
     }
-    machine do_open(path: @[u8], out: @mutable TextBuf) -> bool
-    requires |byte_obs|::no_nul(path)
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+    machine do_open(
+        path: @[u8],
+        out: @mutable TextBuf
+    ) -> bool
+        requires |byte_obs|::no_nul(path)
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
         transition o {
             |fs|::OpenResult::Ok { file } -> blocks? loop_r(file, out),
             _ -> false
         }
     }
-    machine loop_r(file: |fs|::File, out: @mutable TextBuf) -> bool
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead {
+    machine loop_r(
+        file: |fs|::File,
+        out: @mutable TextBuf
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
         let pos: u64 = |oi|::clamp_u64(out.len, TEXT_CAP);
         transition pos < TEXT_CAP {
             true -> blocks? step(file, out, pos),
@@ -252,29 +347,38 @@ reaches |fs_auth|::FilesystemContentRead
                 mutable probe: [u8; 1];
                 let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable probe[..], 1);
                 _ = blocks? |fs|::Filesystem::close(file);
-                match r { |fs|::IoResult::Ok { count } -> count == 0, _ -> false }
+                match r {
+                    |fs|::IoResult::Ok { count } -> count == 0,
+                    _ -> false
+                }
             }
         }
     }
-    machine step(file: |fs|::File, out: @mutable TextBuf, pos: u64) -> bool
-    requires pos < TEXT_CAP
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead {
+    machine step(
+        file: |fs|::File,
+        out: @mutable TextBuf,
+        pos: u64
+    ) -> bool
+        requires pos < TEXT_CAP
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
         let rem: u64 = TEXT_CAP - pos;
         let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..TEXT_CAP], rem);
         transition r {
-            |fs|::IoResult::Ok { count } -> match count == 0 {
-                true -> {
-                    _ = blocks? |fs|::Filesystem::close(file);
-                    true
+            |fs|::IoResult::Ok { count } ->
+                match count == 0 {
+                    true -> {
+                        _ = blocks? |fs|::Filesystem::close(file);
+                        true
+                    },
+                    false -> {
+                        let adv: u64 = |oi|::clamp_u64(count, rem);
+                        out.len = pos + adv;
+                        blocks? loop_r(file, out)
+                    }
                 },
-                false -> {
-                    let adv: u64 = |oi|::clamp_u64(count, rem);
-                    out.len = pos + adv;
-                    blocks? loop_r(file, out)
-                }
-            },
             _ -> {
                 _ = blocks? |fs|::Filesystem::close(file);
                 false
@@ -283,25 +387,27 @@ reaches |fs_auth|::FilesystemContentRead
     }
 }
 
-machine write_text_file(path: @[u8], data: @[u8]) -> bool
-blocks?
-terminates?
-reaches |fs_auth|::FilesystemContentRead
-      + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataMutation
-      + |fs_auth|::FilesystemNamespaceMutation {
+machine write_text_file(
+    path: @[u8],
+    data: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     transition path.length > 0 && |byte_obs|::no_nul(path) {
         true -> blocks? do_w(path, data),
         false -> false
     }
-    machine do_w(path: @[u8], data: @[u8]) -> bool
-    requires |byte_obs|::no_nul(path)
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+    machine do_w(
+        path: @[u8],
+        data: @[u8]
+    ) -> bool
+        requires |byte_obs|::no_nul(path)
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         match blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data) {
             |fs|::UnitResult::Ok -> true,
             _ -> false
@@ -309,30 +415,46 @@ reaches |fs_auth|::FilesystemContentRead
     }
 }
 
-machine is_ws(b: u8) -> bool reaches none {
+machine is_ws(
+    b: u8
+) -> bool
+    reaches none
+{
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
-machine skip_ws(s: @[u8], i: u64) -> u64
-requires i <= s.length
-ensures result >= i && result <= s.length
-reaches none {
+machine skip_ws(
+    s: @[u8],
+    i: u64
+) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    reaches none
+{
     walk(s, i)
-    machine walk(s: @[u8], pos: u64) -> u64
-    requires pos <= s.length
-    ensures result >= pos && result <= s.length
-    terminates by s.length - pos -> |nat|::Nat::Descending
-    reaches none {
+    machine walk(
+        s: @[u8],
+        pos: u64
+    ) -> u64
+        requires pos <= s.length
+        ensures result >= pos && result <= s.length
+        terminates by s.length - pos -> |nat|::Nat::Descending
+        reaches none
+    {
         transition pos < s.length {
             true -> check_one(s, pos),
             false -> pos
         }
     }
-    machine check_one(s: @[u8], pos: u64) -> u64
-    requires pos < s.length
-    ensures result >= pos && result <= s.length
-    terminates by s.length - pos -> |nat|::Nat::Descending
-    reaches none {
+    machine check_one(
+        s: @[u8],
+        pos: u64
+    ) -> u64
+        requires pos < s.length
+        ensures result >= pos && result <= s.length
+        terminates by s.length - pos -> |nat|::Nat::Descending
+        reaches none
+    {
         transition is_ws(s[pos]) {
             true -> walk(s, pos + 1),
             false -> pos
@@ -341,47 +463,88 @@ reaches none {
 }
 
 // Compare two JSON payloads ignoring insignificant whitespace outside strings.
-machine json_ws_eq(a: @[u8], b: @[u8]) -> bool
-reaches none {
+machine json_ws_eq(
+    a: @[u8],
+    b: @[u8]
+) -> bool
+    reaches none
+{
     let fuel: u64 = match a.length <= 1048576 && b.length <= 1048576 {
         true -> a.length + b.length + 1,
         false -> 2097153
     };
     walk(a, 0, b, 0, false, false, fuel)
 
-    machine walk(a: @[u8], ia: u64, b: @[u8], ib: u64, in_str: bool, esc: bool, fuel: u64) -> bool
-    requires ia <= a.length && ib <= b.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine walk(
+        a: @[u8],
+        ia: u64,
+        b: @[u8],
+        ib: u64,
+        in_str: bool,
+        esc: bool,
+        fuel: u64
+    ) -> bool
+        requires ia <= a.length && ib <= b.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         transition fuel == 0 {
             true -> false,
             false -> step(a, ia, b, ib, in_str, esc, fuel - 1)
         }
     }
 
-    machine step(a: @[u8], ia: u64, b: @[u8], ib: u64, in_str: bool, esc: bool, fuel: u64) -> bool
-    requires ia <= a.length && ib <= b.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
-        let pa: u64 = match in_str { true -> ia, false -> skip_ws(a, ia) };
-        let pb: u64 = match in_str { true -> ib, false -> skip_ws(b, ib) };
+    machine step(
+        a: @[u8],
+        ia: u64,
+        b: @[u8],
+        ib: u64,
+        in_str: bool,
+        esc: bool,
+        fuel: u64
+    ) -> bool
+        requires ia <= a.length && ib <= b.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
+        let pa: u64 = match in_str {
+            true -> ia,
+            false -> skip_ws(a, ia)
+        };
+        let pb: u64 = match in_str {
+            true -> ib,
+            false -> skip_ws(b, ib)
+        };
         transition pa < a.length && pb < b.length {
             true -> cmp_char(a, pa, b, pb, in_str, esc, fuel),
             false -> (pa == a.length && pb == b.length && !in_str)
         }
     }
 
-    machine cmp_char(a: @[u8], pa: u64, b: @[u8], pb: u64, in_str: bool, esc: bool, fuel: u64) -> bool
-    requires pa < a.length && pb < b.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine cmp_char(
+        a: @[u8],
+        pa: u64,
+        b: @[u8],
+        pb: u64,
+        in_str: bool,
+        esc: bool,
+        fuel: u64
+    ) -> bool
+        requires pa < a.length && pb < b.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         let ca: u8 = a[pa];
         let cb: u8 = b[pb];
         transition ca == cb {
             true -> {
                 let next_esc: bool = in_str && !esc && ca == 92;
                 let next_str: bool = match in_str {
-                    true -> match !esc && ca == 34 { true -> false, false -> true },
+                    true ->
+                        match !esc && ca == 34 {
+                            true -> false,
+                            false -> true
+                        },
                     false -> (ca == 34)
                 };
                 walk(a, pa + 1, b, pb + 1, next_str, next_esc, fuel)
@@ -396,44 +559,68 @@ data StrRes [copy] {
     next: u64;
 }
 
-machine parse_json_str(s: @[u8], q0: u64, out: @mutable SmallBuf) -> StrRes
-requires q0 < s.length
-ensures !result.ok || result.next <= s.length
-reaches none {
+machine parse_json_str(
+    s: @[u8],
+    q0: u64,
+    out: @mutable SmallBuf
+) -> StrRes
+    requires q0 < s.length
+    ensures !result.ok || result.next <= s.length
+    reaches none
+{
     out.len = 0;
     transition s[q0] == 34 {
         true -> walk(s, q0 + 1, out, s.length - q0),
         false -> StrRes { ok: false, next: q0 }
     }
-    machine walk(s: @[u8], pos: u64, out: @mutable SmallBuf, fuel: u64) -> StrRes
-    requires pos <= s.length
-    ensures !result.ok || result.next <= s.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine walk(
+        s: @[u8],
+        pos: u64,
+        out: @mutable SmallBuf,
+        fuel: u64
+    ) -> StrRes
+        requires pos <= s.length
+        ensures !result.ok || result.next <= s.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         transition pos < s.length && fuel > 0 {
             true -> step(s, pos, out, fuel),
             false -> StrRes { ok: false, next: pos }
         }
     }
-    machine step(s: @[u8], pos: u64, out: @mutable SmallBuf, fuel: u64) -> StrRes
-    requires pos < s.length && fuel > 0
-    ensures !result.ok || result.next <= s.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine step(
+        s: @[u8],
+        pos: u64,
+        out: @mutable SmallBuf,
+        fuel: u64
+    ) -> StrRes
+        requires pos < s.length && fuel > 0
+        ensures !result.ok || result.next <= s.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         let b: u8 = s[pos];
         transition b == 34 {
             true -> StrRes { ok: true, next: pos + 1 },
-            false -> match b == 92 {
-                true -> esc(s, pos + 1, out, fuel - 1),
-                false -> push_next(s, pos + 1, b, out, fuel - 1)
-            }
+            false ->
+                match b == 92 {
+                    true -> esc(s, pos + 1, out, fuel - 1),
+                    false -> push_next(s, pos + 1, b, out, fuel - 1)
+                }
         }
     }
-    machine esc(s: @[u8], pos: u64, out: @mutable SmallBuf, fuel: u64) -> StrRes
-    requires pos <= s.length
-    ensures !result.ok || result.next <= s.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine esc(
+        s: @[u8],
+        pos: u64,
+        out: @mutable SmallBuf,
+        fuel: u64
+    ) -> StrRes
+        requires pos <= s.length
+        ensures !result.ok || result.next <= s.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         transition pos < s.length && fuel > 0 {
             true -> {
                 let e: u8 = s[pos];
@@ -451,11 +638,18 @@ reaches none {
             false -> StrRes { ok: false, next: pos }
         }
     }
-    machine push_next(s: @[u8], next_pos: u64, b: u8, out: @mutable SmallBuf, fuel: u64) -> StrRes
-    requires next_pos <= s.length
-    ensures !result.ok || result.next <= s.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine push_next(
+        s: @[u8],
+        next_pos: u64,
+        b: u8,
+        out: @mutable SmallBuf,
+        fuel: u64
+    ) -> StrRes
+        requires next_pos <= s.length
+        ensures !result.ok || result.next <= s.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         transition out.len < SMALL_CAP {
             true -> {
                 out.bytes[out.len] = b;
@@ -467,36 +661,54 @@ reaches none {
     }
 }
 
-machine find_sub(hay: @[u8], from: u64, needle: @[u8]) -> u64
-requires from <= hay.length
-ensures result <= hay.length
-reaches none {
+machine find_sub(
+    hay: @[u8],
+    from: u64,
+    needle: @[u8]
+) -> u64
+    requires from <= hay.length
+    ensures result <= hay.length
+    reaches none
+{
     transition needle.length == 0 {
         true -> from,
-        false -> match hay.length >= needle.length && from <= hay.length - needle.length {
-            true -> walk(hay, from, needle, hay.length - needle.length),
-            false -> hay.length
-        }
-    }
-    machine walk(hay: @[u8], pos: u64, needle: @[u8], last: u64) -> u64
-    requires needle.length > 0 && hay.length >= needle.length && last == hay.length - needle.length && pos <= last
-    ensures result <= hay.length
-    terminates by last - pos -> |nat|::Nat::Descending
-    reaches none {
-        transition |oi|::bytes_eq(@hay[pos..pos + needle.length], needle) {
-            true -> pos,
-            false -> match pos < last {
-                true -> walk(hay, pos + 1, needle, last),
+        false ->
+            match hay.length >= needle.length && from <= hay.length - needle.length {
+                true -> walk(hay, from, needle, hay.length - needle.length),
                 false -> hay.length
             }
+    }
+    machine walk(
+        hay: @[u8],
+        pos: u64,
+        needle: @[u8],
+        last: u64
+    ) -> u64
+        requires needle.length > 0 && hay.length >= needle.length && last == hay.length - needle.length && pos <= last
+        ensures result <= hay.length
+        terminates by last - pos -> |nat|::Nat::Descending
+        reaches none
+    {
+        transition |oi|::bytes_eq(@hay[pos..pos + needle.length], needle) {
+            true -> pos,
+            false ->
+                match pos < last {
+                    true -> walk(hay, pos + 1, needle, last),
+                    false -> hay.length
+                }
         }
     }
 }
 
 // Strip `"realm_manifests": {...}` from a receipt JSON object, recording its entries
 // as `<name>\t<digest>\n` in `known_tsv`.
-machine strip_realm_manifests(src: @[u8], stripped: @mutable TextBuf, known_tsv: @mutable TextBuf) -> bool
-reaches none {
+machine strip_realm_manifests(
+    src: @[u8],
+    stripped: @mutable TextBuf,
+    known_tsv: @mutable TextBuf
+) -> bool
+    reaches none
+{
     tb_reset(stripped);
     tb_reset(known_tsv);
     let key: @[u8] = "\"realm_manifests\"";
@@ -509,23 +721,35 @@ reaches none {
         }
     }
 
-    machine find_prev_non_ws(s: @[u8], i: u64) -> u64
-    requires i <= s.length
-    ensures result <= i
-    terminates by i -> |nat|::Nat::Descending
-    reaches none {
+    machine find_prev_non_ws(
+        s: @[u8],
+        i: u64
+    ) -> u64
+        requires i <= s.length
+        ensures result <= i
+        terminates by i -> |nat|::Nat::Descending
+        reaches none
+    {
         transition i > 0 {
-            true -> match is_ws(s[i - 1]) {
-                true -> find_prev_non_ws(s, i - 1),
-                false -> i - 1
-            },
+            true ->
+                match is_ws(s[i - 1]) {
+                    true -> find_prev_non_ws(s, i - 1),
+                    false -> i - 1
+                },
             false -> 0
         }
     }
 
-    machine extract(src: @[u8], key_pos: u64, after_key: u64, stripped: @mutable TextBuf, known_tsv: @mutable TextBuf) -> bool
-    requires key_pos <= after_key && after_key <= src.length
-    reaches none {
+    machine extract(
+        src: @[u8],
+        key_pos: u64,
+        after_key: u64,
+        stripped: @mutable TextBuf,
+        known_tsv: @mutable TextBuf
+    ) -> bool
+        requires key_pos <= after_key && after_key <= src.length
+        reaches none
+    {
         let cpos: u64 = skip_ws(src, after_key);
         transition cpos < src.length && src[cpos] == 58 {
             true -> {
@@ -545,29 +769,43 @@ reaches none {
         }
     }
 
-    machine parse_manifest_obj(s: @[u8], pos: u64, known_tsv: @mutable TextBuf, fuel: u64) -> StrRes
-    requires pos <= s.length
-    ensures !result.ok || result.next <= s.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine parse_manifest_obj(
+        s: @[u8],
+        pos: u64,
+        known_tsv: @mutable TextBuf,
+        fuel: u64
+    ) -> StrRes
+        requires pos <= s.length
+        ensures !result.ok || result.next <= s.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         let p: u64 = skip_ws(s, pos);
         transition p < s.length && fuel > 0 {
-            true -> match s[p] == 125 {
-                true -> StrRes { ok: true, next: p + 1 },
-                false -> match s[p] == 34 {
-                    true -> parse_kv(s, p, known_tsv, fuel - 1),
-                    false -> StrRes { ok: false, next: p }
-                }
-            },
+            true ->
+                match s[p] == 125 {
+                    true -> StrRes { ok: true, next: p + 1 },
+                    false ->
+                        match s[p] == 34 {
+                            true -> parse_kv(s, p, known_tsv, fuel - 1),
+                            false -> StrRes { ok: false, next: p }
+                        }
+                },
             false -> StrRes { ok: false, next: p }
         }
     }
 
-    machine parse_kv(s: @[u8], q0: u64, known_tsv: @mutable TextBuf, fuel: u64) -> StrRes
-    requires q0 < s.length
-    ensures !result.ok || result.next <= s.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine parse_kv(
+        s: @[u8],
+        q0: u64,
+        known_tsv: @mutable TextBuf,
+        fuel: u64
+    ) -> StrRes
+        requires q0 < s.length
+        ensures !result.ok || result.next <= s.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         mutable k: SmallBuf;
         let rk: StrRes = parse_json_str(s, q0, @mutable k);
         transition rk.ok {
@@ -590,16 +828,19 @@ reaches none {
                                         tb_byte(known_tsv, 10);
                                         let sep: u64 = skip_ws(s, rv.next);
                                         transition sep < s.length {
-                                            true -> match s[sep] == 44 {
-                                                true -> match fuel > 0 {
-                                                    true -> parse_manifest_obj(s, sep + 1, known_tsv, fuel - 1),
-                                                    false -> StrRes { ok: false, next: sep }
+                                            true ->
+                                                match s[sep] == 44 {
+                                                    true ->
+                                                        match fuel > 0 {
+                                                            true -> parse_manifest_obj(s, sep + 1, known_tsv, fuel - 1),
+                                                            false -> StrRes { ok: false, next: sep }
+                                                        },
+                                                    false ->
+                                                        match s[sep] == 125 {
+                                                            true -> StrRes { ok: true, next: sep + 1 },
+                                                            false -> StrRes { ok: false, next: sep }
+                                                        }
                                                 },
-                                                false -> match s[sep] == 125 {
-                                                    true -> StrRes { ok: true, next: sep + 1 },
-                                                    false -> StrRes { ok: false, next: sep }
-                                                }
-                                            },
                                             false -> StrRes { ok: false, next: sep }
                                         }
                                     },
@@ -616,12 +857,22 @@ reaches none {
         }
     }
 
-    machine splice_out(src: @[u8], key_pos: u64, after_val: u64, stripped: @mutable TextBuf, known_tsv: @mutable TextBuf) -> bool
-    requires key_pos <= src.length && after_val <= src.length
-    reaches none {
+    machine splice_out(
+        src: @[u8],
+        key_pos: u64,
+        after_val: u64,
+        stripped: @mutable TextBuf,
+        known_tsv: @mutable TextBuf
+    ) -> bool
+        requires key_pos <= src.length && after_val <= src.length
+        reaches none
+    {
         let prev_i: u64 = find_prev_non_ws(src, key_pos);
         let has_leading_comma: bool = key_pos > 0 && prev_i < key_pos && src[prev_i] == 44;
-        let cut_start: u64 = match has_leading_comma { true -> prev_i, false -> key_pos };
+        let cut_start: u64 = match has_leading_comma {
+            true -> prev_i,
+            false -> key_pos
+        };
         let next_i: u64 = skip_ws(src, after_val);
         let cut_end: u64 = match !has_leading_comma && next_i < src.length && src[next_i] == 44 {
             true -> next_i + 1,
@@ -633,79 +884,124 @@ reaches none {
     }
 }
 
-machine find_nl(s: @[u8], i: u64) -> u64
-requires i <= s.length
-ensures result >= i && result <= s.length
-reaches none {
+machine find_nl(
+    s: @[u8],
+    i: u64
+) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    reaches none
+{
     walk(s, i)
-    machine walk(s: @[u8], pos: u64) -> u64
-    requires pos <= s.length
-    ensures result >= pos && result <= s.length
-    terminates by s.length - pos -> |nat|::Nat::Descending
-    reaches none {
+    machine walk(
+        s: @[u8],
+        pos: u64
+    ) -> u64
+        requires pos <= s.length
+        ensures result >= pos && result <= s.length
+        terminates by s.length - pos -> |nat|::Nat::Descending
+        reaches none
+    {
         transition pos < s.length {
-            true -> match s[pos] == 10 { true -> pos, false -> walk(s, pos + 1) },
+            true ->
+                match s[pos] == 10 {
+                    true -> pos,
+                    false -> walk(s, pos + 1)
+                },
             false -> pos
         }
     }
 }
 
-machine find_tab(s: @[u8], i: u64, end: u64) -> u64
-requires i <= end && end <= s.length
-ensures result >= i && result <= end
-reaches none {
+machine find_tab(
+    s: @[u8],
+    i: u64,
+    end: u64
+) -> u64
+    requires i <= end && end <= s.length
+    ensures result >= i && result <= end
+    reaches none
+{
     walk(s, i, end)
-    machine walk(s: @[u8], pos: u64, end: u64) -> u64
-    requires pos <= end && end <= s.length
-    ensures result >= pos && result <= end
-    terminates by end - pos -> |nat|::Nat::Descending
-    reaches none {
+    machine walk(
+        s: @[u8],
+        pos: u64,
+        end: u64
+    ) -> u64
+        requires pos <= end && end <= s.length
+        ensures result >= pos && result <= end
+        terminates by end - pos -> |nat|::Nat::Descending
+        reaches none
+    {
         transition pos < end {
-            true -> match s[pos] == 9 { true -> pos, false -> walk(s, pos + 1, end) },
+            true ->
+                match s[pos] == 9 {
+                    true -> pos,
+                    false -> walk(s, pos + 1, end)
+                },
             false -> end
         }
     }
 }
 
-machine emit_programs_array(spec: @[u8], out: @mutable TextBuf) -> bool
-blocks?
-terminates?
-reaches |fs_auth|::FilesystemContentRead
-      + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataMutation
-      + |fs_auth|::FilesystemNamespaceMutation {
+machine emit_programs_array(
+    spec: @[u8],
+    out: @mutable TextBuf
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     tb_byte(out, 91);
     let ok: bool = blocks? walk(spec, 0, true, out, spec.length);
     tb_byte(out, 93);
     ok && !out.overflow
 
-    machine walk(s: @[u8], pos: u64, first: bool, out: @mutable TextBuf, fuel: u64) -> bool
-    requires pos <= s.length
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+    machine walk(
+        s: @[u8],
+        pos: u64,
+        first: bool,
+        out: @mutable TextBuf,
+        fuel: u64
+    ) -> bool
+        requires pos <= s.length
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         transition pos < s.length && fuel > 0 {
             true -> blocks? one_line(s, pos, first, out, fuel - 1),
             false -> (pos == s.length)
         }
     }
 
-    machine one_line(s: @[u8], pos: u64, first: bool, out: @mutable TextBuf, fuel: u64) -> bool
-    requires pos < s.length
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+    machine one_line(
+        s: @[u8],
+        pos: u64,
+        first: bool,
+        out: @mutable TextBuf,
+        fuel: u64
+    ) -> bool
+        requires pos < s.length
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let nl: u64 = find_nl(s, pos);
-        let lend: u64 = match nl > pos && s[nl - 1] == 13 { true -> nl - 1, false -> nl };
-        let next_pos: u64 = match nl < s.length { true -> nl + 1, false -> nl };
+        let lend: u64 = match nl > pos && s[nl - 1] == 13 {
+            true -> nl - 1,
+            false -> nl
+        };
+        let next_pos: u64 = match nl < s.length {
+            true -> nl + 1,
+            false -> nl
+        };
         let is_prog: bool = match lend <= s.length && lend >= pos && lend - pos > 2 && s.length - pos > 2 {
-            true -> match pos + 1 < s.length { true -> s[pos] == 80 && s[pos + 1] == 9, false -> false },
+            true ->
+                match pos + 1 < s.length {
+                    true -> s[pos] == 80 && s[pos + 1] == 9,
+                    false -> false
+                },
             false -> false
         };
         transition is_prog {
@@ -718,7 +1014,10 @@ reaches |fs_auth|::FilesystemContentRead
                         let h: HexOut = blocks? sha256_file_hex(file_s);
                         transition h.ok {
                             true -> {
-                                match first { true -> {}, false -> tb_append(out, ", ") };
+                                match first {
+                                    true -> {},
+                                    false -> tb_append(out, ", ")
+                                };
                                 tb_byte(out, 91);
                                 tb_append(out, parent_s);
                                 tb_append(out, ", \"");
@@ -737,45 +1036,64 @@ reaches |fs_auth|::FilesystemContentRead
     }
 }
 
-machine emit_realm_array(spec: @[u8], out: @mutable TextBuf) -> bool
-blocks?
-terminates?
-reaches |fs_auth|::FilesystemContentRead
-      + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataMutation
-      + |fs_auth|::FilesystemNamespaceMutation {
+machine emit_realm_array(
+    spec: @[u8],
+    out: @mutable TextBuf
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     tb_byte(out, 91);
     let ok: bool = blocks? walk(spec, 0, true, out, spec.length);
     tb_byte(out, 93);
     ok && !out.overflow
 
-    machine walk(s: @[u8], pos: u64, first: bool, out: @mutable TextBuf, fuel: u64) -> bool
-    requires pos <= s.length
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+    machine walk(
+        s: @[u8],
+        pos: u64,
+        first: bool,
+        out: @mutable TextBuf,
+        fuel: u64
+    ) -> bool
+        requires pos <= s.length
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         transition pos < s.length && fuel > 0 {
             true -> blocks? one_line(s, pos, first, out, fuel - 1),
             false -> (pos == s.length)
         }
     }
 
-    machine one_line(s: @[u8], pos: u64, first: bool, out: @mutable TextBuf, fuel: u64) -> bool
-    requires pos < s.length
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+    machine one_line(
+        s: @[u8],
+        pos: u64,
+        first: bool,
+        out: @mutable TextBuf,
+        fuel: u64
+    ) -> bool
+        requires pos < s.length
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let nl: u64 = find_nl(s, pos);
-        let lend: u64 = match nl > pos && s[nl - 1] == 13 { true -> nl - 1, false -> nl };
-        let next_pos: u64 = match nl < s.length { true -> nl + 1, false -> nl };
+        let lend: u64 = match nl > pos && s[nl - 1] == 13 {
+            true -> nl - 1,
+            false -> nl
+        };
+        let next_pos: u64 = match nl < s.length {
+            true -> nl + 1,
+            false -> nl
+        };
         let is_realm: bool = match lend <= s.length && lend >= pos && lend - pos > 2 && s.length - pos > 2 {
-            true -> match pos + 1 < s.length { true -> s[pos] == 82 && s[pos + 1] == 9, false -> false },
+            true ->
+                match pos + 1 < s.length {
+                    true -> s[pos] == 82 && s[pos + 1] == 9,
+                    false -> false
+                },
             false -> false
         };
         transition is_realm {
@@ -792,7 +1110,10 @@ reaches |fs_auth|::FilesystemContentRead
                         };
                         transition h.ok {
                             true -> {
-                                match first { true -> {}, false -> tb_append(out, ", ") };
+                                match first {
+                                    true -> {},
+                                    false -> tb_append(out, ", ")
+                                };
                                 tb_byte(out, 91);
                                 tb_json_str(out, name_s);
                                 tb_append(out, ", \"");
@@ -819,20 +1140,14 @@ public machine cmd_db_receipt_plan(
     out_desired_path: @[u8],
     out_known_path: @[u8]
 ) -> i32
-blocks?
-terminates?
-reaches |proc_auth|::StandardOutput
-      + |proc_auth|::StandardError
-      + |fs_auth|::FilesystemContentRead
-      + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataMutation
-      + |fs_auth|::FilesystemNamespaceMutation {
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable spec: TextBuf;
     let ok_spec: bool = blocks? read_text_file(spec_tsv_path, @mutable spec);
     transition ok_spec {
-        true -> blocks? build_desired(
-            sidecar_path, label_mig, app_close, tb_slice(@spec), out_desired_path, out_known_path
-        ),
+        true -> blocks? build_desired(sidecar_path, label_mig, app_close, tb_slice(@spec), out_desired_path, out_known_path),
         false -> fail("db-receipt-plan: failed to read spec TSV")
     }
 
@@ -844,14 +1159,10 @@ reaches |proc_auth|::StandardOutput
         out_desired_path: @[u8],
         out_known_path: @[u8]
     ) -> i32
-    blocks?
-    terminates?
-    reaches |proc_auth|::StandardOutput
-          + |proc_auth|::StandardError
-          + |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         mutable desired: TextBuf;
         tb_reset(@mutable desired);
         let has_mig: bool = label_mig.length > 0 && !|oi|::bytes_eq(label_mig, "-");
@@ -865,13 +1176,16 @@ reaches |proc_auth|::StandardOutput
         }
     }
 
-    machine build_dict_receipt(spec_s: @[u8], label_mig: @[u8], app_close: @[u8], out: @mutable TextBuf) -> bool
-    blocks?
-    terminates?
-    reaches |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+    machine build_dict_receipt(
+        spec_s: @[u8],
+        label_mig: @[u8],
+        app_close: @[u8],
+        out: @mutable TextBuf
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let h_mig: HexOut = blocks? sha256_file_hex(label_mig);
         transition h_mig.ok {
             true -> {
@@ -885,7 +1199,10 @@ reaches |proc_auth|::StandardOutput
                     false -> tb_append(out, "false")
                 };
                 tb_append(out, ", \"hierarchy\": 1, \"realm_programs\": ");
-                let ok_r: bool = match ok_p { true -> blocks? emit_realm_array(spec_s, out), false -> false };
+                let ok_r: bool = match ok_p {
+                    true -> blocks? emit_realm_array(spec_s, out),
+                    false -> false
+                };
                 tb_byte(out, 125);
                 ok_p && ok_r && !out.overflow
             },
@@ -899,14 +1216,10 @@ reaches |proc_auth|::StandardOutput
         out_desired_path: @[u8],
         out_known_path: @[u8]
     ) -> i32
-    blocks?
-    terminates?
-    reaches |proc_auth|::StandardOutput
-          + |proc_auth|::StandardError
-          + |fs_auth|::FilesystemContentRead
-          + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation
-          + |fs_auth|::FilesystemNamespaceMutation {
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let ok_wd: bool = blocks? write_text_file(out_desired_path, desired_s);
         transition ok_wd {
             true -> {
@@ -916,10 +1229,11 @@ reaches |proc_auth|::StandardOutput
                 tb_reset(@mutable known);
                 let has_prev: bool = blocks? read_text_file(sidecar_path, @mutable prev);
                 let unchanged: bool = match has_prev {
-                    true -> match strip_realm_manifests(tb_slice(@prev), @mutable stripped, @mutable known) {
-                        true -> json_ws_eq(tb_slice(@stripped), desired_s),
-                        false -> false
-                    },
+                    true ->
+                        match strip_realm_manifests(tb_slice(@prev), @mutable stripped, @mutable known) {
+                            true -> json_ws_eq(tb_slice(@stripped), desired_s),
+                            false -> false
+                        },
                     false -> false
                 };
                 transition unchanged {
@@ -927,13 +1241,14 @@ reaches |proc_auth|::StandardOutput
                         |console|::Console::write_line("UNCHANGED");
                         0
                     },
-                    false -> match blocks? write_text_file(out_known_path, tb_slice(@known)) {
-                        true -> {
-                            |console|::Console::write_line("CHANGED");
-                            0
-                        },
-                        false -> fail("db-receipt-plan: failed to write known manifests TSV")
-                    }
+                    false ->
+                        match blocks? write_text_file(out_known_path, tb_slice(@known)) {
+                            true -> {
+                                |console|::Console::write_line("CHANGED");
+                                0
+                            },
+                            false -> fail("db-receipt-plan: failed to write known manifests TSV")
+                        }
                 }
             },
             false -> fail("db-receipt-plan: failed to write desired receipt JSON")
@@ -941,27 +1256,42 @@ reaches |proc_auth|::StandardOutput
     }
 }
 
-machine find_last_byte(s: @[u8], target: u8) -> u64
-ensures result <= s.length
-reaches none {
-    walk(s, s.length, target)
-    machine walk(s: @[u8], i: u64, target: u8) -> u64
-    requires i <= s.length
+machine find_last_byte(
+    s: @[u8],
+    target: u8
+) -> u64
     ensures result <= s.length
-    terminates by i -> |nat|::Nat::Descending
-    reaches none {
+    reaches none
+{
+    walk(s, s.length, target)
+    machine walk(
+        s: @[u8],
+        i: u64,
+        target: u8
+    ) -> u64
+        requires i <= s.length
+        ensures result <= s.length
+        terminates by i -> |nat|::Nat::Descending
+        reaches none
+    {
         transition i > 0 {
-            true -> match s[i - 1] == target {
-                true -> i - 1,
-                false -> walk(s, i - 1, target)
-            },
+            true ->
+                match s[i - 1] == target {
+                    true -> i - 1,
+                    false -> walk(s, i - 1, target)
+                },
             false -> s.length
         }
     }
 }
 
-machine build_commit_json(desired: @[u8], stdout_log: @[u8], out: @mutable TextBuf) -> bool
-reaches none {
+machine build_commit_json(
+    desired: @[u8],
+    stdout_log: @[u8],
+    out: @mutable TextBuf
+) -> bool
+    reaches none
+{
     tb_reset(out);
     let first: u64 = skip_ws(desired, 0);
     transition first < desired.length && desired[first] == 123 {
@@ -984,32 +1314,58 @@ reaches none {
         }
     }
 
-    machine emit_manifests(s: @[u8], pos: u64, first: bool, out: @mutable TextBuf, fuel: u64)
-    requires pos <= s.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine emit_manifests(
+        s: @[u8],
+        pos: u64,
+        first: bool,
+        out: @mutable TextBuf,
+        fuel: u64
+    )
+        requires pos <= s.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         transition pos < s.length && fuel > 0 {
             true -> one_line(s, pos, first, out, fuel - 1),
             false -> done()
         }
     }
 
-    machine one_line(s: @[u8], pos: u64, first: bool, out: @mutable TextBuf, fuel: u64)
-    requires pos < s.length
-    terminates by fuel -> |nat|::Nat::Descending
-    reaches none {
+    machine one_line(
+        s: @[u8],
+        pos: u64,
+        first: bool,
+        out: @mutable TextBuf,
+        fuel: u64
+    )
+        requires pos < s.length
+        terminates by fuel -> |nat|::Nat::Descending
+        reaches none
+    {
         let nl: u64 = find_nl(s, pos);
-        let lend: u64 = match nl > pos && s[nl - 1] == 13 { true -> nl - 1, false -> nl };
-        let next_pos: u64 = match nl < s.length { true -> nl + 1, false -> nl };
+        let lend: u64 = match nl > pos && s[nl - 1] == 13 {
+            true -> nl - 1,
+            false -> nl
+        };
+        let next_pos: u64 = match nl < s.length {
+            true -> nl + 1,
+            false -> nl
+        };
         let pref: @[u8] = "REALM_PROGRAM ";
-        let has_pref: bool = lend <= s.length && lend >= pos && lend - pos >= pref.length && s.length - pos >= pref.length && |oi|::bytes_eq(@s[pos..(pos + pref.length)], pref);
+        let has_pref: bool = lend <= s.length && lend >= pos && lend - pos >= pref.length && s.length - pos >= pref.length && |oi|::bytes_eq(
+            @s[pos..(pos + pref.length)],
+            pref
+        );
         transition has_pref {
             true -> {
                 let body: @[u8] = @s[(pos + pref.length)..lend];
                 let sp: u64 = find_last_byte(body, 32);
                 transition sp < body.length && sp > 0 && sp + 1 < body.length {
                     true -> {
-                        match first { true -> {}, false -> tb_append(out, ", ") };
+                        match first {
+                            true -> {},
+                            false -> tb_append(out, ", ")
+                        };
                         tb_json_str(out, @body[0..sp]);
                         tb_append(out, ": ");
                         tb_json_str(out, @body[(sp + 1)..body.length]);
@@ -1022,7 +1378,10 @@ reaches none {
         }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine cmd_db_receipt_commit(
@@ -1030,17 +1389,13 @@ public machine cmd_db_receipt_commit(
     stdout_log_path: @[u8],
     sidecar_path: @[u8]
 ) -> i32
-blocks?
-terminates?
-reaches |proc_auth|::StandardError
-      + |fs_auth|::FilesystemContentRead
-      + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataMutation
-      + |fs_auth|::FilesystemNamespaceMutation {
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable desired: TextBuf;
     mutable log: TextBuf;
-    let ok_r: bool = (blocks? read_text_file(desired_path, @mutable desired))
-        && (blocks? read_text_file(stdout_log_path, @mutable log));
+    let ok_r: bool = (blocks? read_text_file(desired_path, @mutable desired)) && (blocks? read_text_file(stdout_log_path, @mutable log));
     transition ok_r {
         true -> {
             mutable final_json: TextBuf;
@@ -1054,27 +1409,30 @@ reaches |proc_auth|::StandardError
     }
 }
 
-public machine db_receipt_self_test() -> bool
-reaches none {
-    let ok1: bool = json_ws_eq("[[0, \"abc\"]]", "[[0,\"abc\"]]")
-        && !json_ws_eq("[\"a b\"]", "[\"ab\"]")
-        && json_ws_eq("{\"k\": \"a \\\"b\\\"\"}", "{\"k\":\"a \\\"b\\\"\"}");
+public machine db_receipt_self_test(
+) -> bool
+    reaches none
+{
+    let ok1: bool = json_ws_eq("[[0, \"abc\"]]", "[[0,\"abc\"]]") && !json_ws_eq("[\"a b\"]", "[\"ab\"]") && json_ws_eq(
+        "{\"k\": \"a \\\"b\\\"\"}",
+        "{\"k\":\"a \\\"b\\\"\"}"
+    );
 
     mutable stripped: TextBuf;
     mutable known: TextBuf;
     let with_m: @[u8] = "{\"programs\": [[0, \"aa\"]], \"hierarchy\": 1, \"realm_manifests\": {\"Apps/Notes\": \"d1\", \"Tools\": \"d2\"}}";
-    let ok2: bool = strip_realm_manifests(with_m, @mutable stripped, @mutable known)
-        && json_ws_eq(tb_slice(@stripped), "{\"programs\": [[0, \"aa\"]], \"hierarchy\": 1}")
-        && |oi|::bytes_eq(tb_slice(@known), "Apps/Notes\td1\nTools\td2\n");
+    let ok2: bool = strip_realm_manifests(with_m, @mutable stripped, @mutable known) && json_ws_eq(
+        tb_slice(@stripped),
+        "{\"programs\": [[0, \"aa\"]], \"hierarchy\": 1}"
+    ) && |oi|::bytes_eq(tb_slice(@known), "Apps/Notes\td1\nTools\td2\n");
 
     mutable committed: TextBuf;
     let base: @[u8] = "{\"programs\": [[0, \"aa\"]], \"hierarchy\": 1}";
     let log: @[u8] = "other line\nREALM_PROGRAM Apps/My Notes deadbeef\nREALM_PROGRAM Tools cafebabe\n";
-    let ok3: bool = build_commit_json(base, log, @mutable committed)
-        && |oi|::bytes_eq(
-            tb_slice(@committed),
-            "{\"programs\": [[0, \"aa\"]], \"hierarchy\": 1, \"realm_manifests\": {\"Apps/My Notes\": \"deadbeef\", \"Tools\": \"cafebabe\"}}"
-        );
+    let ok3: bool = build_commit_json(base, log, @mutable committed) && |oi|::bytes_eq(
+        tb_slice(@committed),
+        "{\"programs\": [[0, \"aa\"]], \"hierarchy\": 1, \"realm_manifests\": {\"Apps/My Notes\": \"deadbeef\", \"Tools\": \"cafebabe\"}}"
+    );
 
     ok1 && ok2 && ok3
 }

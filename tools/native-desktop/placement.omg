@@ -14,25 +14,91 @@ public data Position [copy] {
 }
 
 public boundary trait Windows {
-    machine monitor(rect: @[i32; 4], fallback: u32) -> u64 reaches |presentation|::WindowManagement;
-    machine info(handle: u64, data_out: @mutable [i32; 10]) -> i32 reaches |presentation|::WindowManagement;
-    machine minimized(window: u64) -> i32 reaches |presentation|::WindowEventObservation;
-    machine maximized(window: u64) -> i32 reaches |presentation|::WindowEventObservation;
-    machine rectangle(window: u64, rect: @mutable [i32; 4]) -> i32 reaches |presentation|::WindowManagement;
+    machine monitor(
+        rect: @[i32; 4],
+        fallback: u32
+    ) -> u64
+        reaches |presentation|::WindowManagement;
+    machine info(
+        handle: u64,
+        data_out: @mutable [i32; 10]
+    ) -> i32
+        reaches |presentation|::WindowManagement;
+    machine minimized(
+        window: u64
+    ) -> i32
+        reaches |presentation|::WindowEventObservation;
+    machine maximized(
+        window: u64
+    ) -> i32
+        reaches |presentation|::WindowEventObservation;
+    machine rectangle(
+        window: u64,
+        rect: @mutable [i32; 4]
+    ) -> i32
+        reaches |presentation|::WindowManagement;
 }
 public boundary trait File {
-    machine read(file: i64, record: @mutable [i32; 6], count: u32, done: @mutable u32, async_ptr: u64) -> i32
-        requires count == 24 && async_ptr == 0 reaches |fs|::FilesystemContentRead blocks?;
-    machine write(file: i64, record: @[i32; 6], count: u32, done: @mutable u32, async_ptr: u64) -> i32
-        requires count == 24 && async_ptr == 0 reaches |fs|::FilesystemContentWrite blocks?;
+    machine read(
+        file: i64,
+        record: @mutable [i32; 6],
+        count: u32,
+        done: @mutable u32,
+        async_ptr: u64
+    ) -> i32
+        requires count == 24 && async_ptr == 0
+        reaches |fs|::FilesystemContentRead
+        blocks?;
+    machine write(
+        file: i64,
+        record: @[i32; 6],
+        count: u32,
+        done: @mutable u32,
+        async_ptr: u64
+    ) -> i32
+        requires count == 24 && async_ptr == 0
+        reaches |fs|::FilesystemContentWrite
+        blocks?;
 }
 
 const MAGIC: i32 = 0x31574e43;
 // build\window-placement.bin is a preference independent of the user store.
-machine path() -> [u8; 27] {
-    [98,117,105,108,100,92,119,105,110,100,111,119,45,112,108,97,99,101,109,101,110,116,46,98,105,110,0]
+machine path(
+) -> [u8; 27] {
+    [
+        98,
+        117,
+        105,
+        108,
+        100,
+        92,
+        119,
+        105,
+        110,
+        100,
+        111,
+        119,
+        45,
+        112,
+        108,
+        97,
+        99,
+        101,
+        109,
+        101,
+        110,
+        116,
+        46,
+        98,
+        105,
+        110,
+        0
+    ]
 }
-machine load() -> Position blocks? {
+machine load(
+) -> Position
+    blocks?
+{
     let name: [u8; 27] = path();
     let file: i64 = blocks? |storage|::Disk::open(@name, 0x80000000, 0, 0, 3, 0x00200080, 0);
     let empty: Position;
@@ -41,24 +107,42 @@ machine load() -> Position blocks? {
             mutable record: [i32; 6];
             mutable bytes: u32;
             mutable size: i64;
-            let read: bool = (blocks? |storage|::Disk::length(file, @mutable size)) != 0 && size == 24
-                && (blocks? File::read(file, @mutable record, 24, @mutable bytes, 0)) != 0 && bytes == 24;
+            let read: bool = (blocks? |storage|::Disk::length(file, @mutable size)) != 0 && size == 24 && (blocks? File::read(
+                file,
+                @mutable record,
+                24,
+                @mutable bytes,
+                0
+            )) != 0 && bytes == 24;
             _ = blocks? |storage|::Disk::close(file);
             transition read && record[0] == MAGIC && (record[5] == 0 || record[5] == 1) {
-                true -> (Position { x: record[1], y: record[2], width: record[3], height: record[4],
-                    maximized: record[5] == 1 }),
+                true -> (Position { x: record[1], y: record[2], width: record[3], height: record[4], maximized: record[5] == 1 }),
                 false -> (empty)
             }
         },
         false -> (empty)
     }
 }
-public machine save(p: Position) blocks? {
+public machine save(
+    p: Position
+)
+    blocks?
+{
     let name: [u8; 27] = path();
     let file: i64 = blocks? |storage|::Disk::open(@name, 0x40000000, 0, 0, 2, 0x00200080, 0);
     transition file != -1 {
         true -> {
-            let record: [i32; 6] = [MAGIC,p.x,p.y,p.width,p.height,match p.maximized { true -> 1, false -> 0 }];
+            let record: [i32; 6] = [
+                MAGIC,
+                p.x,
+                p.y,
+                p.width,
+                p.height,
+                match p.maximized {
+                    true -> 1,
+                    false -> 0
+                }
+            ];
             mutable bytes: u32;
             _ = blocks? File::write(file, @record, 24, @mutable bytes, 0);
             _ = blocks? |storage|::Disk::close(file);
@@ -67,7 +151,10 @@ public machine save(p: Position) blocks? {
     }
 }
 
-public machine initial() -> Position blocks? {
+public machine initial(
+) -> Position
+    blocks?
+{
     let p: Position = blocks? load();
     let rect: [i32; 4] = [p.x, p.y, p.x +| p.width, p.y +| p.height];
     // Prefer the monitor containing the old window. Fall back to primary
@@ -75,41 +162,75 @@ public machine initial() -> Position blocks? {
     let handle: u64 = Windows::monitor(@rect, 1);
     mutable info: [i32; 10];
     info[0] = 40;
-    transition handle != 0 && Windows::info(handle, @mutable info) != 0
-        && info[7] > info[5] && info[8] > info[6] {
+    transition handle != 0 && Windows::info(handle, @mutable info) != 0 && info[7] > info[5] && info[8] > info[6] {
         true -> place(p, info[5], info[6], info[7], info[8]),
         false -> (Position { x: 40, y: 40, width: 1280, height: 720, maximized: false })
     }
 }
 
-public machine place(p: Position, left: i32, top: i32, right: i32, bottom: i32) -> Position {
+public machine place(
+    p: Position,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32
+) -> Position {
     let width: i32 = right -| left;
     let height: i32 = bottom -| top;
-    transition p.width >= 160 && p.height >= 100 && p.width <= 32767 && p.height <= 32767
-        && p.x < right && p.y < bottom && p.x +| p.width > left && p.y +| p.height > top {
+    transition p.width >= 160 && p.height >= 100 && p.width <= 32767 && p.height <= 32767 && p.x < right && p.y < bottom && p.x +| p.width > left
+            && p.y +| p.height > top {
         true -> {
-            let w: i32 = match p.width < width { true -> p.width, false -> width };
-            let h: i32 = match p.height < height { true -> p.height, false -> height };
-            Position { x: clamp(p.x, left, right -| w), y: clamp(p.y, top, bottom -| h),
-                width: w, height: h, maximized: p.maximized }
+            let w: i32 = match p.width < width {
+                true -> p.width,
+                false -> width
+            };
+            let h: i32 = match p.height < height {
+                true -> p.height,
+                false -> height
+            };
+            Position {
+                x: clamp(p.x, left, right -| w),
+                y: clamp(p.y, top, bottom -| h),
+                width: w,
+                height: h,
+                maximized: p.maximized
+            }
         },
         false -> {
             let w: i32 = (width *| 85) / 100;
             let h: i32 = (height *| 85) / 100;
-            Position { x: left +| ((width -| w) / 2), y: top +| ((height -| h) / 2),
-                width: w, height: h, maximized: false }
+            Position {
+                x: left +| ((width -| w) / 2),
+                y: top +| ((height -| h) / 2),
+                width: w,
+                height: h,
+                maximized: false
+            }
         }
     }
-    machine clamp(x: i32, low: i32, high: i32) -> i32 {
-        match { x < low -> low, x > high -> high, _ -> x }
+    machine clamp(
+        x: i32,
+        low: i32,
+        high: i32
+    ) -> i32 {
+        match {
+            x < low -> low,
+            x > high -> high,
+            _ -> x
+        }
     }
 }
 
-public machine observe(window: u64, p: @mutable Position) {
+public machine observe(
+    window: u64,
+    p: @mutable Position
+) {
     mutable rect: [i32; 4];
     transition {
         Windows::minimized(window) != 0 -> {},
-        Windows::maximized(window) != 0 -> { p.maximized = true; },
+        Windows::maximized(window) != 0 -> {
+            p.maximized = true;
+        },
         Windows::rectangle(window, @mutable rect) != 0 -> {
             p.x = rect[0];
             p.y = rect[1];

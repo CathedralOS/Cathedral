@@ -21,18 +21,40 @@ public data Request {
 
 // Rebinding returns this same local realm. The supervisor owns the
 // contents, never a path or a mapping supplied by the launcher.
-public machine bind(scope: @mutable |volume|::Scope, words: @[u64; 8], attached: bool, tick: u64) -> [u64; 8] {
-    transition !attached && words[0] == |matrix|::STORAGE_INFO && words[1] == 0 && words[2] == 0
-        && words[3] == 0 && words[4] == 0 && words[5] == 0 && words[6] == 0 && words[7] > tick {
-        true -> { scope.bound = true; [0, 1, 1, 0, 0, 0, 0, 0] },
+public machine bind(
+    scope: @mutable |volume|::Scope,
+    words: @[u64; 8],
+    attached: bool,
+    tick: u64
+) -> [u64; 8] {
+    transition !attached && words[0] == |matrix|::STORAGE_INFO && words[1] == 0 && words[2] == 0 && words[3] == 0 && words[4] == 0 && words[5] == 0
+            && words[6] == 0 && words[7] > tick {
+        true -> {
+            scope.bound = true;
+            [0, 1, 1, 0, 0, 0, 0, 0]
+        },
         false -> ([|protocol|::DENIED, 0, 0, 0, 0, 0, 0, 0])
     }
 }
 
-public machine capture(m: @|cpu|::Cpu, r: @mutable Request, object: @|objects|::Object, disk: bool,
-    words: @[u64; 8], id: u64, sequence: u64, bound: bool, tick: u64, epoch: u64, surfaces: u64) -> bool {
+public machine capture(
+    m: @|cpu|::Cpu,
+    r: @mutable Request,
+    object: @|objects|::Object,
+    disk: bool,
+    words: @[u64; 8],
+    id: u64,
+    sequence: u64,
+    bound: bool,
+    tick: u64,
+    epoch: u64,
+    surfaces: u64
+) -> bool {
     let attached: bool = object.pending != 0;
-    let op: u64 = match disk { true -> words[0] & 255, false -> words[0] };
+    let op: u64 = match disk {
+        true -> words[0] & 255,
+        false -> words[0]
+    };
     let valid: bool = match disk {
         true -> bound && directory(words, op, attached, tick, object.pages),
         false -> interaction(words, op, attached, epoch, surfaces, object.pages)
@@ -44,55 +66,85 @@ public machine capture(m: @|cpu|::Cpu, r: @mutable Request, object: @|objects|::
             r.storage = disk;
             r.frame = $words;
             r.frame[0] = op;
-            r.payload_bytes = match disk && attached { true -> words[4], false -> 0 };
-            match r.payload_bytes > 0 { true -> copy(m, r, 0), false -> {} };
+            r.payload_bytes = match disk && attached {
+                true -> words[4],
+                false -> 0
+            };
+            match r.payload_bytes > 0 {
+                true -> copy(m, r, 0),
+                false -> {}
+            };
             true
         },
         false -> (false)
     }
-    machine copy(m: @|cpu|::Cpu, r: @mutable Request, i: u64)
-    terminates by i -> |nat|::Nat::IncreasingTo(510u64) {
+    machine copy(
+        m: @|cpu|::Cpu,
+        r: @mutable Request,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(510u64)
+    {
         let left: u64 = r.payload_bytes -| (i *| 8);
         transition i < 510 && left > 0 {
             true -> {
                 r.payload[i] = |cpu|::frozen_word(m, i, left);
-                transition { _ -> copy(m, r, i + 1) }
+                transition {
+                    _ -> copy(m, r, i + 1)
+                }
             },
             false -> {}
         }
     }
 }
-machine directory(f: @[u64; 8], op: u64, attached: bool, tick: u64, pages: u64) -> bool {
+machine directory(
+    f: @[u64; 8],
+    op: u64,
+    attached: bool,
+    tick: u64,
+    pages: u64
+) -> bool {
     let n: u64 = f[4];
     let allowed: bool = match attached {
-        true -> (op == |code|::COPY_TREE || op == |code|::PUBLISH || op == |code|::LOOKUP)
-            && n > 0 && n <= 4080 && n <= pages *| 4096,
+        true -> (op == |code|::COPY_TREE || op == |code|::PUBLISH || op == |code|::LOOKUP) && n > 0 && n <= 4080 && n <= pages *| 4096,
         false -> op == |code|::ENTRIES || op == |code|::HEAD || op == |code|::READ
     };
     allowed && (f[0] >> 8) == 0x101 && f[5] == 0 && f[6] == 0 && f[7] > tick
 }
-machine interaction(f: @[u64; 8], op: u64, attached: bool, epoch: u64, surfaces: u64, pages: u64) -> bool {
+machine interaction(
+    f: @[u64; 8],
+    op: u64,
+    attached: bool,
+    epoch: u64,
+    surfaces: u64,
+    pages: u64
+) -> bool {
     let surface: bool = f[1] == epoch && f[2] > 0 && f[2] <= surfaces;
     transition {
-        attached -> (surface && op == |protocol|::SURFACE_IMAGE && f[5] > 0 && f[6] > 0
-            && f[7] == f[5] && f[5] *| f[6] <= 16384 && f[5] *| f[6] *| 4 <= pages *| 4096),
+        attached ->
+            (surface && op == |protocol|::SURFACE_IMAGE && f[5] > 0 && f[6] > 0 && f[7] == f[5] && f[5] *| f[6] <= 16384 && f[5] *| f[6] *| 4 <= pages *| 4096),
         op == |protocol|::MATRIX_PAINT -> (surface && f[7] <= 0xffffff && f[5] <= 4096 && f[6] <= 4096),
         // Launch, close, apply placement, launch status, management,
         // availability, task listing, selection and the opt-in dock report.
-        _ -> (op == 14 || op == 15 || op == 16 || op == |matrix|::LAUNCH_STATUS
-            || op == |matrix|::MANAGED_TASK || op == |matrix|::TERMINATE_TASK || op == 21
-            || op == 22 || op == 23 || op == 24 || op == 0x444f434b)
+        _ ->
+            (op == 14 || op == 15 || op == 16 || op == |matrix|::LAUNCH_STATUS || op == |matrix|::MANAGED_TASK || op == |matrix|::TERMINATE_TASK
+                || op == 21 || op == 22 || op == 23 || op == 24 || op == 0x444f434b)
     }
 }
 
 // The sole inbound attachment is one ENTRIES page. Validate the declared
 // records, zero the entire tail and issue a fresh, read-only object name.
-public machine reply(m: @mutable |cpu|::Cpu, scope: @mutable |volume|::Scope, r: @Request,
-    frame: @[u64; 8], payload: @[u64; 510], bytes: u64) -> bool {
+public machine reply(
+    m: @mutable |cpu|::Cpu,
+    scope: @mutable |volume|::Scope,
+    r: @Request,
+    frame: @[u64; 8],
+    payload: @[u64; 510],
+    bytes: u64
+) -> bool {
     transition {
         !r.storage || r.frame[0] != |code|::ENTRIES || frame[0] != 0 || frame[1] == 0 -> (bytes == 0),
-        bytes <= 4080 && bytes == frame[1] *| 80 && !scope.live && scope.grant == 0
-            && scope.serial < 0x7fffffffffffffff && |entries|::valid(payload, frame[1], r.frame[3], frame[2]) -> {
+        bytes <= 4080 && bytes == frame[1] *| 80 && !scope.live && scope.grant == 0 && scope.serial < 0x7fffffffffffffff && |entries|::valid(payload, frame[1], r.frame[3], frame[2]) -> {
             publish(m, payload, bytes / 8, 0);
             scope.serial = scope.serial +| 1;
             scope.grant = r.id;
@@ -101,13 +153,24 @@ public machine reply(m: @mutable |cpu|::Cpu, scope: @mutable |volume|::Scope, r:
         },
         _ -> (false)
     }
-    machine publish(m: @mutable |cpu|::Cpu, data_words: @[u64; 510], count: u64, i: u64)
-    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+    machine publish(
+        m: @mutable |cpu|::Cpu,
+        data_words: @[u64; 510],
+        count: u64,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64)
+    {
         transition i < 512 {
             true -> {
-                let value: u64 = match i < 510 && i < count { true -> data_words[i], false -> 0 };
+                let value: u64 = match i < 510 && i < count {
+                    true -> data_words[i],
+                    false -> 0
+                };
                 |cpu|::publish(m, 9, i, value);
-                transition { _ -> publish(m, data_words, count, i + 1) }
+                transition {
+                    _ -> publish(m, data_words, count, i + 1)
+                }
             },
             false -> {}
         }

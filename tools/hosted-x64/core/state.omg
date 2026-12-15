@@ -51,7 +51,12 @@ public data Cpu {
     ram: [u8; 3276800];
 }
 
-public machine load(m: @mutable Cpu, file: @[u8]) -> bool terminates? {
+public machine load(
+    m: @mutable Cpu,
+    file: @[u8]
+) -> bool
+    terminates?
+{
     m.status = INVALID;
     transition |decoder|::parse(file, false) {
         |geometry|::ImageOutcome::Ok { image } -> initialize(m, @image, file),
@@ -60,14 +65,26 @@ public machine load(m: @mutable Cpu, file: @[u8]) -> bool terminates? {
 }
 // The desktop has already parsed and materialized these segments, replacing
 // file offsets with offsets into an immutable snapshot of the loadable bytes.
-public machine load_mapped(m: @mutable Cpu, image: @|geometry|::ProgramImage, bytes: @[u8]) -> bool terminates? {
+public machine load_mapped(
+    m: @mutable Cpu,
+    image: @|geometry|::ProgramImage,
+    bytes: @[u8]
+) -> bool
+    terminates?
+{
     m.status = INVALID;
     transition bytes.length == 2097152 {
         true -> initialize(m, image, bytes),
         false -> (false)
     }
 }
-machine initialize(m: @mutable Cpu, image: @|geometry|::ProgramImage, file: @[u8]) -> bool terminates? {
+machine initialize(
+    m: @mutable Cpu,
+    image: @|geometry|::ProgramImage,
+    file: @[u8]
+) -> bool
+    terminates?
+{
     transition image.stack_pages > 0 && image.stack_pages <= 256 && image.count > 0 && image.count <= 8 {
         true -> {
             m.block = 0;
@@ -90,32 +107,54 @@ machine initialize(m: @mutable Cpu, image: @|geometry|::ProgramImage, file: @[u8
             // The stack, segment tails and gaps must never inherit bytes.
             clear(m, 0);
             let ok: bool = install(m, file, 0);
-            m.status = match ok { true -> RUN, false -> INVALID };
+            m.status = match ok {
+                true -> RUN,
+                false -> INVALID
+            };
             ok
         },
         false -> (false)
     }
 }
-machine clear(m: @mutable Cpu, i: u64) terminates? {
+machine clear(
+    m: @mutable Cpu,
+    i: u64
+)
+    terminates?
+{
     transition i < 3276800 {
-        true -> { m.ram[i] = 0; transition { _ -> clear(m, i + 1) } },
+        true -> {
+            m.ram[i] = 0;
+            transition {
+                _ -> clear(m, i + 1)
+            }
+        },
         false -> {}
     }
 }
-machine install(m: @mutable Cpu, file: @[u8], i: u64) -> bool terminates? {
+machine install(
+    m: @mutable Cpu,
+    file: @[u8],
+    i: u64
+) -> bool
+    terminates?
+{
     transition i < m.image.count && i < 8 {
         true -> {
             let seg: |geometry|::UserSegment = m.image.segments[i];
             let offset: u64 = seg.address -| BASE;
-            transition seg.address >= BASE && seg.memory_size <= 2097152 -| offset
-                && seg.file_size <= seg.memory_size && !(seg.writable && seg.executable)
-                && copy(m, file, seg.file_offset, offset, seg.file_size) {
+            transition seg.address >= BASE && seg.memory_size <= 2097152 -| offset && seg.file_size <= seg.memory_size && !(seg.writable && seg.executable)
+                    && copy(m, file, seg.file_offset, offset, seg.file_size) {
                 true -> {
                     match seg.address == BASE && seg.executable && seg.memory_size <= m.low -| BASE {
-                        true -> { m.text_end = BASE +| seg.memory_size; },
+                        true -> {
+                            m.text_end = BASE +| seg.memory_size;
+                        },
                         false -> {}
                     };
-                    transition { _ -> install(m, file, i + 1) }
+                    transition {
+                        _ -> install(m, file, i + 1)
+                    }
                 },
                 false -> (false)
             }
@@ -123,65 +162,107 @@ machine install(m: @mutable Cpu, file: @[u8], i: u64) -> bool terminates? {
         false -> (i == m.image.count)
     }
 }
-machine copy(m: @mutable Cpu, file: @[u8], src: u64, dst: u64, n: u64) -> bool terminates? {
+machine copy(
+    m: @mutable Cpu,
+    file: @[u8],
+    src: u64,
+    dst: u64,
+    n: u64
+) -> bool
+    terminates?
+{
     transition n > 0 && src < file.length && dst < 2097152 {
         true -> {
             m.ram[dst] = file[src];
-            transition { _ -> copy(m, file, src + 1, dst + 1, n - 1) }
+            transition {
+                _ -> copy(m, file, src + 1, dst + 1, n - 1)
+            }
         },
         false -> (n == 0)
     }
 }
 
-public machine stop(m: @mutable Cpu, reason: u64, address: u64) {
+public machine stop(
+    m: @mutable Cpu,
+    reason: u64,
+    address: u64
+) {
     match m.status == RUN {
-        true -> { m.status = reason; m.address = address; },
+        true -> {
+            m.status = reason;
+            m.address = address;
+        },
         false -> {}
     }
 }
-public machine unsupported(m: @mutable Cpu) {
+public machine unsupported(
+    m: @mutable Cpu
+) {
     let fault: u64 = m.pc;
     stop(m, UNSUPPORTED, fault)
 }
 
 const SHARED: u64 = 3178496;
-public machine page_address(slot: u64) -> u64 {
+public machine page_address(
+    slot: u64
+) -> u64 {
     |memory|::USER_BASE +| (slot *| |memory|::SLOT_STRIDE)
 }
-machine page_start(slot: u64) -> u64 {
+machine page_start(
+    slot: u64
+) -> u64 {
     transition slot >= 6 {
         true -> (3260416 +| ((slot -| 6) *| 4096)),
         false -> (SHARED +| (slot *| 4096))
     }
 }
-machine index_of(a: u64) -> u64 {
+machine index_of(
+    a: u64
+) -> u64 {
     let offset: u64 = a -| |memory|::USER_BASE;
     transition a >= |memory|::USER_BASE {
         true -> (page_start(offset / |memory|::SLOT_STRIDE) +| (offset % |memory|::SLOT_STRIDE)),
         false -> (a -| BASE)
     }
 }
-machine page_access(m: @Cpu, a: u64, n: u64, access: u64) -> bool {
+machine page_access(
+    m: @Cpu,
+    a: u64,
+    n: u64,
+    access: u64
+) -> bool {
     let offset: u64 = a -| |memory|::USER_BASE;
     let slot: u64 = offset / |memory|::SLOT_STRIDE;
     let off: u64 = offset % |memory|::SLOT_STRIDE;
     transition slot == 4 {
         true -> (n > 0 && n <= m.block -| off && (access == READ || access == WRITE)),
-        false -> (n > 0 && (slot < 4 || slot == 6 || slot == 7 || slot == 9) && (m.active & (1u64 << (slot & 15))) != 0
-        && n <= 4096 -| off
-        && (access == READ || (access == WRITE && (slot & 1) == 0)))
+        false ->
+            (n > 0 && (slot < 4 || slot == 6 || slot == 7 || slot == 9) && (m.active & (1u64 << (slot & 15))) != 0 && n <= 4096 -| off && (access == READ
+                || (access == WRITE && (slot & 1) == 0)))
     }
 }
 
-public machine permits(m: @Cpu, a: u64, n: u64, access: u64) -> bool {
+public machine permits(
+    m: @Cpu,
+    a: u64,
+    n: u64,
+    access: u64
+) -> bool {
     transition {
         a >= |memory|::USER_BASE -> page_access(m, a, n, access),
         n == 0 || a < BASE || a >= TOP || n > TOP -| a -> (false),
         a >= m.low -> (access == READ || access == WRITE),
         _ -> mapped(m, a, n, access, 0)
     }
-    machine mapped(m: @Cpu, a: u64, n: u64, access: u64, i: u64) -> bool
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+    machine mapped(
+        m: @Cpu,
+        a: u64,
+        n: u64,
+        access: u64,
+        i: u64
+    ) -> bool
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
         transition i < m.image.count && i < 8 {
             true -> {
                 let r: |geometry|::UserSegment = m.image.segments[i];
@@ -195,36 +276,57 @@ public machine permits(m: @Cpu, a: u64, n: u64, access: u64) -> bool {
     }
 }
 
-public machine read(m: @mutable Cpu, a: u64, n: u64) -> u64 {
+public machine read(
+    m: @mutable Cpu,
+    a: u64,
+    n: u64
+) -> u64 {
     get(m, a, n, READ)
 }
-public machine take(m: @mutable Cpu, n: u64) -> u64 {
+public machine take(
+    m: @mutable Cpu,
+    n: u64
+) -> u64 {
     let a: u64 = m.next;
     transition n <= 15 -| (a -| m.pc) {
         true -> {
             // The complete immediate or displacement must fit in RX.
             // A partial match goes through the ordinary fault path.
             let offset: u64 = a -% BASE;
-            let v: u64 = match m.status == RUN && n > 0 && n <= 8
-                && offset < 2097152 && n <= m.text_end -| a {
+            let v: u64 = match m.status == RUN && n > 0 && n <= 8 && offset < 2097152 && n <= m.text_end -| a {
                 true -> scalar(m, offset, n),
                 false -> get(m, a, n, FETCH)
             };
             m.next = a +% n;
             v
         },
-        false -> { unsupported(m); 0 }
+        false -> {
+            unsupported(m);
+            0
+        }
     }
 }
-machine get(m: @mutable Cpu, a: u64, n: u64, access: u64) -> u64 {
+machine get(
+    m: @mutable Cpu,
+    a: u64,
+    n: u64,
+    access: u64
+) -> u64 {
     transition m.status == RUN && n <= 8 && permits(m, a, n, access) {
         true -> scalar(m, index_of(a), n),
-        false -> { stop(m, access, a); 0 }
+        false -> {
+            stop(m, access, a);
+            0
+        }
     }
 }
 // Full permission and width were checked by get. Specialize the common
 // little-endian widths without reading beyond the requested interval.
-machine scalar(m: @Cpu, base: u64, n: u64) -> u64 {
+machine scalar(
+    m: @Cpu,
+    base: u64,
+    n: u64
+) -> u64 {
     transition {
         n == 1 && base < 3276800 -> (m.ram[base] as u64),
         n == 4 && base <= 3276796 -> word32(m, base),
@@ -232,61 +334,107 @@ machine scalar(m: @Cpu, base: u64, n: u64) -> u64 {
         _ -> gather(m, base, n, 0, 0)
     }
 }
-machine word32(m: @Cpu, at: u64) -> u64 requires at <= 3276796 {
-    (m.ram[at] as u64) | ((m.ram[at + 1] as u64) << 8)
-        | ((m.ram[at + 2] as u64) << 16) | ((m.ram[at + 3] as u64) << 24)
+machine word32(
+    m: @Cpu,
+    at: u64
+) -> u64
+    requires at <= 3276796
+{
+    (m.ram[at] as u64) | ((m.ram[at + 1] as u64) << 8) | ((m.ram[at + 2] as u64) << 16) | ((m.ram[at + 3] as u64) << 24)
 }
-machine gather(m: @Cpu, base: u64, n: u64, i: u64, value: u64) -> u64
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-        let index: u64 = base +| i;
-        transition i < n && i < 8 && index < 3276800 {
-            true -> gather(m, base, n, i + 1, value | ((m.ram[index] as u64) << (i * 8))),
-            false -> (value)
-        }
+machine gather(
+    m: @Cpu,
+    base: u64,
+    n: u64,
+    i: u64,
+    value: u64
+) -> u64
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+{
+    let index: u64 = base +| i;
+    transition i < n && i < 8 && index < 3276800 {
+        true -> gather(m, base, n, i + 1, value | ((m.ram[index] as u64) << (i * 8))),
+        false -> (value)
     }
+}
 
-public machine write(m: @mutable Cpu, a: u64, n: u64, value: u64) {
+public machine write(
+    m: @mutable Cpu,
+    a: u64,
+    n: u64,
+    value: u64
+) {
     transition m.status == RUN && n <= 8 && permits(m, a, n, WRITE) {
         true -> store(m, index_of(a), n, value),
         false -> stop(m, WRITE, a)
     }
 }
-machine store(m: @mutable Cpu, base: u64, n: u64, value: u64) {
+machine store(
+    m: @mutable Cpu,
+    base: u64,
+    n: u64,
+    value: u64
+) {
     transition {
-        n == 1 && base < 3276800 -> { m.ram[base] = (value & 255) as u8; },
+        n == 1 && base < 3276800 -> {
+            m.ram[base] = (value & 255) as u8;
+        },
         n == 4 && base <= 3276796 -> store32(m, base, value),
-        n == 8 && base <= 3276792 -> { store32(m, base, value); store32(m, base + 4, value >> 32); },
+        n == 8 && base <= 3276792 -> {
+            store32(m, base, value);
+            store32(m, base + 4, value >> 32);
+        },
         _ -> scatter(m, base, n, 0, value)
     }
 }
-machine store32(m: @mutable Cpu, at: u64, value: u64) requires at <= 3276796 {
+machine store32(
+    m: @mutable Cpu,
+    at: u64,
+    value: u64
+)
+    requires at <= 3276796
+{
     m.ram[at] = (value & 255) as u8;
     m.ram[at + 1] = ((value >> 8) & 255) as u8;
     m.ram[at + 2] = ((value >> 16) & 255) as u8;
     m.ram[at + 3] = ((value >> 24) & 255) as u8;
 }
-machine scatter(m: @mutable Cpu, base: u64, n: u64, i: u64, value: u64)
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-        let index: u64 = base +| i;
-        transition i < n && i < 8 && index < 3276800 {
-            true -> {
-                m.ram[index] = (value & 255) as u8;
-                transition { _ -> scatter(m, base, n, i + 1, value >> 8) }
-            },
-            false -> {}
-        }
+machine scatter(
+    m: @mutable Cpu,
+    base: u64,
+    n: u64,
+    i: u64,
+    value: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+{
+    let index: u64 = base +| i;
+    transition i < n && i < 8 && index < 3276800 {
+        true -> {
+            m.ram[index] = (value & 255) as u8;
+            transition {
+                _ -> scatter(m, base, n, i + 1, value >> 8)
+            }
+        },
+        false -> {}
     }
+}
 
 // A REP span is all-or-nothing at this level. Validate both complete
 // ranges before touching RAM. The caller will retry one element at a
 // time on refusal, preserving the first fault and the preceding writes.
-public machine repeat(m: @mutable Cpu, move: bool, width: u64, count: u64) -> bool {
+public machine repeat(
+    m: @mutable Cpu,
+    move: bool,
+    width: u64,
+    count: u64
+) -> bool {
     let length: u64 = width *| count;
     let src: u64 = m.regs[6];
     let dst: u64 = m.regs[7];
     let value: u64 = m.regs[0];
-    transition m.status == RUN && count > 1 && count <= 4096 && (width == 1 || width == 4 || width == 8)
-        && (!move || permits(m, src, length, READ)) && permits(m, dst, length, WRITE) {
+    transition m.status == RUN && count > 1 && count <= 4096 && (width == 1 || width == 4 || width == 8) && (!move || permits(m, src, length, READ))
+            && permits(m, dst, length, WRITE) {
         true -> {
             transfer(m, move, index_of(src), index_of(dst), width, value, count);
             true
@@ -296,59 +444,114 @@ public machine repeat(m: @mutable Cpu, move: bool, width: u64, count: u64) -> bo
 
     // MOVS observes preceding writes when ranges overlap. Always read
     // an entire element before writing it, in forward address order.
-    machine transfer(m: @mutable Cpu, move: bool, from: u64, to: u64, width: u64, value: u64, left: u64)
-    terminates by left {
+    machine transfer(
+        m: @mutable Cpu,
+        move: bool,
+        from: u64,
+        to: u64,
+        width: u64,
+        value: u64,
+        left: u64
+    )
+        terminates by left
+    {
         transition left != 0 {
             true -> {
-                let v: u64 = match move { true -> scalar(m, from, width), false -> value };
+                let v: u64 = match move {
+                    true -> scalar(m, from, width),
+                    false -> value
+                };
                 store(m, to, width, v);
-                transition { _ -> transfer(m, move, from +| width, to +| width, width, value, left - 1) }
+                transition {
+                    _ -> transfer(m, move, from +| width, to +| width, width, value, left - 1)
+                }
             },
             false -> {}
         }
     }
 }
 
-public machine word(m: @Cpu, slot: u64, i: u64) -> u64 {
+public machine word(
+    m: @Cpu,
+    slot: u64,
+    i: u64
+) -> u64 {
     transition (slot < 4 || slot == 6 || slot == 7 || slot == 9) && i < 512 {
         true -> scalar(m, page_start(slot) +| (i * 8), 8),
         false -> (0)
     }
 }
-public machine publish(m: @mutable Cpu, slot: u64, i: u64, v: u64) {
+public machine publish(
+    m: @mutable Cpu,
+    slot: u64,
+    i: u64,
+    v: u64
+) {
     transition (slot < 4 || slot == 6 || slot == 7 || slot == 9) && i < 512 && (slot & 1) == 1 {
         true -> store(m, page_start(slot) +| (i * 8), 8, v),
         false -> {}
     }
 }
 
-public machine input(m: @Cpu, a: u64, n: u64) -> u64 {
+public machine input(
+    m: @Cpu,
+    a: u64,
+    n: u64
+) -> u64 {
     transition n <= 8 && permits(m, a, n, READ) {
         true -> scalar(m, index_of(a), n),
         false -> (0xffffffffffffffff)
     }
 }
 
-public machine reset_buffer(m: @mutable Cpu) {
-    transition { _ -> zero(m, 3194880) }
-    machine zero(m: @mutable Cpu, i: u64)
-    terminates by i -> |nat|::Nat::IncreasingTo(3260416u64) {
+public machine reset_buffer(
+    m: @mutable Cpu
+) {
+    transition {
+        _ -> zero(m, 3194880)
+    }
+    machine zero(
+        m: @mutable Cpu,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(3260416u64)
+    {
         transition i < 3260416 {
-            true -> { m.ram[i] = 0; transition { _ -> zero(m, i + 1) } },
+            true -> {
+                m.ram[i] = 0;
+                transition {
+                    _ -> zero(m, i + 1)
+                }
+            },
             false -> {}
         }
     }
 }
-public machine pixel(m: @Cpu, i: u64) -> u32 {
+public machine pixel(
+    m: @Cpu,
+    i: u64
+) -> u32 {
     transition i < 16384 {
         true -> ((scalar(m, 3194880 +| (i * 4), 4) & 0xffffff) as u32),
         false -> (0u32)
     }
 }
 
-public machine frozen_word(m: @Cpu, i: u64, left: u64) -> u64 {
+public machine frozen_word(
+    m: @Cpu,
+    i: u64,
+    left: u64
+) -> u64 {
     transition i < 510 && left > 0 {
-        true -> scalar(m, 3194880 +| (i * 8), match left < 8 { true -> left, false -> 8 }),
+        true ->
+            scalar(
+                m,
+                3194880 +| (i * 8),
+                match left < 8 {
+                    true -> left,
+                    false -> 8
+                }
+            ),
         false -> (0)
     }
 }

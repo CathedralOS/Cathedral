@@ -30,15 +30,30 @@ public data Delivery [copy] {
     bar: bool;
     event: |screen|::Event;
 }
-machine empty() -> Delivery { let none: Delivery; none }
+machine empty(
+) -> Delivery {
+    let none: Delivery;
+    none
+}
 
-public machine route(seat: @mutable Seat, depth: u64, ticket: u64, event: |screen|::Event) -> Delivery {
+public machine route(
+    seat: @mutable Seat,
+    depth: u64,
+    ticket: u64,
+    event: |screen|::Event
+) -> Delivery {
     transition depth <= 3 {
         true -> forward(seat, depth, ticket, event, |protocol|::VALID_KEY_MASK),
         false -> empty()
     }
 }
-public machine forward(seat: @mutable Seat, depth: u64, ticket: u64, event: |screen|::Event, mask: u64) -> Delivery {
+public machine forward(
+    seat: @mutable Seat,
+    depth: u64,
+    ticket: u64,
+    event: |screen|::Event,
+    mask: u64
+) -> Delivery {
     match seat.epoch == 0 || seat.depth != depth {
         true -> {
             seat.epoch = seat.epoch +| 1;
@@ -46,7 +61,12 @@ public machine forward(seat: @mutable Seat, depth: u64, ticket: u64, event: |scr
         },
         false -> {}
     };
-    let root: |geometry|::Grant = |geometry|::Grant { epoch: seat.epoch, width: seat.size.width, height: seat.size.height, keys: mask };
+    let root: |geometry|::Grant = |geometry|::Grant {
+        epoch: seat.epoch,
+        width: seat.size.width,
+        height: seat.size.height,
+        keys: mask
+    };
     let index: u64 = depth -| 1;
     let origin: |place|::Rectangle = match depth > 0 && index < 3 {
         true -> seat.displays[index],
@@ -55,22 +75,37 @@ public machine forward(seat: @mutable Seat, depth: u64, ticket: u64, event: |scr
     let pointer: bool = event.kind & 255 == |protocol|::POINTER;
     let named: |screen|::Event = |screen|::Event {
         kind: 0x100020000 | (event.kind & 0x7ff),
-        a: match pointer { true -> event.a +| origin.x, false -> event.a },
-        b: match pointer { true -> event.b +| origin.y, false -> event.b }
+        a: match pointer {
+            true -> event.a +| origin.x,
+            false -> event.a
+        },
+        b: match pointer {
+            true -> event.b +| origin.y,
+            false -> event.b
+        }
     };
     transition {
         depth > 3 || !|geometry|::valid_grant(root) -> empty(),
-        pointer && (event.a >= origin.width || event.b >= origin.height
-            || named.a >= root.width || named.b >= root.height) -> empty(),
+        pointer && (event.a >= origin.width || event.b >= origin.height || named.a >= root.width || named.b >= root.height) -> empty(),
         _ -> descend(seat, ticket, root, named, 0)
     }
 }
-machine descend(seat: @mutable Seat, ticket: u64, view: |geometry|::Grant,
-    event: |screen|::Event, i: u64) -> Delivery
-requires i <= 3 terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+machine descend(
+    seat: @mutable Seat,
+    ticket: u64,
+    view: |geometry|::Grant,
+    event: |screen|::Event,
+    i: u64
+) -> Delivery
+    requires i <= 3
+    terminates by i -> |nat|::Nat::IncreasingTo(4u64)
+{
     let nested: bool = i < seat.depth;
     let picker: bool = seat.depth == 0;
-    let app: u64 = match nested { true -> seat.epoch, false -> ticket };
+    let app: u64 = match nested {
+        true -> seat.epoch,
+        false -> ticket
+    };
     mutable current: |settings|::Layout = seat.layout;
     match nested && i < 3 {
         true -> {
@@ -79,27 +114,42 @@ requires i <= 3 terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
                 true -> |settings|::full(seat.size),
                 false -> seat.displays[i -| 1]
             };
-            current.app = |place|::Rectangle { x: child.x -| parent.x, y: child.y -| parent.y,
-                width: child.width, height: child.height };
+            current.app = |place|::Rectangle {
+                x: child.x -| parent.x,
+                y: child.y -| parent.y,
+                width: child.width,
+                height: child.height
+            };
         },
         false -> {}
     };
     let editing: bool = seat.editing && !nested;
     // Change only the grant crossing this parent-child edge. Further
     // descendants can delegate at most the keyboard mask they inherited.
-    let keys: u64 = match nested && seat.withheld_at == i + 1 { true -> 0, false -> view.keys };
+    let keys: u64 = match nested && seat.withheld_at == i + 1 {
+        true -> 0,
+        false -> view.keys
+    };
     let reply: Delivery = deliver(@mutable seat.path[i], view, nested, picker, app, current, editing, keys, event);
     let child: |geometry|::Grant = seat.path[i].children[0].grant;
     transition {
-        reply.event.kind == 0 || !nested || reply.bar ->
-            (Delivery { depth: i, bar: reply.bar, event: reply.event }),
+        reply.event.kind == 0 || !nested || reply.bar -> (Delivery { depth: i, bar: reply.bar, event: reply.event }),
         i < 3 && !reply.bar -> descend(seat, ticket, child, reply.event, i + 1),
         _ -> empty()
     }
 }
 
-machine deliver(world: @mutable |level|::World, view: |geometry|::Grant, delegate_all: bool, picker: bool,
-    app: u64, current: |settings|::Layout, editing: bool, keys: u64, event: |screen|::Event) -> Delivery {
+machine deliver(
+    world: @mutable |level|::World,
+    view: |geometry|::Grant,
+    delegate_all: bool,
+    picker: bool,
+    app: u64,
+    current: |settings|::Layout,
+    editing: bool,
+    keys: u64,
+    event: |screen|::Event
+) -> Delivery {
     world.slots = 2;
     |level|::inherit(world, view);
     let placed: bool = arrange(world, view, delegate_all, picker, app, current, keys);
@@ -111,14 +161,29 @@ machine deliver(world: @mutable |level|::World, view: |geometry|::Grant, delegat
         false -> empty()
     }
 }
-machine arrange(world: @mutable |level|::World, view: |geometry|::Grant,
-    delegate_all: bool, picker: bool, app: u64, current: |settings|::Layout, keys: u64) -> bool {
+machine arrange(
+    world: @mutable |level|::World,
+    view: |geometry|::Grant,
+    delegate_all: bool,
+    picker: bool,
+    app: u64,
+    current: |settings|::Layout,
+    keys: u64
+) -> bool {
     let pane: |geometry|::Rect = |geometry|::Rect {
-        x: current.app.x, y: current.app.y, width: current.app.width, height: current.app.height
+        x: current.app.x,
+        y: current.app.y,
+        width: current.app.width,
+        height: current.app.height
     };
     let chrome: |geometry|::Rect = match picker {
         true -> |geometry|::Rect { x: 0, y: 0, width: view.width, height: view.height },
-        false -> |geometry|::Rect { x: current.bar.x, y: current.bar.y, width: current.bar.width, height: current.bar.height }
+        false -> |geometry|::Rect {
+                x: current.bar.x,
+                y: current.bar.y,
+                width: current.bar.width,
+                height: current.bar.height
+            }
     };
     let foreground: bool = match app != 0 {
         true -> |level|::identify(world, 0, app) && |level|::place(world, 0, pane, keys) == 0,
@@ -130,11 +195,19 @@ machine arrange(world: @mutable |level|::World, view: |geometry|::Grant,
     };
     foreground && bar
 }
-machine send(world: @mutable |level|::World, channel: |names|::Name, app: u64, editing: bool,
-    event: |screen|::Event) -> Delivery {
+machine send(
+    world: @mutable |level|::World,
+    channel: |names|::Name,
+    app: u64,
+    editing: bool,
+    event: |screen|::Event
+) -> Delivery {
     // One group. The owner's selection determines keyboard focus, even
     // when the most recent pointer press was on its launcher.
-    let focus: u64 = match app == 0 || editing { true -> 2, false -> 1 };
+    let focus: u64 = match app == 0 || editing {
+        true -> 2,
+        false -> 1
+    };
     |level|::select_group(world, 0, focus);
     let status: u64 = match event.kind & 255 {
         |protocol|::POINTER -> |pointer|::route(world, channel, event.a, event.b, (event.kind >> 8) & 7, false),
@@ -146,20 +219,25 @@ machine send(world: @mutable |level|::World, channel: |names|::Name, app: u64, e
         false -> empty()
     }
 }
-machine drain(world: @mutable |level|::World) -> Delivery {
+machine drain(
+    world: @mutable |level|::World
+) -> Delivery {
     let pane: |screen|::Event = poll(@mutable world.children[0], 0);
     transition pane.kind != 0 {
         true -> (Delivery { depth: 0, bar: false, event: pane }),
         false -> (Delivery { depth: 0, bar: true, event: poll(@mutable world.children[1], 0) })
     }
 }
-machine poll(child: @mutable |children|::Child, count: u64) -> |screen|::Event
-terminates by count -> |nat|::Nat::IncreasingTo(16u64) {
+machine poll(
+    child: @mutable |children|::Child,
+    count: u64
+) -> |screen|::Event
+    terminates by count -> |nat|::Nat::IncreasingTo(16u64)
+{
     let p: [u64; 8] = |children|::poll(child);
     let kind: u64 = p[5] & 255;
     transition {
-        kind == |protocol|::POINTER || kind == |protocol|::KEY ->
-            (|screen|::Event { kind: p[5] & ~|protocol|::MORE, a: p[6], b: p[7] }),
+        kind == |protocol|::POINTER || kind == |protocol|::KEY -> (|screen|::Event { kind: p[5] & ~|protocol|::MORE, a: p[6], b: p[7] }),
         count < 16 && p[5] & |protocol|::MORE != 0 -> poll(child, count + 1),
         _ -> (|screen|::Event { kind: 0, a: 0, b: 0 })
     }
