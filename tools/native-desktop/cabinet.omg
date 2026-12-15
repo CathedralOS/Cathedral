@@ -36,25 +36,51 @@ public data Result [copy] {
     id: u64;
     revision: u64;
 }
-public machine refused(status: u64) -> Result { Result { status: status, id: 0, revision: 0 } }
+public machine refused(
+    status: u64
+) -> Result {
+    Result { status: status, id: 0, revision: 0 }
+}
 
-public machine entry(c: @Cabinet, id: u64) -> Entry {
+public machine entry(
+    c: @Cabinet,
+    id: u64
+) -> Entry {
     mutable e: Entry;
     transition {
-        id == 0 -> { e.folder = true; e.revision = c.revision; e },
+        id == 0 -> {
+            e.folder = true;
+            e.revision = c.revision;
+            e
+        },
         id <= 32 && id > 0 -> (c.items[id - 1]),
         _ -> (e)
     }
 }
-machine directory(c: @Cabinet, id: u64) -> bool {
+machine directory(
+    c: @Cabinet,
+    id: u64
+) -> bool {
     id == 0 || (id > 0 && id <= 32 && c.items[id - 1].revision != 0 && c.items[id - 1].folder)
 }
-public machine next(c: @Cabinet, parent: u64, after: u64) -> u64 terminates? {
+public machine next(
+    c: @Cabinet,
+    parent: u64,
+    after: u64
+) -> u64
+    terminates?
+{
     transition directory(c, parent) {
         true -> scan(c, parent, after),
         false -> (0)
     }
-    machine scan(c: @Cabinet, parent: u64, i: u64) -> u64 terminates? {
+    machine scan(
+        c: @Cabinet,
+        parent: u64,
+        i: u64
+    ) -> u64
+        terminates?
+    {
         transition {
             i < 32 && c.items[i].revision != 0 && c.items[i].parent == parent -> (i + 1),
             i < 32 -> scan(c, parent, i + 1),
@@ -63,39 +89,77 @@ public machine next(c: @Cabinet, parent: u64, after: u64) -> u64 terminates? {
     }
 }
 
-public machine create(c: @mutable Cabinet, parent: u64, expected: u64, name: @[u8], folder: bool) -> Result terminates? {
+public machine create(
+    c: @mutable Cabinet,
+    parent: u64,
+    expected: u64,
+    name: @[u8],
+    folder: bool
+) -> Result
+    terminates?
+{
     mutable e: Entry;
     e.parent = parent;
     e.folder = folder;
     match !folder {
         true -> {
             e.record.length = 4;
-            e.record.bytes[0] = 78; e.record.bytes[1] = 84; e.record.bytes[2] = 83; e.record.bytes[3] = 49;
+            e.record.bytes[0] = 78;
+            e.record.bytes[1] = 84;
+            e.record.bytes[2] = 83;
+            e.record.bytes[3] = 49;
         },
         false -> {}
     };
-    transition { _ -> insert(c, expected, name, e) }
+    transition {
+        _ -> insert(c, expected, name, e)
+    }
 }
 
 // Called by objects.add after reserving storage for the entire file.
-public machine reserve_program(c: @mutable Cabinet, parent: u64, expected: u64, name: @[u8]) -> Result terminates? {
+public machine reserve_program(
+    c: @mutable Cabinet,
+    parent: u64,
+    expected: u64,
+    name: @[u8]
+) -> Result
+    terminates?
+{
     mutable e: Entry;
     e.parent = parent;
     e.executable = true;
-    transition { _ -> insert(c, expected, name, e) }
+    transition {
+        _ -> insert(c, expected, name, e)
+    }
 }
 
-machine insert(c: @mutable Cabinet, expected: u64, name: @[u8], e: Entry) -> Result terminates? {
+machine insert(
+    c: @mutable Cabinet,
+    expected: u64,
+    name: @[u8],
+    e: Entry
+) -> Result
+    terminates?
+{
     transition {
         c.revision != expected -> refused(STALE),
         _ -> {
             let slot: u64 = free(c, 0);
-            transition { _ -> named(c, slot, e, name) }
+            transition {
+                _ -> named(c, slot, e, name)
+            }
         }
     }
 }
 
-public machine rename(c: @mutable Cabinet, id: u64, expected: u64, name: @[u8]) -> Result terminates? {
+public machine rename(
+    c: @mutable Cabinet,
+    id: u64,
+    expected: u64,
+    name: @[u8]
+) -> Result
+    terminates?
+{
     let e: Entry = entry(c, id);
     transition {
         id == 0 || e.revision == 0 -> refused(MISSING),
@@ -103,7 +167,14 @@ public machine rename(c: @mutable Cabinet, id: u64, expected: u64, name: @[u8]) 
         _ -> named(c, id, e, name)
     }
 }
-public machine move(c: @mutable Cabinet, id: u64, expected: u64, parent: u64) -> Result terminates? {
+public machine move(
+    c: @mutable Cabinet,
+    id: u64,
+    expected: u64,
+    parent: u64
+) -> Result
+    terminates?
+{
     mutable e: Entry = entry(c, id);
     e.parent = parent;
     transition {
@@ -115,7 +186,13 @@ public machine move(c: @mutable Cabinet, id: u64, expected: u64, parent: u64) ->
         _ -> put(c, id, e)
     }
 }
-public machine remove(c: @mutable Cabinet, id: u64, expected: u64) -> Result terminates? {
+public machine remove(
+    c: @mutable Cabinet,
+    id: u64,
+    expected: u64
+) -> Result
+    terminates?
+{
     let e: Entry = entry(c, id);
     transition e.executable {
         true -> refused(INVALID),
@@ -123,7 +200,13 @@ public machine remove(c: @mutable Cabinet, id: u64, expected: u64) -> Result ter
     }
 }
 // The arena owner releases any corresponding extent after a successful unlink.
-public machine unlink(c: @mutable Cabinet, id: u64, expected: u64) -> Result terminates? {
+public machine unlink(
+    c: @mutable Cabinet,
+    id: u64,
+    expected: u64
+) -> Result
+    terminates?
+{
     let e: Entry = entry(c, id);
     let blank: Entry;
     transition {
@@ -133,7 +216,14 @@ public machine unlink(c: @mutable Cabinet, id: u64, expected: u64) -> Result ter
         _ -> put(c, id, blank)
     }
 }
-public machine publish(c: @mutable Cabinet, id: u64, expected: u64, record: @|op|::Record) -> Result terminates? {
+public machine publish(
+    c: @mutable Cabinet,
+    id: u64,
+    expected: u64,
+    record: @|op|::Record
+) -> Result
+    terminates?
+{
     mutable e: Entry = entry(c, id);
     transition {
         id == 0 || e.revision == 0 -> refused(MISSING),
@@ -144,31 +234,54 @@ public machine publish(c: @mutable Cabinet, id: u64, expected: u64, record: @|op
             e.record = blank;
             e.record.length = record.length;
             write(@mutable e.record.bytes[..], @record.bytes[..], record.length, 0);
-            transition { _ -> put(c, id, e) }
+            transition {
+                _ -> put(c, id, e)
+            }
         }
     }
 }
 
-machine free(c: @Cabinet, i: u64) -> u64 terminates? {
+machine free(
+    c: @Cabinet,
+    i: u64
+) -> u64
+    terminates?
+{
     transition {
         i < 32 && c.items[i].revision == 0 -> (i + 1),
         i < 32 -> free(c, i + 1),
         _ -> (0)
     }
 }
-machine put(c: @mutable Cabinet, id: u64, item: Entry) -> Result {
+machine put(
+    c: @mutable Cabinet,
+    id: u64,
+    item: Entry
+) -> Result {
     transition id > 0 && id <= 32 && c.revision < 0xffffffffffffffff {
         true -> {
             let revision: u64 = c.revision +| 1;
             c.revision = revision;
             c.items[id - 1] = item;
-            match item.length > 0 { true -> { c.items[id - 1].revision = revision; }, false -> {} };
+            match item.length > 0 {
+                true -> {
+                    c.items[id - 1].revision = revision;
+                },
+                false -> {}
+            };
             Result { status: OK, id: id, revision: revision }
         },
         false -> refused(FULL)
     }
 }
-machine named(c: @mutable Cabinet, id: u64, item: Entry, name: @[u8]) -> Result terminates? {
+machine named(
+    c: @mutable Cabinet,
+    id: u64,
+    item: Entry,
+    name: @[u8]
+) -> Result
+    terminates?
+{
     mutable e: Entry = item;
     let empty: [u8; 24];
     e.name = empty;
@@ -181,17 +294,37 @@ machine named(c: @mutable Cabinet, id: u64, item: Entry, name: @[u8]) -> Result 
         _ -> put(c, id, e)
     }
 }
-machine write(dst: @mutable [u8], src: @[u8], n: u64, i: u64) terminates? {
+machine write(
+    dst: @mutable [u8],
+    src: @[u8],
+    n: u64,
+    i: u64
+)
+    terminates?
+{
     transition i < n && i < dst.length && i < src.length {
-        true -> { dst[i] = src[i]; transition { _ -> write(dst, src, n, i + 1) } },
+        true -> {
+            dst[i] = src[i];
+            transition {
+                _ -> write(dst, src, n, i + 1)
+            }
+        },
         false -> {}
     }
 }
-machine valid_name(e: @Entry) -> bool terminates? {
+machine valid_name(
+    e: @Entry
+) -> bool
+    terminates?
+{
     let n: u64 = e.length;
-    n > 0 && n <= 24 && e.name[0] != 32 && e.name[n - 1] != 32
-        && !(e.name[0] == 46 && (n == 1 || (n == 2 && e.name[1] == 46))) && ascii(e, 0)
-    machine ascii(e: @Entry, i: u64) -> bool terminates? {
+    n > 0 && n <= 24 && e.name[0] != 32 && e.name[n - 1] != 32 && !(e.name[0] == 46 && (n == 1 || (n == 2 && e.name[1] == 46))) && ascii(e, 0)
+    machine ascii(
+        e: @Entry,
+        i: u64
+    ) -> bool
+        terminates?
+    {
         transition {
             i == e.length -> (true),
             i < 24 && e.name[i] >= 32 && e.name[i] <= 126 && e.name[i] != 47 && e.name[i] != 92 -> ascii(e, i + 1),
@@ -199,14 +332,27 @@ machine valid_name(e: @Entry) -> bool terminates? {
         }
     }
 }
-machine conflict(c: @Cabinet, e: @Entry, skip: u64, i: u64) -> bool terminates? {
+machine conflict(
+    c: @Cabinet,
+    e: @Entry,
+    skip: u64,
+    i: u64
+) -> bool
+    terminates?
+{
     transition {
-        i < 32 && i + 1 != skip && c.items[i].revision != 0 && c.items[i].parent == e.parent
-            && c.items[i].length == e.length && same(@c.items[i], e, 0) -> (true),
+        i < 32 && i + 1 != skip && c.items[i].revision != 0 && c.items[i].parent == e.parent && c.items[i].length == e.length && same(@c.items[i], e, 0) ->
+            (true),
         i < 32 -> conflict(c, e, skip, i + 1),
         _ -> (false)
     }
-    machine same(a: @Entry, b: @Entry, i: u64) -> bool terminates? {
+    machine same(
+        a: @Entry,
+        b: @Entry,
+        i: u64
+    ) -> bool
+        terminates?
+    {
         transition {
             i == a.length -> (true),
             i < 24 && a.name[i] == b.name[i] -> same(a, b, i + 1),
@@ -216,7 +362,14 @@ machine conflict(c: @Cabinet, e: @Entry, skip: u64, i: u64) -> bool terminates? 
 }
 // Walk only the supplied directory. At most 32 distinct local slots can
 // occur on a legal path. Exhausting that bound means a cycle.
-machine below(c: @Cabinet, at: u64, ancestor: u64, left: u64) -> bool terminates? {
+machine below(
+    c: @Cabinet,
+    at: u64,
+    ancestor: u64,
+    left: u64
+) -> bool
+    terminates?
+{
     transition {
         at == 0 -> (false),
         at == ancestor || left == 0 -> (true),
@@ -228,16 +381,33 @@ machine below(c: @Cabinet, at: u64, ancestor: u64, left: u64) -> bool terminates
 // Copy an entire tree or nothing. Reserve the new slots in a private
 // directory, then adjust internal links. A reused slot can precede its
 // parent, so allocation order must not determine the new hierarchy.
-public machine copy(c: @mutable Cabinet, id: u64, expected: u64, parent: u64, name: @[u8]) -> Result terminates? {
+public machine copy(
+    c: @mutable Cabinet,
+    id: u64,
+    expected: u64,
+    parent: u64,
+    name: @[u8]
+) -> Result
+    terminates?
+{
     mutable slots: [u64; 32];
     mutable staged: Cabinet;
     let result: Result = reserve_copy(c, @mutable staged, id, expected, parent, name, @mutable slots);
     transition {
         result.status != OK -> (result),
         needs_arena(c, @slots, 0) -> refused(INVALID),
-        _ -> { $c = staged; result }
+        _ -> {
+            $c = staged;
+            result
+        }
     }
-    machine needs_arena(c: @Cabinet, slots: @[u64; 32], i: u64) -> bool terminates? {
+    machine needs_arena(
+        c: @Cabinet,
+        slots: @[u64; 32],
+        i: u64
+    ) -> bool
+        terminates?
+    {
         transition {
             i < 32 && slots[i] != 0 && c.items[i].executable -> (true),
             i < 32 -> needs_arena(c, slots, i + 1),
@@ -247,8 +417,17 @@ public machine copy(c: @mutable Cabinet, id: u64, expected: u64, parent: u64, na
 }
 
 // Keep the mapping available to the arena owner for byte charging.
-public machine reserve_copy(c: @Cabinet, staged: @mutable Cabinet, id: u64, expected: u64, parent: u64, name: @[u8],
-    slots: @mutable [u64; 32]) -> Result terminates? {
+public machine reserve_copy(
+    c: @Cabinet,
+    staged: @mutable Cabinet,
+    id: u64,
+    expected: u64,
+    parent: u64,
+    name: @[u8],
+    slots: @mutable [u64; 32]
+) -> Result
+    terminates?
+{
     mutable root: Entry = entry(c, id);
     root.parent = parent;
     transition {
@@ -268,8 +447,15 @@ public machine reserve_copy(c: @Cabinet, staged: @mutable Cabinet, id: u64, expe
         },
         _ -> refused(MISSING)
     }
-    machine reserve(c: @Cabinet, staged: @mutable Cabinet, slots: @mutable [u64; 32], id: u64, i: u64)
-    -> bool terminates? {
+    machine reserve(
+        c: @Cabinet,
+        staged: @mutable Cabinet,
+        slots: @mutable [u64; 32],
+        id: u64,
+        i: u64
+    ) -> bool
+        terminates?
+    {
         transition {
             i < 32 && c.items[i].revision != 0 && below(c, c.items[i].parent, id, 32) -> {
                 let dest: u64 = free(staged, 0);
@@ -278,7 +464,9 @@ public machine reserve_copy(c: @Cabinet, staged: @mutable Cabinet, id: u64, expe
                         slots[i] = dest;
                         staged.items[dest - 1] = c.items[i];
                         staged.items[dest - 1].revision = staged.revision;
-                        transition { _ -> reserve(c, staged, slots, id, i + 1) }
+                        transition {
+                            _ -> reserve(c, staged, slots, id, i + 1)
+                        }
                     },
                     false -> (false)
                 }
@@ -287,8 +475,15 @@ public machine reserve_copy(c: @Cabinet, staged: @mutable Cabinet, id: u64, expe
             _ -> (true)
         }
     }
-    machine resolve(c: @Cabinet, staged: @mutable Cabinet, slots: @[u64; 32], id: u64, i: u64)
-    -> bool terminates? {
+    machine resolve(
+        c: @Cabinet,
+        staged: @mutable Cabinet,
+        slots: @[u64; 32],
+        id: u64,
+        i: u64
+    ) -> bool
+        terminates?
+    {
         transition {
             i < 32 && slots[i] != 0 && i + 1 != id -> {
                 let dest: u64 = slots[i];
@@ -296,7 +491,9 @@ public machine reserve_copy(c: @Cabinet, staged: @mutable Cabinet, id: u64, expe
                 transition dest > 0 && dest <= 32 && parent > 0 && parent <= 32 && slots[parent - 1] != 0 {
                     true -> {
                         staged.items[dest - 1].parent = slots[parent - 1];
-                        transition { _ -> resolve(c, staged, slots, id, i + 1) }
+                        transition {
+                            _ -> resolve(c, staged, slots, id, i + 1)
+                        }
                     },
                     false -> (false)
                 }
@@ -309,9 +506,18 @@ public machine reserve_copy(c: @Cabinet, staged: @mutable Cabinet, id: u64, expe
 
 // A checkpoint is an untrusted directory. Validate the complete hierarchy
 // before making any of its entries available to a browser.
-public machine valid(c: @Cabinet) -> bool terminates? {
+public machine valid(
+    c: @Cabinet
+) -> bool
+    terminates?
+{
     inspect(c, 0)
-    machine inspect(c: @Cabinet, i: u64) -> bool terminates? {
+    machine inspect(
+        c: @Cabinet,
+        i: u64
+    ) -> bool
+        terminates?
+    {
         transition {
             i < 32 && c.items[i].revision == 0 -> inspect(c, i + 1),
             i < 32 -> {
@@ -321,8 +527,12 @@ public machine valid(c: @Cabinet) -> bool terminates? {
                     e.folder || e.executable -> e.record.length == 0,
                     _ -> |encoding|::valid(@e.record)
                 };
-                transition data_ok && e.revision <= c.revision && valid_name(@e) && !conflict(c, @e, i + 1, 0)
-                    && directory(c, e.parent) && !below(c, e.parent, i + 1, 32) {
+                transition data_ok && e.revision <= c.revision && valid_name(@e) && !conflict(c, @e, i + 1, 0) && directory(c, e.parent) && !below(
+                        c,
+                        e.parent,
+                        i + 1,
+                        32
+                    ) {
                     true -> inspect(c, i + 1),
                     false -> (false)
                 }

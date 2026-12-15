@@ -31,7 +31,9 @@ public data Bus {
 // are the three presentation-only Background instances.
 const PAIRS: u64 = 13;
 const TASKS: u64 = 26;
-public machine start(b: @mutable Bus) -> bool {
+public machine start(
+    b: @mutable Bus
+) -> bool {
     mutable endpoints: [|table|::EndpointSpec; 26];
     connect(@mutable endpoints, 0);
     let supervisors: [|composition|::SupervisionSpec; 0] = [];
@@ -40,29 +42,64 @@ public machine start(b: @mutable Bus) -> bool {
     budgets(@mutable grants, 0);
     let empty: [u64; 0] = [];
     let prepared: |composition|::PrepareOutcome = |composition|::composition_prepare(
-        @mutable b.kernel, TASKS, 0, 0, @supervisors[..], @endpoints[..], @links[..],
-        @empty[..], @empty[..], @grants[..], @empty[..], 0, false, false);
+        @mutable b.kernel,
+        TASKS,
+        0,
+        0,
+        @supervisors[..],
+        @endpoints[..],
+        @links[..],
+        @empty[..],
+        @empty[..],
+        @grants[..],
+        @empty[..],
+        0,
+        false,
+        false
+    );
     b.failed = !(prepared in |composition|::PrepareOutcome::Ok);
     !b.failed
 }
-machine budgets(grants: @mutable [|regions|::MemoryGrant; 26], i: u64)
-terminates by i -> |nat|::Nat::IncreasingTo(26u64) {
+machine budgets(
+    grants: @mutable [|regions|::MemoryGrant; 26],
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(26u64)
+{
     transition i < TASKS {
         true -> {
             grants[i] = |regions|::MemoryGrant { task: i, private_pages: 1, shared_pages: 1 };
-            transition { _ -> budgets(grants, i + 1) }
+            transition {
+                _ -> budgets(grants, i + 1)
+            }
         },
         false -> {}
     }
 }
-machine connect(endpoints: @mutable [|table|::EndpointSpec; 26], i: u64)
-terminates by i -> |nat|::Nat::IncreasingTo(13u64) {
+machine connect(
+    endpoints: @mutable [|table|::EndpointSpec; 26],
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(13u64)
+{
     transition i < PAIRS {
         true -> {
             let slot: u64 = i * 2;
-            endpoints[slot] = |table|::EndpointSpec { sender: slot, receiver: slot + 1, has_revoker: false, revoker: 0 };
-            endpoints[slot + 1] = |table|::EndpointSpec { sender: slot + 1, receiver: slot, has_revoker: false, revoker: 0 };
-            transition { _ -> connect(endpoints, i + 1) }
+            endpoints[slot] = |table|::EndpointSpec {
+                sender: slot,
+                receiver: slot + 1,
+                has_revoker: false,
+                revoker: 0
+            };
+            endpoints[slot + 1] = |table|::EndpointSpec {
+                sender: slot + 1,
+                receiver: slot,
+                has_revoker: false,
+                revoker: 0
+            };
+            transition {
+                _ -> connect(endpoints, i + 1)
+            }
         },
         false -> {}
     }
@@ -71,22 +108,31 @@ terminates by i -> |nat|::Nat::IncreasingTo(13u64) {
 // A linked continuation runs only after the kernel schedules its adapter.
 // During a request the client blocks until the provider sends its reply.
 // Zero is never a caller. Bind rights to a scheduled link for its lifetime.
-public machine current_link(b: @Bus) -> u64 {
+public machine current_link(
+    b: @Bus
+) -> u64 {
     transition {
         b.failed || !b.kernel.scheduler.has_current || b.kernel.scheduler.current >= TASKS -> 0,
         _ -> b.kernel.scheduler.current + 1
     }
 }
-public machine enter(b: @mutable Bus, pair: u64) -> bool {
-    let good: bool = !b.failed && pair < PAIRS && !b.kernel.scheduler.has_current
-        && enter_client(b, pair);
+public machine enter(
+    b: @mutable Bus,
+    pair: u64
+) -> bool {
+    let good: bool = !b.failed && pair < PAIRS && !b.kernel.scheduler.has_current && enter_client(b, pair);
     b.failed = !good;
     good
 }
 // The initial turn obtains the wait right. Every subsequent turn starts
 // with a scheduled provider signal. Only resume the app after the client
 // consumes that signal through its own kernel notification handle.
-machine enter_client(b: @mutable Bus, pair: u64) -> bool requires pair < PAIRS {
+machine enter_client(
+    b: @mutable Bus,
+    pair: u64
+) -> bool
+    requires pair < PAIRS
+{
     let client: u64 = pair * 2;
     let provider: u64 = client + 1;
     transition b.bells[pair].wait == 0 {
@@ -94,28 +140,40 @@ machine enter_client(b: @mutable Bus, pair: u64) -> bool requires pair < PAIRS {
         false -> {
             let signal: u64 = b.bells[pair].signal;
             let right: u64 = b.bells[pair].wait;
-            let ready: bool = activate(b, provider, |sch|::Event::Continue)
-                && |bells|::signal(@mutable b.kernel, provider, signal, b.tick)
-                && activate(b, client, |sch|::Event::Block)
-                && |bells|::consume(@mutable b.kernel, client, right, b.tick);
-            match ready { true -> { b.wakes = b.wakes +| 1; }, false -> {} };
+            let ready: bool = activate(b, provider, |sch|::Event::Continue) && |bells|::signal(@mutable b.kernel, provider, signal, b.tick) && activate(
+                b,
+                client,
+                |sch|::Event::Block
+            ) && |bells|::consume(@mutable b.kernel, client, right, b.tick);
+            match ready {
+                true -> {
+                    b.wakes = b.wakes +| 1;
+                },
+                false -> {}
+            };
             ready
         }
     }
 }
-public machine leave(b: @mutable Bus) {
+public machine leave(
+    b: @mutable Bus
+) {
     let client: bool = b.kernel.scheduler.current % 2 == 0;
-    let idle: bool = b.kernel.scheduler.has_current &&
-        |sch|::scheduler_advance(@mutable b.kernel.scheduler, |sch|::Event::Block, b.tick, false)
-            in |shares|::SlotOutcome::None;
+    let idle: bool = b.kernel.scheduler.has_current && |sch|::scheduler_advance(@mutable b.kernel.scheduler, |sch|::Event::Block, b.tick, false) in |shares|::SlotOutcome::None;
     b.failed = b.failed || !idle || !client;
 }
-machine activate(b: @mutable Bus, wanted: u64, event: |sch|::Event) -> bool {
+machine activate(
+    b: @mutable Bus,
+    wanted: u64,
+    event: |sch|::Event
+) -> bool {
     b.tick = b.tick +| 1;
     transition wanted < TASKS {
         true -> {
             match b.kernel.scheduler.states[wanted] {
-                |sch|::TaskState::Vacant -> { _ = |sch|::scheduler_admit(@mutable b.kernel.scheduler, wanted); },
+                |sch|::TaskState::Vacant -> {
+                    _ = |sch|::scheduler_admit(@mutable b.kernel.scheduler, wanted);
+                },
                 |sch|::TaskState::Blocked -> |sch|::scheduler_unblock(@mutable b.kernel.scheduler, wanted),
                 _ -> {}
             };
@@ -130,68 +188,132 @@ machine activate(b: @mutable Bus, wanted: u64, event: |sch|::Event) -> bool {
 
 // Transfer one actual eight-word frame. Both directions use each caller's
 // own bootstrap handle, and only the received bytes reach the next role.
-public machine request(b: @mutable Bus, words: @mutable [u64; 8]) -> bool {
-    transition { _ -> begin(b, words, false) }
+public machine request(
+    b: @mutable Bus,
+    words: @mutable [u64; 8]
+) -> bool {
+    transition {
+        _ -> begin(b, words, false)
+    }
 }
-public machine begin(b: @mutable Bus, words: @mutable [u64; 8], files: bool) -> bool {
+public machine begin(
+    b: @mutable Bus,
+    words: @mutable [u64; 8],
+    files: bool
+) -> bool {
     b.storing = files;
     let from: u64 = b.kernel.scheduler.current;
     let good: bool = !b.failed && from % 2 == 0 && transfer(b, words, from, 0);
     b.failed = !good;
     good
 }
-public machine reply(b: @mutable Bus, words: @mutable [u64; 8]) -> bool {
+public machine reply(
+    b: @mutable Bus,
+    words: @mutable [u64; 8]
+) -> bool {
     let from: u64 = b.kernel.scheduler.current;
     let good: bool = !b.failed && from % 2 == 1 && transfer(b, words, from, 1);
     b.failed = !good;
-    match good { true -> { b.exchanges = b.exchanges +| 1; }, false -> {} };
+    match good {
+        true -> {
+            b.exchanges = b.exchanges +| 1;
+        },
+        false -> {}
+    };
     good
 }
 // A publish travels to a provider. A bulk read returns to a client.
-public machine attached(b: @mutable Bus, words: @mutable [u64; 8], data_record: @mutable |loan|::Record, returning: bool) -> bool {
+public machine attached(
+    b: @mutable Bus,
+    words: @mutable [u64; 8],
+    data_record: @mutable |loan|::Record,
+    returning: bool
+) -> bool {
     let n: u64 = data_record.length;
     data_record.length = 0;
     let ok: bool = body(b, words, @mutable data_record.bytes[..], n, returning);
-    match ok { true -> { data_record.length = n; }, false -> {} };
+    match ok {
+        true -> {
+            data_record.length = n;
+        },
+        false -> {}
+    };
     ok
 }
 // The caller supplies the capacity. Only the declared prefix is published.
 // The kernel-owned read handle must restore the body after the send.
-public machine body(b: @mutable Bus, words: @mutable [u64; 8], payload: @mutable [u8], n: u64, returning: bool) -> bool {
+public machine body(
+    b: @mutable Bus,
+    words: @mutable [u64; 8],
+    payload: @mutable [u8],
+    n: u64,
+    returning: bool
+) -> bool {
     page_transfer(b, words, payload, n, returning, true)
 }
 
 // A provider on a dedicated bootstrap pair can lend a frozen body without
 // acquiring any of the separate storage endpoints.
-public machine message(b: @mutable Bus, words: @mutable [u64; 8], payload: @mutable [u8], n: u64, returning: bool) -> bool {
+public machine message(
+    b: @mutable Bus,
+    words: @mutable [u64; 8],
+    payload: @mutable [u8],
+    n: u64,
+    returning: bool
+) -> bool {
     page_transfer(b, words, payload, n, returning, false)
 }
 
-machine page_transfer(b: @mutable Bus, words: @mutable [u64; 8], payload: @mutable [u8], n: u64, returning: bool, storage: bool) -> bool {
+machine page_transfer(
+    b: @mutable Bus,
+    words: @mutable [u64; 8],
+    payload: @mutable [u8],
+    n: u64,
+    returning: bool,
+    storage: bool
+) -> bool {
     let from: u64 = b.kernel.scheduler.current;
     b.storing = storage;
-    let direction: u64 = match returning { true -> 1, false -> 0 };
+    let direction: u64 = match returning {
+        true -> 1,
+        false -> 0
+    };
     mutable page: |loan|::Page;
-    let ready: bool = !b.failed && b.kernel.scheduler.has_current && from < TASKS && from % 2 == direction
-        && |loan|::prepare(@mutable b.kernel.regions, @mutable page, from, payload, n);
+    let ready: bool = !b.failed && b.kernel.scheduler.has_current && from < TASKS && from % 2 == direction && |loan|::prepare(
+        @mutable b.kernel.regions,
+        @mutable page,
+        from,
+        payload,
+        n
+    );
     let sent: bool = ready && carry(b, words, payload, @page, direction);
     let done: bool = ready && |loan|::release(@mutable b.kernel.regions, @page);
     b.failed = !sent || !done;
     match !b.failed {
         true -> {
             b.attachments = b.attachments +| 1;
-            match returning { true -> { b.exchanges = b.exchanges +| 1; }, false -> {} };
+            match returning {
+                true -> {
+                    b.exchanges = b.exchanges +| 1;
+                },
+                false -> {}
+            };
         },
         false -> {}
     };
     !b.failed
 }
-machine carry(b: @mutable Bus, words: @mutable [u64; 8], payload: @mutable [u8], page: @|loan|::Page, direction: u64) -> bool {
+machine carry(
+    b: @mutable Bus,
+    words: @mutable [u64; 8],
+    payload: @mutable [u8],
+    page: @|loan|::Page,
+    direction: u64
+) -> bool {
     let receiver: u64 = page.owner ^ 1;
     mutable bytes: [u8; 64];
     encode(words, @mutable bytes, 0);
-    transition send(b, page.owner, direction, @bytes[..], page.handle)
-        && activate(b, receiver, |sch|::Event::Block) {
+    transition send(b, page.owner, direction, @bytes[..], page.handle) && activate(b, receiver, |sch|::Event::Block) {
         true -> {
             let endpoint: u64 = handle(b, receiver, direction);
             transition endpoint != 0 {
@@ -201,7 +323,9 @@ machine carry(b: @mutable Bus, words: @mutable [u64; 8], payload: @mutable [u8],
                         true -> {
                             decode(words, @out.copyout, 16, 0);
                             let name: u64 = |channel|::word(@out.copyout, 8);
-                            transition { _ -> |loan|::consume(@mutable b.kernel.regions, page, receiver, name, payload) }
+                            transition {
+                                _ -> |loan|::consume(@mutable b.kernel.regions, page, receiver, name, payload)
+                            }
                         },
                         false -> (false)
                     }
@@ -212,55 +336,86 @@ machine carry(b: @mutable Bus, words: @mutable [u64; 8], payload: @mutable [u8],
         false -> (false)
     }
 }
-machine transfer(b: @mutable Bus, words: @mutable [u64; 8], from: u64, index: u64) -> bool {
+machine transfer(
+    b: @mutable Bus,
+    words: @mutable [u64; 8],
+    from: u64,
+    index: u64
+) -> bool {
     let peer: u64 = from ^ 1;
     mutable bytes: [u8; 64];
     encode(words, @mutable bytes, 0);
-    transition b.kernel.scheduler.has_current && from < TASKS && send(b, from, index, @bytes[..], 0)
-        && activate(b, peer, |sch|::Event::Block) {
+    transition b.kernel.scheduler.has_current && from < TASKS && send(b, from, index, @bytes[..], 0) && activate(b, peer, |sch|::Event::Block) {
         true -> receive(b, peer, index, words),
         false -> (false)
     }
 }
 // Ordinary requests use the bootstrap broker. A storage request must
 // use the two separately delegated channels, even with a memory object.
-machine handle(b: @mutable Bus, slot: u64, index: u64) -> u64 {
+machine handle(
+    b: @mutable Bus,
+    slot: u64,
+    index: u64
+) -> u64 {
     let pair: u64 = slot / 2;
     transition {
         !b.storing -> {
             let out: |session|::SyscallOutcome = |channel|::simple(@mutable b.kernel, slot, |user|::IPC_HANDLE, index, 0, b.tick);
-            match out.ok { true -> out.value, false -> 0 }
+            match out.ok {
+                true -> out.value,
+                false -> 0
+            }
         },
-        pair < PAIRS && |endpoints|::ready(@b.stores[pair]) -> match {
-            slot % 2 == 0 && index == 0 -> b.stores[pair].request_send,
-            slot % 2 == 0 -> b.stores[pair].reply_receive,
-            index == 0 -> b.stores[pair].request_receive,
-            _ -> b.stores[pair].reply_send
-        },
+        pair < PAIRS && |endpoints|::ready(@b.stores[pair]) ->
+            match {
+                slot % 2 == 0 && index == 0 -> b.stores[pair].request_send,
+                slot % 2 == 0 -> b.stores[pair].reply_receive,
+                index == 0 -> b.stores[pair].request_receive,
+                _ -> b.stores[pair].reply_send
+            },
         _ -> (0)
     }
 }
-machine send(b: @mutable Bus, slot: u64, index: u64, bytes: @[u8], object: u64) -> bool {
+machine send(
+    b: @mutable Bus,
+    slot: u64,
+    index: u64,
+    bytes: @[u8],
+    object: u64
+) -> bool {
     let name: u64 = handle(b, slot, index);
     transition name != 0 {
         true -> {
-            let operation: u64 = match object == 0 { true -> |user|::IPC_SEND, false -> |user|::IPC_SEND_MEMORY };
+            let operation: u64 = match object == 0 {
+                true -> |user|::IPC_SEND,
+                false -> |user|::IPC_SEND_MEMORY
+            };
             // The third argument is the byte count only for plain sends.
-            let argument: u64 = match object == 0 { true -> bytes.length, false -> 0 };
-            let out: |session|::SyscallOutcome = |channel|::invoke(@mutable b.kernel, slot, operation, name,
-                argument, bytes, object, b.tick);
+            let argument: u64 = match object == 0 {
+                true -> bytes.length,
+                false -> 0
+            };
+            let out: |session|::SyscallOutcome = |channel|::invoke(@mutable b.kernel, slot, operation, name, argument, bytes, object, b.tick);
             out.ok && out.value == bytes.length
         },
         false -> (false)
     }
 }
-machine receive(b: @mutable Bus, slot: u64, index: u64, words: @mutable [u64; 8]) -> bool {
+machine receive(
+    b: @mutable Bus,
+    slot: u64,
+    index: u64,
+    words: @mutable [u64; 8]
+) -> bool {
     let name: u64 = handle(b, slot, index);
     transition name != 0 {
         true -> {
             let out: |session|::SyscallOutcome = |channel|::simple(@mutable b.kernel, slot, |user|::IPC_RECEIVE, name, 64, b.tick);
             transition out.ok && out.copyout_len == 64 && out.value == 64 {
-                true -> { decode(words, @out.copyout, 0, 0); true },
+                true -> {
+                    decode(words, @out.copyout, 0, 0);
+                    true
+                },
                 false -> (false)
             }
         },
@@ -268,34 +423,60 @@ machine receive(b: @mutable Bus, slot: u64, index: u64, words: @mutable [u64; 8]
     }
 }
 
-public machine delegate(b: @mutable Bus, words: @mutable [u64; 8], files: bool, second: bool) -> bool {
+public machine delegate(
+    b: @mutable Bus,
+    words: @mutable [u64; 8],
+    files: bool,
+    second: bool
+) -> bool {
     let provider: u64 = b.kernel.scheduler.current;
     let pair: u64 = provider / 2;
     mutable bytes: [u8; 64];
     encode(words, @mutable bytes, 0);
-    let good: bool = !b.failed && !b.storing && provider % 2 == 1 && pair < PAIRS
-        && offer(b, pair, provider, files, second, @bytes[..])
-        && activate(b, provider -| 1, |sch|::Event::Block)
-        && accept(b, words, pair, files, second);
+    let good: bool = !b.failed && !b.storing && provider % 2 == 1 && pair < PAIRS && offer(b, pair, provider, files, second, @bytes[..]) && activate(
+        b,
+        provider -| 1,
+        |sch|::Event::Block
+    ) && accept(b, words, pair, files, second);
     b.failed = !good;
     match good {
         true -> {
             b.exchanges = b.exchanges +| 1;
-            match files { true -> { b.delegated = b.delegated +| 1; }, false -> {} };
+            match files {
+                true -> {
+                    b.delegated = b.delegated +| 1;
+                },
+                false -> {}
+            };
         },
         false -> {}
     };
     good
 }
-machine offer(b: @mutable Bus, pair: u64, provider: u64, files: bool, second: bool, bytes: @[u8]) -> bool
-requires pair < PAIRS {
+machine offer(
+    b: @mutable Bus,
+    pair: u64,
+    provider: u64,
+    files: bool,
+    second: bool,
+    bytes: @[u8]
+) -> bool
+    requires pair < PAIRS
+{
     transition files {
         true -> |endpoints|::offer(@mutable b.kernel, @mutable b.stores[pair], provider, second, bytes, b.tick),
         false -> |bells|::offer(@mutable b.kernel, @mutable b.bells[pair], provider, bytes, b.tick)
     }
 }
-machine accept(b: @mutable Bus, words: @mutable [u64; 8], pair: u64, files: bool, second: bool) -> bool
-requires pair < PAIRS {
+machine accept(
+    b: @mutable Bus,
+    words: @mutable [u64; 8],
+    pair: u64,
+    files: bool,
+    second: bool
+) -> bool
+    requires pair < PAIRS
+{
     let slot: u64 = pair * 2;
     let broker: u64 = handle(b, slot, 1);
     let out: |session|::SyscallOutcome = match files {
@@ -307,9 +488,15 @@ requires pair < PAIRS {
             decode(words, @out.copyout, 16, 0);
             let name: u64 = |channel|::word(@out.copyout, 8);
             match {
-                !files -> { b.bells[pair].wait = name; },
-                second -> { b.stores[pair].reply_receive = name; },
-                _ -> { b.stores[pair].request_send = name; }
+                !files -> {
+                    b.bells[pair].wait = name;
+                },
+                second -> {
+                    b.stores[pair].reply_receive = name;
+                },
+                _ -> {
+                    b.stores[pair].request_send = name;
+                }
             };
             name != 0 && words[0] == 0 && words[1] == 1
         },
@@ -317,33 +504,54 @@ requires pair < PAIRS {
     }
 }
 
-public machine retire(b: @mutable Bus, pair: u64) {
+public machine retire(
+    b: @mutable Bus,
+    pair: u64
+) {
     transition pair < PAIRS {
         true -> {
             let ok: bool = |endpoints|::retire(@mutable b.kernel, @mutable b.stores[pair], pair * 2, b.tick);
             let released: bool = |bells|::retire(@mutable b.kernel, @mutable b.bells[pair], pair * 2, b.tick);
             b.failed = b.failed || !ok || !released;
         },
-        false -> { b.failed = true; }
+        false -> {
+            b.failed = true;
+        }
     }
 }
 
-machine encode(words: @[u64; 8], bytes: @mutable [u8; 64], i: u64)
-terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+machine encode(
+    words: @[u64; 8],
+    bytes: @mutable [u8; 64],
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+{
     transition i < 64 {
         true -> {
-            bytes[i] = ((words[i / 8] >> ((i % 8) * 8)) & 255) as u8;
-            transition { _ -> encode(words, bytes, i + 1) }
+            bytes[i] = ((words[i / 8] >>((i % 8) * 8)) & 255) as u8;
+            transition {
+                _ -> encode(words, bytes, i + 1)
+            }
         },
         false -> {}
     }
 }
-machine decode(words: @mutable [u64; 8], bytes: @[u8; 80], base: u64, i: u64)
-requires base <= 16 terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+machine decode(
+    words: @mutable [u64; 8],
+    bytes: @[u8; 80],
+    base: u64,
+    i: u64
+)
+    requires base <= 16
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+{
     transition i < 8 {
         true -> {
             words[i] = |channel|::word(bytes, base + i * 8);
-            transition { _ -> decode(words, bytes, base, i + 1) }
+            transition {
+                _ -> decode(words, bytes, base, i + 1)
+            }
         },
         false -> {}
     }

@@ -23,7 +23,11 @@ public data Process {
     limit: u64;
 }
 
-public machine start(p: @mutable Process, width: u64, height: u64) {
+public machine start(
+    p: @mutable Process,
+    width: u64,
+    height: u64
+) {
     let empty: |bridge|::Session;
     let view: |mail|::View;
     p.session = empty;
@@ -39,10 +43,14 @@ public machine start(p: @mutable Process, width: u64, height: u64) {
 
 // The owner alone selects this provider after admitting the stock
 // launcher. An application cannot opt in by setting an entry argument.
-public machine start_chooser(p: @mutable Process, width: u64, height: u64, argument: u64) -> bool {
-    transition p.machine_state.status == |cpu|::RUN && p.machine_state.steps == 0
-        && p.machine_state.pc == p.machine_state.image.entry
-        && (argument == 1 || argument == 256 || argument == 260) {
+public machine start_chooser(
+    p: @mutable Process,
+    width: u64,
+    height: u64,
+    argument: u64
+) -> bool {
+    transition p.machine_state.status == |cpu|::RUN && p.machine_state.steps == 0 && p.machine_state.pc == p.machine_state.image.entry && (argument == 1
+            || argument == 256 || argument == 260) {
         true -> {
             start(p, width, height);
             p.machine_state.regs[6] = argument;
@@ -54,13 +62,25 @@ public machine start_chooser(p: @mutable Process, width: u64, height: u64, argum
         false -> (false)
     }
 }
-machine budget(chooser: bool) -> u64 {
-    match chooser { true -> 256000000, false -> 16000000 }
+machine budget(
+    chooser: bool
+) -> u64 {
+    match chooser {
+        true -> 256000000,
+        false -> 16000000
+    }
 }
-public machine respond(p: @mutable Process, frame: @[u64; 8], payload: @[u64; 510], bytes: u64) -> bool {
-    transition p.state == REQUEST && |mail|::respond(@mutable p.machine_state, @mutable p.session,
-        @mutable p.view, frame, payload, bytes) {
-        true -> { p.state = ACTIVE; true },
+public machine respond(
+    p: @mutable Process,
+    frame: @[u64; 8],
+    payload: @[u64; 510],
+    bytes: u64
+) -> bool {
+    transition p.state == REQUEST && |mail|::respond(@mutable p.machine_state, @mutable p.session, @mutable p.view, frame, payload, bytes) {
+        true -> {
+            p.state = ACTIVE;
+            true
+        },
         false -> (false)
     }
 }
@@ -73,7 +93,11 @@ public data Loss [copy] {
 
 // Explicit close-time inquiry. Eligibility and the answer concern this
 // parked task alone. No result is cached across input or another launch.
-public machine survey(p: @mutable Process) -> Loss terminates? {
+public machine survey(
+    p: @mutable Process
+) -> Loss
+    terminates?
+{
     transition p.state == PARKED && p.view.count == 0 && |loss|::eligible(@p.machine_state, @p.session) {
         true -> {
             transition |loss|::probe(@p.machine_state, p.session.tick) {
@@ -86,13 +110,20 @@ public machine survey(p: @mutable Process) -> Loss terminates? {
     }
 }
 
-public machine input(p: @mutable Process, kind: u64, a: u64, b: u64) -> bool {
+public machine input(
+    p: @mutable Process,
+    kind: u64,
+    a: u64,
+    b: u64
+) -> bool {
     let slot: u64 = (p.view.head +| p.view.count) % 256;
     transition (p.state == ACTIVE || p.state == PARKED) && p.view.count < 256 {
         true -> {
             p.view.queue[slot] = |mail|::Event { kind: kind, a: a, b: b };
             p.view.count = p.view.count +| 1;
-            transition { _ -> wake(p) }
+            transition {
+                _ -> wake(p)
+            }
         },
         false -> (false)
     }
@@ -101,12 +132,17 @@ public machine input(p: @mutable Process, kind: u64, a: u64, b: u64) -> bool {
 // The owner can signal a metadata change or a completed decision without
 // inventing keyboard or pointer input. Multiple outstanding signals
 // coalesce. Only a parked process receives a fresh execution budget.
-public machine wake(p: @mutable Process) -> bool {
+public machine wake(
+    p: @mutable Process
+) -> bool {
     transition p.state == ACTIVE || p.state == PARKED {
         true -> {
             p.session.wake = true;
             // Chooser refreshes task tickets every ten ticks before polling.
-            let advance: u64 = match p.session.chooser { true -> 11, false -> 1 };
+            let advance: u64 = match p.session.chooser {
+                true -> 11,
+                false -> 1
+            };
             p.session.tick = p.session.tick +| advance;
             match p.state == PARKED {
                 true -> {
@@ -121,38 +157,68 @@ public machine wake(p: @mutable Process) -> bool {
     }
 }
 
-public machine slice(p: @mutable Process, fuel: u64) terminates? {
+public machine slice(
+    p: @mutable Process,
+    fuel: u64
+)
+    terminates?
+{
     let last: u64 = p.machine_state.steps +| fuel;
-    transition { _ -> run(p, last, 128) }
-    machine run(p: @mutable Process, last: u64, calls: u64) terminates? {
+    transition {
+        _ -> run(p, last, 128)
+    }
+    machine run(
+        p: @mutable Process,
+        last: u64,
+        calls: u64
+    )
+        terminates?
+    {
         transition p.state == ACTIVE && p.machine_state.steps < last && calls != 0 {
             true -> {
-                let stop: u64 = match last < p.limit { true -> last, false -> p.limit };
+                let stop: u64 = match last < p.limit {
+                    true -> last,
+                    false -> p.limit
+                };
                 let left: u64 = stop -| p.machine_state.steps;
                 let queued: u64 = p.view.count;
                 |execute|::run(@mutable p.machine_state, left);
                 transition {
-                    p.machine_state.steps >= p.limit -> { p.state = LIMIT; },
+                    p.machine_state.steps >= p.limit -> {
+                        p.state = LIMIT;
+                    },
                     p.machine_state.status == |cpu|::RUN -> {},
-                    p.machine_state.status != |cpu|::TRAP -> { p.state = FAULT; },
-                    p.machine_state.regs[0] == |user|::EXIT -> { p.state = EXITED; },
-                    |bridge|::waiting(@p.machine_state, @p.session) -> { p.state = PARKED; },
-                    |bridge|::handle(@mutable p.machine_state, @mutable p.session)
-                        || |mail|::dispatch(@mutable p.machine_state, @mutable p.session, @mutable p.view)
-                        -> {
-                            match p.session.request.id != 0 {
-                                true -> { p.state = REQUEST; },
-                                false -> {}
-                            };
-                            // A busy editor can drain several batches before parking.
-                            // Only a consumed host event renews its instruction budget.
-                            match p.view.count < queued {
-                                true -> { p.limit = p.machine_state.steps +| budget(p.session.chooser); },
-                                false -> {}
-                            };
-                            transition { _ -> run(p, last, calls -| 1) }
-                        },
-                    _ -> { p.state = FAULT; }
+                    p.machine_state.status != |cpu|::TRAP -> {
+                        p.state = FAULT;
+                    },
+                    p.machine_state.regs[0] == |user|::EXIT -> {
+                        p.state = EXITED;
+                    },
+                    |bridge|::waiting(@p.machine_state, @p.session) -> {
+                        p.state = PARKED;
+                    },
+                    |bridge|::handle(@mutable p.machine_state, @mutable p.session) || |mail|::dispatch(@mutable p.machine_state, @mutable p.session, @mutable p.view) -> {
+                        match p.session.request.id != 0 {
+                            true -> {
+                                p.state = REQUEST;
+                            },
+                            false -> {}
+                        };
+                        // A busy editor can drain several batches before parking.
+                        // Only a consumed host event renews its instruction budget.
+                        match p.view.count < queued {
+                            true -> {
+                                p.limit = p.machine_state.steps +| budget(p.session.chooser);
+                            },
+                            false -> {}
+                        };
+                        transition {
+                            _ -> run(p, last, calls -| 1)
+                        }
+                    },
+                    _ -> {
+                        p.state = FAULT;
+                    }
                 }
             },
             false -> {}

@@ -9,77 +9,85 @@ const A: u64 = 1;
 const B: u64 = 2;
 const RESERVED: u32 = 0xa5a55a58;
 
-public machine check() -> bool {
+public machine check(
+) -> bool {
     uncontended() && nested() && contention() && firmware() && changed_word() && limits() && local_only()
 }
 
-machine local_only() -> bool {
+machine local_only(
+) -> bool {
     let first: |lock|::Plan = |lock|::acquire_without_facs(|lock|::Ownership::Free, A, 0);
     let backed: |lock|::Ownership = |lock|::Ownership::Held { owner: A, depth: 1 };
     let full: |lock|::Ownership = |lock|::Ownership::LocalOnly { owner: A, depth: 64 };
     let bad: |lock|::Ownership = |lock|::Ownership::LocalOnly { owner: A, depth: 0 };
-    |lock|::acquire_without_facs(backed, A, 0) in |lock|::Plan::InvalidState
-        && |lock|::release_without_facs(backed, A) in |lock|::Plan::InvalidState
-        && |lock|::acquire_without_facs(full, A, 0xffff) in |lock|::Plan::Capacity
-        && |lock|::release_without_facs(bad, A) in |lock|::Plan::InvalidState
-        && |lock|::release_without_facs(|lock|::Ownership::Free, A) in |lock|::Plan::InvalidState
-        && |lock|::after_exchange(first, true) in |lock|::Result::InvalidState
+    |lock|::acquire_without_facs(backed, A, 0) in |lock|::Plan::InvalidState && |lock|::release_without_facs(backed, A) in |lock|::Plan::InvalidState
+        && |lock|::acquire_without_facs(full, A, 0xffff) in |lock|::Plan::Capacity && |lock|::release_without_facs(bad, A) in |lock|::Plan::InvalidState
+        && |lock|::release_without_facs(|lock|::Ownership::Free, A) in |lock|::Plan::InvalidState && |lock|::after_exchange(first, true) in |lock|::Result::InvalidState
         && match first {
-            |lock|::Plan::Local { next } -> local_owner(next),
-            _ -> false
-        }
-}
-
-machine local_owner(current: |lock|::Ownership) -> bool {
-    let waited: bool = match |lock|::acquire_without_facs(current, B, 10000) {
-        |lock|::Plan::WaitForOwner { timeout } -> timeout == 10000,
-        _ -> false
-    };
-    waited && |lock|::acquire_without_facs(current, B, 0) in |lock|::Plan::Timeout
-        && |lock|::release_without_facs(current, B) in |lock|::Plan::InvalidState
-        && |lock|::acquire(current, A, 0, RESERVED) in |lock|::Plan::InvalidState
-        && |lock|::release(current, A, RESERVED | 2) in |lock|::Plan::InvalidState
-        && match |lock|::release_without_facs(current, A) {
-            |lock|::Plan::Local { next } -> next in |lock|::Ownership::Free,
-            _ -> false
-        }
-}
-
-machine exchange(plan: |lock|::Plan, before: u32, after: u32, action: |facs|::Completion) -> bool {
-    match plan {
-        |lock|::Plan::Compare { exchange,.. } ->
-            exchange.expected == before && exchange.desired == after && exchange.completion == action,
+        |lock|::Plan::Local { next } -> local_owner(next),
         _ -> false
     }
 }
 
-machine uncontended() -> bool {
-    let enter: |lock|::Plan = |lock|::acquire(|lock|::Ownership::Free, A, 0, RESERVED);
-    exchange(enter, RESERVED, RESERVED | 2, |facs|::Completion::Acquired)
-        && match |lock|::after_exchange(enter, true) {
-            |lock|::Result::Updated { next, notify } -> !notify && held_at(next, 1) && finish(next),
-            _ -> false
-        }
+machine local_owner(
+    current: |lock|::Ownership
+) -> bool {
+    let waited: bool = match |lock|::acquire_without_facs(current, B, 10000) {
+        |lock|::Plan::WaitForOwner { timeout } -> timeout == 10000,
+        _ -> false
+    };
+    waited && |lock|::acquire_without_facs(current, B, 0) in |lock|::Plan::Timeout && |lock|::release_without_facs(current, B) in |lock|::Plan::InvalidState
+        && |lock|::acquire(current, A, 0, RESERVED) in |lock|::Plan::InvalidState && |lock|::release(current, A, RESERVED | 2) in |lock|::Plan::InvalidState
+        && match |lock|::release_without_facs(current, A) {
+        |lock|::Plan::Local { next } -> next in |lock|::Ownership::Free,
+        _ -> false
+    }
 }
 
-machine finish(held: |lock|::Ownership) -> bool {
+machine exchange(
+    plan: |lock|::Plan,
+    before: u32,
+    after: u32,
+    action: |facs|::Completion
+) -> bool {
+    match plan {
+        |lock|::Plan::Compare { exchange,.. } -> exchange.expected == before && exchange.desired == after && exchange.completion == action,
+        _ -> false
+    }
+}
+
+machine uncontended(
+) -> bool {
+    let enter: |lock|::Plan = |lock|::acquire(|lock|::Ownership::Free, A, 0, RESERVED);
+    exchange(enter, RESERVED, RESERVED | 2, |facs|::Completion::Acquired) && match |lock|::after_exchange(enter, true) {
+        |lock|::Result::Updated { next, notify } -> !notify && held_at(next, 1) && finish(next),
+        _ -> false
+    }
+}
+
+machine finish(
+    held: |lock|::Ownership
+) -> bool {
     let leave: |lock|::Plan = |lock|::release(held, A, RESERVED | 2);
-    exchange(leave, RESERVED | 2, RESERVED, |facs|::Completion::Released)
-        && match |lock|::after_exchange(leave, true) {
-            |lock|::Result::Updated { next, notify } -> !notify && next in |lock|::Ownership::Free,
-            _ -> false
-        }
+    exchange(leave, RESERVED | 2, RESERVED, |facs|::Completion::Released) && match |lock|::after_exchange(leave, true) {
+        |lock|::Result::Updated { next, notify } -> !notify && next in |lock|::Ownership::Free,
+        _ -> false
+    }
 }
 
 // Check the whole local transition, including the identity of the holder.
-machine held_at(state: |lock|::Ownership, expected: u64) -> bool {
+machine held_at(
+    state: |lock|::Ownership,
+    expected: u64
+) -> bool {
     match state {
         |lock|::Ownership::Held { owner, depth } -> owner == A && depth == expected,
         _ -> false
     }
 }
 
-machine nested() -> bool {
+machine nested(
+) -> bool {
     let held: |lock|::Ownership = |lock|::Ownership::Held { owner: A, depth: 1 };
     transition |lock|::acquire(held, A, 0, 2) {
         |lock|::Plan::Local { next } -> held_at(next, 2) && unwind(next, RESERVED | 2) && unwind(next, 3),
@@ -87,10 +95,13 @@ machine nested() -> bool {
     }
 }
 
-machine unwind(deeper: |lock|::Ownership, observed: u32) -> bool {
+machine unwind(
+    deeper: |lock|::Ownership,
+    observed: u32
+) -> bool {
     transition |lock|::release(deeper, A, observed) {
-        |lock|::Plan::Local { next } -> held_at(next, 1)
-            && match observed == 3 {
+        |lock|::Plan::Local { next } ->
+            held_at(next, 1) && match observed == 3 {
                 true -> exchange(|lock|::release(next, A, observed), observed, 0, |facs|::Completion::NotifyFirmware),
                 false -> finish(next)
             },
@@ -98,68 +109,80 @@ machine unwind(deeper: |lock|::Ownership, observed: u32) -> bool {
     }
 }
 
-machine waiting(plan: |lock|::Plan, expected: u16) -> bool {
+machine waiting(
+    plan: |lock|::Plan,
+    expected: u16
+) -> bool {
     match plan {
         |lock|::Plan::WaitForOwner { timeout } -> timeout == expected,
         _ -> false
     }
 }
 
-machine contention() -> bool {
+machine contention(
+) -> bool {
     let first: |lock|::Ownership = |lock|::Ownership::Held { owner: A, depth: 1 };
     let second: |lock|::Ownership = |lock|::Ownership::Held { owner: B, depth: 1 };
-    exchange(|lock|::acquire(|lock|::Ownership::Free, A, 0, 0), 0, 2, |facs|::Completion::Acquired)
-        && |lock|::acquire(first, B, 0, 2) in |lock|::Plan::Timeout
-        && waiting(|lock|::acquire(first, B, 10000, 2), 10000)
-        && waiting(|lock|::acquire(first, B, 65535, 2), 65535)
-        && |lock|::release(first, B, 2) in |lock|::Plan::InvalidState
-        && exchange(|lock|::release(first, A, 2), 2, 0, |facs|::Completion::Released)
-        && exchange(|lock|::acquire(|lock|::Ownership::Free, B, 10000, 0), 0, 2, |facs|::Completion::Acquired)
-        && exchange(|lock|::release(second, B, 2), 2, 0, |facs|::Completion::Released)
+    exchange(|lock|::acquire(|lock|::Ownership::Free, A, 0, 0), 0, 2, |facs|::Completion::Acquired) && |lock|::acquire(first, B, 0, 2) in |lock|::Plan::Timeout
+        && waiting(|lock|::acquire(first, B, 10000, 2), 10000) && waiting(|lock|::acquire(first, B, 65535, 2), 65535) && |lock|::release(first, B, 2) in |lock|::Plan::InvalidState
+        && exchange(|lock|::release(first, A, 2), 2, 0, |facs|::Completion::Released) && exchange(
+        |lock|::acquire(|lock|::Ownership::Free, B, 10000, 0),
+        0,
+        2,
+        |facs|::Completion::Acquired
+    ) && exchange(|lock|::release(second, B, 2), 2, 0, |facs|::Completion::Released)
 }
 
-machine firmware() -> bool {
+machine firmware(
+) -> bool {
     let held: |lock|::Ownership = |lock|::Ownership::Held { owner: A, depth: 1 };
-    exchange(|lock|::acquire(|lock|::Ownership::Free, A, 0, RESERVED | 2), RESERVED | 2, RESERVED | 3, |facs|::Completion::AwaitFirmware)
-        && exchange(|lock|::release(held, A, RESERVED | 3), RESERVED | 3, RESERVED, |facs|::Completion::NotifyFirmware)
-        && |lock|::release(held, A, RESERVED) in |lock|::Plan::InvalidState
+    exchange(|lock|::acquire(|lock|::Ownership::Free, A, 0, RESERVED | 2), RESERVED | 2, RESERVED | 3, |facs|::Completion::AwaitFirmware) && exchange(
+        |lock|::release(held, A, RESERVED | 3),
+        RESERVED | 3,
+        RESERVED,
+        |facs|::Completion::NotifyFirmware
+    ) && |lock|::release(held, A, RESERVED) in |lock|::Plan::InvalidState
 }
 
 // Firmware takes the lock before our compare, then requests notification
 // just before our final release. Neither stale proposal can take effect.
-machine changed_word() -> bool {
+machine changed_word(
+) -> bool {
     let stale: |lock|::Plan = |lock|::acquire(|lock|::Ownership::Free, A, 65535, 0);
     let busy: |lock|::Plan = |lock|::acquire(|lock|::Ownership::Free, A, 65535, 2);
     let ready: |lock|::Plan = |lock|::acquire(|lock|::Ownership::Free, A, 65535, 0);
-    let initial: bool = |lock|::after_exchange(stale, false) in |lock|::Result::Retry
-        && |lock|::after_exchange(busy, true) in |lock|::Result::AwaitFirmware;
+    let initial: bool = |lock|::after_exchange(stale, false) in |lock|::Result::Retry && |lock|::after_exchange(busy, true) in |lock|::Result::AwaitFirmware;
     initial && match |lock|::after_exchange(ready, true) {
         |lock|::Result::Updated { next, notify } -> !notify && held_at(next, 1) && release_changed(next),
         _ -> false
     }
 }
 
-machine release_changed(held: |lock|::Ownership) -> bool {
+machine release_changed(
+    held: |lock|::Ownership
+) -> bool {
     let stale: |lock|::Plan = |lock|::release(held, A, 2);
     let pending: |lock|::Plan = |lock|::release(held, A, 3);
-    |lock|::after_exchange(stale, false) in |lock|::Result::Retry
-        && |lock|::after_exchange(pending, false) in |lock|::Result::Retry
-        && match |lock|::after_exchange(pending, true) {
-            |lock|::Result::Updated { next, notify } -> notify && next in |lock|::Ownership::Free,
-            _ -> false
-        }
+    |lock|::after_exchange(stale, false) in |lock|::Result::Retry && |lock|::after_exchange(pending, false) in |lock|::Result::Retry && match |lock|::after_exchange(
+            pending,
+            true
+        ) {
+        |lock|::Result::Updated { next, notify } -> notify && next in |lock|::Ownership::Free,
+        _ -> false
+    }
 }
 
-machine limits() -> bool {
+machine limits(
+) -> bool {
     let empty: |lock|::Ownership = |lock|::Ownership::Held { owner: A, depth: 0 };
     let full: |lock|::Ownership = |lock|::Ownership::Held { owner: A, depth: 64 };
     let excess: |lock|::Ownership = |lock|::Ownership::Held { owner: A, depth: 65 };
-    |lock|::release(|lock|::Ownership::Free, A, 2) in |lock|::Plan::InvalidState
-        && |lock|::after_exchange(|lock|::Plan::Timeout, true) in |lock|::Result::InvalidState
-        && |lock|::acquire(empty, A, 0, 2) in |lock|::Plan::InvalidState
-        && |lock|::release(empty, A, 2) in |lock|::Plan::InvalidState
-        && |lock|::acquire(full, A, 0, 2) in |lock|::Plan::Capacity
-        && |lock|::acquire(full, B, 0, 2) in |lock|::Plan::Timeout
-        && |lock|::acquire(excess, A, 0, 2) in |lock|::Plan::InvalidState
+    |lock|::release(|lock|::Ownership::Free, A, 2) in |lock|::Plan::InvalidState && |lock|::after_exchange(|lock|::Plan::Timeout, true) in |lock|::Result::InvalidState
+        && |lock|::acquire(empty, A, 0, 2) in |lock|::Plan::InvalidState && |lock|::release(empty, A, 2) in |lock|::Plan::InvalidState && |lock|::acquire(
+        full,
+        A,
+        0,
+        2
+    ) in |lock|::Plan::Capacity && |lock|::acquire(full, B, 0, 2) in |lock|::Plan::Timeout && |lock|::acquire(excess, A, 0, 2) in |lock|::Plan::InvalidState
         && |lock|::release(excess, A, 2) in |lock|::Plan::InvalidState
 }

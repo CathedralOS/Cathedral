@@ -7,8 +7,8 @@ use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
 use {system}/arguments.omg as args_svc;
-use {system}/console.omg as console;
-use {system}/stderr.omg as stderr;
+use {system}/console.omg;
+use {system}/stderr.omg;
 
 data Token [copy] {
     bytes: [u8; 256];
@@ -20,26 +20,37 @@ data ArgList {
     count: u64;
 }
 
-machine read_args(out: @mutable ArgList)
-reaches |proc_auth|::ProcessArguments
-terminates? {
+machine read_args(
+    out: @mutable ArgList
+)
+    reaches |proc_auth|::ProcessArguments
+    terminates?
+{
     out.count = 0;
     walk(0, out);
 
-    machine walk(idx: u64, out: @mutable ArgList)
-    requires idx <= 8
-    reaches |proc_auth|::ProcessArguments
-    terminates by 8 - idx {
+    machine walk(
+        idx: u64,
+        out: @mutable ArgList
+    )
+        requires idx <= 8
+        reaches |proc_auth|::ProcessArguments
+        terminates by 8 - idx
+    {
         transition idx < 8 {
             true -> step(idx, out),
             false -> {}
         }
     }
 
-    machine step(idx: u64, out: @mutable ArgList)
-    requires idx < 8
-    reaches |proc_auth|::ProcessArguments
-    terminates by 8 - idx {
+    machine step(
+        idx: u64,
+        out: @mutable ArgList
+    )
+        requires idx < 8
+        reaches |proc_auth|::ProcessArguments
+        terminates by 8 - idx
+    {
         let rc: u64 = read_one(idx, out);
         transition rc == 1 {
             true -> walk(idx + 1, out),
@@ -47,9 +58,13 @@ terminates? {
         }
     }
 
-    machine read_one(idx: u64, out: @mutable ArgList) -> u64
-    requires idx < 8
-    reaches |proc_auth|::ProcessArguments {
+    machine read_one(
+        idx: u64,
+        out: @mutable ArgList
+    ) -> u64
+        requires idx < 8
+        reaches |proc_auth|::ProcessArguments
+    {
         let rd: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.items[idx].bytes[..]);
         transition rd {
             |args_svc|::ArgumentRead::Ok { length } -> {
@@ -62,22 +77,25 @@ terminates? {
     }
 }
 
-machine run_hop(path: @[u8]) -> i32
-blocks?
-reaches |proc_auth|::StandardOutput
-    + |proc_auth|::StandardError
-    + |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-terminates? {
+machine run_hop(
+    path: @[u8]
+) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates?
+{
     mutable fb: |tio|::FileBuf;
     let ok_r: bool = blocks? |tio|::read_file_into(path, @mutable fb);
     transition ok_r {
         true -> emit(@fb),
         false -> err_read(path)
     }
-    machine emit(fb: @|tio|::FileBuf) -> i32 reaches |proc_auth|::StandardOutput terminates? {
+    machine emit(
+        fb: @|tio|::FileBuf
+    ) -> i32
+        reaches |proc_auth|::StandardOutput
+        terminates?
+    {
         let flen: u64 = |tio|::clamp_u64(fb.len, |tio|::FILE_CAP);
         mutable out: |tio|::OutBuf;
         |hl|::render_report(@fb.bytes[0u64..flen], @mutable out);
@@ -85,31 +103,40 @@ terminates? {
         |console|::Console::write(@out.bytes[0u64..olen]);
         0
     }
-    machine err_read(path: @[u8]) -> i32 reaches |proc_auth|::StandardError {
+    machine err_read(
+        path: @[u8]
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write("failed to read serial log: ");
         |stderr|::ErrorConsole::write_line(path);
         1
     }
 }
 
-machine run_timeline(path: @[u8], neg: bool, mag: u64) -> i32
-blocks?
-reaches |proc_auth|::StandardOutput
-    + |proc_auth|::StandardError
-    + |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-terminates? {
+machine run_timeline(
+    path: @[u8],
+    neg: bool,
+    mag: u64
+) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates?
+{
     mutable fb: |tio|::FileBuf;
     let ok_r: bool = blocks? |tio|::read_file_into(path, @mutable fb);
     transition ok_r {
         true -> emit(@fb, neg, mag),
         false -> err_read(path)
     }
-    machine emit(fb: @|tio|::FileBuf, neg: bool, mag: u64) -> i32
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
-    terminates? {
+    machine emit(
+        fb: @|tio|::FileBuf,
+        neg: bool,
+        mag: u64
+    ) -> i32
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
         let flen: u64 = |tio|::clamp_u64(fb.len, |tio|::FILE_CAP);
         mutable out: |tio|::OutBuf;
         let ok: bool = |st|::render_report(@fb.bytes[0u64..flen], neg, mag, @mutable out);
@@ -118,16 +145,27 @@ terminates? {
             false -> err_idx()
         }
     }
-    machine write_ok(out: @|tio|::OutBuf) -> i32 reaches |proc_auth|::StandardOutput {
+    machine write_ok(
+        out: @|tio|::OutBuf
+    ) -> i32
+        reaches |proc_auth|::StandardOutput
+    {
         let olen: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
         |console|::Console::write(@out.bytes[0u64..olen]);
         0
     }
-    machine err_idx() -> i32 reaches |proc_auth|::StandardError {
+    machine err_idx(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line("startup start index out of range");
         1
     }
-    machine err_read(path: @[u8]) -> i32 reaches |proc_auth|::StandardError {
+    machine err_read(
+        path: @[u8]
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write("failed to read serial log: ");
         |stderr|::ErrorConsole::write_line(path);
         1
@@ -135,44 +173,34 @@ terminates? {
 }
 
 public machine main()
-blocks?
-reaches |proc_auth|::ProcessArguments
-    + |proc_auth|::StandardOutput
-    + |proc_auth|::StandardError
-    + |proc_exit|::ProcessExit
-    + |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-terminates? {
+    blocks?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |proc_exit|::ProcessExit + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates?
+{
     mutable alist: ArgList;
     read_args(@mutable alist);
     let code: i32 = blocks? dispatch(@alist);
     |proc_exit|::ProcessExit::exit_process(code);
 
-    machine dispatch(alist: @ArgList) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine dispatch(
+        alist: @ArgList
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition alist.count >= 2 {
             true -> blocks? check_cmd(alist),
             false -> usage()
         }
     }
-    machine check_cmd(alist: @ArgList) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine check_cmd(
+        alist: @ArgList
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let cmd: Token = alist.items[1];
         let clen: u64 = |tio|::clamp_u64(cmd.len, 256);
         let cs: @[u8] = @cmd.bytes[0u64..clen];
@@ -181,67 +209,68 @@ terminates? {
             false -> blocks? chk_hop(alist, cs)
         }
     }
-    machine do_self_test() -> i32 reaches |proc_auth|::StandardOutput terminates? {
+    machine do_self_test(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput
+        terminates?
+    {
         let ok: bool = |hl|::self_test() && |st|::self_test();
         transition ok {
             true -> pass(),
             false -> 1
         }
     }
-    machine pass() -> i32 reaches |proc_auth|::StandardOutput {
+    machine pass(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput
+    {
         |console|::Console::write_line("self-test ok");
         0
     }
-    machine chk_hop(alist: @ArgList, cs: @[u8]) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine chk_hop(
+        alist: @ArgList,
+        cs: @[u8]
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition |tio|::slice_eq(cs, "hop-latency") && alist.count == 3 {
             true -> blocks? call_hop(alist),
             false -> blocks? chk_tl(alist, cs)
         }
     }
-    machine call_hop(alist: @ArgList) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine call_hop(
+        alist: @ArgList
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let ptok: Token = alist.items[2];
         let plen: u64 = |tio|::clamp_u64(ptok.len, 256);
         blocks? run_hop(@ptok.bytes[0u64..plen])
     }
-    machine chk_tl(alist: @ArgList, cs: @[u8]) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine chk_tl(
+        alist: @ArgList,
+        cs: @[u8]
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         transition |tio|::slice_eq(cs, "startup-timeline") && (alist.count == 3 || alist.count == 4) {
             true -> blocks? call_tl(alist),
             false -> usage()
         }
     }
-    machine call_tl(alist: @ArgList) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine call_tl(
+        alist: @ArgList
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let ptok: Token = alist.items[2];
         let plen: u64 = |tio|::clamp_u64(ptok.len, 256);
         transition alist.count == 3 {
@@ -249,15 +278,14 @@ terminates? {
             false -> blocks? call_tl_idx(alist, @ptok.bytes[0u64..plen])
         }
     }
-    machine call_tl_idx(alist: @ArgList, path: @[u8]) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine call_tl_idx(
+        alist: @ArgList,
+        path: @[u8]
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let itok: Token = alist.items[3];
         let ilen: u64 = |tio|::clamp_u64(itok.len, 256);
         let parsed: |tio|::I64Res = |tio|::parse_i64_at(@itok.bytes[0u64..ilen], 0);
@@ -266,7 +294,10 @@ terminates? {
             false -> usage()
         }
     }
-    machine usage() -> i32 reaches |proc_auth|::StandardError {
+    machine usage(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line("usage: trace-timing (--self-test | hop-latency <serial-log> | startup-timeline <serial-log> [start-index])");
         2
     }

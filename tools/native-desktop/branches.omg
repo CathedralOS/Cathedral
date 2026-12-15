@@ -13,18 +13,66 @@ use {matrix}/children/configuration/placement.omg as place;
 // XPRESS buffer mode. Each direction owns a private heap, so retiring a
 // branch releases its entire hidden tail without rehydrating every page.
 public boundary trait Memory {
-    machine heap(options: u32, initial: u64, maximum: u64) -> u64 reaches none;
-    machine allocate(heap: u64, flags: u32, size: u64) -> u64 reaches none;
-    machine release(heap: u64, flags: u32, address: u64) -> i32 reaches none;
-    machine destroy(heap: u64) -> i32 reaches none;
-    machine compressor(algorithm: u32, callbacks: u64, handle: @mutable u64) -> i32 reaches none;
-    machine pack(handle: u64, source: @|workspace|::Session, length: u64, address: u64,
-        capacity: u64, written: @mutable u64) -> i32 reaches none;
-    machine close_writer(handle: u64) -> i32 reaches none;
-    machine decompressor(algorithm: u32, callbacks: u64, handle: @mutable u64) -> i32 reaches none;
-    machine unpack(handle: u64, address: u64, length: u64, destination: @mutable |workspace|::Session,
-        capacity: u64, written: @mutable u64) -> i32 reaches none;
-    machine close_reader(handle: u64) -> i32 reaches none;
+    machine heap(
+        options: u32,
+        initial: u64,
+        maximum: u64
+    ) -> u64
+        reaches none;
+    machine allocate(
+        heap: u64,
+        flags: u32,
+        size: u64
+    ) -> u64
+        reaches none;
+    machine release(
+        heap: u64,
+        flags: u32,
+        address: u64
+    ) -> i32
+        reaches none;
+    machine destroy(
+        heap: u64
+    ) -> i32
+        reaches none;
+    machine compressor(
+        algorithm: u32,
+        callbacks: u64,
+        handle: @mutable u64
+    ) -> i32
+        reaches none;
+    machine pack(
+        handle: u64,
+        source: @|workspace|::Session,
+        length: u64,
+        address: u64,
+        capacity: u64,
+        written: @mutable u64
+    ) -> i32
+        reaches none;
+    machine close_writer(
+        handle: u64
+    ) -> i32
+        reaches none;
+    machine decompressor(
+        algorithm: u32,
+        callbacks: u64,
+        handle: @mutable u64
+    ) -> i32
+        reaches none;
+    machine unpack(
+        handle: u64,
+        address: u64,
+        length: u64,
+        destination: @mutable |workspace|::Session,
+        capacity: u64,
+        written: @mutable u64
+    ) -> i32
+        reaches none;
+    machine close_reader(
+        handle: u64
+    ) -> i32
+        reaches none;
 }
 
 data Stack {
@@ -35,19 +83,41 @@ public data Path {
     parents: Stack;
     children: Stack;
 }
-public machine pending(path: @Path) -> bool { path.parents.top.pending }
-machine clear(stack: @mutable Stack) {
-    match stack.heap != 0 { true -> { _ = Memory::destroy(stack.heap); }, false -> {} };
+public machine pending(
+    path: @Path
+) -> bool {
+    path.parents.top.pending
+}
+machine clear(
+    stack: @mutable Stack
+) {
+    match stack.heap != 0 {
+        true -> {
+            _ = Memory::destroy(stack.heap);
+        },
+        false -> {}
+    };
     let empty: Stack;
     $stack = empty;
 }
-public machine finish(path: @mutable Path) {
+public machine finish(
+    path: @mutable Path
+) {
     clear(@mutable path.parents);
     clear(@mutable path.children)
 }
 
-machine push(stack: @mutable Stack, w: @mutable |workspace|::Session, dirty: bool) -> bool {
-    match stack.heap == 0 { true -> { stack.heap = Memory::heap(0, 0, 0); }, false -> {} };
+machine push(
+    stack: @mutable Stack,
+    w: @mutable |workspace|::Session,
+    dirty: bool
+) -> bool {
+    match stack.heap == 0 {
+        true -> {
+            stack.heap = Memory::heap(0, 0, 0);
+        },
+        false -> {}
+    };
     mutable handle: u64;
     transition stack.heap != 0 && Memory::compressor(3, 0, @mutable handle) != 0 {
         true -> {
@@ -55,23 +125,36 @@ machine push(stack: @mutable Stack, w: @mutable |workspace|::Session, dirty: boo
             let length: u64 = size_of::<|workspace|::Session>();
             mutable capacity: u64;
             _ = Memory::pack(handle, w, length, 0, 0, @mutable capacity);
-            let address: u64 = match capacity > 0 { true -> Memory::allocate(stack.heap, 0, capacity), false -> 0 };
+            let address: u64 = match capacity > 0 {
+                true -> Memory::allocate(stack.heap, 0, capacity),
+                false -> 0
+            };
             mutable written: u64;
             let ok: bool = address != 0 && Memory::pack(handle, w, length, address, capacity, @mutable written) != 0;
             _ = Memory::close_writer(handle);
             transition {
                 ok -> {
-                    stack.top = |workspace|::Page { address: address, length: written, pending: dirty || stack.top.pending };
+                    stack.top = |workspace|::Page {
+                        address: address,
+                        length: written,
+                        pending: dirty || stack.top.pending
+                    };
                     true
                 },
-                address != 0 -> { _ = Memory::release(stack.heap, 0, address); false },
+                address != 0 -> {
+                    _ = Memory::release(stack.heap, 0, address);
+                    false
+                },
                 _ -> (false)
             }
         },
         false -> (false)
     }
 }
-machine pop(stack: @mutable Stack, destination: @mutable |workspace|::Session) -> bool {
+machine pop(
+    stack: @mutable Stack,
+    destination: @mutable |workspace|::Session
+) -> bool {
     let page: |workspace|::Page = stack.top;
     mutable handle: u64;
     transition page.address != 0 && Memory::decompressor(3, 0, @mutable handle) != 0 {
@@ -91,14 +174,23 @@ machine pop(stack: @mutable Stack, destination: @mutable |workspace|::Session) -
         false -> (false)
     }
 }
-machine drop_top(stack: @mutable Stack, previous: |workspace|::Page) {
+machine drop_top(
+    stack: @mutable Stack,
+    previous: |workspace|::Page
+) {
     _ = Memory::release(stack.heap, 0, stack.top.address);
     stack.top = previous;
 }
 
 // Build or restore the next page before replacing the active value. If
 // parking or restoring fails, the caller still owns its original session.
-public machine down(path: @mutable Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) -> bool terminates? {
+public machine down(
+    path: @mutable Path,
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen
+) -> bool
+    terminates?
+{
     w.descend = false;
     let fresh: bool = path.children.top.address == 0;
     let keys: bool = w.seat.withheld_at != 0;
@@ -145,7 +237,10 @@ public machine down(path: @mutable Path, w: @mutable |workspace|::Session, s: @m
                     };
                     true
                 },
-                false -> { drop_top(@mutable path.parents, w.link); false }
+                false -> {
+                    drop_top(@mutable path.parents, w.link);
+                    false
+                }
             }
         },
         false -> (false)
@@ -154,65 +249,80 @@ public machine down(path: @mutable Path, w: @mutable |workspace|::Session, s: @m
 // A host resize changes the outer lease first. Walk the parked owners
 // without switching their selected apps, then reissue each grant on the
 // way back. Never infer a larger lease from the new host dimensions.
-public machine resize(path: @mutable Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
-    size: |viewport|::Size) terminates? {
+public machine resize(
+    path: @mutable Path,
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen,
+    size: |viewport|::Size
+)
+    terminates?
+{
     let target: u64 = w.base_depth;
     transition size.width == w.host.width && size.height == w.host.height {
         true -> |workspace|::resize(w, s, size),
         false -> ascend(path, w, s, size, target)
     }
-    machine ascend(path: @mutable Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
-        size: |viewport|::Size, target: u64) terminates? {
+    machine ascend(
+        path: @mutable Path,
+        w: @mutable |workspace|::Session,
+        s: @mutable |screen|::Screen,
+        size: |viewport|::Size,
+        target: u64
+    )
+        terminates?
+    {
         transition {
             w.base_depth == 0 -> {
                 |workspace|::resize(w, s, size);
-                transition { _ -> restore(path, w, s, target) }
+                transition {
+                    _ -> restore(path, w, s, target)
+                }
             },
             suspend_page(path, w) -> ascend(path, w, s, size, target),
             _ -> {
                 w.refused = true;
                 let old: |viewport|::Size = w.host;
-                transition { _ -> |workspace|::resize(w, s, old) }
+                transition {
+                    _ -> |workspace|::resize(w, s, old)
+                }
             }
         }
     }
-    machine restore(path: @mutable Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
-        target: u64) terminates? {
+    machine restore(
+        path: @mutable Path,
+        w: @mutable |workspace|::Session,
+        s: @mutable |screen|::Screen,
+        target: u64
+    )
+        terminates?
+    {
         transition {
             w.base_depth >= target -> {},
             path.children.top.address != 0 && down(path, w, s) -> restore(path, w, s, target),
-            _ -> { w.refused = true; }
+            _ -> {
+                w.refused = true;
+            }
         }
     }
 }
-machine suspend_page(path: @mutable Path, w: @mutable |workspace|::Session) -> bool terminates? {
+machine suspend_page(
+    path: @mutable Path,
+    w: @mutable |workspace|::Session
+) -> bool
+    terminates?
+{
     let dirty: bool = !|workspace|::local_clean(w, 0);
     transition path.parents.top.address != 0 && push(@mutable path.children, w, dirty) {
         true -> {
             mutable parent: |workspace|::Session;
             transition pop(@mutable path.parents, @mutable parent) {
-                true -> { $w = parent; w.deeper_pending = path.children.top.pending; true },
-                false -> { drop_top(@mutable path.children, w.link); false }
-            }
-        },
-        false -> (false)
-    }
-}
-public machine up(path: @mutable Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, keep: bool) -> bool terminates? {
-    let dirty: bool = !|workspace|::local_clean(w, 0);
-    transition path.parents.top.address != 0 && (!keep || push(@mutable path.children, w, dirty)) {
-        true -> {
-            mutable parent: |workspace|::Session;
-            transition pop(@mutable path.parents, @mutable parent) {
                 true -> {
                     $w = parent;
-                    match !keep { true -> clear(@mutable path.children), false -> {} };
                     w.deeper_pending = path.children.top.pending;
-                    |workspace|::return_from_branch(w, s, keep);
                     true
                 },
                 false -> {
-                    match keep { true -> drop_top(@mutable path.children, w.link), false -> {} };
+                    drop_top(@mutable path.children, w.link);
                     false
                 }
             }
@@ -220,16 +330,63 @@ public machine up(path: @mutable Path, w: @mutable |workspace|::Session, s: @mut
         false -> (false)
     }
 }
-public machine collect(path: @mutable Path, w: @mutable |workspace|::Session) {
+public machine up(
+    path: @mutable Path,
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen,
+    keep: bool
+) -> bool
+    terminates?
+{
+    let dirty: bool = !|workspace|::local_clean(w, 0);
+    transition path.parents.top.address != 0 && (!keep || push(@mutable path.children, w, dirty)) {
+        true -> {
+            mutable parent: |workspace|::Session;
+            transition pop(@mutable path.parents, @mutable parent) {
+                true -> {
+                    $w = parent;
+                    match !keep {
+                        true -> clear(@mutable path.children),
+                        false -> {}
+                    };
+                    w.deeper_pending = path.children.top.pending;
+                    |workspace|::return_from_branch(w, s, keep);
+                    true
+                },
+                false -> {
+                    match keep {
+                        true -> drop_top(@mutable path.children, w.link),
+                        false -> {}
+                    };
+                    false
+                }
+            }
+        },
+        false -> (false)
+    }
+}
+public machine collect(
+    path: @mutable Path,
+    w: @mutable |workspace|::Session
+) {
     match path.children.top.address != 0 && !|workspace|::parked(w) {
-        true -> { clear(@mutable path.children); w.deeper_pending = false; },
+        true -> {
+            clear(@mutable path.children);
+            w.deeper_pending = false;
+        },
         false -> {}
     }
 }
 
 // Ascend only as far as each owner consents. F12 must not discard a
 // paused ancestor's draft even if the foreground page was clean.
-public machine close(path: @mutable Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) -> bool terminates? {
+public machine close(
+    path: @mutable Path,
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen
+) -> bool
+    terminates?
+{
     let all: bool = w.to_picker;
     w.close_branch = false;
     transition {
@@ -237,7 +394,10 @@ public machine close(path: @mutable Path, w: @mutable |workspace|::Session, s: @
         !all -> (true),
         _ -> {
             |workspace|::leave(w, s, true);
-            transition w.close_branch { true -> close(path, w, s), false -> (true) }
+            transition w.close_branch {
+                true -> close(path, w, s),
+                false -> (true)
+            }
         }
     }
 }

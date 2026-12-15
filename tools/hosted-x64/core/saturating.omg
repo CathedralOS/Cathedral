@@ -6,26 +6,45 @@
 use state.omg as cpu;
 use arithmetic.omg as alu;
 
-public machine run(m: @mutable |cpu|::Cpu, at: u64, rex: u64, code: u64, modrm: u64, fuel: u64) -> u64 {
+public machine run(
+    m: @mutable |cpu|::Cpu,
+    at: u64,
+    rex: u64,
+    code: u64,
+    modrm: u64,
+    fuel: u64
+) -> u64 {
     let add: bool = code == 0x89;
-    let size: u64 = match add { true -> 19, false -> 13 };
-    let count: u64 = match add { true -> 6, false -> 4 };
+    let size: u64 = match add {
+        true -> 19,
+        false -> 13
+    };
+    let count: u64 = match add {
+        true -> 6,
+        false -> 4
+    };
     transition fuel >= count && at <= 2097133 && size <= m.text_end -| m.pc {
         true -> sequence(m, at, rex, modrm, add),
         false -> (0)
     }
 }
 
-machine sequence(m: @mutable |cpu|::Cpu, at: u64, rex: u64, modrm: u64, add: bool) -> u64
-requires at <= 2097133 {
+machine sequence(
+    m: @mutable |cpu|::Cpu,
+    at: u64,
+    rex: u64,
+    modrm: u64,
+    add: bool
+) -> u64
+    requires at <= 2097133
+{
     let a: u64 = (modrm & 7) | ((rex & 1) << 3);
     let b: u64 = ((modrm >> 3) & 7) | ((rex & 4) << 1);
     transition {
         add && m.ram[at + 4] == 0xf7 -> {
             let y: u64 = (((m.ram[at + 8] as u64) >> 3) & 7) | (((m.ram[at + 6] as u64) & 4) << 1);
-            transition a != y && encoded(m, at + 3, 0xf7, a, 2)
-                && encoded(m, at + 6, 0x39, a, y) && select(m, at + 9, a, y)
-                && encoded(m, at + 13, 0x29, a, y) && encoded(m, at + 16, 0xf7, a, 2) {
+            transition a != y && encoded(m, at + 3, 0xf7, a, 2) && encoded(m, at + 6, 0x39, a, y) && select(m, at + 9, a, y) && encoded(m, at + 13, 0x29, a, y)
+                    && encoded(m, at + 16, 0xf7, a, 2) {
                 true -> {
                     subtract(m, b, y, a, 0xffffffffffffffff);
                     m.next = m.pc +% 19;
@@ -36,8 +55,7 @@ requires at <= 2097133 {
         },
         !add && m.ram[at + 4] == 0x89 -> {
             let dst: u64 = ((m.ram[at + 5] as u64) & 7) | (((m.ram[at + 3] as u64) & 1) << 3);
-            transition dst != b && encoded(m, at + 3, 0x89, dst, a)
-                && select(m, at + 6, dst, b) && encoded(m, at + 10, 0x29, dst, b) {
+            transition dst != b && encoded(m, at + 3, 0x89, dst, a) && select(m, at + 6, dst, b) && encoded(m, at + 10, 0x29, dst, b) {
                 true -> {
                     subtract(m, a, b, dst, 0);
                     m.next = m.pc +% 13;
@@ -52,21 +70,43 @@ requires at <= 2097133 {
 
 // The final SUB determines all arithmetic flags. A trailing NOT leaves
 // these untouched. Reject an aliased right operand before writing dst.
-machine subtract(m: @mutable |cpu|::Cpu, left: u64, right: u64, dst: u64, invert: u64) {
+machine subtract(
+    m: @mutable |cpu|::Cpu,
+    left: u64,
+    right: u64,
+    dst: u64,
+    invert: u64
+) {
     let x: u64 = m.regs[left & 15] ^ invert;
     let y: u64 = m.regs[right & 15];
-    let chosen: u64 = match x < y { true -> y, false -> x };
+    let chosen: u64 = match x < y {
+        true -> y,
+        false -> x
+    };
     let result: u64 = |alu|::calculate(@mutable m.flags, 5, chosen, y, 8);
     m.regs[dst & 15] = result ^ invert;
 }
-machine encoded(m: @|cpu|::Cpu, at: u64, code: u8, dst: u64, src: u64) -> bool
-requires at <= 2097149 {
+machine encoded(
+    m: @|cpu|::Cpu,
+    at: u64,
+    code: u8,
+    dst: u64,
+    src: u64
+) -> bool
+    requires at <= 2097149
+{
     let rex: u64 = 0x48 | ((src & 8) >> 1) | ((dst & 8) >> 3);
     let modrm: u64 = 0xc0 | ((src & 7) << 3) | (dst & 7);
     m.ram[at + 1] == code && m.ram[at] as u64 == rex && m.ram[at + 2] as u64 == modrm
 }
-machine select(m: @|cpu|::Cpu, at: u64, dst: u64, src: u64) -> bool
-requires at <= 2097148 {
+machine select(
+    m: @|cpu|::Cpu,
+    at: u64,
+    dst: u64,
+    src: u64
+) -> bool
+    requires at <= 2097148
+{
     let rex: u64 = 0x48 | ((dst & 8) >> 1) | ((src & 8) >> 3);
     let modrm: u64 = 0xc0 | ((dst & 7) << 3) | (src & 7);
     m.ram[at + 1] == 0x0f && m.ram[at + 2] == 0x42 && m.ram[at] as u64 == rex && m.ram[at + 3] as u64 == modrm

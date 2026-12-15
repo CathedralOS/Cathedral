@@ -11,43 +11,73 @@ use {ipc}/budget.omg;
 use {tasks}/memory/regions.omg;
 use {tasks}/scheduling/pending.omg;
 
-public machine start(s: @mutable |session|::Session, tick: u64) -> bool {
-    let endpoints: [|table|::EndpointSpec; 1] = [
-        |table|::EndpointSpec { sender: 1u64, receiver: 0u64, has_revoker: false, revoker: 0u64 }
-    ];
+public machine start(
+    s: @mutable |session|::Session,
+    tick: u64
+) -> bool {
+    let endpoints: [|table|::EndpointSpec; 1] = [|table|::EndpointSpec { sender: 1u64, receiver: 0u64, has_revoker: false, revoker: 0u64 }];
     start_with(s, tick, @endpoints[..])
 }
 
-public machine start_with(s: @mutable |session|::Session, tick: u64, endpoints: @[|table|::EndpointSpec]) -> bool {
+public machine start_with(
+    s: @mutable |session|::Session,
+    tick: u64,
+    endpoints: @[|table|::EndpointSpec]
+) -> bool {
     let clock_readers: [u64; 1] = [0u64];
     prepare(s, tick, endpoints, 2, @clock_readers[..])
 }
 
-public machine start_three(s: @mutable |session|::Session, tick: u64, endpoints: @[|table|::EndpointSpec]) -> bool {
+public machine start_three(
+    s: @mutable |session|::Session,
+    tick: u64,
+    endpoints: @[|table|::EndpointSpec]
+) -> bool {
     let clock_readers: [u64; 2] = [0u64, 1u64];
-    prepare(s, tick, endpoints, 3, @clock_readers[..])
-        && |sch|::scheduler_admit(@mutable s.scheduler, 2) in |sch|::AdmitOutcome::Ok
-        && accounts(s, 2, 0, 0)
+    prepare(s, tick, endpoints, 3, @clock_readers[..]) && |sch|::scheduler_admit(@mutable s.scheduler, 2) in |sch|::AdmitOutcome::Ok && accounts(s, 2, 0, 0)
 }
 
-machine prepare(s: @mutable |session|::Session, tick: u64, endpoints: @[|table|::EndpointSpec],
-    count: u64, clock_readers: @[u64]) -> bool {
+machine prepare(
+    s: @mutable |session|::Session,
+    tick: u64,
+    endpoints: @[|table|::EndpointSpec],
+    count: u64,
+    clock_readers: @[u64]
+) -> bool {
     let supervisors: [|composition|::SupervisionSpec; 0] = [];
     let links: [|link|::LinkSpec; 0] = [];
     let grants: [|regions|::MemoryGrant; 0] = [];
     let empty: [u64; 0] = [];
     let prepared: |composition|::PrepareOutcome = |composition|::composition_prepare(
-        s, count, 0u64, 0u64, @supervisors[..], endpoints, @links[..],
-        @empty[..], @empty[..], @grants[..], clock_readers, 0u64, false, false
+        s,
+        count,
+        0u64,
+        0u64,
+        @supervisors[..],
+        endpoints,
+        @links[..],
+        @empty[..],
+        @empty[..],
+        @grants[..],
+        clock_readers,
+        0u64,
+        false,
+        false
     );
-    prepared in |composition|::PrepareOutcome::Ok
-        && |sch|::scheduler_admit(@mutable s.scheduler, 0u64) in |sch|::AdmitOutcome::Ok
-        && select_slot(s, |sch|::Event::Continue, tick, 0u64)
-        && |sch|::scheduler_admit(@mutable s.scheduler, 1u64) in |sch|::AdmitOutcome::Ok
-        && accounts(s, 0, 0, 0) && accounts(s, 1, 0, 0)
+    prepared in |composition|::PrepareOutcome::Ok && |sch|::scheduler_admit(@mutable s.scheduler, 0u64) in |sch|::AdmitOutcome::Ok && select_slot(
+        s,
+        |sch|::Event::Continue,
+        tick,
+        0u64
+    ) && |sch|::scheduler_admit(@mutable s.scheduler, 1u64) in |sch|::AdmitOutcome::Ok && accounts(s, 0, 0, 0) && accounts(s, 1, 0, 0)
 }
 
-public machine accounts(s: @|session|::Session, caller: u64, channels: u64, tickets: u64) -> bool {
+public machine accounts(
+    s: @|session|::Session,
+    caller: u64,
+    channels: u64,
+    tickets: u64
+) -> bool {
     transition |budget|::ipc_budget(@s.ipc, caller) {
         |table|::BudgetOutcome::Ok { limit, charged, max_handles, handles } ->
             (charged == channels && handles == tickets && handles <= max_handles && charged <= limit),
@@ -55,7 +85,12 @@ public machine accounts(s: @|session|::Session, caller: u64, channels: u64, tick
     }
 }
 
-public machine select_slot(s: @mutable |session|::Session, event: |sch|::Event, now: u64, expected: u64) -> bool {
+public machine select_slot(
+    s: @mutable |session|::Session,
+    event: |sch|::Event,
+    now: u64,
+    expected: u64
+) -> bool {
     transition |sch|::scheduler_advance(@mutable s.scheduler, event, now, false) {
         |shares|::SlotOutcome::Some { slot } -> (slot == expected),
         _ -> false
@@ -64,15 +99,25 @@ public machine select_slot(s: @mutable |session|::Session, event: |sch|::Event, 
 
 // These initial tasks have no physical mappings. Complete the board adapter's
 // retirement step before letting the session collect the exited task.
-machine retire(s: @mutable |session|::Session, expected: u64, tick: u64) -> bool
-requires expected < 3u64 {
+machine retire(
+    s: @mutable |session|::Session,
+    expected: u64,
+    tick: u64
+) -> bool
+    requires expected < 3u64
+{
     |lifecycle|::lifecycle_withdraw_task(s, expected);
     transition |pending|::pending_next(@mutable s.deferred, |pending|::Work::Retire) {
         |pending|::SlotOutcome::Some { slot } -> (slot == expected && collect(s, expected, tick)),
         _ -> false
     }
-    machine collect(s: @mutable |session|::Session, slot: u64, tick: u64) -> bool
-    requires slot < 3u64 {
+    machine collect(
+        s: @mutable |session|::Session,
+        slot: u64,
+        tick: u64
+    ) -> bool
+        requires slot < 3u64
+    {
         s.tasks[slot].active_space = false;
         |pending|::pending_insert(@mutable s.deferred, |pending|::Work::Collect, slot);
         _ = |lifecycle|::lifecycle_collect(s, tick);
@@ -80,38 +125,47 @@ requires expected < 3u64 {
     }
 }
 
-public machine finish_three(s: @mutable |session|::Session, tick: u64) -> bool {
+public machine finish_three(
+    s: @mutable |session|::Session,
+    tick: u64
+) -> bool {
     select_slot(s, |sch|::Event::Exit, tick, 0) && retire(s, 2, tick) && finish(s, tick)
 }
 
-public machine finish(s: @mutable |session|::Session, tick: u64) -> bool {
-    select_slot(s, |sch|::Event::Exit, tick, 1u64)
-        && retire(s, 0u64, tick)
-        && |sch|::scheduler_advance(@mutable s.scheduler, |sch|::Event::Exit, tick, false) in |shares|::SlotOutcome::None
-        && retire(s, 1u64, tick)
-        && |sch|::scheduler_finished(@s.scheduler)
-        && !|pending|::pending_any(@s.deferred)
-        && s.ipc.alive == 0u32 && released(@s.ipc, |table|::BOOT_GRANTS)
-        && empty(@s.ipc, |table|::MAX_DYNAMIC_HANDLES)
-        && |budget|::ipc_charged_channels(@s.ipc, 0u64) == 0u64
-        && |budget|::ipc_charged_channels(@s.ipc, 1u64) == 0u64
+public machine finish(
+    s: @mutable |session|::Session,
+    tick: u64
+) -> bool {
+    select_slot(s, |sch|::Event::Exit, tick, 1u64) && retire(s, 0u64, tick) && |sch|::scheduler_advance(@mutable s.scheduler, |sch|::Event::Exit, tick, false) in |shares|::SlotOutcome::None
+        && retire(s, 1u64, tick) && |sch|::scheduler_finished(@s.scheduler) && !|pending|::pending_any(@s.deferred) && s.ipc.alive == 0u32 && released(
+        @s.ipc,
+        |table|::BOOT_GRANTS
+    ) && empty(@s.ipc, |table|::MAX_DYNAMIC_HANDLES) && |budget|::ipc_charged_channels(@s.ipc, 0u64) == 0u64 && |budget|::ipc_charged_channels(@s.ipc, 1u64) == 0u64
         && |budget|::ipc_charged_channels(@s.ipc, 2u64) == 0u64
-    machine released(ipc: @|table|::Ipc, remaining: u64) -> bool
-    requires remaining <= |table|::BOOT_GRANTS
-    terminates by remaining {
+    machine released(
+        ipc: @|table|::Ipc,
+        remaining: u64
+    ) -> bool
+        requires remaining <= |table|::BOOT_GRANTS
+        terminates by remaining
+    {
         transition {
             remaining == 0 -> true,
             ipc.boot_grants[remaining - 1].active -> false,
             _ -> released(ipc, remaining - 1)
         }
     }
-    machine empty(ipc: @|table|::Ipc, remaining: u64) -> bool
-    requires remaining <= |table|::MAX_DYNAMIC_HANDLES
-    terminates by remaining {
+    machine empty(
+        ipc: @|table|::Ipc,
+        remaining: u64
+    ) -> bool
+        requires remaining <= |table|::MAX_DYNAMIC_HANDLES
+        terminates by remaining
+    {
         transition {
             remaining == 0 -> true,
-            ipc.dyn_grants[0].slots[remaining - 1].active || ipc.dyn_grants[1].slots[remaining - 1].active
-                || ipc.dyn_grants[2].slots[remaining - 1].active -> false,
+            ipc.dyn_grants[0].slots[remaining - 1].active || ipc.dyn_grants[1].slots[remaining - 1].active || ipc.dyn_grants[2].slots[remaining - 1].active ->
+                false,
             _ -> empty(ipc, remaining - 1)
         }
     }

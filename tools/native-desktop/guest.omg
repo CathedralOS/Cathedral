@@ -14,23 +14,53 @@ use screen.omg;
 
 // Keep a 260 x 144 logical client at 2x. An odd trailing row or column
 // belongs to the last logical pixel and is clipped by the real client.
-public machine effective(width: u64, height: u64, zoom: bool) -> bool {
+public machine effective(
+    width: u64,
+    height: u64,
+    zoom: bool
+) -> bool {
     zoom && width >= 520 && height >= 288
 }
-machine extent(n: u64, doubled: bool) -> u64 {
-    match doubled { true -> (n / 2) +| (n & 1), false -> n }
+machine extent(
+    n: u64,
+    doubled: bool
+) -> u64 {
+    match doubled {
+        true -> (n / 2) +| (n & 1),
+        false -> n
+    }
 }
 
-public machine launch(p: @mutable |runner|::Process, file: @|packages|::Package,
-    storage: bool, s: @mutable |screen|::Screen, zoom: bool) terminates? {
+public machine launch(
+    p: @mutable |runner|::Process,
+    file: @|packages|::Package,
+    storage: bool,
+    s: @mutable |screen|::Screen,
+    zoom: bool
+)
+    terminates?
+{
     let n: u64 = file.length;
     transition n <= 2097152 {
         true -> launch_image(p, @file.bytes[0..n], @file.files, storage, s, zoom),
-        false -> { p.state = |runner|::FAULT; transition { _ -> draw(p, s, zoom) } }
+        false -> {
+            p.state = |runner|::FAULT;
+            transition {
+                _ -> draw(p, s, zoom)
+            }
+        }
     }
 }
-public machine launch_image(p: @mutable |runner|::Process, bytes: @[u8], files: @|volume|::Volume,
-    storage: bool, s: @mutable |screen|::Screen, zoom: bool) terminates? {
+public machine launch_image(
+    p: @mutable |runner|::Process,
+    bytes: @[u8],
+    files: @|volume|::Volume,
+    storage: bool,
+    s: @mutable |screen|::Screen,
+    zoom: bool
+)
+    terminates?
+{
     let offer: |types|::Binding = |packages|::resolve(bytes, storage);
     transition offer.status == 0 && (offer.mask & |types|::INTERACTION) != 0 && |cpu|::load(@mutable p.machine_state, bytes) {
         true -> {
@@ -44,31 +74,53 @@ public machine launch_image(p: @mutable |runner|::Process, bytes: @[u8], files: 
                 false -> {}
             };
         },
-        false -> { p.state = |runner|::FAULT; transition { _ -> draw(p, s, zoom) } }
+        false -> {
+            p.state = |runner|::FAULT;
+            transition {
+                _ -> draw(p, s, zoom)
+            }
+        }
     }
 }
 
 // Events arrive in physical, client-local coordinates. A pointer sampled
 // during an in-flight grant change must not click in the old layout.
-public machine project(p: @|runner|::Process, s: @|screen|::Screen, e: |screen|::Event, zoom: bool) -> |screen|::Event {
+public machine project(
+    p: @|runner|::Process,
+    s: @|screen|::Screen,
+    e: |screen|::Event,
+    zoom: bool
+) -> |screen|::Event {
     let doubled: bool = effective(s.area.width, s.area.height, zoom);
     transition {
         (e.kind & 255) != |protocol|::POINTER -> (e),
-        e.a >= s.area.width || e.b >= s.area.height || extent(s.area.width, doubled) != p.view.width
-            || extent(s.area.height, doubled) != p.view.height ->
+        e.a >= s.area.width || e.b >= s.area.height || extent(s.area.width, doubled) != p.view.width || extent(s.area.height, doubled) != p.view.height ->
             (|screen|::Event { kind: cancel(e.kind), a: 0, b: 0 }),
         doubled -> (|screen|::Event { kind: e.kind, a: e.a / 2, b: e.b / 2 }),
         _ -> (e)
     }
 }
-machine cancel(kind: u64) -> u64 { (kind & ~0x7ff) | |protocol|::CANCEL }
+machine cancel(
+    kind: u64
+) -> u64 {
+    (kind & ~0x7ff) | |protocol|::CANCEL
+}
 
-public machine deliver(p: @mutable |runner|::Process, s: @mutable |screen|::Screen,
-    event: |screen|::Event, focus: bool, zoom: bool) terminates? {
+public machine deliver(
+    p: @mutable |runner|::Process,
+    s: @mutable |screen|::Screen,
+    event: |screen|::Event,
+    focus: bool,
+    zoom: bool
+)
+    terminates?
+{
     sync(p, s, zoom);
     let e: |screen|::Event = project(p, s, event, zoom);
     match e.kind != 0 && !|runner|::input(p, e.kind, e.a, e.b) && p.state == |runner|::ACTIVE {
-        true -> { p.state = |runner|::LIMIT; },
+        true -> {
+            p.state = |runner|::LIMIT;
+        },
         false -> {}
     };
     transition focus || p.state == |runner|::LIMIT {
@@ -79,7 +131,13 @@ public machine deliver(p: @mutable |runner|::Process, s: @mutable |screen|::Scre
 
 // Change epoch at a wait boundary. An in-flight frame may complete against
 // its original grant, but screen always clips it to the new rectangle.
-public machine sync(p: @mutable |runner|::Process, s: @|screen|::Screen, zoom: bool) terminates? {
+public machine sync(
+    p: @mutable |runner|::Process,
+    s: @|screen|::Screen,
+    zoom: bool
+)
+    terminates?
+{
     let doubled: bool = effective(s.area.width, s.area.height, zoom);
     let width: u64 = extent(s.area.width, doubled);
     let height: u64 = extent(s.area.height, doubled);
@@ -90,7 +148,9 @@ public machine sync(p: @mutable |runner|::Process, s: @|screen|::Screen, zoom: b
             invalidate(p, 0);
             |scene|::resize(@mutable p.view, width, height);
             match !|runner|::input(p, 0x100000000 | |protocol|::CANCEL, 0, 0) {
-                true -> { p.state = |runner|::LIMIT; },
+                true -> {
+                    p.state = |runner|::LIMIT;
+                },
                 false -> {}
             };
         },
@@ -98,7 +158,12 @@ public machine sync(p: @mutable |runner|::Process, s: @|screen|::Screen, zoom: b
     }
     // Preserve key events and FIFO order, including a wrapped queue.
     // Replacing a stale pointer with CANCEL releases its original channel.
-    machine invalidate(p: @mutable |runner|::Process, i: u64) terminates? {
+    machine invalidate(
+        p: @mutable |runner|::Process,
+        i: u64
+    )
+        terminates?
+    {
         transition i < p.view.count && i < 256 {
             true -> {
                 let slot: u64 = (p.view.head +| i) % 256;
@@ -111,64 +176,123 @@ public machine sync(p: @mutable |runner|::Process, s: @|screen|::Screen, zoom: b
                     },
                     false -> {}
                 };
-                transition { _ -> invalidate(p, i + 1) }
+                transition {
+                    _ -> invalidate(p, i + 1)
+                }
             },
             false -> {}
         }
     }
 }
-public machine turn(p: @mutable |runner|::Process, file: @mutable |packages|::Package,
-    read_only: bool, s: @mutable |screen|::Screen, zoom: bool) -> bool terminates? {
+public machine turn(
+    p: @mutable |runner|::Process,
+    file: @mutable |packages|::Package,
+    read_only: bool,
+    s: @mutable |screen|::Screen,
+    zoom: bool
+) -> bool
+    terminates?
+{
     advance(p, read_only, s, zoom);
     let saved: bool = p.session.storage.enabled && p.session.storage.scope.volume.writes != file.files.writes;
-    match saved { true -> { file.files = p.session.storage.scope.volume; }, false -> {} };
+    match saved {
+        true -> {
+            file.files = p.session.storage.scope.volume;
+        },
+        false -> {}
+    };
     saved
 }
 
 // Stock and independently installed CXEs share scheduling, presentation
 // and grant checks. The caller owns publication to the appropriate store.
-public machine advance(p: @mutable |runner|::Process,
-    read_only: bool, s: @mutable |screen|::Screen, zoom: bool) terminates? {
+public machine advance(
+    p: @mutable |runner|::Process,
+    read_only: bool,
+    s: @mutable |screen|::Screen,
+    zoom: bool
+)
+    terminates?
+{
     let frames: u64 = p.view.frames;
     let images: u64 = p.view.images;
     let painted: bool = p.view.painted;
     sync(p, s, zoom);
     p.session.storage.scope.read_only = read_only;
     |runner|::slice(p, |funding|::STEPS);
-    match p.state == |runner|::PARKED { true -> sync(p, s, zoom), false -> {} };
+    match p.state == |runner|::PARKED {
+        true -> sync(p, s, zoom),
+        false -> {}
+    };
     match p.state != |runner|::ACTIVE || p.view.frames != frames || p.view.images != images || p.view.painted != painted {
         true -> draw(p, s, zoom),
         false -> {}
     }
 }
-public machine draw(p: @|runner|::Process, s: @mutable |screen|::Screen, zoom: bool) terminates? {
+public machine draw(
+    p: @|runner|::Process,
+    s: @mutable |screen|::Screen,
+    zoom: bool
+)
+    terminates?
+{
     let visible: bool = p.state == |runner|::PARKED || p.state == |runner|::ACTIVE;
-    let color: u64 = match visible && p.view.painted { true -> p.view.color, false -> 0x101827 };
+    let color: u64 = match visible && p.view.painted {
+        true -> p.view.color,
+        false -> 0x101827
+    };
     let width: u64 = s.area.width;
     let height: u64 = s.area.height;
-    let factor: u64 = match effective(width, height, zoom) { true -> 2, false -> 1 };
+    let factor: u64 = match effective(width, height, zoom) {
+        true -> 2,
+        false -> 1
+    };
     |screen|::fill(s, 0, 0, width, height, color);
     transition {
         p.state == |runner|::LIMIT -> |controls|::text_at(s, 24, 24, "APP STOPPED / RESOURCE LIMIT", 0xffbb59),
         p.state == |runner|::FAULT -> |controls|::text_at(s, 24, 24, "APP STOPPED / UNSUPPORTED OPERATION", 0xffbb59),
         visible -> {
-            |screen|::fill(s, p.view.indicator.x *| factor, p.view.indicator.y *| factor,
-                p.view.indicator.width *| factor, p.view.indicator.height *| factor, p.view.indicator.color);
-            transition { _ -> layers(s, p, factor, 0) }
+            |screen|::fill(
+                s,
+                p.view.indicator.x *| factor,
+                p.view.indicator.y *| factor,
+                p.view.indicator.width *| factor,
+                p.view.indicator.height *| factor,
+                p.view.indicator.color
+            );
+            transition {
+                _ -> layers(s, p, factor, 0)
+            }
         },
         _ -> {}
     }
 }
-machine layers(s: @mutable |screen|::Screen, p: @|runner|::Process, factor: u64, i: u64) terminates? {
+machine layers(
+    s: @mutable |screen|::Screen,
+    p: @|runner|::Process,
+    factor: u64,
+    i: u64
+)
+    terminates?
+{
     transition i < 8 {
         true -> {
             paint(s, @p.view.layers[i], factor, 0);
-            transition { _ -> layers(s, p, factor, i + 1) }
+            transition {
+                _ -> layers(s, p, factor, i + 1)
+            }
         },
         false -> {}
     }
 }
-machine paint(s: @mutable |screen|::Screen, layer: @|objects|::Layer, factor: u64, i: u64) terminates? {
+machine paint(
+    s: @mutable |screen|::Screen,
+    layer: @|objects|::Layer,
+    factor: u64,
+    i: u64
+)
+    terminates?
+{
     let w: u64 = layer.width;
     transition w > 0 && i < |objects|::PIXELS && i < w *| layer.height {
         true -> {
@@ -184,7 +308,9 @@ machine paint(s: @mutable |screen|::Screen, layer: @|objects|::Layer, factor: u6
                 },
                 false -> {}
             };
-            transition { _ -> paint(s, layer, factor, i + 1) }
+            transition {
+                _ -> paint(s, layer, factor, i + 1)
+            }
         },
         false -> {}
     }

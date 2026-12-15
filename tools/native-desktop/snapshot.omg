@@ -19,7 +19,13 @@ public data Image {
     bytes: [u8; 20480];
 }
 
-public machine encode(w: @|workspace|::Session, out: @mutable Image, serial: u64) terminates? {
+public machine encode(
+    w: @|workspace|::Session,
+    out: @mutable Image,
+    serial: u64
+)
+    terminates?
+{
     mutable empty: [u8; 20480];
     out.bytes = empty;
     put(out, 8, MAGIC, 0);
@@ -30,9 +36,17 @@ public machine encode(w: @|workspace|::Session, out: @mutable Image, serial: u64
     |window_archive|::reference(out, @w.placements);
     write_realms(w, out, 0);
     let sum: u64 = checksum(out, 8, 14695981039346656037);
-    transition { _ -> put(out, 0, sum, 0) }
+    transition {
+        _ -> put(out, 0, sum, 0)
+    }
 }
-machine write_realms(w: @|workspace|::Session, out: @mutable Image, i: u64) terminates? {
+machine write_realms(
+    w: @|workspace|::Session,
+    out: @mutable Image,
+    i: u64
+)
+    terminates?
+{
     transition i < 9 {
         true -> {
             let base: u64 = 64 + i * 2240;
@@ -50,25 +64,43 @@ machine write_realms(w: @|workspace|::Session, out: @mutable Image, i: u64) term
             if_present(w, out, i, 1);
             |cabinet_archive|::reference(out, @w.cabinets[i], i);
             |object_archive|::reference(out, @w.objects[i], i);
-            transition { _ -> write_realms(w, out, i + 1) }
+            transition {
+                _ -> write_realms(w, out, i + 1)
+            }
         },
         false -> {}
     }
 }
-machine if_present(w: @|workspace|::Session, out: @mutable Image, i: u64, k: u64)
-requires i < 9 && k < 2 terminates? {
+machine if_present(
+    w: @|workspace|::Session,
+    out: @mutable Image,
+    i: u64,
+    k: u64
+)
+    requires i < 9 && k < 2
+    terminates?
+{
     let n: u64 = w.shelves[i].items[k].length;
     transition n > 0 && n <= 2097152 {
         true -> {
             let base: u64 = 64 + i * 2240 + 2168 + k * 16;
             put(out, base, n, 0);
             let hash: u64 = |archive|::digest(@w.shelves[i].items[k]);
-            transition { _ -> put(out, base + 8, hash, 0) }
+            transition {
+                _ -> put(out, base + 8, hash, 0)
+            }
         },
         false -> {}
     }
 }
-machine write_notes(r: @|workspace|::Realm, out: @mutable Image, base: u64, i: u64) terminates? {
+machine write_notes(
+    r: @|workspace|::Realm,
+    out: @mutable Image,
+    base: u64,
+    i: u64
+)
+    terminates?
+{
     transition i < r.notes.count && i < 8 {
         true -> {
             let at: u64 = base +| i * 264;
@@ -76,7 +108,9 @@ machine write_notes(r: @|workspace|::Realm, out: @mutable Image, base: u64, i: u
             put(out, at, r.notes.revisions[i], 0);
             put(out, at +| 8, n, 0);
             copy_in(out, at +| 16, @r.notes.records[i].bytes[..], n, 0);
-            transition { _ -> write_notes(r, out, base, i + 1) }
+            transition {
+                _ -> write_notes(r, out, base, i + 1)
+            }
         },
         false -> {}
     }
@@ -84,26 +118,42 @@ machine write_notes(r: @|workspace|::Realm, out: @mutable Image, base: u64, i: u
 
 // Zero is reserved for a missing or damaged slot. The checksum detects torn
 // writes. It makes no authenticity claim about files supplied by the host.
-public machine sequence(src: @Image) -> u64 terminates? {
-    transition word(src, 8) == MAGIC && word(src, 24) <= 3
-        && word(src, 0) == checksum(src, 8, 14695981039346656037) {
+public machine sequence(
+    src: @Image
+) -> u64
+    terminates?
+{
+    transition word(src, 8) == MAGIC && word(src, 24) <= 3 && word(src, 0) == checksum(src, 8, 14695981039346656037) {
         true -> word(src, 16),
         false -> (0)
     }
 }
-public machine restore(w: @mutable |workspace|::Session, src: @Image) -> bool terminates? {
+public machine restore(
+    w: @mutable |workspace|::Session,
+    src: @Image
+) -> bool
+    terminates?
+{
     transition sequence(src) != 0 && w.depth == 0 {
         true -> {
             w.picker.directory.users = word(src, 24);
             w.destination = word(src, 32);
             let blank: |memory|::Book;
             w.placements = blank;
-            transition { _ -> read_realms(w, src, 0) }
+            transition {
+                _ -> read_realms(w, src, 0)
+            }
         },
         false -> (false)
     }
 }
-machine read_realms(w: @mutable |workspace|::Session, src: @Image, i: u64) -> bool terminates? {
+machine read_realms(
+    w: @mutable |workspace|::Session,
+    src: @Image,
+    i: u64
+) -> bool
+    terminates?
+{
     transition i < 9 {
         true -> {
             let base: u64 = 64 + i * 2240;
@@ -111,11 +161,18 @@ machine read_realms(w: @mutable |workspace|::Session, src: @Image, i: u64) -> bo
             r.revision = word(src, base);
             copy_out(src, base + 8, @mutable r.color[..], 6, 0);
             r.notes.count = word(src, base + 16);
-            r.config = |settings|::Record { revision: word(src, base + 2144),
-                margin: word(src, base + 2152), height: word(src, base + 2160) };
+            r.config = |settings|::Record {
+                revision: word(src, base + 2144),
+                margin: word(src, base + 2152),
+                height: word(src, base + 2160)
+            };
             let original: bool = r.config.revision == 0 && r.config.margin == 0 && r.config.height == 0;
-            transition (original || |settings|::valid(r.config)) && r.notes.count <= 8 && (r.revision == 0 || |colors|::valid(6, @r.color))
-                && read_notes(@mutable r, src, base + 32, 0) {
+            transition (original || |settings|::valid(r.config)) && r.notes.count <= 8 && (r.revision == 0 || |colors|::valid(6, @r.color)) && read_notes(
+                    @mutable r,
+                    src,
+                    base + 32,
+                    0
+                ) {
                 true -> {
                     w.realms[i] = r;
                     // A failed newer bank may have restored only a prefix.
@@ -123,7 +180,9 @@ machine read_realms(w: @mutable |workspace|::Session, src: @Image, i: u64) -> bo
                     let blank: |cabinet|::Cabinet;
                     w.cabinets[i] = blank;
                     |object_archive|::reset(@mutable w.objects[i]);
-                    transition { _ -> read_realms(w, src, i + 1) }
+                    transition {
+                        _ -> read_realms(w, src, i + 1)
+                    }
                 },
                 false -> (false)
             }
@@ -131,7 +190,14 @@ machine read_realms(w: @mutable |workspace|::Session, src: @Image, i: u64) -> bo
         false -> (true)
     }
 }
-machine read_notes(r: @mutable |workspace|::Realm, src: @Image, base: u64, i: u64) -> bool terminates? {
+machine read_notes(
+    r: @mutable |workspace|::Realm,
+    src: @Image,
+    base: u64,
+    i: u64
+) -> bool
+    terminates?
+{
     transition i < r.notes.count && i < 8 {
         true -> {
             let at: u64 = base +| i * 264;
@@ -148,15 +214,33 @@ machine read_notes(r: @mutable |workspace|::Realm, src: @Image, base: u64, i: u6
     }
 }
 
-public machine checksum(src: @Image, i: u64, h: u64) -> u64 terminates? {
+public machine checksum(
+    src: @Image,
+    i: u64,
+    h: u64
+) -> u64
+    terminates?
+{
     transition i < SIZE {
         true -> checksum(src, i + 1, (h ^ (src.bytes[i] as u64)) *% 1099511628211),
         false -> (h)
     }
 }
-public machine word(src: @Image, base: u64) -> u64 terminates? {
+public machine word(
+    src: @Image,
+    base: u64
+) -> u64
+    terminates?
+{
     read(src, base, 0, 0)
-    machine read(src: @Image, base: u64, value: u64, i: u64) -> u64 terminates? {
+    machine read(
+        src: @Image,
+        base: u64,
+        value: u64,
+        i: u64
+    ) -> u64
+        terminates?
+    {
         let at: u64 = base +| i;
         transition i < 8 && at < SIZE {
             true -> read(src, base, value | ((src.bytes[at] as u64) <<% (8 * i)), i + 1),
@@ -164,32 +248,61 @@ public machine word(src: @Image, base: u64) -> u64 terminates? {
         }
     }
 }
-public machine put(out: @mutable Image, base: u64, value: u64, i: u64) terminates? {
+public machine put(
+    out: @mutable Image,
+    base: u64,
+    value: u64,
+    i: u64
+)
+    terminates?
+{
     let at: u64 = base +| i;
     transition i < 8 && at < SIZE {
         true -> {
             out.bytes[at] = (value & 255) as u8;
-            transition { _ -> put(out, base, value >> 8, i + 1) }
+            transition {
+                _ -> put(out, base, value >> 8, i + 1)
+            }
         },
         false -> {}
     }
 }
-public machine copy_in(out: @mutable Image, base: u64, data_bytes: @[u8], n: u64, i: u64) terminates? {
+public machine copy_in(
+    out: @mutable Image,
+    base: u64,
+    data_bytes: @[u8],
+    n: u64,
+    i: u64
+)
+    terminates?
+{
     let at: u64 = base +| i;
     transition i < n && i < data_bytes.length && at < SIZE {
         true -> {
             out.bytes[at] = data_bytes[i];
-            transition { _ -> copy_in(out, base, data_bytes, n, i +| 1) }
+            transition {
+                _ -> copy_in(out, base, data_bytes, n, i +| 1)
+            }
         },
         false -> {}
     }
 }
-public machine copy_out(src: @Image, base: u64, buffer: @mutable [u8], n: u64, i: u64) terminates? {
+public machine copy_out(
+    src: @Image,
+    base: u64,
+    buffer: @mutable [u8],
+    n: u64,
+    i: u64
+)
+    terminates?
+{
     let at: u64 = base +| i;
     transition i < n && i < buffer.length && at < SIZE {
         true -> {
             buffer[i] = src.bytes[at];
-            transition { _ -> copy_out(src, base, buffer, n, i +| 1) }
+            transition {
+                _ -> copy_out(src, base, buffer, n, i +| 1)
+            }
         },
         false -> {}
     }

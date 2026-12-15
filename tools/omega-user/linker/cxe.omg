@@ -12,27 +12,49 @@ use {system}/filesystem.omg as fs;
 use {system}/filesystem_host.omg as paths;
 use parse.omg as p;
 
-public machine stack(pages: u64) -> u64 reaches none {
-    match pages == 0 { true -> |geometry|::DEFAULT_STACK_PAGES, false -> pages }
+public machine stack(
+    pages: u64
+) -> u64
+    reaches none
+{
+    match pages == 0 {
+        true -> |geometry|::DEFAULT_STACK_PAGES,
+        false -> pages
+    }
 }
 
 // The decoder establishes that both 32-byte slots follow the mapped data.
 // Never truncate or rewrite the mapped image. A short read or write fails.
-public machine resources(path: @[u8], slots: @[u8; 64], install: bool) -> bool
-blocks? terminates?
-reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+public machine resources(
+    path: @[u8],
+    slots: @[u8; 64],
+    install: bool
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     transition |bytes|::no_nul(path) {
         true -> blocks? access(path, slots, install),
         false -> false
     }
-    machine access(path: @[u8], slots: @[u8; 64], install: bool) -> bool
-    requires |bytes|::no_nul(path)
-    blocks? terminates?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    machine access(
+        path: @[u8],
+        slots: @[u8; 64],
+        install: bool
+    ) -> bool
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let opts: |fs|::OpenOptions = |fs|::OpenOptions {
-            read: true, write: install, append: false, truncate: false, create: false, create_new: false
+            read: true,
+            write: install,
+            append: false,
+            truncate: false,
+            create: false,
+            create_new: false
         };
         transition blocks? |fs|::Filesystem::open_with(path as + |paths|::Path, opts) {
             |fs|::OpenResult::Ok { file } -> {
@@ -45,9 +67,15 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             _ -> false
         }
     }
-    machine transfer(file: @|fs|::File, slots: @[u8; 64], install: bool) -> bool
-    blocks? terminates?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+    machine transfer(
+        file: @|fs|::File,
+        slots: @[u8; 64],
+        install: bool
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery
+    {
         mutable first: [u8; 64];
         mutable header: |executable|::Header;
         let length: i64 = match blocks? |fs|::Filesystem::metadata($file) {
@@ -58,74 +86,106 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             |fs|::IoResult::Ok { count } -> count == 64,
             _ -> false
         };
-        transition read && length >= 64 && length < 2097152
-            && |executable|::decode(@first[..], length as u64, false, @mutable header)
-            && header.end == (length - 64) as u64 {
-            true -> match install {
-                true -> match blocks? |fs|::Filesystem::write_at($file, @slots[..], length - 64) {
-                    |fs|::IoResult::Ok { count } -> count == 64,
-                    _ -> false
+        transition read && length >= 64 && length < 2097152 && |executable|::decode(@first[..], length as u64, false, @mutable header) && header.end == (length - 64) as u64 {
+            true ->
+                match install {
+                    true ->
+                        match blocks? |fs|::Filesystem::write_at($file, @slots[..], length - 64) {
+                            |fs|::IoResult::Ok { count } -> count == 64,
+                            _ -> false
+                        },
+                    false ->
+                        match blocks? |fs|::Filesystem::read_at($file, @mutable first[..], 64, length - 64) {
+                            |fs|::IoResult::Ok { count } -> count == 64 && |p|::bytes_eq(@first[..], @slots[..]),
+                            _ -> false
+                        }
                 },
-                false -> match blocks? |fs|::Filesystem::read_at($file, @mutable first[..], 64, length - 64) {
-                    |fs|::IoResult::Ok { count } -> count == 64 && |p|::bytes_eq(@first[..], @slots[..]),
-                    _ -> false
-                }
-            },
             false -> false
         }
     }
 }
 
-public machine verify(path: @[u8], pages: u64, expected: @|p|::TextBuf, slots: @[u8; 64]) -> bool
-blocks? terminates?
-reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+public machine verify(
+    path: @[u8],
+    pages: u64,
+    expected: @|p|::TextBuf,
+    slots: @[u8; 64]
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     transition |bytes|::no_nul(path) {
         true -> blocks? check_file(path, pages, expected, slots),
         false -> false
     }
-    machine check_file(path: @[u8], pages: u64, expected: @|p|::TextBuf, slots: @[u8; 64]) -> bool
-    requires |bytes|::no_nul(path)
-    blocks? terminates?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    machine check_file(
+        path: @[u8],
+        pages: u64,
+        expected: @|p|::TextBuf,
+        slots: @[u8; 64]
+    ) -> bool
+        requires |bytes|::no_nul(path)
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         mutable file: [u8; 2097152];
         transition blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable file[..], 2097152) {
-            |fs|::IoResult::Ok { count } -> match count >= 64 && count < 2097152 {
-                true -> |p|::bytes_eq(@file[count - 64..count], @slots[..])
-                    && validate(@file[0..count], pages, expected),
-                false -> false
-            },
+            |fs|::IoResult::Ok { count } ->
+                match count >= 64 && count < 2097152 {
+                    true -> |p|::bytes_eq(@file[count - 64..count], @slots[..]) && validate(@file[0..count], pages, expected),
+                    false -> false
+                },
             _ -> false
         }
     }
 }
 
-machine validate(file: @[u8], pages: u64, expected: @|p|::TextBuf) -> bool terminates? {
+machine validate(
+    file: @[u8],
+    pages: u64,
+    expected: @|p|::TextBuf
+) -> bool
+    terminates?
+{
     transition |executable|::recognizes(file) {
-        true -> match |program|::parse(file, false) {
-            |geometry|::ImageOutcome::Ok { image } -> image.stack_pages == stack(pages)
-                && declaration(file, image.segments[1].file_offset, image.segments[1].file_size, expected),
-            _ -> false
-        },
+        true ->
+            match |program|::parse(file, false) {
+                |geometry|::ImageOutcome::Ok { image } ->
+                    image.stack_pages == stack(pages) && declaration(file, image.segments[1].file_offset, image.segments[1].file_size, expected),
+                _ -> false
+            },
         false -> false
     }
 }
 
-machine declaration(file: @[u8], start: u64, size: u64, expected: @|p|::TextBuf) -> bool {
+machine declaration(
+    file: @[u8],
+    start: u64,
+    size: u64,
+    expected: @|p|::TextBuf
+) -> bool {
     mutable record: [u8; 168];
     mutable decl: |types|::Declaration;
-    expected.len <= size && expected.len <= 168
-        && compare(file, start, expected, @mutable record, 0)
-        && |imports|::decode(@record, expected.len, @mutable decl)
-    machine compare(file: @[u8], start: u64, expected: @|p|::TextBuf, record: @mutable [u8; 168], i: u64) -> bool
-    terminates by i -> |nat|::Nat::IncreasingTo(168u64) {
+    expected.len <= size && expected.len <= 168 && compare(file, start, expected, @mutable record, 0) && |imports|::decode(@record, expected.len, @mutable decl)
+    machine compare(
+        file: @[u8],
+        start: u64,
+        expected: @|p|::TextBuf,
+        record: @mutable [u8; 168],
+        i: u64
+    ) -> bool
+        terminates by i -> |nat|::Nat::IncreasingTo(168u64)
+    {
         let at: u64 = start +| i;
         transition {
             i == expected.len -> true,
             i < 168 && at < file.length && file[at] == expected.bytes[i] -> {
                 record[i] = file[at];
-                transition { _ -> compare(file, start, expected, record, i + 1) }
+                transition {
+                    _ -> compare(file, start, expected, record, i + 1)
+                }
             },
             _ -> false
         }

@@ -12,8 +12,8 @@ use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
 use {system}/arguments.omg as args_svc;
-use {system}/console.omg as console;
-use {system}/stderr.omg as stderr;
+use {system}/console.omg;
+use {system}/stderr.omg;
 
 const MAX_ARGS: u64 = 64;
 
@@ -24,26 +24,39 @@ data Args {
     count: u64;
 }
 
-machine read_argv(out: @mutable Args)
-reaches |proc_auth|::ProcessArguments
-terminates? {
+machine read_argv(
+    out: @mutable Args
+)
+    reaches |proc_auth|::ProcessArguments
+    terminates?
+{
     out.count = 0;
     load(out, 0, 0);
 
-    machine load(out: @mutable Args, idx: u64, pos: u64)
-    requires idx <= MAX_ARGS && pos <= 4096
-    reaches |proc_auth|::ProcessArguments
-    terminates by MAX_ARGS - idx {
+    machine load(
+        out: @mutable Args,
+        idx: u64,
+        pos: u64
+    )
+        requires idx <= MAX_ARGS && pos <= 4096
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
         transition idx < MAX_ARGS {
             true -> read_one(out, idx, pos),
             false -> finish(out, idx)
         }
     }
 
-    machine read_one(out: @mutable Args, idx: u64, pos: u64)
-    requires idx < MAX_ARGS && pos <= 4096
-    reaches |proc_auth|::ProcessArguments
-    terminates by MAX_ARGS - idx {
+    machine read_one(
+        out: @mutable Args,
+        idx: u64,
+        pos: u64
+    )
+        requires idx < MAX_ARGS && pos <= 4096
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
         let res: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.buf[pos..4096]);
         transition res {
             |args_svc|::ArgumentRead::Ok { length } -> store(out, idx, pos, length),
@@ -52,38 +65,51 @@ terminates? {
         }
     }
 
-    machine store(out: @mutable Args, idx: u64, pos: u64, length: u64)
-    requires idx < MAX_ARGS && pos <= 4096
-    reaches |proc_auth|::ProcessArguments
-    terminates by MAX_ARGS - idx {
+    machine store(
+        out: @mutable Args,
+        idx: u64,
+        pos: u64,
+        length: u64
+    )
+        requires idx < MAX_ARGS && pos <= 4096
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
         let clen: u64 = |io|::clamp_u64(length, 4096 - pos);
         out.starts[idx] = pos;
         out.lens[idx] = clen;
         load(out, idx + 1, pos + clen);
     }
 
-    machine finish(out: @mutable Args, cnt: u64) {
+    machine finish(
+        out: @mutable Args,
+        cnt: u64
+    ) {
         out.count = cnt;
     }
 }
 
-machine arg_is(a: @Args, idx: u64, lit: @[u8]) -> bool
-requires idx < MAX_ARGS
-reaches none terminates? {
+machine arg_is(
+    a: @Args,
+    idx: u64,
+    lit: @[u8]
+) -> bool
+    requires idx < MAX_ARGS
+    reaches none
+    terminates?
+{
     let st_off: u64 = |io|::clamp_u64(a.starts[idx], 4096);
     let ln: u64 = |io|::clamp_u64(a.lens[idx], 4096 - st_off);
     |io|::slice_range_eq(@a.buf[..], st_off, st_off + ln, lit)
 }
 
-machine run_extract(path: @[u8]) -> i32
-blocks?
-reaches |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-    + |proc_auth|::StandardOutput
-    + |proc_auth|::StandardError
-terminates? {
+machine run_extract(
+    path: @[u8]
+) -> i32
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates?
+{
     mutable out: |io|::OutBuf;
     |io|::out_slice(@mutable out, "{\"storage\": ");
     |io|::flush_stdout(@mutable out);
@@ -100,48 +126,58 @@ terminates? {
         true -> 0,
         false -> fail_extract()
     }
-    machine fail_extract() -> i32 reaches |proc_auth|::StandardError {
+    machine fail_extract(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line("desktop-timing: failed to read serial log");
         1
     }
 }
 
-machine run_summarize(serial_path: @[u8], out_dir: @[u8], boot_arg: @[u8]) -> i32
-blocks?
-reaches |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-    + |proc_auth|::StandardOutput
-    + |proc_auth|::StandardError
-terminates? {
+machine run_summarize(
+    serial_path: @[u8],
+    out_dir: @[u8],
+    boot_arg: @[u8]
+) -> i32
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates?
+{
     let br: |io|::U64Res = |io|::parse_u64_exact(boot_arg);
     transition br.ok {
         true -> blocks? go(serial_path, out_dir, br.val),
         false -> bad_boot()
     }
-    machine bad_boot() -> i32 reaches |proc_auth|::StandardError {
+    machine bad_boot(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line("desktop-timing: invalid boot number");
         1
     }
-    machine go(serial_path: @[u8], out_dir: @[u8], boot: u64) -> i32
-    blocks?
-    reaches |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-    terminates? {
+    machine go(
+        serial_path: @[u8],
+        out_dir: @[u8],
+        boot: u64
+    ) -> i32
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
         let res: |st|::SumResult = blocks? |st|::summarize_files(serial_path, out_dir, boot);
         transition res.ok {
             true -> print_summary(res.spans, res.io_samples),
             false -> print_err(res.err_code)
         }
     }
-    machine print_summary(spans: u64, io_samples: u64) -> i32
-    reaches |proc_auth|::StandardOutput
-    terminates? {
+    machine print_summary(
+        spans: u64,
+        io_samples: u64
+    ) -> i32
+        reaches |proc_auth|::StandardOutput
+        terminates?
+    {
         mutable out: |io|::OutBuf;
         |io|::out_slice(@mutable out, "TIMING: ");
         |io|::out_u64(@mutable out, spans);
@@ -151,9 +187,12 @@ terminates? {
         |io|::flush_stdout(@mutable out);
         0
     }
-    machine print_err(code: u8) -> i32
-    reaches |proc_auth|::StandardError
-    terminates? {
+    machine print_err(
+        code: u8
+    ) -> i32
+        reaches |proc_auth|::StandardError
+        terminates?
+    {
         mutable out: |io|::OutBuf;
         |io|::out_slice(@mutable out, "desktop-timing: summarize failed (code ");
         |io|::out_u64(@mutable out, code as u64);
@@ -164,29 +203,40 @@ terminates? {
     }
 }
 
-machine ends_with_json(p: @[u8]) -> bool reaches none terminates? {
+machine ends_with_json(
+    p: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
     transition p.length >= 5 {
         true -> |io|::slice_range_eq(p, p.length - 5, p.length, ".json"),
         false -> false
     }
 }
 
-machine report_one_file(path: @[u8], jbuf: @mutable |io|::JsonBuf, out: @mutable |io|::OutBuf) -> bool
-blocks?
-reaches |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-    + |proc_auth|::StandardOutput
-terminates? {
+machine report_one_file(
+    path: @[u8],
+    jbuf: @mutable |io|::JsonBuf,
+    out: @mutable |io|::OutBuf
+) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput
+    terminates?
+{
     let ok_r: bool = blocks? |io|::read_json_file(path, jbuf);
     transition ok_r {
         true -> do_format(path, jbuf, out),
         false -> false
     }
-    machine do_format(path: @[u8], jbuf: @mutable |io|::JsonBuf, out: @mutable |io|::OutBuf) -> bool
-    reaches |proc_auth|::StandardOutput
-    terminates? {
+    machine do_format(
+        path: @[u8],
+        jbuf: @mutable |io|::JsonBuf,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+        reaches |proc_auth|::StandardOutput
+        terminates?
+    {
         let jlen: u64 = |io|::clamp_u64(jbuf.len, |io|::JSON_CAP);
         let bstart: u64 = |io|::basename_start(path);
         |io|::out_reset(out);
@@ -196,22 +246,25 @@ terminates? {
             false -> false
         }
     }
-    machine flush_ok(out: @mutable |io|::OutBuf) -> bool
-    reaches |proc_auth|::StandardOutput {
+    machine flush_ok(
+        out: @mutable |io|::OutBuf
+    ) -> bool
+        reaches |proc_auth|::StandardOutput
+    {
         |io|::flush_stdout(out);
         true
     }
 }
 
-machine report_dir(dir: @[u8], jbuf: @mutable |io|::JsonBuf, out: @mutable |io|::OutBuf) -> bool
-blocks?
-reaches |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-    + |fs_auth|::FilesystemMetadataQuery
-    + |proc_auth|::StandardOutput
-terminates? {
+machine report_dir(
+    dir: @[u8],
+    jbuf: @mutable |io|::JsonBuf,
+    out: @mutable |io|::OutBuf
+) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardOutput
+    terminates?
+{
     mutable p: |io|::PathBuf;
     blocks? probe_boots(dir, 0, @mutable p, jbuf, out)
     machine probe_boots(
@@ -221,15 +274,11 @@ terminates? {
         jbuf: @mutable |io|::JsonBuf,
         out: @mutable |io|::OutBuf
     ) -> bool
-    requires boot <= 10
-    blocks?
-    reaches |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-        + |proc_auth|::StandardOutput
-    terminates? {
+        requires boot <= 10
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardOutput
+        terminates?
+    {
         transition boot < 10 {
             true -> blocks? try_boot(dir, boot, p, jbuf, out),
             false -> true
@@ -242,15 +291,11 @@ terminates? {
         jbuf: @mutable |io|::JsonBuf,
         out: @mutable |io|::OutBuf
     ) -> bool
-    requires boot < 10
-    blocks?
-    reaches |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-        + |proc_auth|::StandardOutput
-    terminates? {
+        requires boot < 10
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardOutput
+        terminates?
+    {
         |io|::path_join_sep(p, dir);
         |io|::path_push_slice(p, "boot-");
         |io|::path_push_u64(p, boot);
@@ -262,10 +307,14 @@ terminates? {
             false -> blocks? probe_boots(dir, boot + 1, p, jbuf, out)
         }
     }
-    machine check_exist(p: @mutable |io|::PathBuf, plen: u64) -> bool
-    requires plen <= |io|::PATH_CAP
-    blocks?
-    reaches |fs_auth|::FilesystemMetadataQuery {
+    machine check_exist(
+        p: @mutable |io|::PathBuf,
+        plen: u64
+    ) -> bool
+        requires plen <= |io|::PATH_CAP
+        blocks?
+        reaches |fs_auth|::FilesystemMetadataQuery
+    {
         transition p.overflow {
             true -> false,
             false -> blocks? |io|::file_exists(@p.bytes[0..plen])
@@ -279,15 +328,11 @@ terminates? {
         jbuf: @mutable |io|::JsonBuf,
         out: @mutable |io|::OutBuf
     ) -> bool
-    requires boot < 10 && plen <= |io|::PATH_CAP
-    blocks?
-    reaches |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-        + |proc_auth|::StandardOutput
-    terminates? {
+        requires boot < 10 && plen <= |io|::PATH_CAP
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardOutput
+        terminates?
+    {
         let ok: bool = blocks? report_one_file(@p.bytes[0..plen], jbuf, out);
         transition ok {
             true -> blocks? probe_boots(dir, boot + 1, p, jbuf, out),
@@ -296,17 +341,14 @@ terminates? {
     }
 }
 
-machine run_report(a: @Args) -> i32
-requires a.count >= 2
-blocks?
-reaches |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-    + |fs_auth|::FilesystemMetadataQuery
-    + |proc_auth|::StandardOutput
-    + |proc_auth|::StandardError
-terminates? {
+machine run_report(
+    a: @Args
+) -> i32
+    requires a.count >= 2
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates?
+{
     mutable jbuf: |io|::JsonBuf;
     mutable out: |io|::OutBuf;
     let cnt: u64 = |io|::clamp_u64(a.count, MAX_ARGS);
@@ -315,22 +357,26 @@ terminates? {
         true -> 0,
         false -> fail_rep()
     }
-    machine run_checked(a: @Args, cnt: u64, jbuf: @mutable |io|::JsonBuf, out: @mutable |io|::OutBuf) -> bool
-    requires cnt <= MAX_ARGS
-    blocks?
-    reaches |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-        + |proc_auth|::StandardOutput
-    terminates? {
+    machine run_checked(
+        a: @Args,
+        cnt: u64,
+        jbuf: @mutable |io|::JsonBuf,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+        requires cnt <= MAX_ARGS
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardOutput
+        terminates?
+    {
         transition cnt >= 2 {
             true -> blocks? walk_args(a, 2, cnt, jbuf, out),
             false -> false
         }
     }
-    machine fail_rep() -> i32 reaches |proc_auth|::StandardError {
+    machine fail_rep(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line("desktop-timing: failed to report latency json");
         1
     }
@@ -341,15 +387,11 @@ terminates? {
         jbuf: @mutable |io|::JsonBuf,
         out: @mutable |io|::OutBuf
     ) -> bool
-    requires cnt <= MAX_ARGS && i <= cnt
-    blocks?
-    reaches |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-        + |proc_auth|::StandardOutput
-    terminates? {
+        requires cnt <= MAX_ARGS && i <= cnt
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardOutput
+        terminates?
+    {
         transition i < cnt {
             true -> blocks? handle_arg(a, i, cnt, jbuf, out),
             false -> true
@@ -362,15 +404,11 @@ terminates? {
         jbuf: @mutable |io|::JsonBuf,
         out: @mutable |io|::OutBuf
     ) -> bool
-    requires cnt <= MAX_ARGS && i < cnt
-    blocks?
-    reaches |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-        + |proc_auth|::StandardOutput
-    terminates? {
+        requires cnt <= MAX_ARGS && i < cnt
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardOutput
+        terminates?
+    {
         let s: u64 = |io|::clamp_u64(a.starts[i], 4096);
         let l: u64 = |io|::clamp_u64(a.lens[i], 4096 - s);
         let arg: @[u8] = @a.buf[s..(s + l)];
@@ -380,15 +418,15 @@ terminates? {
             false -> false
         }
     }
-    machine dispatch_one(arg: @[u8], jbuf: @mutable |io|::JsonBuf, out: @mutable |io|::OutBuf) -> bool
-    blocks?
-    reaches |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-        + |proc_auth|::StandardOutput
-    terminates? {
+    machine dispatch_one(
+        arg: @[u8],
+        jbuf: @mutable |io|::JsonBuf,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardOutput
+        terminates?
+    {
         transition ends_with_json(arg) {
             true -> blocks? report_one_file(arg, jbuf, out),
             false -> blocks? report_dir(arg, jbuf, out)
@@ -397,123 +435,111 @@ terminates? {
 }
 
 public machine main()
-blocks?
-reaches |proc_auth|::ProcessArguments
-    + |proc_auth|::StandardOutput
-    + |proc_auth|::StandardError
-    + |proc_exit|::ProcessExit
-    + |fs_auth|::FilesystemContentRead
-    + |fs_auth|::FilesystemContentWrite
-    + |fs_auth|::FilesystemMetadataMutation
-    + |fs_auth|::FilesystemNamespaceMutation
-    + |fs_auth|::FilesystemMetadataQuery
-terminates? {
+    blocks?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |proc_exit|::ProcessExit + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
+    terminates?
+{
     mutable a: Args;
     read_argv(@mutable a);
     let code: i32 = blocks? dispatch(@a);
     |proc_exit|::ProcessExit::exit_process(code);
-    machine usage() -> i32 reaches |proc_auth|::StandardError {
+    machine usage(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line("usage: desktop-timing [--self-test | extract <serial> | summarize <serial> <out-dir> <boot> | report <dir-or-json>...]");
         2
     }
-    machine dispatch(a: @Args) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-    terminates? {
+    machine dispatch(
+        a: @Args
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
+        terminates?
+    {
         transition a.count >= 2 {
             true -> blocks? check_self_test(a),
             false -> usage()
         }
     }
-    machine check_self_test(a: @Args) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-    terminates? {
+    machine check_self_test(
+        a: @Args
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
+        terminates?
+    {
         transition arg_is(a, 1, "--self-test") {
             true -> do_self_test(),
             false -> blocks? check_extract(a)
         }
     }
-    machine do_self_test() -> i32
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
-    terminates? {
+    machine do_self_test(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
         transition |dt|::run_self_tests() {
             true -> pass_self_test(),
             false -> fail_self_test()
         }
     }
-    machine pass_self_test() -> i32 reaches |proc_auth|::StandardOutput {
+    machine pass_self_test(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput
+    {
         |console|::Console::write_line("desktop-timing: self-test passed (7/7)");
         0
     }
-    machine fail_self_test() -> i32 reaches |proc_auth|::StandardError {
+    machine fail_self_test(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line("desktop-timing: self-test FAILED");
         1
     }
-    machine check_extract(a: @Args) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-    terminates? {
+    machine check_extract(
+        a: @Args
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
+        terminates?
+    {
         transition arg_is(a, 1, "extract") && a.count == 3 {
             true -> blocks? call_extract(a),
             false -> blocks? check_summarize(a)
         }
     }
-    machine call_extract(a: @Args) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine call_extract(
+        a: @Args
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let s: u64 = |io|::clamp_u64(a.starts[2], 4096);
         let l: u64 = |io|::clamp_u64(a.lens[2], 4096 - s);
         blocks? run_extract(@a.buf[s..(s + l)])
     }
-    machine check_summarize(a: @Args) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-    terminates? {
+    machine check_summarize(
+        a: @Args
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
+        terminates?
+    {
         transition arg_is(a, 1, "summarize") && a.count == 5 {
             true -> blocks? call_summarize(a),
             false -> blocks? check_report(a)
         }
     }
-    machine call_summarize(a: @Args) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    machine call_summarize(
+        a: @Args
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
         let s2: u64 = |io|::clamp_u64(a.starts[2], 4096);
         let l2: u64 = |io|::clamp_u64(a.lens[2], 4096 - s2);
         let s3: u64 = |io|::clamp_u64(a.starts[3], 4096);
@@ -522,16 +548,13 @@ terminates? {
         let l4: u64 = |io|::clamp_u64(a.lens[4], 4096 - s4);
         blocks? run_summarize(@a.buf[s2..(s2 + l2)], @a.buf[s3..(s3 + l3)], @a.buf[s4..(s4 + l4)])
     }
-    machine check_report(a: @Args) -> i32
-    blocks?
-    reaches |proc_auth|::StandardOutput
-        + |proc_auth|::StandardError
-        + |fs_auth|::FilesystemContentRead
-        + |fs_auth|::FilesystemContentWrite
-        + |fs_auth|::FilesystemMetadataMutation
-        + |fs_auth|::FilesystemNamespaceMutation
-        + |fs_auth|::FilesystemMetadataQuery
-    terminates? {
+    machine check_report(
+        a: @Args
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
+        terminates?
+    {
         transition arg_is(a, 1, "report") && a.count >= 3 {
             true -> blocks? run_report(a),
             false -> usage()

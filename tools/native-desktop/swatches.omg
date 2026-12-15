@@ -32,33 +32,70 @@ public data Task {
     waiting: bool;
 }
 
-public machine run(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, focus: bool) -> bool terminates? {
-    match focus { true -> { t.epoch = t.epoch +| 1; }, false -> {} };
-    let reply: |op|::Reply = match t.waiting { true -> |op|::Reply::Wake, false -> |op|::Reply::Complete };
-    transition { _ -> drive(b, t, s, e, reply, 0, 128) }
+public machine run(
+    b: @mutable |bus|::Bus,
+    t: @mutable Task,
+    s: @mutable |screen|::Screen,
+    e: |screen|::Event,
+    focus: bool
+) -> bool
+    terminates?
+{
+    match focus {
+        true -> {
+            t.epoch = t.epoch +| 1;
+        },
+        false -> {}
+    };
+    let reply: |op|::Reply = match t.waiting {
+        true -> |op|::Reply::Wake,
+        false -> |op|::Reply::Complete
+    };
+    transition {
+        _ -> drive(b, t, s, e, reply, 0, 128)
+    }
 }
 
-machine drive(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event,
-    reply: |op|::Reply, status: u64, remaining: u64) -> bool terminates? {
+machine drive(
+    b: @mutable |bus|::Bus,
+    t: @mutable Task,
+    s: @mutable |screen|::Screen,
+    e: |screen|::Event,
+    reply: |op|::Reply,
+    status: u64,
+    remaining: u64
+) -> bool
+    terminates?
+{
     let done: |op|::Completion = |op|::Completion { transport_status: status, reply: reply };
     let cmd: |op|::Command = |app|::advance(@mutable t.app, @done);
     transition {
         remaining == 0 || cmd in |op|::Command::Exit -> retire(t),
-        cmd in |op|::Command::Wait -> { t.waiting = true; true },
+        cmd in |op|::Command::Wait -> {
+            t.waiting = true;
+            true
+        },
         cmd in |op|::Command::AcquireInteraction || cmd in |op|::Command::AcquireStorage -> {
             let result: u64 = |acquisition|::acquire(b, @mutable t.rights, cmd in |op|::Command::AcquireStorage, true, 1, 1);
-            transition { _ -> drive(b, t, s, e, |op|::Reply::Complete, result, remaining -| 1) }
+            transition {
+                _ -> drive(b, t, s, e, |op|::Reply::Complete, result, remaining -| 1)
+            }
         },
         !|acquisition|::available(b, @t.rights, true) -> retire(t),
         _ -> {
             let result: |op|::Reply = execute(b, t, s, e, cmd);
             let next: |screen|::Event = match cmd in |op|::Command::Poll {
-                true -> |screen|::Event { kind: 0, a: 0, b: 0 }, false -> e
+                true -> |screen|::Event { kind: 0, a: 0, b: 0 },
+                false -> e
             };
-            transition { _ -> drive(b, t, s, next, result, 0, remaining -| 1) }
+            transition {
+                _ -> drive(b, t, s, next, result, 0, remaining -| 1)
+            }
         }
     }
-    machine retire(t: @mutable Task) -> bool {
+    machine retire(
+        t: @mutable Task
+    ) -> bool {
         mutable empty: |acquisition|::Rights;
         t.rights = empty;
         mutable fresh: |local_state|::State;
@@ -68,7 +105,15 @@ machine drive(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Sc
     }
 }
 
-machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::Screen, e: |screen|::Event, cmd: |op|::Command) -> |op|::Reply terminates? {
+machine execute(
+    b: @mutable |bus|::Bus,
+    t: @mutable Task,
+    s: @mutable |screen|::Screen,
+    e: |screen|::Event,
+    cmd: |op|::Command
+) -> |op|::Reply
+    terminates?
+{
     transition cmd {
         |op|::Command::Poll -> decode(cmd, |presentation|::view(b, s, t.epoch, e, true)),
         |op|::Command::View -> decode(cmd, |presentation|::view(b, s, t.epoch, e, false)),
@@ -90,9 +135,14 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
         },
         |op|::Command::Image { epoch, surface, x, y, asset } -> {
             match asset {
-                |op|::Asset::Checker -> { t.checker_x = x; t.checker_y = y; },
+                |op|::Asset::Checker -> {
+                    t.checker_x = x;
+                    t.checker_y = y;
+                },
                 |op|::Asset::Close { width } -> {
-                    t.close_x = x; t.close_y = y; t.close_width = width;
+                    t.close_x = x;
+                    t.close_y = y;
+                    t.close_width = width;
                     asset_at(s, x, y, width, width *| 16, false, 0);
                 }
             };
@@ -102,14 +152,22 @@ machine execute(b: @mutable |bus|::Bus, t: @mutable Task, s: @mutable |screen|::
     }
 }
 
-machine stored(b: @mutable |bus|::Bus, t: @mutable Task, cmd: |op|::Command) -> |op|::Reply {
+machine stored(
+    b: @mutable |bus|::Bus,
+    t: @mutable Task,
+    cmd: |op|::Command
+) -> |op|::Reply {
     mutable request: [u64; 8] = |requests|::encode(cmd);
     mutable payload: |loan|::Record;
     match cmd {
         |op|::Command::Publish { object, revision, realm, bytes } -> {
             payload.length = 6;
-            payload.bytes[0] = bytes[0]; payload.bytes[1] = bytes[1]; payload.bytes[2] = bytes[2];
-            payload.bytes[3] = bytes[3]; payload.bytes[4] = bytes[4]; payload.bytes[5] = bytes[5];
+            payload.bytes[0] = bytes[0];
+            payload.bytes[1] = bytes[1];
+            payload.bytes[2] = bytes[2];
+            payload.bytes[3] = bytes[3];
+            payload.bytes[4] = bytes[4];
+            payload.bytes[5] = bytes[5];
         },
         _ -> {}
     };
@@ -124,48 +182,100 @@ machine stored(b: @mutable |bus|::Bus, t: @mutable Task, cmd: |op|::Command) -> 
         false -> decode(cmd, |binding|::failed())
     }
 }
-machine serve(t: @mutable Task, frame: @[u64; 8], payload: @|loan|::Record) -> [u64; 8] {
+machine serve(
+    t: @mutable Task,
+    frame: @[u64; 8],
+    payload: @|loan|::Record
+) -> [u64; 8] {
     let id: u64 = frame[1];
-    let count: u64 = match t.revision != 0 { true -> 1, false -> 0 };
+    let count: u64 = match t.revision != 0 {
+        true -> 1,
+        false -> 0
+    };
     transition {
         frame[0] == |code|::LIST && id == 1 -> ([0, count, count, 0, 0, 0, 0, 0]),
-        frame[0] == |code|::READ && id == 1 && count == 1 && frame[4] == 6 ->
-            ([0, id, t.revision, 6, packed(t.bytes), 0, 0, 0]),
+        frame[0] == |code|::READ && id == 1 && count == 1 && frame[4] == 6 -> ([0, id, t.revision, 6, packed(t.bytes), 0, 0, 0]),
         frame[0] != |code|::PUBLISH || t.read_only || payload.length != 6 || frame[4] != 6 || frame[3] != 1 -| count -> |binding|::denied(),
         frame[2] != t.revision || id != count || t.revision == 0xffffffffffffffffu64 -> |binding|::failed(),
         _ -> {
-            t.bytes = [payload.bytes[0], payload.bytes[1], payload.bytes[2], payload.bytes[3], payload.bytes[4], payload.bytes[5]];
+            t.bytes = [
+                payload.bytes[0],
+                payload.bytes[1],
+                payload.bytes[2],
+                payload.bytes[3],
+                payload.bytes[4],
+                payload.bytes[5]
+            ];
             t.revision = t.revision +| 1;
             [0, 1, t.revision, 6, 0, 0, 0, 0]
         }
     }
 }
-machine packed(bytes: [u8; 6]) -> u64 {
-    (bytes[0] as u64) | ((bytes[1] as u64) << 8) | ((bytes[2] as u64) << 16)
-        | ((bytes[3] as u64) << 24) | ((bytes[4] as u64) << 32) | ((bytes[5] as u64) << 40)
+machine packed(
+    bytes: [u8; 6]
+) -> u64 {
+    (bytes[0] as u64) | ((bytes[1] as u64) << 8) | ((bytes[2] as u64) << 16) | ((bytes[3] as u64) << 24) | ((bytes[4] as u64) << 32) | ((bytes[5] as u64) << 40)
 }
-machine rectangle(s: @mutable |screen|::Screen, r: |op|::Rectangle) terminates? {
+machine rectangle(
+    s: @mutable |screen|::Screen,
+    r: |op|::Rectangle
+)
+    terminates?
+{
     |screen|::fill(s, r.x, r.y, r.width, r.height, r.color)
 }
-machine asset_at(s: @mutable |screen|::Screen, x: u64, y: u64, w: u64, end: u64, checker: bool, i: u64) terminates? {
+machine asset_at(
+    s: @mutable |screen|::Screen,
+    x: u64,
+    y: u64,
+    w: u64,
+    end: u64,
+    checker: bool,
+    i: u64
+)
+    terminates?
+{
     transition i < end && w > 0 {
         true -> paint(s, x, y, w, end, checker, i),
         false -> {}
     }
-    machine paint(s: @mutable |screen|::Screen, x: u64, y: u64, w: u64, end: u64, checker: bool, i: u64)
-    requires w > 0 terminates? {
-        let color: u64 = match checker { true -> |pixels|::checker(i), false -> |pixels|::close_pixel(w, i) };
+    machine paint(
+        s: @mutable |screen|::Screen,
+        x: u64,
+        y: u64,
+        w: u64,
+        end: u64,
+        checker: bool,
+        i: u64
+    )
+        requires w > 0
+        terminates?
+    {
+        let color: u64 = match checker {
+            true -> |pixels|::checker(i),
+            false -> |pixels|::close_pixel(w, i)
+        };
         |screen|::point(s, x +| (i % w), y +| (i / w), color);
-        transition { _ -> asset_at(s, x, y, w, end, checker, i +| 1) }
+        transition {
+            _ -> asset_at(s, x, y, w, end, checker, i +| 1)
+        }
     }
 }
 
-machine decode(cmd: |op|::Command, words: [u64; 8]) -> |op|::Reply {
+machine decode(
+    cmd: |op|::Command,
+    words: [u64; 8]
+) -> |op|::Reply {
     let result: |op|::Completion = |replies|::decoded(cmd, words);
     result.reply
 }
 
-public machine repaint(t: @Task, s: @mutable |screen|::Screen) terminates? {
+public machine repaint(
+    t: @Task,
+    s: @mutable |screen|::Screen
+)
+    terminates?
+{
     rectangle(s, t.background);
     rectangle(s, t.indicator);
     asset_at(s, t.checker_x, t.checker_y, 32, 1024, true, 0);
