@@ -28,7 +28,12 @@ With Secure Boot, firmware checks the kernel image's cryptographic signature bef
 Cathedral must boot on existing UEFI implementations that meet a supported
 [platform profile](../spec/boot/firmware_compatibility.md). That path relies on explicit trust assumptions. Checked boot code can reject malformed tables, but it cannot prove that external firmware really owns the RAM it reports or honors its lifetime promises.
 
-Cathedral also plans an Omega-authored UEFI implementation for a chosen virtual or documented board. Its goal is to prove Omega can write the whole pre-OS stack and turn the handoff into a checked ownership transfer rather than an opaque trust assumption. It does not replace external UEFI in deployment or make undocumented commodity board init portable.
+The first Omega-authored UEFI implementation will start at
+[QEMU q35 reset](../spec/boot/uefi_entry_handoff.md#qemu-q35-reset-authority).
+Its `build.omg` makes the machine assumptions explicit. At reset, firmware
+receives the authority to begin board initialization. It must then account
+for the memory and device rights it uses or passes on. This lets us check
+the handoff while still relying on QEMU to honor its machine contract.
 
 Both paths run the same Cathedral EFI binary through the standard UEFI ABI. An integrated build may also test a direct semantic handoff, without replacing the standard-ABI test.
 
