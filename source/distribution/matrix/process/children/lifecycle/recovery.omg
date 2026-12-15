@@ -5,8 +5,8 @@ use {protocol}/services.omg;
 use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
 use {shared}/storage.omg as shared_storage;
-use {shared}/report.omg;
-use {shared}/probe.omg;
+use {shared}/probes/report.omg;
+use {shared}/probes/probe.omg;
 use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 use {runtime}/task/main.omg as task_main;
@@ -18,14 +18,16 @@ use {world}/layout.omg;
 use {world}/management.omg as world_management;
 use {world}/geometry.omg;
 use {connections}/storage/storage.omg;
-use {connections}/upstream.omg;
+use {connections}/parent/upstream.omg;
 use construction/construction.omg;
-use forward.omg;
-use funding.omg;
-use lifecycle.omg;
-use management.omg;
-use stored.omg;
-use workspace.omg;
+use forward/facts.omg as forward_facts;
+use launch/funding.omg;
+use lifecycle/retirement.omg as child_retirement;
+use lifecycle/signals.omg as child_signals;
+use lifecycle/spawn.omg as child_spawn;
+use lifecycle/management.omg;
+use launch/stored.omg;
+use arrangement/workspace.omg;
 
 public const USER_SLOT: u64 = 1u64;
 public const BACKGROUND_SLOT: u64 = 4u64;
@@ -274,7 +276,7 @@ public machine step(
         blocks?
         terminates?
     {
-        let blocked: bool = context.presentation_work.active || |forward|::busy(context) || context.launch.phase != 0u64 || context.owner_launch.phase != 0u64
+        let blocked: bool = context.presentation_work.active || |forward_facts|::busy(context) || context.launch.phase != 0u64 || context.owner_launch.phase != 0u64
             || |bounds|::frame_count(context.frame_count) != 0u64 || context.stopping.active || context.retire_after_present[0];
         transition context.launcher_recovery.active && |policy_recovery|::ready(@context.launcher_recovery.policy, blocked) {
             true -> blocks? advance(gate, context, now),
@@ -343,7 +345,7 @@ machine retire_fallback(
     terminates?
 {
     context.launcher_recovery.active = false;
-    blocks? |lifecycle|::reclaim(gate, context, 0u64);
+    blocks? |child_retirement|::reclaim(gate, context, 0u64);
     let advanced: bool = |policy_recovery|::fallback_retired(@mutable context.launcher_recovery.policy);
     context.launcher_recovery.active = advanced;
     |report|::explicit_launcher_retry(gate);
@@ -393,7 +395,7 @@ machine show_fallback(
         context.launcher_recovery.task = context.slots[0].task;
         context.launcher_recovery.incarnation = context.slots[0].listener.incarnation;
         context.launcher_recovery.active = true;
-        |lifecycle|::notify(gate, context);
+        |child_signals|::notify(gate, context);
         |report|::launcher_fallback_admitted(gate);
     }
     machine failed(
@@ -423,7 +425,7 @@ machine spawn_fallback(
     terminates?
 {
     let pages: u64 = context.launcher_recovery.pages;
-    let frames: u64 = |lifecycle|::physical_frames(0u64, 0u64, 0u64, pages, 0u64);
+    let frames: u64 = |child_spawn|::physical_frames(0u64, 0u64, 0u64, pages, 0u64);
     let funded: u64 = blocks? |funding|::ensure(gate, context, now, |resources_funding|::needed(pages, CHOOSER_READERS, 2u64, 0u64, frames, false, false));
     transition funded == 0u64 {
         true -> {
@@ -459,7 +461,7 @@ public machine seat(
         !context.scene_root || context.has_parent || (mode != 0 && mode != 1 && mode != 3) -> (|kernel|::DENIED),
         context.retire_after_present[0] || context.slots[0].live || context.slots[0].pending != 0 || (context.launch.phase != 0 && |bounds|::child_slot(context.launch.slot) == 0) ->
             (|kernel|::BUSY),
-        _ -> blocks? start_recovery_image(gate, context, 0, mode, 66, 3, |lifecycle|::physical_frames(0, 0, 0, 66, 0))
+        _ -> blocks? start_recovery_image(gate, context, 0, mode, 66, 3, |child_spawn|::physical_frames(0, 0, 0, 66, 0))
     }
 }
 
@@ -638,7 +640,7 @@ machine admit_launcher(
         let active: u64 = active_or_first(context);
         let managed: u64 = |world_management|::grant(@mutable context.managers, 0u64, incarnation, active, 5u64);
         |management|::save_grant_slot(context, 0u64, incarnation);
-        |lifecycle|::notify(gate, context);
+        |child_signals|::notify(gate, context);
         |report|::launcher_recovered(gate);
     }
     machine finished_err(
@@ -780,7 +782,7 @@ machine maybe_reclaim(
     terminates?
 {
     transition context.slots[0].live || context.slots[0].pending != 0u64 {
-        true -> blocks? |lifecycle|::reclaim(gate, context, 0u64),
+        true -> blocks? |child_retirement|::reclaim(gate, context, 0u64),
         _ -> done()
     }
 }

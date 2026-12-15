@@ -1,0 +1,229 @@
+use arrangement/workspace.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as server_main;
+use {runtime}/connection/main.omg as connection_main;
+use lifecycle/management.omg;
+use lifecycle/recovery.omg;
+use {connections}/presentation/submission.omg as present_submission;
+use launch/launch.omg;
+use {policy}/children/launch/files.omg;
+use browser/dispatch.omg;
+use launch/funding.omg;
+use requests/reply.omg as request_reply;
+
+public machine entering(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let reply: [u64; 8] = |workspace|::entry(context, slot, incarnation, frame.payload);
+    blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+}
+public machine managing(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let reply: [u64; 8] = |management|::managed_task(context, slot, incarnation, frame.payload);
+    blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+}
+public machine terminating(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let reply: [u64; 8] = blocks? |management|::terminate_task(gate, context, slot, incarnation, frame.payload);
+    blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+}
+public machine retrying_launcher(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let reply: [u64; 8] = |recovery|::retry_launcher(context, slot, incarnation, frame.payload);
+    blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+}
+public machine save_query(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64,
+    retry: bool
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let reply: [u64; 8] = blocks? |management|::save_request(gate, context, slot, incarnation, frame.payload, retry);
+    blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+}
+public machine browsing(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64,
+    now: u64
+) -> u64
+    reaches none
+    requires slot <= 4
+    blocks?
+    terminates?
+{
+    let result: |present_submission|::Submission = blocks? |dispatch|::request(gate, context, now, slot, incarnation, @frame.payload);
+    transition result {
+        |present_submission|::Submission::Pending -> (0),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+public machine launching(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let ordinary: |files|::Purpose;
+    let result: |present_submission|::Submission = |launch|::begin(gate, context, slot, incarnation, frame.payload, ordinary);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+public machine funding(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    now: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let result: |present_submission|::Submission = |funding|::fund(context, slot, issued, frame.payload);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+// Held closes reply after the target answers LOSS and is reaped.
+public machine closing(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64,
+    now: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let closing: |workspace|::Closing = blocks? |workspace|::close(gate, context, now, slot, incarnation, issued, frame.payload);
+    transition closing {
+        |workspace|::Closing::Held -> (0u64),
+        |workspace|::Closing::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+public machine arranging(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let result: |present_submission|::Submission = |workspace|::apply_layout(context, slot, incarnation, frame.payload);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+public machine selecting(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let result: |present_submission|::Submission = |workspace|::select(context, slot, incarnation, frame.payload);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+public machine observing(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let reply: [u64; 8] = |launch|::status(context, slot, incarnation, frame.payload[1]);
+    blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+}

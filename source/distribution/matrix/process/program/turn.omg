@@ -1,0 +1,220 @@
+use {runtime}/kernel.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/probes/host_probe.omg;
+use {world}/input/registration.omg;
+use commands.omg;
+use {children}/forward/forward.omg as forwarding;
+use {connections}/parent/upstream.omg;
+use {realm}/jobs.omg;
+use {connections}/source.omg;
+use {connections}/scene.omg;
+use {connections}/view/cursors.omg;
+use {children}/requests/slots.omg as request_slots;
+use {children}/lifecycle/producer.omg;
+use {children}/arrangement/selection.omg;
+use {children}/arrangement/arrangement.omg;
+use {children}/launch/launch.omg;
+use {children}/owner_launch/owner_launch.omg;
+use {children}/lifecycle/retirement.omg as child_retirement;
+use {children}/lifecycle/controls.omg as child_controls;
+use {children}/lifecycle/signals.omg as child_signals;
+use {children}/lifecycle/reservations.omg as child_reservations;
+use {children}/lifecycle/recovery.omg;
+use {children}/launch/funding.omg;
+use {connections}/presentation/replay.omg as present_replay;
+use {connections}/transfers/transfer.omg;
+use {connections}/transfers/maintenance.omg;
+use {connections}/storage/storage.omg;
+use {connections}/storage/children.omg as storage_children;
+
+// A failed phase still leaves pending work for the rest of this turn.
+// Evaluate all four phases in order before the caller decides to park.
+public machine advance(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let upstream_ready: bool = blocks? receive_and_retire(gate, context, now);
+    let control_ready: bool = blocks? serve_controls(gate, context, now);
+    let children_ready: bool = blocks? serve_children(gate, context, now);
+    let view_ready: bool = blocks? settle_view(gate, context);
+    (context.has_parent || context.scene_root || context.headless_root) && upstream_ready && control_ready && children_ready && view_ready && context.launch.failure == 0u64
+        && context.retirement_failure == 0u64
+}
+machine receive_and_retire(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? scene_turn(gate, context, now);
+    blocks? |upstream|::receive(gate, context, now);
+    blocks? advance_view(gate, context);
+    let polled: u64 = blocks? |upstream|::adopt_step(gate, context);
+    blocks? |child_retirement|::retire_pending(gate, context, now);
+    |present_replay|::queue_erasure(context);
+    blocks? |recovery|::step(gate, context, now);
+    polled == 0u64
+}
+machine serve_controls(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let commanded: u64 = blocks? |commands|::step(gate, context, now);
+    let settled: u64 = blocks? |jobs|::step(gate, context, now);
+    blocks? |child_controls|::open_controls(gate, context, now);
+    let relayed: u64 = blocks? |forwarding|::step(gate, context, now);
+    let sourced: u64 = blocks? |source|::step(gate, context, now);
+    _ = blocks? probe_releases(gate, context, now);
+    |present_replay|::queue_erasure(context);
+    commanded == 0u64 && settled == 0u64 && relayed == 0u64 && sourced == 0u64
+}
+machine serve_children(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let children: u64 = blocks? |request_slots|::all(gate, context, now);
+    blocks? |producer|::step(gate, context, now);
+    blocks? advance_view(gate, context);
+    let stored: u64 = blocks? |storage|::step(gate, context, now);
+    blocks? |funding|::step(gate, context);
+    blocks? |launch|::step(gate, context);
+    blocks? |owner_launch|::step(gate, context, now);
+    children == 0u64 && stored == 0u64
+}
+machine settle_view(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? |upstream|::restore_input_capacity(gate, context);
+    |registration|::reap(@mutable context.world);
+    |child_signals|::notify(gate, context);
+    |present_replay|::queue_erasure(context);
+    let pointed: u64 = blocks? |cursors|::step(gate, context);
+    |maintenance|::pointer(context);
+    blocks? |transfer|::step(gate, context);
+    |child_reservations|::settle(gate, context);
+    pointed == 0u64
+}
+machine advance_view(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? |selection|::step(gate, context);
+    blocks? |arrangement|::step(gate, context);
+    blocks? |transfer|::step(gate, context);
+}
+machine scene_turn(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    transition context.display_work.request != 0u64 && !|shared_state|::peer_idle_on_wake(context, @context.scene) {
+        true -> blocks? |scene|::step(gate, context, now),
+        _ -> done()
+    }
+    machine done() {
+    }
+}
+machine probe_releases(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let rel_c: |host_probe|::ChildRelease = blocks? |host_probe|::HostProbe::step_child(gate, context, now);
+    blocks? maybe_child(gate, context, now, rel_c);
+    let rel_s: |host_probe|::StorageRelease = blocks? |host_probe|::HostProbe::step_storage(gate, context, now);
+    blocks? maybe_storage(gate, context, now, rel_s);
+    0u64
+    machine maybe_child(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        rel: |host_probe|::ChildRelease
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition rel.active && rel.slot < 5u64 {
+            true -> blocks? dispatch_c(gate, context, now, rel),
+            _ -> done()
+        }
+    }
+    machine dispatch_c(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        rel: |host_probe|::ChildRelease
+    )
+        reaches none
+        requires rel.slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |request_slots|::dispatch_held(gate, context, rel.slot, rel.frame, rel.ticket, rel.incarnation, now);
+    }
+    machine maybe_storage(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        rel: |host_probe|::StorageRelease
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition rel.active && rel.slot < 5u64 {
+            true -> blocks? dispatch_s(gate, context, now, rel),
+            _ -> done()
+        }
+    }
+    machine dispatch_s(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        rel: |host_probe|::StorageRelease
+    )
+        reaches none
+        requires rel.slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? |storage_children|::serve_held(gate, context, rel.slot, now, rel.frame, rel.ticket, rel.incarnation, rel.object);
+    }
+    machine done() {
+    }
+}

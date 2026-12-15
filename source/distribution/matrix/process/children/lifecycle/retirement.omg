@@ -1,0 +1,771 @@
+use {omega}/language/core/math/nat.omg;
+use {runtime}/admission/main.omg as admission_main;
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/probes/probe.omg;
+use {runtime}/kernel.omg;
+use {connections}/audio/audio.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/task/main.omg as task_main;
+use {runtime}/admission/retirement.omg;
+use {runtime}/time.omg;
+use {world}/level.omg;
+use {world}/launches.omg;
+use {world}/management.omg as world_management;
+use {connections}/storage/storage.omg;
+use {connections}/presentation/replay.omg as present_replay;
+use {connections}/presentation/resources.omg as present_resources;
+use {connections}/presentation/retention.omg as present_retention;
+use lifecycle/recovery.omg;
+use lifecycle/management.omg;
+use {shared}/probes/report.omg;
+use arrangement/workspace.omg;
+use arrangement/selection.omg;
+use lifecycle/producer.omg;
+use {policy}/children/launch/resources/funding.omg;
+use lifecycle/reservations.omg as child_reservations;
+
+// Wait for any active scene update, then advance each pending retirement once
+// per turn: reap the subtree, close its service connections, return its
+// reservation, and clear its view and batch. Keep the slot busy until done.
+public machine retire_pending(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    transition context.presentation_work.active || queued_scene_child(context, 0u64) {
+        true -> done(),
+        _ -> blocks? visit(gate, context, now, 0u64)
+    }
+    machine visit(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 5u64
+        blocks?
+        terminates?
+    {
+        // Stop if an earlier retirement started a fallback scene update.
+        transition {
+            context.presentation_work.active -> done(),
+            slot < 5u64 -> blocks? one(gate, context, now, slot),
+            _ -> done()
+        }
+    }
+    machine one(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition context.retire_after_present[slot] {
+            true -> blocks? retired(gate, context, now, slot),
+            _ -> blocks? visit(gate, context, now, slot + 1u64)
+        }
+    }
+    machine retired(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? retirement_turn(gate, context, now, slot, false);
+        transition {
+            _ -> blocks? visit(gate, context, now, slot + 1u64)
+        }
+    }
+}
+machine queued_scene_child(
+    context: @|shared_state|::State,
+    slot: u64
+) -> bool
+    requires slot <= 5u64
+    terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+{
+    transition slot < 5u64 {
+        true -> checked(context, slot),
+        _ -> (false)
+    }
+    machine checked(
+        context: @|shared_state|::State,
+        slot: u64
+    ) -> bool
+        requires slot <= 4u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        let busy: bool = context.scene_children[slot].active || context.slots[slot].listener.peer.grant != 0u64 || context.slots[slot].listener.object != 0u64
+            || context.slots[slot].listener.held_object != 0u64;
+        transition busy && context.slots[slot].live && !context.retire_after_present[slot] {
+            true -> (true),
+            _ -> queued_scene_child(context, slot + 1u64)
+        }
+    }
+}
+// If a child has already exited in the kernel without us observing interaction
+// disconnect yet (e.g., it exited right after dropping its control channel),
+// consume its exit outcome and retire it so callers see PEER_CLOSED.
+public machine reap_if_exited(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition context.slots[slot].live && !context.retirements[slot].collected && context.slots[slot].pending == 0u64 && context.slots[slot].task != 0u64 {
+        true -> blocks? checking(gate, context, slot),
+        _ -> done()
+    }
+    machine checking(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let result: |task_main|::Completion = |task_main|::try_wait(gate, context.slots[slot].task);
+        transition result {
+            |task_main|::Completion::Ready { outcome } -> blocks? reaped(gate, context, slot, outcome),
+            _ -> done()
+        }
+    }
+    machine reaped(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        exit: |task_main|::Exit
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        |recovery|::capture_launcher(context, slot);
+        context.retire_after_present[slot] = true;
+        context.retirements[slot].task = context.slots[slot].task;
+        context.retirements[slot].started = true;
+        context.slots[slot].live = false;
+        context.slots[slot].task = 0u64;
+        blocks? withdraw(gate, context, slot);
+        blocks? |admission_main|::release(gate, @mutable context.slots[slot]);
+        context.retirements[slot].collected = true;
+        finish_retirement(gate, context, slot, |retirement|::Outcome::Collected { exit: exit });
+        transition context.presentation_work.active || queued_scene_child(context, 0u64) {
+            true -> done(),
+            _ -> blocks? maybe_finalize_reaped(gate, context, slot)
+        }
+    }
+    machine maybe_finalize_reaped(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        |present_replay|::queue_erasure(context);
+        transition context.presentation_work.active {
+            true -> done(),
+            _ -> blocks? finalize_reaped(gate, context, slot)
+        }
+    }
+    machine finalize_reaped(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        |child_reservations|::settle(gate, context);
+        record_reclaimed(gate, context.probe.flags, slot);
+        context.retire_after_present[slot] = false;
+        let empty: |shared_state|::Retiring;
+        context.retirements[slot] = empty;
+    }
+}
+machine record_reclaimed(
+    gate: @|kernel|::Gate,
+    flags: u64,
+    slot: u64
+)
+    reaches none
+{
+    |report|::reclaimed(gate, slot);
+    transition |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE) {
+        true -> emit_reclaimed(gate, slot),
+        _ -> done()
+    }
+    machine emit_reclaimed(
+        gate: @|kernel|::Gate,
+        slot: u64
+    )
+        reaches none
+    {
+        mutable res: [u64; 8];
+        mutable phys: [u64; 8];
+        let s1: u64 = |kernel|::Kernel::resource_budget(gate, @mutable res);
+        let s2: u64 = |kernel|::Kernel::physical_budget(gate, @mutable phys);
+        let slots: u64 = |kernel|::Kernel::pool_available(gate);
+        let priv_used: u64 = match s1 == 0u64 {
+            true -> (res[3u64]),
+            _ -> (0u64)
+        };
+        let shared_used: u64 = match s1 == 0u64 {
+            true -> (res[4u64]),
+            _ -> (0u64)
+        };
+        let phys_used: u64 = match s2 == 0u64 {
+            true -> (phys[1u64]),
+            _ -> (0u64)
+        };
+        let avail: u64 = match slots < |kernel|::ERROR_BASE {
+            true -> (slots),
+            _ -> (0u64)
+        };
+        let lbl: [u8; 16] = "matrix-reclaimed";
+        |probe|::sample5(gate, @lbl[..], slot, priv_used, shared_used, phys_used, avail);
+    }
+}
+public machine request_retirement(
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    requires slot <= 4u64
+{
+    |child_reservations|::cancel_launch(context, slot);
+    context.retirements[slot].grace_until = 0u64;
+    context.retire_after_present[slot] = true;
+}
+public machine request_departure(
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    now: u64
+)
+    requires slot <= 4u64
+{
+    |child_reservations|::cancel_launch(context, slot);
+    transition !context.retire_after_present[slot] {
+        true -> start_grace(context, slot, now),
+        _ -> done()
+    }
+    machine start_grace(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        now: u64
+    )
+        requires slot <= 4u64
+    {
+        context.retirements[slot].grace_until = |time|::after(now, 5u64);
+        context.retire_after_present[slot] = true;
+    }
+}
+// Block until the slot finishes retiring (for setup and shutdown callers).
+// Normal close calls request_retirement and lets the turn loop drive cleanup.
+public machine reclaim(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    request_retirement(context, slot);
+    transition context.presentation_work.active {
+        true -> done(),
+        _ -> blocks? drain_retirement(gate, context, slot)
+    }
+}
+machine drain_retirement(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    blocks? retirement_turn(gate, context, 0u64, slot, true);
+    blocks? |selection|::drain_retirement(gate, context, slot);
+    transition context.retire_after_present[slot] && context.retirement_failure == 0u64 {
+        true -> blocks? later(gate, context, slot),
+        _ -> done()
+    }
+    machine later(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        transition {
+            _ -> blocks? drain_retirement(gate, context, slot)
+        }
+    }
+}
+machine retirement_turn(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    slot: u64,
+    blocking: bool
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition {
+        context.retirement_failure != 0u64 -> done(),
+        context.retirements[slot].collected -> blocks? settled(gate, context, slot, blocking),
+        !context.retirements[slot].started -> blocks? preparing(gate, context, now, slot, blocking),
+        _ -> blocks? waiting_or_collecting(gate, context, now, slot, blocking)
+    }
+    machine preparing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64,
+        blocking: bool
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        // Save the task ID before reaping clears Admitted.task; keep connections
+        // open until the kernel stops the entire subtree.
+        |recovery|::capture_launcher(context, slot);
+        context.retirements[slot].task = context.slots[slot].task;
+        context.retirements[slot].started = true;
+        transition {
+            _ -> blocks? waiting_or_collecting(gate, context, now, slot, blocking)
+        }
+    }
+    machine waiting_or_collecting(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64,
+        blocking: bool
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let grace: u64 = context.retirements[slot].grace_until;
+        transition grace != 0u64 && context.slots[slot].live && context.slots[slot].pending == 0u64 && !|time|::reached(now, grace) {
+            true -> blocks? observing_exit(gate, context, slot, blocking),
+            _ -> blocks? collecting(gate, context, slot, blocking)
+        }
+    }
+    machine observing_exit(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        blocking: bool
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let result: |task_main|::Completion = |task_main|::try_wait(gate, context.slots[slot].task);
+        transition result {
+            |task_main|::Completion::Pending -> done(),
+            |task_main|::Completion::Failed { code } -> failed(context, code),
+            |task_main|::Completion::Ready { outcome } -> blocks? voluntary_exit(gate, context, slot, outcome, blocking)
+        }
+    }
+    machine voluntary_exit(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        exit: |task_main|::Exit,
+        blocking: bool
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        context.slots[slot].live = false;
+        context.slots[slot].task = 0u64;
+        blocks? collected(gate, context, slot, |retirement|::Outcome::Collected { exit: exit }, blocking);
+    }
+    machine collecting(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        blocking: bool
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let result: |retirement|::Retirement = |retirement|::poll(gate, @mutable context.slots[slot]);
+        transition result {
+            |retirement|::Retirement::Pending -> done(),
+            |retirement|::Retirement::Ready { outcome } -> blocks? collected(gate, context, slot, outcome, blocking),
+            |retirement|::Retirement::Failed { code } -> failed(context, code)
+        }
+    }
+    machine failed(
+        context: @mutable |shared_state|::State,
+        code: u64
+    ) {
+        context.retirement_failure = code;
+    }
+    machine collected(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        outcome: |retirement|::Outcome,
+        blocking: bool
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? withdraw(gate, context, slot);
+        blocks? |admission_main|::release(gate, @mutable context.slots[slot]);
+        context.retirements[slot].collected = true;
+        finish_retirement(gate, context, slot, outcome);
+        blocks? settled(gate, context, slot, blocking);
+    }
+    // Wait for any fallback scene update and owed erasures to finish, then
+    // complete cleanup without re-polling the already-consumed task exit.
+    // Live turns flush erasures asynchronously so open_controls and sibling IPC
+    // keep making progress across deep nested matrix chains.
+    machine settled(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        blocking: bool
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition {
+            context.presentation_work.active -> done(),
+            blocking -> blocks? finished_blocking(gate, context, slot),
+            _ -> blocks? flushing_async(gate, context, slot)
+        }
+    }
+    machine flushing_async(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        |present_replay|::queue_erasure(context);
+        transition context.presentation_work.active {
+            true -> done(),
+            _ -> blocks? finished(gate, context, slot)
+        }
+    }
+    machine finished_blocking(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let flushed: u64 = blocks? |present_replay|::flush(gate, context);
+        blocks? finished(gate, context, slot);
+    }
+    machine finished(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let ignored_drop: u64 = blocks? |present_resources|::drop_slot_resources(gate, context, slot);
+        |child_reservations|::settle(gate, context);
+        recorded(gate, context, slot);
+        let empty: |shared_state|::Retiring;
+        context.retirements[slot] = empty;
+        context.retire_after_present[slot] = false;
+    }
+    machine recorded(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+    {
+        transition context.retirements[slot].task != 0u64 {
+            true -> traced_reclaim(gate, context.probe.flags, slot),
+            _ -> done()
+        }
+    }
+    machine traced_reclaim(
+        gate: @|kernel|::Gate,
+        flags: u64,
+        slot: u64
+    )
+        reaches none
+    {
+        record_reclaimed(gate, flags, slot);
+    }
+}
+// Run only after reaping: closing connections or releasing images can block,
+// and no live descendant may see partial teardown.
+machine withdraw(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    context.answers[slot].active = false;
+    transition context.retirements[slot].task != 0u64 {
+        true -> blocks? withdrawing(gate, context, slot),
+        _ -> done()
+    }
+    machine withdrawing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        context.opening[slot] = 0u64;
+        let closed: u64 = blocks? |connection_main|::close(gate, @mutable context.controls[slot]);
+        blocks? |audio|::retire(gate, context, slot);
+        blocks? |storage|::retire(gate, context, slot);
+        blocks? |producer|::close(gate, context, slot);
+        context.scene_children[slot].active = false;
+        blocks? |present_retention|::release_slot(gate, context, slot);
+        |present_replay|::queue_erasure(context);
+    }
+}
+machine finish_retirement(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    outcome: |retirement|::Outcome
+)
+    reaches none
+    requires slot <= 4u64
+{
+    transition context.retirements[slot].task != 0u64 {
+        true -> stopped(gate, context, slot, exit_of(outcome)),
+        _ -> unpublished(gate, context, slot)
+    }
+    machine unpublished(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+    {
+        let launch: u64 = context.reservations[slot];
+        release_unused(gate, context, slot, launch);
+        context.reservations[slot] = 0u64;
+        context.funding[slot] = |funding|::Funding::Fixed;
+    }
+    machine release_unused(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        launch: u64
+    )
+        reaches none
+        requires slot <= 4u64
+    {
+        transition launch != 0u64 {
+            true -> released_unused(gate, slot, |child_reservations|::retire_reservation(gate, context, slot, launch)),
+            _ -> done()
+        }
+    }
+    machine released_unused(
+        gate: @|kernel|::Gate,
+        slot: u64,
+        status: u64
+    )
+        reaches none
+        requires slot <= 4u64
+    {
+        // Log unused reservation release only when confirmed; BUSY retries later.
+        transition status == 0u64 {
+            true -> |report|::unused_reservation_released(gate, slot),
+            _ -> done()
+        }
+    }
+    machine stopped(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        exit: |task_main|::Exit
+    )
+        reaches none
+        requires slot <= 4u64
+    {
+        let task: u64 = context.retirements[slot].task;
+        exited(gate, slot, exit);
+        |recovery|::retired(context, slot, exit);
+        let observer: u64 = |launches|::finished(@mutable context.observations, task, outcome_of(exit));
+        |launches|::disconnected(@mutable context.observations, slot);
+        let launch: u64 = context.reservations[slot];
+        let released: u64 = |child_reservations|::retire_reservation(gate, context, slot, launch);
+        context.sweep_pending = |child_reservations|::sweep_returned_busy(gate, context);
+        context.reservations[slot] = 0u64;
+        context.funding[slot] = |funding|::Funding::Fixed;
+        |world_management|::disconnected(@mutable context.managers, slot);
+        |management|::save_grant_slot(context, slot, 0u64);
+        context.saved_source[slot] = 0u64;
+        context.saved_scope[slot] = 0u64;
+        context.saved_bound[slot] = false;
+        retire_update_notice(context, slot);
+        |level|::disconnected(@mutable context.world, slot);
+        |workspace|::retired(context, slot);
+    }
+    machine retire_update_notice(
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        requires slot <= 4u64
+    {
+        transition {
+            context.updates[slot].state == |matrix|::UPDATE_STATE_PENDING -> mark_exited(context, slot),
+            context.updates[slot].state == |matrix|::UPDATE_STATE_EXITED -> done(),
+            _ -> clear_notice(context, slot)
+        }
+    }
+    machine mark_exited(
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        requires slot <= 4u64
+    {
+        context.updates[slot].state = |matrix|::UPDATE_STATE_EXITED;
+        context.updates[slot].checkpoint_rev = 0u64;
+    }
+    machine clear_notice(
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        requires slot <= 4u64
+    {
+        let empty_update: |shared_state|::UpdateNotice;
+        context.updates[slot] = empty_update;
+    }
+}
+machine exit_of(
+    outcome: |retirement|::Outcome
+) -> |task_main|::Exit {
+    transition outcome {
+        |retirement|::Outcome::Collected { exit } -> (exit),
+        |retirement|::Outcome::Aborted { code } -> (|task_main|::Exit::Failed { code: code }),
+        |retirement|::Outcome::Empty -> (|task_main|::Exit::Failed { code: |kernel|::PEER_CLOSED })
+    }
+}
+// Map a child's exit to the receipt status reported to its requester.
+machine outcome_of(
+    exit: |task_main|::Exit
+) -> u64 {
+    transition exit {
+        |task_main|::Exit::Returned { status } -> returned(status),
+        |task_main|::Exit::Fault { vector, error, address, instruction } -> (|main|::LAUNCH_FAILED),
+        |task_main|::Exit::Cancelled -> (|main|::LAUNCH_STOPPED),
+        |task_main|::Exit::Failed { code } -> (|main|::LAUNCH_FAILED)
+    }
+    machine returned(
+        status: u64
+    ) -> u64 {
+        transition status == 0u64 {
+            true -> (|main|::LAUNCH_EXITED),
+            _ -> (|main|::LAUNCH_FAILED)
+        }
+    }
+}
+// Log child exits to the console for verification (the Rust host stays silent).
+machine exited(
+    gate: @|kernel|::Gate,
+    slot: u64,
+    exit: |task_main|::Exit
+)
+    reaches none
+{
+    transition exit {
+        |task_main|::Exit::Returned { status } -> |report|::child(gate, slot, 1u64, status),
+        |task_main|::Exit::Fault { vector, error, address, instruction } -> faulted(gate, slot, vector, address, instruction),
+        |task_main|::Exit::Cancelled -> |report|::child(gate, slot, 3u64, 0u64),
+        |task_main|::Exit::Failed { code } -> |report|::child(gate, slot, 4u64, code)
+    }
+    machine faulted(
+        gate: @|kernel|::Gate,
+        slot: u64,
+        vector: u64,
+        address: u64,
+        instruction: u64
+    )
+        reaches none
+    {
+        |report|::child(gate, slot, 2u64, vector);
+        |report|::child(gate, slot, 0x2au64, address);
+        |report|::child(gate, slot, 0x2bu64, instruction);
+    }
+}
+
+machine done() {
+}

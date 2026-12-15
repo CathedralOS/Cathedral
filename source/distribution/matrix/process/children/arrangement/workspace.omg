@@ -21,10 +21,11 @@ use {policy}/children/configuration/main.omg as configuration_main;
 use {policy}/children/configuration/wire.omg;
 use {policy}/children/configuration/placement.omg;
 use {world}/layout.omg;
-use {connections}/presentation.omg;
-use forward.omg;
-use recovery.omg;
-use selection.omg;
+use {connections}/presentation/submission.omg as present_submission;
+use forward/facts.omg as forward_facts;
+use forward/close.omg as forward_close;
+use lifecycle/recovery.omg;
+use arrangement/selection.omg;
 use arrangement/arrangement.omg;
 use arrangement/windows.omg;
 use {policy}/children/workspace/windows.omg as window_policy;
@@ -72,41 +73,41 @@ public machine select(
     slot: u64,
     incarnation: u64,
     words: [u64; 8]
-) -> |presentation|::Submission
+) -> |present_submission|::Submission
     requires slot <= 4u64
 {
     let allowed: bool = chrome(context, slot, incarnation) && |geometry|::zeros_from(@words, 2u64);
-    let choice: |catalogue|::Selection = |catalogue|::select(@context.catalogue, words[1], |forward|::busy(context) || |recovery|::pending(context));
+    let choice: |catalogue|::Selection = |catalogue|::select(@context.catalogue, words[1], |forward_facts|::busy(context) || |recovery|::pending(context));
     transition allowed {
         true -> chosen(context, slot, choice),
-        _ -> (|presentation|::Submission::Answer { words: error(|kernel|::DENIED) })
+        _ -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) })
     }
     machine chosen(
         context: @mutable |shared_state|::State,
         requester: u64,
         choice: |catalogue|::Selection
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         requires requester <= 4u64
     {
         transition choice {
             |catalogue|::Selection::Switch { slot } -> started(context, requester, slot),
-            |catalogue|::Selection::Current { slot } -> (|presentation|::Submission::Answer { words: error(0u64) }),
-            |catalogue|::Selection::Busy { slot } -> (|presentation|::Submission::Answer { words: error(|kernel|::BUSY) }),
-            |catalogue|::Selection::Missing -> (|presentation|::Submission::Answer { words: error(|kernel|::DENIED) })
+            |catalogue|::Selection::Current { slot } -> (|present_submission|::Submission::Answer { words: error(0u64) }),
+            |catalogue|::Selection::Busy { slot } -> (|present_submission|::Submission::Answer { words: error(|kernel|::BUSY) }),
+            |catalogue|::Selection::Missing -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) })
         }
     }
     machine started(
         context: @mutable |shared_state|::State,
         requester: u64,
         slot: u64
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         requires requester <= 4u64
     {
         let previous: u64 = active(context);
         let status: u64 = |selection|::begin(context, requester, previous, slot);
         transition status == 0u64 {
-            true -> (|presentation|::Submission::Pending),
-            _ -> (|presentation|::Submission::Answer { words: error(status) })
+            true -> (|present_submission|::Submission::Pending),
+            _ -> (|present_submission|::Submission::Answer { words: error(status) })
         }
     }
 }
@@ -118,12 +119,12 @@ public machine apply_layout(
     slot: u64,
     incarnation: u64,
     words: [u64; 8]
-) -> |presentation|::Submission
+) -> |present_submission|::Submission
     requires slot <= 4u64
 {
     let facts: |configuration_main|::Facts = |configuration_main|::Facts {
         authorized: |layout|::allowed(@context.world, slot, incarnation, words[1]),
-        busy: |forward|::busy(context),
+        busy: |forward_facts|::busy(context),
         extent: |placement|::Extent {
             width: context.world.parent.width,
             height: context.world.parent.height
@@ -140,7 +141,7 @@ public machine apply_layout(
         slot: u64,
         incarnation: u64,
         mode: u64
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         requires slot <= 4
     {
         transition chrome(context, slot, incarnation) && context.saved.valid && !|recovery|::pending(context) {
@@ -150,7 +151,7 @@ public machine apply_layout(
                     _ -> proposal(context, slot, proposed, 0, mode)
                 }
             },
-            false -> (|presentation|::Submission::Answer { words: error(|kernel|::DENIED) })
+            false -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) })
         }
     }
     machine geometry_request(
@@ -159,14 +160,14 @@ public machine apply_layout(
         incarnation: u64,
         epoch: u64,
         decision: |configuration_main|::Decision
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         requires slot <= 4
     {
         transition decision {
             |configuration_main|::Decision::Ready { plan } -> planned(context, slot, incarnation, epoch, plan),
-            |configuration_main|::Decision::Denied -> (|presentation|::Submission::Answer { words: error(|kernel|::DENIED) }),
-            |configuration_main|::Decision::Busy -> (|presentation|::Submission::Answer { words: error(|kernel|::BUSY) }),
-            |configuration_main|::Decision::Invalid -> (|presentation|::Submission::Answer { words: error(|kernel|::INVALID_ARGUMENT) })
+            |configuration_main|::Decision::Denied -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) }),
+            |configuration_main|::Decision::Busy -> (|present_submission|::Submission::Answer { words: error(|kernel|::BUSY) }),
+            |configuration_main|::Decision::Invalid -> (|present_submission|::Submission::Answer { words: error(|kernel|::INVALID_ARGUMENT) })
         }
     }
     machine planned(
@@ -175,7 +176,7 @@ public machine apply_layout(
         incarnation: u64,
         epoch: u64,
         plan: |configuration_main|::Plan
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         requires slot <= 4u64
     {
         let rects: [|geometry|::Rect; 5] = [
@@ -194,7 +195,7 @@ public machine apply_layout(
         proposed: |layout|::Proposed,
         remember: u64,
         mode: u64
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         requires slot <= 4
     {
         transition proposed {
@@ -204,25 +205,25 @@ public machine apply_layout(
                     _ -> begun(context, status, mode)
                 }
             },
-            |layout|::Proposed::Refused { code } -> (|presentation|::Submission::Answer { words: error(code) })
+            |layout|::Proposed::Refused { code } -> (|present_submission|::Submission::Answer { words: error(code) })
         }
     }
     machine begun(
         context: @mutable |shared_state|::State,
         status: u64,
         mode: u64
-    ) -> |presentation|::Submission {
+    ) -> |present_submission|::Submission {
         transition status == 0u64 {
             true -> accepted(context, mode),
-            _ -> (|presentation|::Submission::Answer { words: error(status) })
+            _ -> (|present_submission|::Submission::Answer { words: error(status) })
         }
     }
     machine accepted(
         context: @mutable |shared_state|::State,
         mode: u64
-    ) -> |presentation|::Submission {
+    ) -> |present_submission|::Submission {
         context.arrangement_work.mode = mode;
-        |presentation|::Submission::Pending
+        |present_submission|::Submission::Pending
     }
 }
 public machine remember_layout(
@@ -238,8 +239,7 @@ public machine remember_layout(
             context.saved.workspace = rects[1];
             context.saved.chrome = rects[0];
         },
-        false -> {
-        }
+        false -> {}
     };
     match changed {
         true -> {
@@ -247,8 +247,7 @@ public machine remember_layout(
             |windows|::show(context, selected);
             |level|::notify(@mutable context.world, CHROME);
         },
-        false -> {
-        }
+        false -> {}
     };
     remembered(context, 1u64, rects[1], remember);
     remembered(context, 2u64, rects[2], remember);
@@ -332,7 +331,7 @@ public machine close(
         blocks?
         terminates?
     {
-        let status: u64 = blocks? |forward|::close(gate, context, now, target, slot, request);
+        let status: u64 = blocks? |forward_close|::close(gate, context, now, target, slot, request);
         transition status == 0u64 {
             true -> (Closing::Held),
             _ -> (Closing::Answer { words: error(status) })
@@ -405,24 +404,21 @@ public machine retired(
                 |documents|::clear(@mutable context.review);
                 |transfer|::discard(@mutable context.invitation);
             },
-            false -> {
-            }
+            false -> {}
         };
         match context.editor.slot == slot {
             true -> {
                 let empty: |shared_state|::Editor;
                 context.editor = empty;
             },
-            false -> {
-            }
+            false -> {}
         };
         match |files|::retire(@mutable context.browser_grant, slot) {
             true -> {
                 |browser|::revoke(@mutable context.browser_session);
                 context.browser_session.outcome = 0;
             },
-            false -> {
-            }
+            false -> {}
         };
         |level|::notify(@mutable context.world, CHROME);
         let fallback: |catalogue|::Position = match context.tiled && active(context) != 0 {

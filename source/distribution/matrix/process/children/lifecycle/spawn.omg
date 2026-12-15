@@ -1,0 +1,273 @@
+// Manages children that this matrix funds and starts directly. RUN_PAGES and
+// RUN_MEMORY stage resource limits for the next stored launch in a slot.
+// Retirement stops and reaps the child subtree,
+// closes its services, and returns its reservation. program/stopping handles
+// the owner's STOP reply; stored and launch handle starting from realm objects.
+use {shared}/bounds.omg;
+use {protocol}/matrix.omg;
+use {protocol}/services.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/task/main.omg as task_main;
+use {world}/geometry.omg;
+use construction/construction.omg;
+use lifecycle/reply.omg as child_reply;
+
+// Frames funded per child slot and minimum per launch; stays below the kernel's
+// per-slot bootstrap budget so a parent keeps frames for itself.
+public const SLOT_FRAMES: u64 = 256u64;
+// Page-table frames counted toward the kernel's launch limit.
+public const TABLE_FRAMES: u64 = 48u64;
+public const MAX_IMAGES: u64 = 14u64;
+
+public machine owner_word(
+    op: u64
+) -> bool {
+    op == |matrix|::SPAWN || op == |matrix|::RUN_PAGES || op == |matrix|::RUN_MEMORY
+}
+public machine owner(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition frame.payload[1] < 5u64 {
+        true -> blocks? slotted(gate, context, frame, frame.payload[1]),
+        _ -> blocks? |child_reply|::reply(gate, context, |child_reply|::error(|kernel|::DENIED))
+    }
+    machine slotted(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        frame: |connection_main|::Frame,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition {
+            frame.payload[0] == |matrix|::SPAWN && frame.payload[3] < 16384u64 && |geometry|::zeros_from(@frame.payload, 5u64) ->
+                blocks? spawning(gate, context, slot, frame),
+            frame.payload[0] == |matrix|::RUN_PAGES && |geometry|::zeros_from(@frame.payload, 4u64) ->
+                blocks? paged(gate, context, slot, frame.payload[2], frame.payload[3]),
+            frame.payload[0] == |matrix|::RUN_MEMORY && |geometry|::zeros_from(@frame.payload, 3u64) -> blocks? funded(gate, context, slot, frame.payload[2]),
+            _ -> blocks? |child_reply|::reply(gate, context, |child_reply|::error(|kernel|::DENIED))
+        }
+    }
+    machine spawning(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        frame: |connection_main|::Frame
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? spawn(gate, context, slot, frame.payload[2], frame.payload[3], frame.payload[4]);
+        blocks? |child_reply|::reply(gate, context, |child_reply|::error(status))
+    }
+    // Stage resource limits for the next launch in this slot.
+    machine paged(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        private_pages: u64,
+        reader_pages: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        context.staged_private[slot] = private_pages;
+        context.staged_reader[slot] = reader_pages;
+        blocks? |child_reply|::reply(gate, context, |child_reply|::ok())
+    }
+    machine funded(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        frames: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        context.staged_frames[slot] = frames;
+        blocks? |child_reply|::reply(gate, context, |child_reply|::ok())
+    }
+}
+public machine spawn(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    launch_index: u64,
+    mask: u64,
+    argument: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition !context.retire_after_present[slot] && !context.slots[slot].live && context.slots[slot].pending == 0u64 && mask < 16384u64 && !(context.launch.phase != 0u64
+            && |bounds|::child_slot(context.launch.slot) == slot) {
+        true -> blocks? targeted(gate, context, slot, |task_main|::launch(gate, launch_index), mask, argument),
+        _ -> (|kernel|::BUSY)
+    }
+    machine targeted(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        target: u64,
+        mask: u64,
+        argument: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && mask < 16384u64
+        blocks?
+        terminates?
+    {
+        transition target < |kernel|::ERROR_BASE {
+            true -> blocks? gathering(gate, context, slot, target, mask, argument),
+            _ -> (target)
+        }
+    }
+    machine gathering(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        target: u64,
+        mask: u64,
+        argument: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && mask < 16384u64
+        blocks?
+        terminates?
+    {
+        mutable loans: [u64; 14];
+        blocks? collect(gate, context, slot, target, mask, argument, @mutable loans, 0u64, 0u64)
+    }
+    machine collect(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        target: u64,
+        mask: u64,
+        argument: u64,
+        loans: @mutable [u64; 14],
+        index: u64,
+        count: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && index <= 14u64 && count <= index
+        blocks?
+        terminates?
+    {
+        transition index < 14u64 {
+            true -> blocks? check_bit(gate, context, slot, target, mask, argument, loans, index, count),
+            _ -> blocks? |construction|::start_lent(gate, context, slot, target, loans, count, argument, |services|::INTERACTION | |services|::STORAGE)
+        }
+    }
+    machine check_bit(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        target: u64,
+        mask: u64,
+        argument: u64,
+        loans: @mutable [u64; 14],
+        index: u64,
+        count: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && index < 14u64 && count <= index
+        blocks?
+        terminates?
+    {
+        transition (mask & (1u64 << index)) != 0u64 {
+            true -> blocks? add_loan(gate, context, slot, target, mask, argument, loans, index, count, |task_main|::launch(gate, index)),
+            _ -> blocks? collect(gate, context, slot, target, mask, argument, loans, index + 1u64, count)
+        }
+    }
+    machine add_loan(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        target: u64,
+        mask: u64,
+        argument: u64,
+        loans: @mutable [u64; 14],
+        index: u64,
+        count: u64,
+        loan: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && index < 14u64 && count <= index
+        blocks?
+        terminates?
+    {
+        transition loan < |kernel|::ERROR_BASE {
+            true -> blocks? added(gate, context, slot, target, mask, argument, loans, index, count, loan),
+            _ -> (loan)
+        }
+    }
+    machine added(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        target: u64,
+        mask: u64,
+        argument: u64,
+        loans: @mutable [u64; 14],
+        index: u64,
+        count: u64,
+        loan: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && index < 14u64 && count <= index
+        blocks?
+        terminates?
+    {
+        loans[count] = loan;
+        blocks? collect(gate, context, slot, target, mask, argument, loans, index + 1u64, count + 1u64)
+    }
+}
+// Compute physical frames: load (image + stack + page tables, at least
+// SLOT_FRAMES) plus private pages and SLOT_FRAMES per descendant slot, unless
+// the owner staged an explicit count. The kernel reserves the load itself under
+// its launch frame limit.
+public machine physical_frames(
+    staged: u64,
+    image_pages: u64,
+    stack_pages: u64,
+    private_pages: u64,
+    descendants: u64
+) -> u64
+    requires descendants < 64u64
+{
+    let mapped: u64 = |geometry|::plus(|geometry|::plus(image_pages, stack_pages), TABLE_FRAMES);
+    let load: u64 = |geometry|::plus(larger(SLOT_FRAMES, mapped), private_pages);
+    transition staged != 0u64 {
+        true -> (staged),
+        _ -> (|geometry|::plus(load, descendants * SLOT_FRAMES))
+    }
+}
+machine larger(
+    a: u64,
+    b: u64
+) -> u64 {
+    transition a < b {
+        true -> (b),
+        _ -> (a)
+    }
+}

@@ -12,8 +12,9 @@ use {runtime}/admission/main.omg as admission_main;
 use construction/configuration.omg;
 use {connections}/storage/storage.omg;
 use {world}/level.omg;
-use lifecycle.omg;
-use producer.omg;
+use lifecycle/controls.omg as child_controls;
+use lifecycle/retirement.omg as child_retirement;
+use lifecycle/producer.omg;
 
 public machine start_lent(
     gate: @|kernel|::Gate,
@@ -30,7 +31,7 @@ public machine start_lent(
     blocks?
     terminates?
 {
-    context.control_window[slot] = |lifecycle|::HANDSHAKE_TICKS as u32;
+    context.control_window[slot] = |child_controls|::HANDSHAKE_TICKS as u32;
     let empty_update: |shared_state|::UpdateNotice;
     context.updates[slot] = empty_update;
     |level|::disconnected(@mutable context.world, slot);
@@ -44,7 +45,7 @@ public machine start_lent(
         loan_count,
         granted,
         clock,
-        |lifecycle|::HANDSHAKE_TICKS,
+        |child_controls|::HANDSHAKE_TICKS,
         true
     );
     transition status == 0u64 {
@@ -72,7 +73,7 @@ public machine start_reserved(
     // Own the reservation even when configuration or construction fails: reclaim
     // handles both an unpublished bundle and a committed child, including BUSY release.
     context.reservations[slot] = launch;
-    context.control_window[slot] = |lifecycle|::control_window(cpu);
+    context.control_window[slot] = |child_controls|::control_window(cpu);
     let status: u64 = |configuration|::configure(gate, launch, images, cpu);
     transition status == 0u64 {
         true -> blocks? starting(gate, context, slot, launch, argument, granted, deferred),
@@ -120,7 +121,7 @@ machine spawn_bundle(
     let loans: [u64; 14];
     transition deferred {
         true -> blocks? |pending|::begin(gate, child, launch, argument, @loans, 0u64, granted),
-        _ -> blocks? |admission_main|::admit(gate, child, launch, argument, @loans, 0u64, granted, clock, |lifecycle|::HANDSHAKE_TICKS, true)
+        _ -> blocks? |admission_main|::admit(gate, child, launch, argument, @loans, 0u64, granted, clock, |child_controls|::HANDSHAKE_TICKS, true)
     }
 }
 public machine poll_reserved(
@@ -134,7 +135,7 @@ public machine poll_reserved(
     terminates?
 {
     let clock: u64 = context.clock;
-    let progress: |pending|::Progress = blocks? |pending|::poll(gate, @mutable context.slots[slot], clock, |lifecycle|::HANDSHAKE_TICKS, true);
+    let progress: |pending|::Progress = blocks? |pending|::poll(gate, @mutable context.slots[slot], clock, |child_controls|::HANDSHAKE_TICKS, true);
     transition progress {
         |pending|::Progress::Pending -> (|pending|::Progress::Pending),
         |pending|::Progress::Failed { code } -> blocks? failed(gate, context, slot, code),
@@ -269,7 +270,7 @@ machine refused(
     ) -> u64
         requires slot <= 4u64
     {
-        |lifecycle|::request_retirement(context, slot);
+        |child_retirement|::request_retirement(context, slot);
         status
     }
     machine collected(
@@ -283,7 +284,7 @@ machine refused(
         blocks?
         terminates?
     {
-        blocks? |lifecycle|::reclaim(gate, context, slot);
+        blocks? |child_retirement|::reclaim(gate, context, slot);
         status
     }
 }

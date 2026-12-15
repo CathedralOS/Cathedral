@@ -13,7 +13,7 @@ are named values. [wire.omg](../../../source/distribution/matrix/service/childre
 bounded arithmetic. Chrome takes the bottom bar, app positions take the workspace,
 and background takes the full extent. Only standing app placements are remembered.
 
-[Workspace](../../../source/distribution/matrix/process/children/workspace.omg) also handles two
+[Workspace](../../../source/distribution/matrix/process/children/arrangement/workspace.omg) also handles two
 [window mode requests](#stock-workspace-selection-and-windows) on the same controller endpoint.
 These preserve the standing workspace. The [arrangement transaction](../../../source/distribution/matrix/process/children/arrangement/arrangement.omg)
 rechecks the controller, incarnation, epoch and World placements before
@@ -48,7 +48,7 @@ slot becomes active. Ticket exhaustion prevents new publication.
 
 ### Layout requests
 
-[Workspace](../../../source/distribution/matrix/process/children/workspace.omg) checks the current
+[Workspace](../../../source/distribution/matrix/process/children/arrangement/workspace.omg) checks the current
 controller, incarnation and epoch before accepting an APPLY_LAYOUT request.
 The following forms reserve all geometry fields and trailing words as zero.
 
@@ -66,7 +66,7 @@ the standing workspace, and all launch and surface budgets.
 ### Publication and input
 
 [Arrangement](../../../source/distribution/matrix/process/children/arrangement/windows.omg) previews
-geometry in World. [Selection](../../../source/distribution/matrix/process/children/selection.omg)
+geometry in World. [Selection](../../../source/distribution/matrix/process/children/arrangement/selection.omg)
 also stages a fresh partition during launch and retirement while tiled.
 The old scene stays active during publication. A failed proposal leaves
 the old placements intact. A late cancellation after remote commit restores

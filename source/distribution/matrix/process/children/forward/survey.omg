@@ -1,0 +1,283 @@
+use {omega}/language/core/math/nat.omg;
+use {shared}/bounds.omg;
+use {shared}/view/presentation.omg;
+use {shared}/probes/report.omg;
+use {world}/geometry.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as server_main;
+use {policy}/children/control/main.omg as children_control_main;
+use lifecycle/retirement.omg as child_retirement;
+use forward/protocol.omg as forward_protocol;
+use forward/facts.omg as forward_facts;
+use forward/reply.omg as forward_reply;
+
+// If a child whose control stream was already closed before LOSS finished exiting
+// within the grace window, clear its survey slot and treat it as already gone;
+// if it stayed live, report Uncertain.
+public machine surveyed_exiting(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    live: bool,
+    words: [u64; 8]
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition !live {
+        true -> blocks? exited(gate, context, slot),
+        _ -> blocks? surveyed(gate, context, slot, answer_of(words))
+    }
+    machine exited(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        context.survey_members[slot] = 0u64;
+        blocks? surveyed(gate, context, slot, |children_control_main|::LossAnswer::NothingToLose);
+    }
+}
+public machine loss_reply(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    owner: u64,
+    slot: u64,
+    purpose: u64,
+    words: [u64; 8]
+)
+    reaches none
+{
+    transition purpose == |forward_protocol|::OWNER_WORD || purpose == |forward_protocol|::UPDATE_NOTICE {
+        true -> done(),
+        _ -> logged(gate, clock, owner, slot, words)
+    }
+    machine logged(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: u64,
+        slot: u64,
+        words: [u64; 8]
+    )
+        reaches none
+    {
+        |report|::control(gate, clock, owner, 2u64, slot, words[0]);
+        |report|::control(gate, clock, owner, 3u64, slot, words[1]);
+    }
+}
+// Treat only all-zero [0, 0, 0, 0, 0, 0, 0, 0] as NothingToLose; reserved data is malformed.
+public machine answer_of(
+    words: [u64; 8]
+) -> |children_control_main|::LossAnswer {
+    transition |geometry|::zeros_from(@words, 0u64) {
+        true -> (|children_control_main|::LossAnswer::NothingToLose),
+        _ -> (|children_control_main|::LossAnswer::Uncertain)
+    }
+}
+
+// Start an owner LOSS survey across all live children.
+public machine survey(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let busy: bool = context.surveying || |forward_facts|::busy(context) || changing(context);
+    let started: bool = |children_control_main|::begin_survey(busy, @mutable context.survey);
+    transition started {
+        true -> blocks? asking(gate, context, now, 0u64),
+        _ -> blocks? refused_survey(gate, context)
+    }
+    machine refused_survey(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        |report|::control(gate, context.clock, context.trace_origin, 0u64, 5u64, survey_cause(context));
+        blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::BUSY))
+    }
+    machine asking(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 5u64
+        blocks?
+        terminates?
+    {
+        transition slot < 5u64 {
+            true -> blocks? one(gate, context, now, slot),
+            _ -> blocks? asked(gate, context)
+        }
+    }
+    machine one(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? |child_retirement|::reap_if_exited(gate, context, slot);
+        context.survey_members[slot] = member(context, slot);
+        transition context.slots[slot].live {
+            true -> blocks? questioned(gate, context, now, slot),
+            _ -> blocks? asking(gate, context, now, slot + 1u64)
+        }
+    }
+    machine questioned(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let owner: |server_main|::Ticket = |server_main|::ticket(@context.owner);
+        let sent: bool = blocks? |forward_protocol|::question(gate, context, now, slot, |forward_protocol|::LOSS_QUESTION, 5u64, owner);
+        let recorded: bool = |children_control_main|::record_query(@mutable context.survey, slot, sent);
+        transition {
+            _ -> blocks? asking(gate, context, now, slot + 1u64)
+        }
+    }
+    machine asked(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        context.survey_ticket = |server_main|::ticket(@context.owner);
+        context.surveying = true;
+        blocks? concluded(gate, context)
+    }
+}
+// Operations that can replace children or switch scenes block a loss survey;
+// plain content updates do not.
+machine changing(
+    context: @|shared_state|::State
+) -> bool {
+    |bounds|::frame_count(context.frame_count) != 0u64 || context.launch.phase != 0u64 || (context.presentation_work.active && context.presentation_work.operation != |presentation|::SceneOperation::Content)
+        || context.startup.picker_pending || context.startup.background_pending
+}
+machine member(
+    context: @|shared_state|::State,
+    slot: u64
+) -> u64
+    requires slot <= 4u64
+{
+    transition context.slots[slot].live {
+        true -> (context.slots[slot].task),
+        _ -> (0u64)
+    }
+}
+machine same_members(
+    context: @|shared_state|::State,
+    slot: u64
+) -> bool
+    requires slot <= 5u64
+    terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+{
+    transition slot < 5u64 {
+        true -> same(context, slot),
+        _ -> (true)
+    }
+    machine same(
+        context: @|shared_state|::State,
+        slot: u64
+    ) -> bool
+        requires slot <= 4u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        transition context.survey_members[slot] == member(context, slot) {
+            true -> same_members(context, slot + 1u64),
+            _ -> (false)
+        }
+    }
+}
+machine survey_cause(
+    context: @|shared_state|::State
+) -> u64 {
+    transition {
+        context.presentation_work.active && context.presentation_work.operation != |presentation|::SceneOperation::Content -> (1u64),
+        |bounds|::frame_count(context.frame_count) != 0u64 -> (2u64),
+        context.surveying -> (3u64),
+        |forward_facts|::busy(context) -> (4u64),
+        context.launch.phase != 0u64 -> (6u64),
+        _ -> (5u64)
+    }
+}
+public machine surveyed(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    answer: |children_control_main|::LossAnswer
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let recorded: bool = |children_control_main|::record_answer(@mutable context.survey, slot, answer);
+    let status: u64 = blocks? concluded(gate, context);
+}
+// Return only a boolean aggregate (0 or 1), hiding per-child details.
+machine concluded(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let changed: bool = changing(context) || !same_members(context, 0u64);
+    let conclusion: |children_control_main|::SurveyConclusion = |children_control_main|::finish_survey(@context.survey, changed);
+    transition {
+        !context.surveying -> (0u64),
+        conclusion == |children_control_main|::SurveyConclusion::Waiting -> (0u64),
+        conclusion == |children_control_main|::SurveyConclusion::NothingToLose -> blocks? surveyed_reply(gate, context, 0u64),
+        _ -> blocks? surveyed_reply(gate, context, 1u64)
+    }
+    machine surveyed_reply(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        uncertain: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        |report|::control(gate, context.clock, context.trace_origin, 5u64, 5u64, uncertain);
+        context.surveying = false;
+        let issued: |server_main|::Ticket = context.survey_ticket;
+        mutable words: [u64; 8];
+        words[1] = uncertain;
+        blocks? |forward_reply|::respond_to(gate, context, issued, words);
+        0u64
+    }
+}
+
+machine done() {
+}

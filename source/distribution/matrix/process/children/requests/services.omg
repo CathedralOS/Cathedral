@@ -1,0 +1,216 @@
+use {protocol}/main.omg;
+use {protocol}/services.omg;
+use {connections}/audio/audio.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as server_main;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/admission/offer.omg;
+use {world}/main.omg as world_main;
+use {world}/input/producer.omg as world_producer;
+use {connections}/presentation/retention.omg as present_retention;
+use {connections}/parent/upstream.omg;
+use requests/reply.omg as request_reply;
+
+public machine audio_request(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    attached: bool
+) -> u64
+    requires slot < 5u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let reader: u64 = match attached {
+        true -> |request_reply|::take_object(context, slot, issued),
+        _ -> 0u64
+    };
+    let answer: [u64; 8] = blocks? |audio|::request(gate, context, slot, frame.payload, reader);
+    blocks? |present_retention|::release(gate, reader);
+    blocks? |request_reply|::answered(gate, context, slot, issued, answer)
+}
+public machine acquire(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let selection: |services|::Selection = |services|::select(context.slots[slot].granted, @frame.payload);
+    transition need_producer_grant(context, slot, selection) {
+        true -> blocks? negotiate_producer(gate, context, slot, issued, frame, incarnation),
+        _ -> blocks? offer_reply(gate, context, slot, issued, frame)
+    }
+    machine need_producer_grant(
+        context: @|shared_state|::State,
+        slot: u64,
+        selection: |services|::Selection
+    ) -> bool
+        requires slot <= 4u64
+    {
+        transition selection {
+            |services|::Selection::Right { index } -> is_producer_part(context, slot, index as - |services|::ServiceRightIndex),
+            |services|::Selection::Refused { code } -> (false)
+        }
+    }
+    machine is_producer_part(
+        context: @|shared_state|::State,
+        slot: u64,
+        index: u64
+    ) -> bool
+        requires slot <= 4u64
+    {
+        (index == 3u64 || index == 4u64) && !context.producer_started[slot]
+    }
+    machine negotiate_producer(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        incarnation: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let probe: [u64; 8] = [|main|::MATRIX_VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let view: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @probe);
+        transition view[0] == 0u64 {
+            true -> blocks? grant_producer(gate, context, slot, issued, frame),
+            _ -> blocks? |request_reply|::answered(gate, context, slot, issued, |request_reply|::error(view[0]))
+        }
+    }
+    machine grant_producer(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        frame: |connection_main|::Frame
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? do_grant(gate, context, slot);
+        transition status == 0u64 {
+            true -> blocks? granted_producer(gate, context, slot, issued, frame),
+            _ -> blocks? |request_reply|::answered(gate, context, slot, issued, |request_reply|::error(status))
+        }
+    }
+    machine do_grant(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition context.has_parent {
+            true -> blocks? grant_parent(gate, context, slot),
+            _ -> (|world_producer|::grant(@mutable context.world, slot, 2u64, |main|::PRODUCER_FOCUS, 0u64, 0u64))
+        }
+    }
+    machine grant_parent(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [
+            |main|::INPUT_PRODUCER_GRANT,
+            slot,
+            2u64,
+            |main|::PRODUCER_FOCUS,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let reply: [u64; 8] = blocks? |upstream|::grant_input_producer(gate, context, req);
+        reply[0]
+    }
+    machine granted_producer(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        frame: |connection_main|::Frame
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        context.producer_started[slot] = true;
+        blocks? offer_reply(gate, context, slot, issued, frame)
+    }
+    machine offer_reply(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        frame: |connection_main|::Frame
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |offer|::reply(gate, @mutable context.slots[slot], issued, @frame.payload);
+        0u64
+    }
+}
+public machine asked(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let separate: bool = (context.slots[slot].granted & |services|::INPUT_PRODUCER) != 0u64 && |world_producer|::producer_word(frame.payload[0]);
+    transition separate {
+        true -> blocks? |request_reply|::answered(gate, context, slot, issued, |request_reply|::error(|kernel|::DENIED)),
+        _ -> blocks? world_asked(gate, context, slot, issued, frame, incarnation)
+    }
+    machine world_asked(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        incarnation: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let reply: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @frame.payload);
+        blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+    }
+}

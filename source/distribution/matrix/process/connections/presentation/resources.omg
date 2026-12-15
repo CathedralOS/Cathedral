@@ -1,0 +1,240 @@
+use {protocol}/main.omg;
+use {protocol}/display.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/server/main.omg as server_main;
+use {world}/main.omg as world_main;
+use {world}/geometry.omg;
+use transfers/forwarded.omg;
+use scene.omg;
+use parent/upstream.omg;
+use presentation/images.omg as present_images;
+use presentation/packets.omg as present_packets;
+use presentation/retention.omg as present_retention;
+use presentation/submission.omg as present_submission;
+
+// Forward a caller-funded sealed image resource registration upstream with
+// per-slot namespace isolation; intermediate matrices do not retain the handle.
+public machine resource_set(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    object: u64
+) -> |present_submission|::Submission
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let words: [u64; 8] = blocks? prepare_resource_set(gate, context, slot, incarnation, ticket, frame, object);
+    transition context.presentation_work.active {
+        true -> (|present_submission|::Submission::Pending),
+        _ -> (|present_submission|::Submission::Answer { words: words })
+    }
+}
+machine prepare_resource_set(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    object: u64
+) -> [u64; 8]
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let probe: [u64; 8] = |present_packets|::view_words();
+    let view: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @probe);
+    let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
+    let res_id: u64 = frame.payload[2];
+    let gen: u64 = frame.payload[3];
+    let rw: u64 = frame.payload[4];
+    let rh: u64 = frame.payload[5];
+    let stride: u64 = frame.payload[6];
+    let in_scope: u64 = frame.payload[7];
+    transition {
+        view[0] != 0u64 || view[1] != frame.payload[1] -> blocks? rejected(gate, object, |kernel|::DENIED),
+        res_id == 0u64 || gen == 0u64 || rw == 0u64 || rh == 0u64 || (in_scope >> 52u64) != 0u64 || !|present_images|::valid_image(rw, rh, stride, pages) ->
+            blocks? rejected(gate, object, |kernel|::INVALID_ARGUMENT),
+        _ -> blocks? forward_set(gate, context, slot, ticket, frame, object, in_scope)
+    }
+    machine forward_set(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        object: u64,
+        in_scope: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let scoped: u64 = ((in_scope & 0x000fffffffffffffu64) << 4u64) | (slot + 1u64);
+        mutable packet: [u64; 8] = frame.payload;
+        packet[1] = context.world.parent.epoch;
+        packet[7] = scoped;
+        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, ticket, frame, packet, object);
+        |present_submission|::error(status)
+    }
+    machine rejected(
+        gate: @|kernel|::Gate,
+        object: u64,
+        code: u64
+    ) -> [u64; 8]
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? |present_retention|::release(gate, object);
+        |present_submission|::error(code)
+    }
+}
+// Forward an explicit single-resource or subtree drop upstream with namespace scoping.
+public machine resource_drop(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame
+) -> |present_submission|::Submission
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let words: [u64; 8] = blocks? prepare_resource_drop(gate, context, slot, incarnation, ticket, frame);
+    transition context.presentation_work.active {
+        true -> (|present_submission|::Submission::Pending),
+        _ -> (|present_submission|::Submission::Answer { words: words })
+    }
+}
+machine prepare_resource_drop(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame
+) -> [u64; 8]
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let probe: [u64; 8] = |present_packets|::view_words();
+    let view: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @probe);
+    let res_id: u64 = frame.payload[2];
+    let in_mask: u64 = frame.payload[3];
+    let in_scope: u64 = frame.payload[7];
+    let zeros_mid: bool = frame.payload[4] == 0u64 && frame.payload[5] == 0u64 && frame.payload[6] == 0u64;
+    let valid_single: bool = res_id != 0u64 && in_mask == 0u64 && (in_scope >> 52u64) == 0u64;
+    let valid_subtree: bool = res_id == 0u64 && (in_mask >> 52u64) == 0u64 && (in_scope >> 52u64) == 0u64 && (in_scope & ~in_mask) == 0u64;
+    transition {
+        view[0] != 0u64 || view[1] != frame.payload[1] -> (|present_submission|::error(|kernel|::DENIED)),
+        !zeros_mid || (!valid_single && !valid_subtree) -> (|present_submission|::error(|kernel|::INVALID_ARGUMENT)),
+        _ -> blocks? forward_drop(gate, context, slot, ticket, frame, res_id, in_mask, in_scope)
+    }
+    machine forward_drop(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        res_id: u64,
+        in_mask: u64,
+        in_scope: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let scoped: u64 = ((in_scope & 0x000fffffffffffffu64) << 4u64) | (slot + 1u64);
+        let mask: u64 = next_mask(res_id, in_mask);
+        mutable packet: [u64; 8];
+        packet[0] = |main|::SURFACE_RESOURCE_DROP;
+        packet[1] = context.world.parent.epoch;
+        packet[2] = res_id;
+        packet[3] = mask;
+        packet[7] = scoped;
+        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, ticket, frame, packet, 0u64);
+        |present_submission|::error(status)
+    }
+    machine next_mask(
+        res_id: u64,
+        in_mask: u64
+    ) -> u64 {
+        transition res_id == 0u64 {
+            true -> (((in_mask & 0x000fffffffffffffu64) << 4u64) | 0xfu64),
+            _ -> (0u64)
+        }
+    }
+}
+// Retire all registered drawing image resources owned by a departing slot and its subtree.
+public machine drop_slot_resources(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition {
+        context.presentation_work.active -> (0u64),
+        context.has_parent && |geometry|::valid_grant(context.world.parent) -> blocks? drop_nested(gate, context, slot),
+        !context.has_parent && context.has_scene -> blocks? drop_root(gate, context, slot),
+        _ -> (0u64)
+    }
+    machine drop_nested(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        mutable packet: [u64; 8];
+        packet[0] = |main|::SURFACE_RESOURCE_DROP;
+        packet[1] = context.world.parent.epoch;
+        packet[2] = 0u64;
+        packet[3] = 0xfu64;
+        packet[7] = slot + 1u64;
+        let reply: [u64; 8] = blocks? |upstream|::exchange(gate, context, packet);
+        reply[0]
+    }
+    machine drop_root(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let words: [u64; 6] = [
+            |display|::MATRIX_RESOURCE_DROP,
+            slot + 1u64,
+            0u64,
+            0xfu64,
+            0u64,
+            0u64
+        ];
+        blocks? |scene|::command(gate, context, words)
+    }
+}

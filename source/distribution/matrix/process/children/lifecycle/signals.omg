@@ -1,0 +1,139 @@
+use {runtime}/server/main.omg as server_main;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use {world}/level.omg;
+use lifecycle/producer.omg;
+
+// Ring a child's interaction bell if its view or queues changed since its last
+// poll and it already took the wait handle; otherwise keep the hint in World.
+public machine notify(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+{
+    wake(gate, context, 0u64);
+    wake(gate, context, 1u64);
+    wake(gate, context, 2u64);
+    wake(gate, context, 3u64);
+    wake(gate, context, 4u64);
+}
+machine wake(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    reaches none
+    requires slot <= 4u64
+{
+    transition !|shared_state|::unserved(context, slot) && !context.retire_after_present[slot] && context.slots[slot].live && context.slots[slot].bell.wait == 0u64 {
+        true -> hinted(gate, context, slot),
+        _ -> done()
+    }
+    machine hinted(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+    {
+        let pending: bool = |level|::take_notification(@mutable context.world, slot);
+        transition pending {
+            true -> rung(gate, context, slot),
+            _ -> done()
+        }
+    }
+    machine rung(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+    {
+        let status: u64 = |kernel|::Kernel::notify_signal(gate, context.slots[slot].bell.signal);
+    }
+}
+// Schedule local wakeups for pending hints, unblocked retirements, and BUSY
+// reservation retries so they do not stall waiting for an incoming message.
+public machine watch(
+    context: @|shared_state|::State,
+    slot: u64,
+    set: @mutable |waiting|::Set,
+    now: u64
+)
+    requires slot <= 4u64
+{
+    local_work(context, slot, set, now);
+    transition context.slots[slot].live && !context.retire_after_present[slot] {
+        true -> watched(context, slot, set),
+        _ -> done()
+    }
+    machine watched(
+        context: @|shared_state|::State,
+        slot: u64,
+        set: @mutable |waiting|::Set
+    )
+        requires slot <= 4u64
+    {
+        interaction(context, slot, set);
+        |producer|::watch(context, slot, set);
+        transition context.opening[slot] != 0u64 {
+            true -> opening(context, slot, set),
+            _ -> done()
+        }
+    }
+    machine interaction(
+        context: @|shared_state|::State,
+        slot: u64,
+        set: @mutable |waiting|::Set
+    )
+        requires slot <= 4u64
+    {
+        transition (|shared_state|::unserved(context, slot) && context.slots[slot].listener.ready) || (|shared_state|::binding_pending(context, slot)
+                && context.slots[slot].listener.ready) || (context.scene_children[slot].active && context.presentation_work.active) {
+            true -> done(),
+            _ -> |server_main|::watch(@context.slots[slot].listener, set)
+        }
+    }
+    machine opening(
+        context: @|shared_state|::State,
+        slot: u64,
+        set: @mutable |waiting|::Set
+    )
+        requires slot <= 4u64
+    {
+        |waiting|::expire_by(set, context.opening[slot]);
+        transition context.controls[slot].receiver != 0u64 {
+            true -> |waiting|::add(set, |waiting|::IPC, context.controls[slot].receiver),
+            _ -> done()
+        }
+    }
+}
+machine local_work(
+    context: @|shared_state|::State,
+    slot: u64,
+    set: @mutable |waiting|::Set,
+    now: u64
+)
+    requires slot <= 4u64
+{
+    let live: bool = context.slots[slot].live;
+    let departed: bool = live && context.slots[slot].listener.peer.fault != 0u64;
+    let retiring: bool = !context.presentation_work.active && (context.retire_after_present[slot] || departed);
+    let releasing: bool = !context.presentation_work.active && context.releasing[slot] != 0u64;
+    let hint: bool = live && !|shared_state|::unserved(context, slot) && !context.retire_after_present[slot] && context.slots[slot].bell.wait == 0u64
+        && context.world.children[slot].notify;
+    transition {
+        hint -> |waiting|::expire_by(set, now),
+        retiring -> |waiting|::expire_by(set, |time|::after(now, 1u64)),
+        releasing -> |waiting|::expire_by(set, |time|::after(now, 1u64)),
+        _ -> done()
+    }
+}
+
+machine done() {
+}

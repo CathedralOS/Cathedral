@@ -11,15 +11,15 @@ use {policy}/children/launch/admission.omg;
 use {policy}/children/launch/files.omg;
 use {delivery}/edit.omg;
 use browser/review.omg;
-use {connections}/listing.omg;
+use {connections}/parent/listing.omg;
 use {world}/launches.omg;
 use {world}/scopes.omg;
 use {shared}/storage.omg;
-use {shared}/report.omg;
-use {shared}/probe.omg;
+use {shared}/probes/report.omg;
+use {shared}/probes/probe.omg;
 
 use {runtime}/server/main.omg as server_main;
-use {connections}/presentation.omg;
+use {connections}/presentation/submission.omg as present_submission;
 use {connections}/storage/reads.omg;
 use {connections}/storage/binding.omg;
 use construction/construction.omg;
@@ -28,14 +28,14 @@ use {runtime}/admission/retirement.omg;
 use {protocol}/services.omg;
 use {connections}/storage/exchange.omg;
 use {connections}/responses.omg;
-use stored.omg;
+use launch/stored.omg;
 use launch/completion.omg;
 use launch/handoff.omg;
 use launch/placement.omg;
 use launch/authority.omg;
 use launch/resources.omg;
-use {shared}/admission.omg as shared_admission;
-use funding.omg;
+use {shared}/launch/admission.omg as shared_admission;
+use launch/funding.omg;
 use construction/observation.omg;
 
 public machine begin(
@@ -45,7 +45,7 @@ public machine begin(
     incarnation: u64,
     words: [u64; 8],
     purpose: |files|::Purpose
-) -> |presentation|::Submission
+) -> |present_submission|::Submission
     reaches none
     requires requester <= 4u64
 {
@@ -54,7 +54,7 @@ public machine begin(
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
         |time|::Tick::Read { value } -> current(gate, context, value, requester, incarnation, words, purpose),
-        |time|::Tick::Failed { code } -> (|presentation|::Submission::Answer { words: error(code) })
+        |time|::Tick::Failed { code } -> (|present_submission|::Submission::Answer { words: error(code) })
     }
     machine current(
         gate: @|kernel|::Gate,
@@ -64,13 +64,13 @@ public machine begin(
         incarnation: u64,
         words: [u64; 8],
         purpose: |files|::Purpose
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         reaches none
         requires requester <= 4u64
     {
         transition |geometry|::zeros_from(@words, 3u64) {
             true -> deciding(gate, context, now, requester, incarnation, words[1], words[2], purpose),
-            _ -> (|presentation|::Submission::Answer { words: error(|kernel|::DENIED) })
+            _ -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) })
         }
     }
     machine deciding(
@@ -82,7 +82,7 @@ public machine begin(
         object: u64,
         withhold: u64,
         purpose: |files|::Purpose
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         reaches none
         requires requester <= 4u64
     {
@@ -99,8 +99,8 @@ public machine begin(
         let decision: |admission|::Decision = |admission|::admit(@asked, @facts);
         transition decision {
             |admission|::Decision::Admitted { slot } -> targeted(gate, context, now, requester, incarnation, object, withhold, bound.scope, slot, purpose),
-            |admission|::Decision::TargetRefused { slot, reason } -> (|presentation|::Submission::Answer { words: refused(gate, code_of(reason)) }),
-            |admission|::Decision::Refused { reason } -> (|presentation|::Submission::Answer { words: refused(gate, code_of(reason)) })
+            |admission|::Decision::TargetRefused { slot, reason } -> (|present_submission|::Submission::Answer { words: refused(gate, code_of(reason)) }),
+            |admission|::Decision::Refused { reason } -> (|present_submission|::Submission::Answer { words: refused(gate, code_of(reason)) })
         }
     }
     machine targeted(
@@ -114,13 +114,13 @@ public machine begin(
         stamp: u64,
         slot: u64,
         purpose: |files|::Purpose
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         reaches none
         requires requester <= 4u64
     {
         transition slot < 5u64 {
             true -> retained(gate, context, now, requester, incarnation, object, withhold, stamp, slot, purpose),
-            _ -> (|presentation|::Submission::Answer { words: error(|kernel|::DENIED) })
+            _ -> (|present_submission|::Submission::Answer { words: error(|kernel|::DENIED) })
         }
     }
     machine retained(
@@ -134,7 +134,7 @@ public machine begin(
         stamp: u64,
         slot: u64,
         purpose: |files|::Purpose
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         reaches none
         requires requester <= 4u64 && slot <= 4u64
     {
@@ -142,7 +142,7 @@ public machine begin(
         let status: u64 = hold(context, requester, ticket);
         transition status == 0u64 {
             true -> reading(gate, context, now, requester, incarnation, object, withhold, stamp, slot, ticket, purpose),
-            _ -> (|presentation|::Submission::Answer { words: error(status) })
+            _ -> (|present_submission|::Submission::Answer { words: error(status) })
         }
     }
     machine reading(
@@ -157,7 +157,7 @@ public machine begin(
         slot: u64,
         ticket: |server_main|::Ticket,
         purpose: |files|::Purpose
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         reaches none
         requires requester <= 4u64 && slot <= 4u64
     {
@@ -165,7 +165,7 @@ public machine begin(
         let status: u64 = |reads|::begin(context, now, source, object, purpose.revision, stamp);
         transition status == 0u64 {
             true -> started(gate, context, now, requester, incarnation, object, withhold, slot, ticket, purpose),
-            _ -> (|presentation|::Submission::Answer { words: error(status) })
+            _ -> (|present_submission|::Submission::Answer { words: error(status) })
         }
     }
     machine started(
@@ -179,7 +179,7 @@ public machine begin(
         slot: u64,
         ticket: |server_main|::Ticket,
         purpose: |files|::Purpose
-    ) -> |presentation|::Submission
+    ) -> |present_submission|::Submission
         reaches none
         requires requester <= 4u64 && slot <= 4u64
     {
@@ -200,7 +200,7 @@ public machine begin(
         work.desktop = context.desktop;
         context.launch = work;
         arm_launch_delay(gate, context, now, slot);
-        |presentation|::Submission::Pending
+        |present_submission|::Submission::Pending
     }
     machine arm_launch_delay(
         gate: @|kernel|::Gate,
@@ -944,10 +944,10 @@ public machine step(
         blocks?
         terminates?
     {
-        let result: |presentation|::Submission = blocks? |placement|::place(gate, context, requester, incarnation, slot, object);
+        let result: |present_submission|::Submission = blocks? |placement|::place(gate, context, requester, incarnation, slot, object);
         transition result {
-            |presentation|::Submission::Answer { words } -> blocks? placed_answer(gate, context, words, login),
-            |presentation|::Submission::Pending -> done()
+            |present_submission|::Submission::Answer { words } -> blocks? placed_answer(gate, context, words, login),
+            |present_submission|::Submission::Pending -> done()
         }
     }
 }
@@ -984,8 +984,7 @@ public machine presented(
             let slot: u64 = |bounds|::child_slot(context.launch.slot);
             |review|::install(context, slot);
         },
-        false -> {
-        }
+        false -> {}
     };
     match words[0] == 0 && context.launch.purpose.assign {
         true -> {
@@ -995,8 +994,7 @@ public machine presented(
             let program: u64 = context.launch.object;
             let issued: bool = |files|::issue(@mutable context.browser_grant, slot, incarnation, realm, program);
         },
-        false -> {
-        }
+        false -> {}
     };
     blocks? placed_answer(gate, context, words, false);
 }
@@ -1065,11 +1063,6 @@ machine error(
 ) -> [u64; 8] {
     mutable words: [u64; 8];
     words[0] = code;
-    words
-}
-machine ok(
-) -> [u64; 8] {
-    let words: [u64; 8];
     words
 }
 machine done() {

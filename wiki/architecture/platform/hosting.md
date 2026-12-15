@@ -100,7 +100,7 @@ kernel's executable validation.
 
 The [manifest tool](../../../tools/omega-user/manifest/build.omg) encodes
 the declaration. The Matrix supplies checked reads from the sealed mapping.
-Its [declaration adapter](../../../source/distribution/matrix/process/children/declaration.omg)
+Its [declaration adapter](../../../source/distribution/matrix/process/children/launch/declaration.omg)
 unpacks bytes and publishes metadata only after full validation. Discovery does
 not substitute for content validation. Host tests in
 [matrix-policy-test](../../../tools/omega-user/matrix-policy-test/main.omg)

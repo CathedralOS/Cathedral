@@ -1,0 +1,388 @@
+use {omega}/language/core/math/nat.omg;
+use {protocol}/main.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {world}/level.omg;
+use {world}/batch.omg;
+use presentation/submission.omg as present_submission;
+
+public const IMAGES: u64 = 64u64;
+public machine retained_image(
+    context: @|shared_state|::State,
+    words: [u64; 8]
+) -> u64 {
+    let index: u64 = image_index(context, words[2], 0u64);
+    transition (words[0] == |main|::SURFACE_IMAGE || words[0] == |main|::SURFACE_DRAW) && index < 64u64 {
+        true -> (context.images[index].object),
+        _ -> (0u64)
+    }
+}
+// Discard any staged batch and payloads belonging to an old occupant or epoch.
+public machine prune(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let incarnation: u64 = context.batches[slot].incarnation;
+    let epoch: u64 = context.batches[slot].epoch;
+    let matches: bool = |level|::binding_matches(@context.world, slot, incarnation, epoch);
+    transition matches || (incarnation == 0u64 && epoch == 0u64) {
+        true -> done(),
+        _ -> blocks? forgotten(gate, context, slot)
+    }
+    machine forgotten(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? release_payloads(gate, context, slot, 0u64);
+        |batch|::reset(@mutable context.batches[slot]);
+    }
+}
+public machine release_payloads(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    index: u64
+)
+    reaches none
+    requires slot <= 4u64 && index <= 64u64
+    blocks?
+    terminates?
+{
+    transition index < 64u64 {
+        true -> blocks? releasing(gate, context, slot, index),
+        _ -> done()
+    }
+    machine releasing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        index: u64
+    )
+        reaches none
+        requires slot <= 4u64 && index < 64u64
+        blocks?
+        terminates?
+    {
+        let payload: u64 = |batch|::take_payload(@mutable context.batches[slot], index);
+        blocks? release(gate, payload);
+        transition {
+            _ -> blocks? release_payloads(gate, context, slot, index + 1u64)
+        }
+    }
+}
+// Drop a retiring slot's staged batch, release its payloads, and release any retained cursor assets.
+public machine release_slot(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    blocks? release_payloads(gate, context, slot, 0u64);
+    |batch|::reset(@mutable context.batches[slot]);
+    blocks? release_cursor_slot(gate, context, slot, 0u64);
+}
+public machine release_cursor_slot(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    index: u64
+)
+    reaches none
+    requires slot <= 4u64 && index <= 4u64
+    blocks?
+    terminates?
+{
+    transition index < 4u64 {
+        true -> blocks? releasing(gate, context, slot, index),
+        _ -> done()
+    }
+    machine releasing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        index: u64
+    )
+        reaches none
+        requires slot <= 4u64 && index < 4u64
+        blocks?
+        terminates?
+    {
+        let handle: u64 = context.cursor_handles[slot][index];
+        context.cursor_handles[slot][index] = 0u64;
+        blocks? release(gate, handle);
+        transition {
+            _ -> blocks? release_cursor_slot(gate, context, slot, index + 1u64)
+        }
+    }
+}
+public machine release_all_cursors(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    reaches none
+    requires slot <= 5u64
+    blocks?
+    terminates?
+{
+    transition slot < 5u64 {
+        true -> blocks? releasing(gate, context, slot),
+        _ -> done()
+    }
+    machine releasing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot < 5u64
+        blocks?
+        terminates?
+    {
+        blocks? release_cursor_slot(gate, context, slot, 0u64);
+        transition {
+            _ -> blocks? release_all_cursors(gate, context, slot + 1u64)
+        }
+    }
+}
+public machine poisoned(
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    code: u64
+) -> [u64; 8]
+    requires slot <= 4u64
+{
+    |batch|::poison(@mutable context.batches[slot], code);
+    |present_submission|::error(code)
+}
+// Look up the retained image slot for a tile key.
+machine image_index(
+    context: @|shared_state|::State,
+    key: u64,
+    index: u64
+) -> u64
+    requires index <= 64u64
+    terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+{
+    transition index < 64u64 {
+        true -> compared(context, key, index),
+        _ -> (64u64)
+    }
+    machine compared(
+        context: @|shared_state|::State,
+        key: u64,
+        index: u64
+    ) -> u64
+        requires index < 64u64
+        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition context.images[index].object != 0u64 && context.images[index].key == key {
+            true -> (index),
+            _ -> image_index(context, key, index + 1u64)
+        }
+    }
+}
+machine free_image(
+    context: @|shared_state|::State,
+    index: u64
+) -> u64
+    requires index <= 64u64
+    terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+{
+    transition index < 64u64 {
+        true -> checked(context, index),
+        _ -> (64u64)
+    }
+    machine checked(
+        context: @|shared_state|::State,
+        index: u64
+    ) -> u64
+        requires index < 64u64
+        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition context.images[index].object == 0u64 {
+            true -> (index),
+            _ -> free_image(context, index + 1u64)
+        }
+    }
+}
+public machine has_room(
+    context: @|shared_state|::State,
+    key: u64
+) -> bool {
+    image_index(context, key, 0u64) < 64u64 || free_image(context, 0u64) < 64u64
+}
+// Replace a tile's image handle and return the old one without releasing it;
+// batches defer release while single-image callers release it immediately.
+public machine replace_image(
+    context: @mutable |shared_state|::State,
+    key: u64,
+    object: u64
+) -> u64 {
+    let existing: u64 = image_index(context, key, 0u64);
+    let empty: u64 = free_image(context, 0u64);
+    transition {
+        existing < 64u64 -> replaced(context, existing, key, object),
+        empty < 64u64 -> stored(context, empty, key, object),
+        _ -> (object)
+    }
+    machine replaced(
+        context: @mutable |shared_state|::State,
+        index: u64,
+        key: u64,
+        object: u64
+    ) -> u64
+        requires index < 64u64
+    {
+        let previous: u64 = context.images[index].object;
+        context.images[index] = |shared_state|::Image { key: key, object: object };
+        previous
+    }
+    machine stored(
+        context: @mutable |shared_state|::State,
+        index: u64,
+        key: u64,
+        object: u64
+    ) -> u64
+        requires index < 64u64
+    {
+        context.images[index] = |shared_state|::Image { key: key, object: object };
+        0u64
+    }
+}
+public machine take_image(
+    context: @mutable |shared_state|::State,
+    key: u64
+) -> u64 {
+    let existing: u64 = image_index(context, key, 0u64);
+    transition existing < 64u64 {
+        true -> cleared(context, existing),
+        _ -> (0u64)
+    }
+    machine cleared(
+        context: @mutable |shared_state|::State,
+        index: u64
+    ) -> u64
+        requires index < 64u64
+    {
+        let previous: u64 = context.images[index].object;
+        let empty: |shared_state|::Image;
+        context.images[index] = empty;
+        previous
+    }
+}
+public machine retain(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    key: u64,
+    object: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let previous: u64 = replace_image(context, key, object);
+    blocks? release(gate, previous);
+}
+public machine drop_image(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    key: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let previous: u64 = take_image(context, key);
+    mark_sweep(context, previous);
+    blocks? release(gate, previous);
+    machine mark_sweep(
+        context: @mutable |shared_state|::State,
+        previous: u64
+    ) {
+        transition previous != 0u64 {
+            true -> flagged(context),
+            _ -> done()
+        }
+        machine flagged(
+            context: @mutable |shared_state|::State
+        ) {
+            context.sweep_pending = true;
+        }
+    }
+}
+public machine release_images(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64
+)
+    reaches none
+    requires index <= 64u64
+    blocks?
+    terminates?
+{
+    transition index < 64u64 {
+        true -> blocks? releasing(gate, context, index),
+        _ -> done()
+    }
+    machine releasing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64
+    )
+        reaches none
+        requires index < 64u64
+        blocks?
+        terminates?
+    {
+        let previous: u64 = context.images[index].object;
+        let empty: |shared_state|::Image;
+        context.images[index] = empty;
+        blocks? release(gate, previous);
+        transition {
+            _ -> blocks? release_images(gate, context, index + 1u64)
+        }
+    }
+}
+public machine release(
+    gate: @|kernel|::Gate,
+    handle: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    transition handle != 0u64 {
+        true -> blocks? releasing(gate, handle),
+        _ -> done()
+    }
+    machine releasing(
+        gate: @|kernel|::Gate,
+        handle: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+    }
+}
+
+machine done() {
+}
