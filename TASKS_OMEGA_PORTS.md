@@ -1545,6 +1545,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
     produce the x64 Loaded Image record and match ESP and graphics
     handles only before the first exit attempt. Firmware entry, live
     memory management and service binding remain open.
+  - [x] [Publish linked service tables](source/platform/libraries/uefi/table_images.PORT.md#publishing-linked-service-tables)
+    at one revision. Hosted map, exit and discovery operations check
+    the same table set, including its links and required slots.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
   the Omega-authored UEFI implementation.
   The [provider trust decision](OWNER_QUESTIONS.md#where-does-the-first-omega-authored-uefi-provider-obtain-its-authority)

@@ -1,10 +1,9 @@
 // Independently authored producer and consumer cases, UEFI 2.11 §§7.2.3, 7.4.6.
 use {uefi}/map_services.omg as service;
 use {uefi}/memory_maps.omg as maps;
-use {uefi}/firmware_tables.omg as tables;
+use linked.omg;
 use {uefi}/checksums.omg;
 use {raw}/scalars.omg;
-use {raw}/revision.omg;
 
 const IMAGE: |scalars|::Handle = |scalars|::Handle { raw: 0x4242 };
 
@@ -14,8 +13,6 @@ machine check() -> bool {
     mutable map: [u8; 96];
     mutable output: [u8; 65536];
     state.image = IMAGE;
-    state.system[96] = 8;
-    state.system[88] = 16;
     map[0] = 7;
     map[9] = 0x10;
     map[24] = 1;
@@ -26,7 +23,7 @@ machine check() -> bool {
     map[95] = 0xbb;
     output[0] = 99;
     output[96] = 71;
-    let first: bool = |tables|::publish(@mutable state.system[..], |tables|::Kind::System, |revision|::REVISION_EFI_2_100)
+    let first: bool = |linked|::prepare(@mutable state.tables)
         && |service|::get_memory_map(@mutable state, @mutable output[..]) in |service|::Read::Unavailable
         && |service|::replace_map(@mutable state, @map[..], 48, 1)
         && small(@mutable state, @mutable output[0..0]) && small(@mutable state, @mutable output[0..95])
@@ -41,15 +38,15 @@ machine check() -> bool {
         && retry(@mutable state, IMAGE, 1) && retry(@mutable state, IMAGE, 2)
         && snapshot(@mutable state, @mutable output, 2, 0xcc)
         && retry(@mutable state, IMAGE, 1) && retry(@mutable state, |scalars|::Handle { raw: 0 }, 2)
-        && retry(@mutable state, |scalars|::Handle { raw: 1 }, 2) && state.system[96] == 8 && state.phase in |service|::Phase::ExitRetry;
-    state.system[87] = 1;
+        && retry(@mutable state, |scalars|::Handle { raw: 1 }, 2) && state.tables.system[96] == 8 && state.phase in |service|::Phase::ExitRetry;
+    state.tables.system[87] = 1;
     let damaged: bool = |service|::exit_boot_services(@mutable state, IMAGE, 2) in |service|::Exit::Unavailable
-        && state.phase in |service|::Phase::ExitRetry && state.system[96] == 8;
-    state.system[87] = 0;
+        && state.phase in |service|::Phase::ExitRetry && state.tables.system[96] == 8;
+    state.tables.system[87] = 0;
     first && retained && stale && damaged
         && |service|::exit_boot_services(@mutable state, IMAGE, 2) in |service|::Exit::Success
-        && state.phase in |service|::Phase::Exited && !state.issued && state.system[96] == 0 && state.system[88] == 16
-        && |checksums|::table_matches(@state.system[..])
+        && state.phase in |service|::Phase::Exited && !state.issued && state.tables.system[96] == 0 && state.tables.system[88] == 16
+        && |checksums|::table_matches(@state.tables.system[..])
         && !|service|::replace_map(@mutable state, @map[..], 48, 1)
         && |service|::get_memory_map(@mutable state, @mutable output[..]) in |service|::Read::Unavailable
         && |service|::exit_boot_services(@mutable state, IMAGE, 2) in |service|::Exit::Unavailable
@@ -91,10 +88,12 @@ machine maximum() -> bool {
     mutable output: [u8; 65536];
     map[65535] = 0xff;
     state.current.key = 0xfffffffffffffffe;
+    state.image = IMAGE;
     let installed: bool = !|service|::replace_map(@mutable state, @map[..], 64, 1)
         && |service|::replace_map(@mutable state, @map[0..65536], 64, 1);
     map[65535] = 0;
-    installed && !|service|::replace_map(@mutable state, @map[0..65536], 64, 1)
+    installed && |service|::get_memory_map(@mutable state, @mutable output[..]) in |service|::Read::Unavailable
+        && !state.issued && |linked|::prepare(@mutable state.tables) && !|service|::replace_map(@mutable state, @map[0..65536], 64, 1)
         && |service|::get_memory_map(@mutable state, @mutable output[0..16384]) in |service|::Read::TooSmall
         && |service|::get_memory_map(@mutable state, @mutable output[..]) in |service|::Read::Snapshot
         && state.current.key == 0xffffffffffffffff && output[65535] == 0xff

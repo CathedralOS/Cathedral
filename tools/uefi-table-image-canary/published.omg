@@ -1,11 +1,53 @@
 use {cathedral_uefi}/firmware_tables.omg as producer;
+use {cathedral_uefi}/provider_tables.omg as linked;
 use {cathedral_uefi}/checksums.omg;
 use {cathedral_uefi_raw}/revision.omg;
 use {cathedral_uefi_raw}/tables.omg;
 use {system}/targets/uefi_x86_64/integrity.omg;
 
 public machine check() -> bool {
-    service_tables() && system_table() && invalid_system()
+    service_tables() && system_table() && invalid_system() && linked_tables()
+}
+
+machine linked_tables() -> bool {
+    mutable images: |linked|::Images;
+    let version: |revision|::Revision = |revision|::REVISION_EFI_2_100;
+    let where: |linked|::Locations = |linked|::Locations { system: 0x1000, boot: 0x1078, runtime: 0x100000000 };
+    images.boot[56] = 1;
+    images.boot[152] = 2;
+    images.boot[232] = 3;
+    let incomplete: bool = !|linked|::ready(@images) && !|linked|::publish(@mutable images, where, version);
+    images.boot[320] = 4;
+    images.boot[167] = 1;
+    let reserved: bool = !|linked|::publish(@mutable images, where, version);
+    images.boot[167] = 0;
+    let rejected: bool = invalid_locations(@mutable images, 0) && invalid_locations(@mutable images, 0x1070)
+        && invalid_locations(@mutable images, 0x1079) && invalid_locations(@mutable images, 0xfffffffffffffff8)
+        && invalid_locations(@mutable images, 0x100000008)
+        && !|linked|::publish(@mutable images, where, |revision|::REVISION_EFI_1_10)
+        && images.system[96] == 0 && images.system[92] == 0 && images.boot[0] == 0 && images.runtime[0] == 0;
+    let valid: bool = |linked|::publish(@mutable images, where, version) && |linked|::ready(@images)
+        && images.system[96] == 0x78 && images.system[97] == 0x10 && images.system[92] == 1
+        && |integrity|::validate_table(@images.system[..], |tables|::SYSTEM_TABLE_SIGNATURE, 0x20064, 120)
+        && |integrity|::validate_table(@images.boot[..], |tables|::BOOT_SERVICES_SIGNATURE, 0x20064, 376)
+        && |integrity|::validate_table(@images.runtime[..], |tables|::RUNTIME_SERVICES_SIGNATURE, 0x20064, 136);
+    images.boot[8] = 90;
+    let mismatched: bool = |checksums|::seal_table(@mutable images.boot[..])
+        && |integrity|::validate_table(@images.boot[..], |tables|::BOOT_SERVICES_SIGNATURE, 0x20000, 376)
+        && !|linked|::ready(@images);
+    images.boot[8] = 100;
+    images.boot[160] = 1;
+    let slot: bool = |checksums|::seal_table(@mutable images.boot[..]) && !|linked|::ready(@images);
+    images.boot[160] = 0;
+    let restored: bool = |checksums|::seal_table(@mutable images.boot[..]) && |linked|::ready(@images);
+    images.system[92] = 2;
+    incomplete && reserved && rejected && valid && mismatched && slot && restored
+        && |checksums|::seal_table(@mutable images.system[..]) && !|linked|::ready(@images)
+}
+
+machine invalid_locations(images: @mutable |linked|::Images, boot: u64) -> bool {
+    let locations: |linked|::Locations = |linked|::Locations { system: 0x1000, boot: boot, runtime: 0x100000000 };
+    !|linked|::publish(images, locations, |revision|::REVISION_EFI_2_100)
 }
 
 machine service_tables() -> bool {
