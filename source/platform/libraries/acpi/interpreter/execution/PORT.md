@@ -1,14 +1,39 @@
-# AML method execution — partial ACPI-005
+# AML method execution
+
+## Bounded dispatch
+
+ACPI-005 is **tested** within the [Program limits](../../pipeline/resource-limits.PORT.md).
+The [engine](engine.omg) adapts the pin's
+[do_execute_method](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L457-L1829).
+One turn decodes a term or target, retires an operation, or completes
+a block or frame. The [decoder](decode_execution.omg) handles literal
+and computed values, declarations and named invocation. [Operand roles](operator_specs.omg)
+select the next argument. [Retirement](retire.omg) delivers values to the
+enclosing operation, redirects control or leaves explicit work for a caller.
+The same turn limit covers nested calls. [Program](../../pipeline/program.omg)
+also checks the returned graph.
+
+The [wire sweep](../../../../../../tools/acpi-loader-canary/wire_tokens.omg)
+checks all 256 byte values alone and after 0x5b and 0x92.
+The [operation sweep](../../../../../../tools/acpi-method-canary/operation_shapes.omg)
+checks fixed arities across the three code ranges and decodes one turn
+for each of the 64 fixed operations at both Integer widths. It verifies
+the original opcode position, next cursor, input and destination counts
+and Fatal's two immediate operands. A zero in this test table means
+the code has no fixed layout in operator_specs. Named calls, ObjectType,
+declarations and sized objects have separate dispatch paths. Semantic
+tests in the [method suite](../../../../../../tools/acpi-method-canary/main.omg)
+continue past this first turn.
+
+## Historical baselines
 
 The generic execution baseline at `c4a8b03` is described by [generic execution](generic.PORT.md).
 It passes ObjectStore through the pipeline and transports canonical data using
 Operand/Binding metadata. The original integer contract and verification below
 are retained as historical milestone documentation; their integer-only API,
 allocation limits and old receipt hashes do not describe the current executor.
-Checkpoint source-bound regression receipts and exact archived prior inputs live in
-`tools/ports/acpi/interpreter/generic-execution/manifest.json` and `history/`.
-After later changes, `history/verify_checkpoint.py` checks the exact committed
-inputs and receipts; it makes no fresh execution claim for the current tree.
+The [archived checkpoint](https://github.com/CathedralOS/Cathedral/tree/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/generic-execution)
+preserves the earlier inputs and receipts.
 
 ## Method and table frames
 
