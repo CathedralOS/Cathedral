@@ -1,0 +1,302 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {net}/channel.omg;
+
+// Trusted Windows adapter. Native resources stay private to a single operation.
+boundary trait SSL {
+    machine TLS_client_method(
+    ) -> u64
+        blocks?
+        reaches none;
+    machine TLS_server_method(
+    ) -> u64
+        blocks?
+        reaches none;
+    machine SSL_CTX_new(
+        method: u64
+    ) -> u64
+        blocks?
+        reaches none;
+    machine SSL_CTX_free(
+        ctx: u64
+    )
+        blocks?
+        reaches none;
+    machine SSL_CTX_ctrl(
+        ctx: u64,
+        op: i32,
+        n: i32,
+        p: u64
+    ) -> i32
+        blocks?
+        reaches none;
+    machine SSL_CTX_set_verify(
+        ctx: u64,
+        mode: i32,
+        cb: u64
+    )
+        blocks?
+        reaches none;
+    machine SSL_CTX_load_verify_file(
+        ctx: u64,
+        path: @[u8; 256]
+    ) -> i32
+        blocks?
+        reaches |fs|::FilesystemContentRead;
+    machine SSL_CTX_use_certificate_file(
+        ctx: u64,
+        path: @[u8; 256],
+        kind: i32
+    ) -> i32
+        blocks?
+        reaches |fs|::FilesystemContentRead;
+    machine SSL_CTX_use_PrivateKey_file(
+        ctx: u64,
+        path: @[u8; 256],
+        kind: i32
+    ) -> i32
+        blocks?
+        reaches |fs|::FilesystemContentRead;
+    machine SSL_CTX_check_private_key(
+        ctx: u64
+    ) -> i32
+        blocks?
+        reaches none;
+    machine SSL_new(
+        ctx: u64
+    ) -> u64
+        blocks?
+        reaches none;
+    machine SSL_free(
+        s: u64
+    )
+        blocks?
+        reaches none;
+    machine SSL_set1_host(
+        s: u64,
+        name: @[u8; 256]
+    ) -> i32
+        blocks?
+        reaches none;
+    machine SSL_set_connect_state(
+        s: u64
+    )
+        blocks?
+        reaches none;
+    machine SSL_set_accept_state(
+        s: u64
+    )
+        blocks?
+        reaches none;
+    machine BIO_new_bio_pair(
+        a: @mutable u64,
+        n: u64,
+        b: @mutable u64,
+        m: u64
+    ) -> i32
+        blocks?
+        reaches none;
+    machine SSL_set_bio(
+        s: u64,
+        rx: u64,
+        tx: u64
+    )
+        blocks?
+        reaches none;
+    machine SSL_do_handshake(
+        s: u64
+    ) -> i32
+        blocks?
+        reaches none;
+    machine SSL_get_error(
+        s: u64,
+        result: i32
+    ) -> i32
+        blocks?
+        reaches none;
+    machine SSL_get_verify_result(
+        s: u64
+    ) -> i32
+        blocks?
+        reaches none;
+    machine SSL_write(
+        s: u64,
+        data: @[u8; 1200],
+        n: i32
+    ) -> i32
+        requires n > 0 && n <= 1200
+        blocks?
+        reaches none;
+    machine SSL_read(
+        s: u64,
+        data: @mutable [u8; 1200],
+        n: i32
+    ) -> i32
+        requires n > 0 && n <= 1200
+        blocks?
+        reaches none;
+    machine ERR_clear_error()
+        blocks?
+        reaches none;
+}
+public data Settings {
+    certificate: [u8; 256];
+    key: [u8; 256];
+    trust: [u8; 256];
+    host: [u8; 256];
+}
+public const OK: u64 = 1;
+public const UNTRUSTED: u64 = 2;
+public const WRONG_HOST: u64 = 3;
+
+public machine exchange(
+    cfg: @Settings,
+    msg: @|channel|::Message,
+    out: @mutable |channel|::Message
+) -> u64
+    blocks?
+    reaches |fs|::FilesystemContentRead
+{
+    let zero: |channel|::Message;
+    out.size = 0;
+    out.bytes = zero.bytes;
+    transition {
+        cfg.host [0] == 0 || cfg.host [255] != 0 || cfg.certificate[255] != 0 || cfg.key[255] != 0 || cfg.trust[255] != 0 -> 0,
+        msg.size == 0 || msg.size > 1200 -> 0,
+        _ -> {
+            blocks? SSL::ERR_clear_error();
+            let client: u64 = blocks? SSL::SSL_CTX_new(blocks? SSL::TLS_client_method());
+            let server: u64 = blocks? SSL::SSL_CTX_new(blocks? SSL::TLS_server_method());
+            let result: u64 = match client != 0 && server != 0 && (blocks? configure(client, server, cfg)) {
+                true -> blocks? sessions(client, server, cfg, msg, out),
+                false -> 0
+            };
+            blocks? SSL::SSL_CTX_free(server);
+            blocks? SSL::SSL_CTX_free(client);
+            result
+        }
+    }
+}
+machine configure(
+    c: u64,
+    s: u64,
+    cfg: @Settings
+) -> bool
+    blocks?
+    reaches |fs|::FilesystemContentRead
+{
+    blocks? SSL::SSL_CTX_set_verify(c, 1, 0);
+    // SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_3_VERSION.
+    (blocks? SSL::SSL_CTX_ctrl(c, 123, 0x304, 0)) == 1 && (blocks? SSL::SSL_CTX_ctrl(s, 123, 0x304, 0)) == 1 && (blocks? SSL::SSL_CTX_use_certificate_file(
+        s,
+        @cfg.certificate,
+        1
+    )) == 1 && (blocks? SSL::SSL_CTX_use_PrivateKey_file(s, @cfg.key, 1)) == 1 && (blocks? SSL::SSL_CTX_check_private_key(s)) == 1 && (cfg.trust[0] == 0
+        || (blocks? SSL::SSL_CTX_load_verify_file(c, @cfg.trust)) == 1)
+}
+machine sessions(
+    c: u64,
+    s: u64,
+    cfg: @Settings,
+    msg: @|channel|::Message,
+    out: @mutable |channel|::Message
+) -> u64
+    blocks?
+{
+    let client: u64 = blocks? SSL::SSL_new(c);
+    let server: u64 = blocks? SSL::SSL_new(s);
+    mutable a: u64;
+    mutable b: u64;
+    let result: u64 = match {
+        client == 0 || server == 0 || (blocks? SSL::SSL_set1_host(client, @cfg.host)) != 1 -> 0,
+        (blocks? SSL::BIO_new_bio_pair(@mutable a, 16384, @mutable b, 16384)) != 1 -> 0,
+        _ -> {
+            blocks? SSL::SSL_set_bio(client, a, a);
+            blocks? SSL::SSL_set_bio(server, b, b);
+            blocks? SSL::SSL_set_connect_state(client);
+            blocks? SSL::SSL_set_accept_state(server);
+            let ready: bool = blocks? negotiate(client, server, false, false, 32);
+            let reason: i32 = blocks? SSL::SSL_get_verify_result(client);
+            transition {
+                reason == 62 -> WRONG_HOST,
+                reason != 0 -> UNTRUSTED,
+                !ready -> 0,
+                _ -> blocks? transfer(client, server, msg, out)
+            }
+        }
+    };
+    blocks? SSL::SSL_free(server);
+    blocks? SSL::SSL_free(client);
+    result
+}
+machine step(
+    s: u64
+) -> u64
+    blocks?
+{
+    blocks? SSL::ERR_clear_error();
+    let rc: i32 = blocks? SSL::SSL_do_handshake(s);
+    transition {
+        rc == 1 -> 1,
+        _ -> {
+            let err: i32 = blocks? SSL::SSL_get_error(s, rc);
+            match err == 2 || err == 3 {
+                true -> 2,
+                false -> 0
+            }
+        }
+    }
+}
+machine negotiate(
+    c: u64,
+    s: u64,
+    client_done: bool,
+    server_done: bool,
+    fuel: u64
+) -> bool
+    blocks?
+    terminates by fuel
+{
+    transition {
+        client_done && server_done -> true,
+        fuel == 0 -> false,
+        _ -> {
+            let a: u64 = match client_done {
+                true -> 1,
+                false -> blocks? step(c)
+            };
+            let b: u64 = match server_done || a == 0 {
+                true -> 1,
+                false -> blocks? step(s)
+            };
+            transition {
+                a == 0 || b == 0 -> false,
+                _ -> blocks? negotiate(c, s, a == 1, b == 1, fuel - 1)
+            }
+        }
+    }
+}
+machine transfer(
+    c: u64,
+    s: u64,
+    msg: @|channel|::Message,
+    out: @mutable |channel|::Message
+) -> u64
+    blocks?
+{
+    mutable buf: [u8; 1200];
+    let n: u64 = msg.size;
+    transition {
+        n == 0 || n > 1200 -> 0,
+        _ -> {
+            let count: i32 = n as i32;
+            transition {
+                (blocks? SSL::SSL_write(c, @msg.bytes, count)) != count || (blocks? SSL::SSL_read(s, @mutable buf, count)) != count -> 0,
+                _ -> {
+                    out.bytes = buf;
+                    out.size = n;
+                    OK
+                }
+            }
+        }
+    }
+}

@@ -50,3 +50,17 @@ With a trusted Windows x64 build of [libsodium](https://doc.libsodium.org/) avai
 omega build --target windows_x86_64 --build-dir build/tools/network-crypto tools/network-lab/crypto/build.omg
 .\build\tools\network-crypto\omega-program.exe
 ```
+
+## Optional TLS check
+
+With trusted Windows x64 OpenSSL 3 DLLs on the loader path and a configured `openssl` CLI, create a disposable test certificate in a new directory under ignored build output. Use a fresh fixture for each run. If the CLI needs a configuration path, set `OPENSSL_CONF` to your installation's openssl.cnf first.
+
+```powershell
+New-Item -ItemType Directory build/tools/network-tls-fixture
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=chat.test -addext "subjectAltName=DNS:chat.test" -keyout build/tools/network-tls-fixture/key.pem -out build/tools/network-tls-fixture/cert.pem
+omega build --target windows_x86_64 --build-dir build/tools/network-tls tools/network-lab/tls/build.omg
+.\build\tools\network-tls\omega-program.exe
+Remove-Item -LiteralPath build/tools/network-tls-fixture/key.pem,build/tools/network-tls-fixture/cert.pem
+```
+
+The [local TLS adapter](../../source/platform/services/network/tls/session.omg) connects a client and server using a bounded pair of memory BIOs. The [test](tls/main.omg) checks an empty trust store, an explicitly trusted server and a hostname mismatch. Only the verified session can deliver data. File paths and the expected name are trusted provider configuration. This does not choose a system trust store or add TLS to the guest transport.

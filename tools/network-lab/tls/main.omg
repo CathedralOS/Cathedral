@@ -1,0 +1,50 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {net}/channel.omg;
+use {tls}/session.omg as tls;
+use {omega}/language/core/math/nat.omg;
+public machine entry()
+    blocks?
+    reaches |fs|::FilesystemContentRead
+    crashes? Trap
+    terminates?
+{
+    mutable cfg: |tls|::Settings;
+    set(@mutable cfg.certificate, "build/tools/network-tls-fixture/cert.pem", 0);
+    set(@mutable cfg.key, "build/tools/network-tls-fixture/key.pem", 0);
+    set(@mutable cfg.host, "chat.test", 0);
+    mutable m: |channel|::Message;
+    mutable out: |channel|::Message;
+    m.size = 1200;
+    m.bytes[0] = 17;
+    m.bytes[1199] = 66;
+    let rejected: bool = (blocks? |tls|::exchange(@cfg, @m, @mutable out)) == |tls|::UNTRUSTED && out.size == 0;
+    cfg.trust = cfg.certificate;
+    let accepted: bool = (blocks? |tls|::exchange(@cfg, @m, @mutable out)) == |tls|::OK && out.size == 1200 && out.bytes[0] == 17 && out.bytes[1199] == 66;
+    set(@mutable cfg.host, "wrong.test", 0);
+    let mismatch: bool = (blocks? |tls|::exchange(@cfg, @m, @mutable out)) == |tls|::WRONG_HOST && out.size == 0 && out.bytes[0] == 0;
+    match accepted && rejected && mismatch {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+machine set(
+    dst: @mutable [u8; 256],
+    src: @[u8],
+    i: u64
+)
+    requires src.length < 256
+    terminates by (i, 256u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 256 -> {},
+        i >= src.length -> {
+            dst[i] = 0;
+        },
+        _ -> {
+            dst[i] = src[i];
+            set(dst, src, i + 1)
+        }
+    }
+}
