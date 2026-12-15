@@ -2,6 +2,8 @@
 // transactional durable capture, mandatory audit enforcement, and post-commit
 // live ring delivery matching wiki/spec/storage/change_watches.md.
 use {omega}/language/core/math/nat.omg;
+use batch.omg;
+use {wire}/batch.omg as batch_wire;
 use {wire}/watch.omg as watch_wire;
 use {eng}/page.omg as eng_page;
 use {db}/error.omg as db_err;
@@ -1961,7 +1963,7 @@ public machine capture_and_commit_batch(
     vol: @mutable |volume|::DiskVolume,
     root: u8,
     wt: @mutable WatchTable,
-    results: @[|db_rec|::BatchResultEntry; 8],
+    results: @[|batch|::AppliedMutation; 8],
     mcount: u64
 ) -> |db_ops|::UnitOutcome
     reaches none
@@ -1997,7 +1999,7 @@ public machine capture_and_commit_batch(
         vol: @mutable |volume|::DiskVolume,
         root: u8,
         wt: @mutable WatchTable,
-        results: @[|db_rec|::BatchResultEntry; 8],
+        results: @[|batch|::AppliedMutation; 8],
         mcount: u64
     ) -> |db_ops|::UnitOutcome
         requires mcount >= 1u64 && mcount <= 8u64
@@ -2020,7 +2022,7 @@ public machine capture_and_commit_batch(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         root: u8,
-        results: @[|db_rec|::BatchResultEntry; 8],
+        results: @[|batch|::AppliedMutation; 8],
         idx: u64,
         mcount: u64,
         pb: @mutable PendingBatch
@@ -2042,7 +2044,7 @@ public machine capture_and_commit_batch(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         root: u8,
-        results: @[|db_rec|::BatchResultEntry; 8],
+        results: @[|batch|::AppliedMutation; 8],
         idx: u64,
         mcount: u64,
         pb: @mutable PendingBatch
@@ -2066,7 +2068,7 @@ public machine capture_and_commit_batch(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         root: u8,
-        results: @[|db_rec|::BatchResultEntry; 8],
+        results: @[|batch|::AppliedMutation; 8],
         idx: u64,
         mcount: u64,
         oid: u64,
@@ -2091,7 +2093,7 @@ public machine capture_and_commit_batch(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         root: u8,
-        results: @[|db_rec|::BatchResultEntry; 8],
+        results: @[|batch|::AppliedMutation; 8],
         idx: u64,
         mcount: u64,
         oid: u64,
@@ -2105,13 +2107,15 @@ public machine capture_and_commit_batch(
         blocks?
         terminates?
     {
-        let k: u64 = match head.revision == 1u64 {
-            true -> |watch_wire|::EV_CREATED,
-            _ -> |watch_wire|::EV_CONTENT
+        let k: u64 = match results[idx].operation {
+            |batch_wire|::BATCH_OP_SET_METADATA -> |watch_wire|::EV_METADATA,
+            |batch_wire|::BATCH_OP_REPLACE -> |watch_wire|::EV_CONTENT,
+            _ -> |watch_wire|::EV_CREATED
         };
-        let cf: u64 = match head.revision == 1u64 {
-            true -> (|watch_wire|::EV_FLAG_HIERARCHY | |watch_wire|::EV_FLAG_CONTENT),
-            _ -> |watch_wire|::EV_FLAG_CONTENT
+        let cf: u64 = match k {
+            |watch_wire|::EV_METADATA -> |watch_wire|::EV_FLAG_METADATA,
+            |watch_wire|::EV_CONTENT -> |watch_wire|::EV_FLAG_CONTENT,
+            _ -> (|watch_wire|::EV_FLAG_HIERARCHY | |watch_wire|::EV_FLAG_CONTENT)
         };
         pb.changes[idx] = PendingChange {
             kind: k,

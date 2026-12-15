@@ -24,9 +24,14 @@ use crypto_keys.omg as ckeys;
 
 const MAX_U64: u64 = 0xffffffffffffffffu64;
 
+public data AppliedMutation [copy] {
+    object: u64;
+    operation: u64;
+}
+
 public data BatchReply [copy] {
     case Packet;
-    case PreparedBatch(results: [|db_rec|::BatchResultEntry; 8], mcount: u64);
+    case PreparedBatch(results: [AppliedMutation; 8], mcount: u64);
     case Fatal(error: |db_err|::StoreError);
 }
 
@@ -2994,7 +2999,7 @@ public machine handle_batch(
                     rec,
                     out_pkt
                 ),
-            _ -> blocks? finalize_outcome_tx(engine, gate, clock, vol, root, r.expected, charged, rec, out_pkt)
+            _ -> blocks? finalize_outcome_tx(engine, gate, clock, vol, root, desc, charged, rec, out_pkt)
         }
     }
 
@@ -3167,7 +3172,7 @@ public machine handle_batch(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         root: u8,
-        request_id: u64,
+        desc: @|batch_wire|::BatchDescriptor,
         charged: @mutable |db_ops|::Charged,
         rec: @mutable |db_rec|::BatchOutcomeRecord,
         out_pkt: @mutable [u8; 64]
@@ -3176,10 +3181,10 @@ public machine handle_batch(
         blocks?
         terminates?
     {
-        let wo: |db_ops|::UnitOutcome = blocks? write_durable_outcome(engine, gate, clock, vol, root, request_id, rec, charged);
+        let wo: |db_ops|::UnitOutcome = blocks? write_durable_outcome(engine, gate, clock, vol, root, desc.request_id, rec, charged);
         transition wo {
             |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
-            |db_ops|::UnitOutcome::Ok -> blocks? charge_quota_key(engine, gate, clock, vol, root, request_id, charged, rec, out_pkt)
+            |db_ops|::UnitOutcome::Ok -> blocks? charge_quota_key(engine, gate, clock, vol, root, desc, charged, rec, out_pkt)
         }
     }
 
@@ -3189,7 +3194,7 @@ public machine handle_batch(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         root: u8,
-        request_id: u64,
+        desc: @|batch_wire|::BatchDescriptor,
         charged: @mutable |db_ops|::Charged,
         rec: @|db_rec|::BatchOutcomeRecord,
         out_pkt: @mutable [u8; 64]
@@ -3202,8 +3207,8 @@ public machine handle_batch(
         let g: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, @qk[..]);
         transition g {
             |eng|::GetOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, |db_ops|::map_engine_err(error)),
-            |eng|::GetOutcome::Found { len } -> blocks? write_quota_and_commit(engine, gate, clock, vol, root, request_id, charged.bytes, rec, out_pkt),
-            |eng|::GetOutcome::NotFound -> blocks? add_q_bytes(engine, gate, clock, vol, root, request_id, charged.bytes, rec, out_pkt)
+            |eng|::GetOutcome::Found { len } -> blocks? write_quota_and_commit(engine, gate, clock, vol, root, desc, charged.bytes, rec, out_pkt),
+            |eng|::GetOutcome::NotFound -> blocks? add_q_bytes(engine, gate, clock, vol, root, desc, charged.bytes, rec, out_pkt)
         }
     }
 
@@ -3213,7 +3218,7 @@ public machine handle_batch(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         root: u8,
-        request_id: u64,
+        desc: @|batch_wire|::BatchDescriptor,
         q: u64,
         rec: @|db_rec|::BatchOutcomeRecord,
         out_pkt: @mutable [u8; 64]
@@ -3225,7 +3230,7 @@ public machine handle_batch(
         let next_q: |db_rec|::QuotaOutcome = |db_rec|::charge_quota(q, 10u64);
         transition next_q {
             |db_rec|::QuotaOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
-            |db_rec|::QuotaOutcome::Updated { charged } -> blocks? write_quota_and_commit(engine, gate, clock, vol, root, request_id, charged, rec, out_pkt)
+            |db_rec|::QuotaOutcome::Updated { charged } -> blocks? write_quota_and_commit(engine, gate, clock, vol, root, desc, charged, rec, out_pkt)
         }
     }
 
@@ -3235,7 +3240,7 @@ public machine handle_batch(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         root: u8,
-        request_id: u64,
+        desc: @|batch_wire|::BatchDescriptor,
         final_q: u64,
         rec: @|db_rec|::BatchOutcomeRecord,
         out_pkt: @mutable [u8; 64]
@@ -3247,19 +3252,59 @@ public machine handle_batch(
         let wq: |db_ops|::UnitOutcome = blocks? |db_ops|::write_quota(engine, gate, clock, vol, root, final_q);
         transition wq {
             |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
-            |db_ops|::UnitOutcome::Ok -> finish_prepared(request_id, rec, out_pkt)
+            |db_ops|::UnitOutcome::Ok -> finish_prepared(desc, rec, out_pkt)
         }
     }
 
     machine finish_prepared(
-        request_id: u64,
+        desc: @|batch_wire|::BatchDescriptor,
         rec: @|db_rec|::BatchOutcomeRecord,
         out_pkt: @mutable [u8; 64]
     ) -> BatchReply
         reaches none
     {
-        let ignored: BatchReply = reply_batch_committed(out_pkt, request_id, rec);
-        BatchReply::PreparedBatch { results: rec.results, mcount: rec.mutation_count }
+        let ignored: BatchReply = reply_batch_committed(out_pkt, desc.request_id, rec);
+        mutable results: [AppliedMutation; 8];
+        pair_mutations(desc, rec, @mutable results, 0u64);
+        BatchReply::PreparedBatch { results: results, mcount: rec.mutation_count }
+    }
+
+    // The durable reply stores identities and revisions only. Pair each assigned
+    // identity with the operation that produced it before releasing the descriptor.
+    machine pair_mutations(
+        desc: @|batch_wire|::BatchDescriptor,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        results: @mutable [AppliedMutation; 8],
+        i: u64
+    )
+        requires i <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < rec.mutation_count && i < 8u64 {
+            true -> pair_one(desc, rec, results, i),
+            _ -> done()
+        }
+        machine pair_one(
+            desc: @|batch_wire|::BatchDescriptor,
+            rec: @|db_rec|::BatchOutcomeRecord,
+            results: @mutable [AppliedMutation; 8],
+            i: u64
+        )
+            requires i < 8u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        {
+            results[i] = AppliedMutation {
+                object: rec.results[i].object,
+                operation: desc.mutations[i].kind
+            };
+            pair_mutations(desc, rec, results, i + 1u64)
+        }
+        machine done()
+            reaches none
+        {
+        }
     }
 }
 
