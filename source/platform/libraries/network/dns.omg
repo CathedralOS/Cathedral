@@ -1,0 +1,141 @@
+// A deliberately small DNS client codec for a provider-approved ASCII
+// hostname and a single direct address. The socket owner pins the resolver.
+// Unsupported records, redirects and compression layouts fail closed.
+use ethernet.omg as bytes;
+use {omega}/language/core/math/nat.omg;
+
+public data Answer [copy] {
+    address: [u8; 16];
+    length: u64;
+    ttl: u32;
+}
+public machine query(
+    q: @mutable |bytes|::Frame,
+    name: @[u8],
+    id: u16,
+    v6: bool
+) -> bool {
+    let empty: |bytes|::Frame;
+    q.bytes = empty.bytes;
+    q.size = 0;
+    transition {
+        name.length == 0 || name.length > 253 || !labels(q, name, 0, 0) -> false,
+        _ -> {
+            |bytes|::put(q, 0, id);
+            |bytes|::put(q, 2, 0x0100);
+            |bytes|::put(q, 4, 1);
+            |bytes|::put(
+                q,
+                14 + name.length,
+                match v6 {
+                    true -> 28,
+                    false -> 1
+                }
+            );
+            |bytes|::put(q, 16 + name.length, 1);
+            q.size = 18 + name.length;
+            true
+        }
+    }
+}
+machine labels(
+    q: @mutable |bytes|::Frame,
+    s: @[u8],
+    start: u64,
+    i: u64
+) -> bool
+    requires s.length <= 253 && start <= i && i <= s.length
+    terminates by (i, 253u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i - start > 63 -> false,
+        i == s.length || s[i] == 46 -> {
+            transition {
+                start == i || s[i - 1] == 45 -> false,
+                _ -> {
+                    q.bytes[12 + start] = (i - start) as u8;
+                    transition {
+                        i == s.length -> true,
+                        _ -> labels(q, s, i + 1, i + 1)
+                    }
+                }
+            }
+        },
+        _ -> {
+            let ch: u8 = s[i];
+            transition {
+                (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch == 45 && i != start) -> {
+                    q.bytes[13 + i] = ch;
+                    labels(q, s, start, i + 1)
+                },
+                _ -> false
+            }
+        }
+    }
+}
+// q is a locally retained outstanding query. Accept only a pointer to
+// its exact echoed question. No pointer chasing or cache mutation.
+public machine answer(
+    q: @|bytes|::Frame,
+    r: @|bytes|::Frame,
+    out: @mutable Answer
+) -> bool {
+    let n: u64 = q.size;
+    let blank: Answer;
+    out.length = 0;
+    out.ttl = 0;
+    out.address = blank.address;
+    transition {
+        n < 19 || n > 271 || r.size < n + 16 || r.size > 512 -> false,
+        |bytes|::word(q, 0) != |bytes|::word(r, 0) || (|bytes|::word(r, 2) & 0xfa4f) != 0x8000 -> false,
+        |bytes|::word(r, 4) != 1 || |bytes|::word(r, 6) != 1 || |bytes|::ipv4(r, 8) != 0 -> false,
+        !same(q, r, 12, n) || |bytes|::word(r, n) != 0xc00c || |bytes|::word(r, n + 4) != 1 -> false,
+        _ -> {
+            let kind: u16 = |bytes|::word(q, n - 4);
+            let len: u64 = |bytes|::word(r, n + 10) as u64;
+            transition {
+                kind != |bytes|::word(r, n + 2) || (kind != 1 && kind != 28) -> false,
+                (kind == 1 && len != 4) || (kind == 28 && len != 16) || r.size != n + 12 + len || len > 16 -> false,
+                _ -> {
+                    address(r, n + 12, out, len, 0);
+                    out.ttl = |bytes|::ipv4(r, n + 6);
+                    out.length = len;
+                    true
+                }
+            }
+        }
+    }
+}
+machine address(
+    r: @|bytes|::Frame,
+    start: u64,
+    out: @mutable Answer,
+    len: u64,
+    i: u64
+)
+    requires start <= 283 && len <= 16
+    terminates by (i, 16u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= len -> {},
+        _ -> {
+            out.address[i] = r.bytes[start + i];
+            address(r, start, out, len, i + 1)
+        }
+    }
+}
+machine same(
+    q: @|bytes|::Frame,
+    r: @|bytes|::Frame,
+    i: u64,
+    end: u64
+) -> bool
+    requires end <= 271
+    terminates by (i, 271u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= end -> true,
+        q.bytes[i] != r.bytes[i] -> false,
+        _ -> same(q, r, i + 1, end)
+    }
+}

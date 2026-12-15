@@ -1,0 +1,74 @@
+use {wire}/dns.omg;
+use {wire}/ethernet.omg as bytes;
+
+public machine check(
+) -> bool {
+    mutable q: |bytes|::Frame;
+    !|dns|::query(@mutable q, "chat..test", 42, false) && !|dns|::query(@mutable q, "-chat.test", 42, false) && !|dns|::query(
+        @mutable q,
+        "app.test-",
+        42,
+        false
+    ) && sample(false) && sample(true)
+}
+machine sample(
+    v6: bool
+) -> bool {
+    mutable q: |bytes|::Frame;
+    mutable result: |dns|::Answer;
+    let ready: bool = |dns|::query(@mutable q, "chat.test", 42, v6);
+    mutable r: |bytes|::Frame = q;
+    |bytes|::put(@mutable r, 2, 0x8180);
+    |bytes|::put(@mutable r, 6, 1);
+    |bytes|::put(@mutable r, 27, 0xc00c);
+    |bytes|::put(
+        @mutable r,
+        29,
+        match v6 {
+            true -> 28,
+            false -> 1
+        }
+    );
+    |bytes|::put(@mutable r, 31, 1);
+    |bytes|::set_ipv4(@mutable r, 33, 60);
+    |bytes|::put(
+        @mutable r,
+        37,
+        match v6 {
+            true -> 16,
+            false -> 4
+        }
+    );
+    |bytes|::set_ipv4(
+        @mutable r,
+        39,
+        match v6 {
+            true -> 0x20010db8,
+            false -> 0xc0000201
+        }
+    );
+    r.bytes[54] = 1;
+    r.size = match v6 {
+        true -> 55,
+        false -> 43
+    };
+    let accepted: bool = ready && q.size == 27 && q.bytes[12] == 4 && q.bytes[17] == 4 && q.bytes[22] == 0 && |dns|::answer(@q, @r, @mutable result)
+        && result.ttl == 60 && match v6 {
+        true -> result.length == 16 && result.address[15] == 1,
+        false -> result.length == 4 && result.address[0] == 192
+    };
+    r.bytes[1] = 43;
+    let id: bool = !|dns|::answer(@q, @r, @mutable result) && result.length == 0 && result.address[0] == 0;
+    r.bytes[1] = 42;
+    r.bytes[13] = 88;
+    let name: bool = !|dns|::answer(@q, @r, @mutable result);
+    r.bytes[13] = 99;
+    r.bytes[28] = 27;
+    let looped: bool = !|dns|::answer(@q, @r, @mutable result);
+    r.bytes[28] = 12;
+    r.bytes[2] = 0x83;
+    let partial: bool = !|dns|::answer(@q, @r, @mutable result);
+    r.bytes[2] = 0x81;
+    r.size = r.size -| 1;
+    accepted && id && name && looped && partial && !|dns|::answer(@q, @r, @mutable result)
+}

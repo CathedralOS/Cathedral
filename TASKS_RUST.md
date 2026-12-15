@@ -26,6 +26,7 @@ The guest and linked Windows responder now also pass a full 1,200-byte
 round trip through the platform IPC adapter, VirtIO and CINE.
 The optional OpenSSL 3 memory-pair test passed TLS 1.3 delivery, empty
 trust store rejection and hostname rejection on Windows x64.
+IPv6 UDP and direct DNS A/AAAA codec checks pass on local fixtures.
 
 ## Active direction: Omega-owned desktop behavior
 

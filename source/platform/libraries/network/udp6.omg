@@ -1,0 +1,113 @@
+// Fixed IPv6 header, no extension headers or fragmentation. The provider
+// supplies the next-hop MAC and authorized address pair.
+use ethernet.omg as eth;
+use checksum.omg;
+use {omega}/language/core/math/nat.omg;
+public data Endpoint [copy] {
+    mac: u64;
+    ip: [u8; 16];
+    port: u16;
+}
+public machine encode(
+    f: @mutable |eth|::Frame,
+    src: @Endpoint,
+    dst: @Endpoint,
+    payload: @[u8]
+) -> bool {
+    transition {
+        payload.length > 1452 || src.port == 0 || dst.port == 0 -> false,
+        _ -> {
+            |eth|::header(f, src.mac, dst.mac, 0x86dd);
+            |eth|::set_ipv4(f, 14, 0x60000000);
+            |eth|::put(f, 18, (8 + payload.length) as u16);
+            |eth|::put(f, 20, 0x1140);
+            addresses(f, src, dst, 0);
+            |eth|::put(f, 54, src.port);
+            |eth|::put(f, 56, dst.port);
+            |eth|::put(f, 58, (8 + payload.length) as u16);
+            |eth|::put(f, 60, 0);
+            copy(f, payload, 0);
+            let end: u64 = 62 + payload.length;
+            let sum: u16 = datagram(f, end);
+            |eth|::put(
+                f,
+                60,
+                match sum == 65535 {
+                    true -> 65535,
+                    false -> sum ^ 65535
+                }
+            );
+            f.size = end;
+            true
+        }
+    }
+}
+public machine decode(
+    f: @|eth|::Frame,
+    src: @Endpoint,
+    dst: @Endpoint
+) -> bool {
+    let end: u64 = 54 + (|eth|::word(f, 18) as u64);
+    transition {
+        end < 62 || end > f.size || f.size > 1514 || src.port == 0 || dst.port == 0 -> false,
+        |eth|::mac(f, 0) != dst.mac || |eth|::mac(f, 6) != src.mac || |eth|::word(f, 12) != 0x86dd -> false,
+        f.bytes[14] >> 4 != 6 || f.bytes[20] != 17 || f.bytes[21] == 0 || !same(f, src, dst, 0) -> false,
+        |eth|::word(f, 54) != src.port || |eth|::word(f, 56) != dst.port || |eth|::word(f, 60) == 0 -> false,
+        _ -> |eth|::word(f, 58) == |eth|::word(f, 18) && datagram(f, end) == 65535
+    }
+}
+machine datagram(
+    f: @|eth|::Frame,
+    end: u64
+) -> u16
+    requires end >= 62 && end <= 1514
+{
+    |checksum|::sum(f, 22, end, 17 + (|eth|::word(f, 18) as u32))
+}
+machine addresses(
+    f: @mutable |eth|::Frame,
+    src: @Endpoint,
+    dst: @Endpoint,
+    i: u64
+)
+    terminates by (i, 16u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 16 -> {},
+        _ -> {
+            f.bytes[22 + i] = src.ip[i];
+            f.bytes[38 + i] = dst.ip[i];
+            addresses(f, src, dst, i + 1)
+        }
+    }
+}
+machine same(
+    f: @|eth|::Frame,
+    src: @Endpoint,
+    dst: @Endpoint,
+    i: u64
+) -> bool
+    terminates by (i, 16u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 16 -> true,
+        f.bytes[22 + i] != src.ip[i] || f.bytes[38 + i] != dst.ip[i] -> false,
+        _ -> same(f, src, dst, i + 1)
+    }
+}
+machine copy(
+    f: @mutable |eth|::Frame,
+    payload: @[u8],
+    i: u64
+)
+    requires payload.length <= 1452
+    terminates by (i, 1452u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= payload.length -> {},
+        _ -> {
+            f.bytes[62 + i] = payload[i];
+            copy(f, payload, i + 1)
+        }
+    }
+}
