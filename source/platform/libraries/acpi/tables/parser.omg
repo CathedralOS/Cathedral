@@ -411,7 +411,7 @@ public machine root_entry(
     ) -> |headers|::EntryResult {
         transition index < parsed.entry_count {
             true -> width(input, xsdt, index),
-            _ -> (|headers|::EntryResult { error: 10, address: 0 })
+            _ -> (|headers|::EntryResult { error: |headers|::ERROR_ENTRY_INDEX, address: 0 })
         }
     }
     machine width(
@@ -419,70 +419,18 @@ public machine root_entry(
         xsdt: bool,
         index: u64
     ) -> |headers|::EntryResult {
-        transition xsdt {
-            true -> wide(input, index),
-            _ -> narrow(input, index)
+        // The 36-byte header leaves space for 507 wide or 1015 narrow entries.
+        transition {
+            xsdt && index <= 506 -> {
+                let address: u64 = |bytes|::le64(input, 36 + index * 8);
+                |headers|::EntryResult { error: 0, address: address }
+            },
+            !xsdt && index <= 1014 -> {
+                let address: u32 = |bytes|::le32(input, 36 + index * 4);
+                |headers|::EntryResult { error: 0, address: address as u64 }
+            },
+            _ -> (|headers|::EntryResult { error: |headers|::ERROR_ENTRY_INDEX, address: 0 })
         }
-    }
-    machine wide(
-        input: @[u8; 4096],
-        index: u64
-    ) -> |headers|::EntryResult {
-        transition index <= 506 {
-            true -> read_wide(input, index),
-            _ -> (|headers|::EntryResult { error: 10, address: 0 })
-        }
-    }
-    machine read_wide(
-        input: @[u8; 4096],
-        index: u64
-    ) -> |headers|::EntryResult
-        requires index <= 506
-    {
-        let offset: u64 = 36 + index * 8;
-        transition offset <= 4088 {
-            true -> finish_wide(input, offset),
-            _ -> (|headers|::EntryResult { error: 10, address: 0 })
-        }
-    }
-    machine finish_wide(
-        input: @[u8; 4096],
-        offset: u64
-    ) -> |headers|::EntryResult
-        requires offset <= 4088
-    {
-        let address: u64 = |bytes|::le64(input, offset);
-        |headers|::EntryResult { error: 0, address: address }
-    }
-    machine narrow(
-        input: @[u8; 4096],
-        index: u64
-    ) -> |headers|::EntryResult {
-        transition index <= 1014 {
-            true -> read_narrow(input, index),
-            _ -> (|headers|::EntryResult { error: 10, address: 0 })
-        }
-    }
-    machine read_narrow(
-        input: @[u8; 4096],
-        index: u64
-    ) -> |headers|::EntryResult
-        requires index <= 1014
-    {
-        let offset: u64 = 36 + index * 4;
-        transition offset <= 4092 {
-            true -> finish_narrow(input, offset),
-            _ -> (|headers|::EntryResult { error: 10, address: 0 })
-        }
-    }
-    machine finish_narrow(
-        input: @[u8; 4096],
-        offset: u64
-    ) -> |headers|::EntryResult
-        requires offset <= 4092
-    {
-        let address: u32 = |bytes|::le32(input, offset);
-        |headers|::EntryResult { error: 0, address: address as u64 }
     }
 }
 public machine select_root(

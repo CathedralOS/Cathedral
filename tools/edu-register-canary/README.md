@@ -945,6 +945,20 @@ ring-3 syscall and fault containment. This profile has no EDU bundle.
 
 ### EDU register liveness after ExitBootServices
 
+The [root table limit checks](root_bounds.omg) cover the last complete
+RSDT and XSDT entries in a 4096-byte copy. After simplifying those reads
+and the EDU device scan, the Omega 51901d1fca68 kernel passed both the
+stock smoke verifier and the [EDU window profile](../boot-harness-rs/profiles/edu-window.json)
+on QEMU 10.0.13, q35, one Haswell CPU under TCG, 256 MiB and OVMF 2025.02.
+The same bundle ran before and after the change with EDU at 19.0.
+The six ordered EDU observations and all five IPC phases matched, including
+restored liveness, GSI 16 and a zero program exit.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Revised EFI | `5f24e2a5e8e44fa69acf717b14b6009a2fb10bb5cd7e481949c24585beb5e05e` |
+| EDU window bundle | `eab2e6aed13bddc4763bab60048d5f87ab4db1ba0628f1bc1b5df626f4e4973d` |
+
 In the dedicated EDU profile, the kernel checks the active supervisor page
 translation, firmware UC range, hardware MTRRs and PAT, and the selected
 I/O APIC entry before using the first BAR page. It rereads the PCI ID, BAR0,
