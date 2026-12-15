@@ -84,11 +84,11 @@ this ADR records the decisions.
 
 ## Consequences
 
-On 2026-10-08 the owner added a parallel Rust bring-up lab: `source-rs/` mirrors
+On 2026-10-08 the owner added a parallel Rust bring-up lab. The retired `source-rs/` tree mirrored
 the Omega layers with its own Cargo workspace and host tools in
-`tools/boot-harness-rs/`, while `source/` stays the Omega OS. The lab allows
+`tools/boot-harness-rs/`, while `source/` held the Omega OS. The lab allowed
 Rust crates and unsafe hardware code without establishing Omega proofs or
-admission rules. See [the lab guide](../../source-rs/README.md).
+admission rules. See [the archived lab guide](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/README.md).
 
 - Trust edges are easy to read from the tree, and `tcb.md` answers "what must I
   trust" in one place.

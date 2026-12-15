@@ -12,29 +12,27 @@ bootstrap/reclaiming frame accounting:
 - `extent.omg`: root `ExtentRootProvider` checked adapter (`CathedralExtentRootProvider`).
 - `inventory.omg`: core-owned physical memory inventory (`BootMemory`, up to
   `MAX_MEMORY_REGIONS = 256` validated disjoint, page-aligned, non-overflowing
-  `Usable`/`Reserved` regions), matching `source-rs/kernel/core/memory/inventory.rs`.
+  `Usable`/`Reserved` regions).
 - `allocator.omg`: allocation-free bootstrap bump allocator transitioning once
   into a fixed-bitmap reclaiming `FrameAllocator` (pinning boot frames permanently,
   skipping reserved regions and physical page zero, and rejecting invalid, permanent,
-  and double-free releases), matching `source-rs/kernel/core/memory/memory.rs`.
+  and double-free releases).
 - `image.omg`: physical kernel image section permission validator (`ImageRange`,
   `Permissions`, `ImageSection`, `KernelImage`), enforcing page alignment, W^X,
-  disjoint non-overflowing sections, and per-page permission lookup, matching
-  `source-rs/kernel/arch/memory/image.rs`.
+  disjoint non-overflowing sections, and per-page permission lookup.
 - `pe_image.omg`: relocated PE32+ image parser (`pe_image_parse`) checking MZ/PE
   signatures, section alignment, header bounds, page-rounded section ranges, and
-  executable section presence, matching `source-rs/kernel/boot/uefi/firmware/image.rs`.
+  executable section presence.
 - `page_tables.omg`: allocation-free x86-64 4-level page-table arena (`PageTableArena`)
   implementing inherited table cloning with huge-page W^X splitting and PAT bit
-  preservation (`inherited.rs`), identity-mapped GLOBAL image sharing (`shared.rs`),
-  and atomic two-phase reserved user-region install/seal/unmap (`user/memory/regions.rs`).
+  preservation, identity-mapped GLOBAL image sharing,
+  and atomic two-phase reserved user-region install/seal/unmap.
 
 ## Kernel Core Scheduler and Caller-Local Names
 
 [Source](../../../source/kernel/core/scheduler/)
 
-Allocation-free, firmware- and ISA-neutral pure-Omega port of
-`source-rs/kernel/core/{names.rs,scheduler/}`:
+The scheduler and name tables work independently of firmware and CPU architecture.
 
 - `wide.omg`: exact 128-bit unsigned (`U128`) and signed (`I128`) arithmetic for
   wrap-free extended tick clocks and fractional CPU credit scaled by `CPU_REFILL_PERIOD_US`.
@@ -54,8 +52,6 @@ Allocation-free, firmware- and ISA-neutral pure-Omega port of
 
 [Source](../../../source/kernel/core/kernel_tasks/)
 
-Pure-Omega trusted kernel task arena matching `source-rs/kernel/core/kernel_tasks/`:
-
 - `session.omg`: `Config`, `SpawnError`, `RunStats`, `Request`, `SpawnReply`,
   `ServiceRequest`, `TaskSlot`, and `KernelTaskSession` with capacity validation.
 - `stacks.omg`: per-slot guarded 64-KiB stack backing and intermediate table
@@ -69,13 +65,11 @@ Pure-Omega trusted kernel task arena matching `source-rs/kernel/core/kernel_task
   task-side request helpers (`yield`, `sleep`, `spawn`, `exit`), idle detection,
   and completion invariants (`finished && exits == spawned && allocated == baseline`).
 
-Hosted Psi and native verification lives in `tools/ports/kernel-tasks/`.
+The [build plan](../../../source/kernel/core/kernel_tasks/build.omg) binds this arena to the scheduler and the memory package.
 
 ## Kernel Core Capability IPC
 
 [Source](../../../source/kernel/core/ipc/)
-
-Pure allocation-free Omega port of `source-rs/kernel/core/ipc/`:
 
 - `link.omg`: boot-approved peer link acceptance (`Link`, `LinkSpec`).
 - `table.omg`: fixed preallocated endpoint arena (`MAX_ENDPOINTS = 64` boot +
@@ -105,8 +99,6 @@ Pure allocation-free Omega port of `source-rs/kernel/core/ipc/`:
 ## Kernel Core Notifications
 
 [Source](../../../source/kernel/core/notifications/)
-
-Pure allocation-free Omega port of `source-rs/kernel/core/notifications/`:
 
 - `table.omg`: fixed preallocated notification object table (`MAX_OBJECTS = 256`),
   per-task grant tables (`MAX_TASKS = 31` × `NOTIFY_HANDLES = 96`), single active

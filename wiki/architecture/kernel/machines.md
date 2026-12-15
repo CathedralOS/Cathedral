@@ -101,8 +101,7 @@ masked low word, then unmasks after interrupt ownership is established.
 
 [Source](../../../source/kernel/arch/isa/aarch64/)
 
-Pure-Omega AArch64 EL1/EL0 architecture policies mirrored from
-`source-rs/kernel/arch/isa/aarch64/`:
+The architecture package separates EL1 and EL0 policy from board configuration.
 
 - [stacks.omg](../../../source/kernel/arch/isa/aarch64/stacks.omg): guarded 64-KiB EL1 kernel task stack slots at
   `0x0000_0100_0000_0000` (2-MiB stride, 64 slots, low/high guard pages).
@@ -128,8 +127,7 @@ await Omega's `uefi_arm64` target and AArch64 privileged assembly catalog.
 
 [Source](../../../source/kernel/arch/board/virt/)
 
-Fixed QEMU `virt` board parameters and register policies mirrored from
-`source-rs/kernel/arch/board/virt/`:
+The board package supplies QEMU `virt` parameters and register policy.
 
 - [virt.omg](../../../source/kernel/arch/board/virt/virt.omg): physical RAM and MMIO identity windows
   (`[0, 0x4000_0000)` Device-nGnRnE, `[0x4000_0000, 0x8000_0000)` Normal RAM),

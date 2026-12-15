@@ -77,13 +77,13 @@ layer above.
 
 ## Recursive composition
 
-The Rust [matrix boundary lab](../../../source-rs/distribution/desktop/README.md)
-runs the same local input and grant logic at two nesting levels. Its child
-protocol exposes only the child's own bounds, attenuated keys, and local input,
-hiding parent position, sibling metadata, and nesting depth. It does not yet
+The retired Rust [matrix boundary lab](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/README.md)
+ran the same local input and grant logic at two nesting levels. Its child
+protocol exposed only the child's own bounds, attenuated keys, and local input,
+hiding parent position, sibling metadata, and nesting depth. It did not
 implement the full recursive compositor below or full confinement; rendering
 integration, delegated process admission, and the kernel metadata and timing
-audit remain unfinished.
+audit were unfinished at the time. Follow the [current workspace guide](../../architecture/distribution/workspace.md) for the installed Matrix.
 
 The [scene-submission proposal](../../proposals/0000_rendering_and_composition/scene_submission.md)
 explores forwarding authorized scene descriptions and resource handles up this

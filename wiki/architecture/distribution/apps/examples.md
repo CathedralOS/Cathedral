@@ -39,7 +39,7 @@ the corresponding `Program` provider from `process/`.
 A standalone pure-Omega desktop application built directly over the
 [Omega UI native library](../../../../source/distribution/libraries/omega-ui/platform/native/main.omg).
 [process/main.omg](../../../../source/distribution/applications/omega-ui/process/main.omg) selects ordinary (`native/`) or traced
-(`native-trace/`, used by `tools/omega-ui/test_guest.py`) execution.
+([native-trace/](../../../../source/distribution/applications/omega-ui/native-trace/)) execution.
 [process/session.omg](../../../../source/distribution/applications/omega-ui/process/session.omg) establishes shared owner control and
 interaction, polls scoped pointer/key input, drives animations, and publishes
 atomic region surfaces through [process/presentation.omg](../../../../source/distribution/applications/omega-ui/process/presentation.omg).

@@ -66,7 +66,7 @@ guarantees, or hardware latency target.
 
 ## Timing and evidence still needed
 
-The Rust lab has [reusable shared backing](../../source-rs/platform/libraries/user-runtime/memory/shared/README.md)
+The retired Rust lab had [reusable shared backing](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/memory/shared/README.md)
 and service connections — transport primitives, not an audio driver, streaming
 protocol, graph scheduler, or real-time guarantee.
 

@@ -3,12 +3,8 @@
 [Distribution guide](../index.md) · [Specification](../../../spec/README.md)
 
 For runnable commands use the [Omega test selector](../../../../tools/boot-harness-rs/README.md#choosing-a-test).
-The Python commands and Rust comparisons below record earlier runs and are retired.
 
 [Source](../../../../source/distribution/lab/rendering/)
-
-The linked Rust or Python fixtures below are historical. See the
-[current harness](../../../../tools/boot-harness-rs/README.md) for runnable checks.
 
 This distribution research fixture compares drawing-hierarchy costs separately from
 pixel-write permissions. It does not select Cathedral's production display surface,
@@ -27,9 +23,7 @@ Start at [core/](../../../../source/distribution/lab/rendering/core/build.omg) f
 (wrapped for native user ELF linking in [native/](../../../../source/distribution/lab/rendering/native/main.omg)) for guest roles.
 [guest entrance](../../../../source/distribution/lab/rendering/process/guest.omg) runs the real page handoff; its
 [bounds probe](../../../../source/distribution/lab/rendering/process/bounds.omg) compares checked spans against raw same-page stores
-and unmapped page faults. The
-[boot fixture](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/boot/uefi/lab/rendering.rs) supplies grants,
-checks kernel counters, and verifies cleanup. None of these are public platform APIs.
+and unmapped page faults. The guest probes are experimental.
 
 ### Repeat the investigation
 
@@ -39,8 +33,6 @@ From the repository root:
 "$OMEGA_BIN" build --target linux_x86_64 --build-dir build/rendering-lab-cli source/distribution/lab/rendering/host/build.omg
 ./build/rendering-lab-cli/omega-program --test
 ./build/rendering-lab-cli/omega-program --output build/rendering-lab --compiler "$OMEGA_BIN" --target linux_x86_64
-python3 tools/boot-harness-rs/run.py --smoke --timeout 240
-python3 tools/boot-harness-rs/run.py --smoke --release --timeout 240
 ```
 
 `./build/rendering-lab-cli/omega-program --test` runs all rendering core and benchmark

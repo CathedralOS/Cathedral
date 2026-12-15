@@ -152,10 +152,7 @@ The native package requests interaction and storage imports; its manifest
 requests authority and never grants it. The platform user runtime owns syscall,
 connection, deadline and attachment primitives. The native adapter is x86-64.
 
-`tools/omega-user/chooser_test.py` boots the actual process against a controlled
-Rust provider. It checks a full 51-row page and continuation, malformed metadata,
-row order and extent, owner progress during a held storage call, image contents,
-periodic refresh, and page/channel/notification refunds after cancellation.
+Use the [hosted catalogue replay](../../../../tools/hosted-chooser/README.md) to check picker behavior in isolation. The [installed picker scenarios](../labs/apps.md#chooser-catalogue) exercise the guest through `omega-chooser-test`.
 The desktop and settings tests exercise the same executable against real matrix
 and storage services. Exact qualification and compiler provenance live in
 [TASKS_RUST.md](../../../../TASKS_RUST.md).

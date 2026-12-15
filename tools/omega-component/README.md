@@ -30,7 +30,11 @@ wrapper and its enclosing package agree on the captured files. The component
 receipt records this capture mode and hashes the files that exist. Packages
 with additional sources keep Omega’s default import-based discovery.
 
-Cargo invokes this through build scripts that still wrap an Omega component
+## Historical Cargo wrapper
+
+These notes describe the retired Rust component pipeline. For current builds use the [Omega process guide](../omega-user/README.md).
+
+Cargo invoked this through build scripts that still wrap an Omega component
 (`cathedral-stock-matrix`'s `bridge/native` policy consumer); F5 needs no extra preparation
 after the compiler has been built. Output is under `build/omega-component/`,
 with compiler/source fingerprints, ELF hash, entry offset and packaged byte
@@ -45,7 +49,7 @@ optimization when building the compiler. The builder records its version and
 runs `omega packages update`. Source packages still need to compile and pass
 ordinary review with the selected compiler.
 
-Compiler review and compilation run through [process.py](process.py), with a
+Compiler review and compilation run through [process.py](https://github.com/CathedralOS/Cathedral/blob/1028171272814e724dac2e5127e9b5538f731731/tools/omega-component/process.py), with a
 12 GiB memory allowance and a twenty-minute deadline, since a change to the
 process runtime recompiles the whole stock matrix closure. On Windows a kernel job
 limits the whole compiler process tree and closes it if the wrapper exits.

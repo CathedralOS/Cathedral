@@ -4,7 +4,7 @@
 | --- | --- |
 | Proposed | Engine and layout study; no accepted disk format or production API |
 | Specification owner | [Realms and objects](../spec/storage/realms_and_objects.md) accepts independent copies, persisted paths, and queryable hierarchy metadata; engine and layout remain proposed |
-| Existing evidence | [Object store](../../source-rs/platform/libraries/database-objects/README.md): numbered objects, shared content, copies, pins, and bounded collection behind private roots |
+| Existing evidence | [Object store](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/database-objects/README.md): numbered objects, shared content, copies, pins, and bounded collection behind private roots |
 | New evidence | [Host layout lab](../../tools/storage-lab/README.md): flat/tree chunk refs, inline contents, range reads, batched edits, and retained versions |
 
 ## Direction and boundaries
@@ -122,7 +122,7 @@ aligned and unaligned 100-byte edits, repeated edits with and without history,
 identical copies, and a 1-byte prefix insert, checking exact byte output every
 time.
 
-The [comparison](../../tools/storage-lab/README.md#observed-comparison) tests
+The [comparison](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/README.md#observed-comparison) tests
 flat manifests against fanout-32 and fanout-128 copy-on-write trees, comparing
 batched vs. single updates and cold range-read metadata. With 4 KiB chunks, one
 aligned small edit rewrites 81,937 bytes of flat metadata vs. 2,212 bytes in a
@@ -134,7 +134,7 @@ allocator overhead, and host wall time is not real disk throughput.
 Content-defined chunking stays open for shifted-data reuse independently of the
 metadata engine.
 
-The [engine comparison](../../tools/storage-lab/engines/README.md) runs the
+The [engine comparison](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/README.md) runs the
 same records on redb 4.4.0 and SQLite (DELETE and WAL modes). Its 48 cases
 check ordered event scans and full equality after reopen, plus nine crash tests
 covering death before/after commit and failed disk growth. Content, heads, and
@@ -150,7 +150,7 @@ probe compiles for bare-metal x86-64 and ARM64, and guest proofs below pair it
 with a funded allocator and bounded block adapter; redb remains experimental,
 not chosen, and production budgets and concurrency are still open.
 
-The [publication stress lab](../../tools/storage-lab/engines/stress/README.md)
+The [publication stress lab](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/stress/README.md)
 builds payloads and hashes before taking the writer lock, checks expected
 revisions inside the transaction, and aborts the whole batch on conflict. It
 measures queueing and writer lock time alongside bulk imports and concurrent
@@ -163,7 +163,7 @@ old-or-new recovery and valid refs. Releasing a pinned reader lets 289
 replacements run under the same size cap and recover cleanly after hitting the
 cap. These tests do not cover arbitrary hardware faults or all GC edge cases.
 
-The [admission lab](../../tools/storage-lab/engines/stress/admission/README.md)
+The [admission lab](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/stress/admission/README.md)
 reserves payload plus per-object bytes before preparation and holds them
 through commit. It caps total and per-producer bytes and requests, rejects
 oversized atomic batches instead of splitting them, and round-robins ready
@@ -184,7 +184,7 @@ assumptions, old-or-new recovery tests, conflict/isolation tests, and bounded
 reclamation. Kernel wiring waits on a proven userspace engine; QEMU neither
 replaces crash semantics nor measures real disk speed.
 
-The [experimental volume bootstrap](../../tools/storage-lab/engines/volume/README.md)
+The [experimental volume bootstrap](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/volume/README.md)
 gives the engine a bounded slice of a raw image, with an envelope holding
 volume ID, version, geometry, and logical engine length outside redb's format.
 Formatting marks the volume incomplete and flips to ready only after durable
@@ -193,14 +193,14 @@ injection test that transition, though this is not a final disk ABI or
 partitioner. Updating the envelope on every length change needs performance and
 flush review before guest promotion.
 
-The [guest block-boundary proof](../../source-rs/platform/libraries/storage-volume/CHARTER.md)
+The [guest block-boundary proof](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/storage-volume/CHARTER.md)
 shares that envelope codec and tests byte/sector mapping, explicit ATA flush,
 cold reboot, and corrupt-copy rejection; the host checks the full disk image
 and reopens the engine. A separate funded-heap proof runs real guest
 transactions and unclean crash recovery inside bounded memory and disk quotas,
 without changing layer ownership or picking a final engine.
 
-The [private content guest proof](../../source-rs/distribution/lab/objects/README.md)
+The [private content guest proof](https://github.com/CathedralOS/Cathedral/blob/a0722a9af1b4f84a7a3bdb64c5060e15c52aceda/source-rs/distribution/lab/objects/README.md)
 shares the manifest encoder and BLAKE3 domains, committing chunks, manifest,
 head, event, and quota ledger in one guest transaction. Two clients hold
 private roots and zero disk authority. Immutable attachments keep hashing and
