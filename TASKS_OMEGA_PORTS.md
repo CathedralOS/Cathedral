@@ -1187,11 +1187,10 @@ pairs and three constant pairs pass, including exact 32/64-bit Boolean results,
 full right admission and malformed-tail errors. Operand/reference evaluation and
 context retirement remain pending; aggregate source counts are unchanged.
 
-[Direct object descriptions](source/platform/libraries/acpi/aml/object-descriptions.PORT.md) supply the eleven represented nonbasic
-Concatenate labels without reading or validating object payloads. All 115 checked
-pairs, three constant pairs and eleven static pinned-label audits pass; receipts
-bind the final execution root and generated build text. General Concatenate
-dispatch and opcode execution remain pending; aggregate counts are unchanged.
+[Direct object descriptions](source/platform/libraries/acpi/aml/object-descriptions.PORT.md)
+supply twelve nonbasic Concatenate labels without evaluating object payloads.
+Native checks cover all fourteen type labels, including the two available
+only as metadata, plus the pinned string resolver and FieldUnit operands.
 
 [Direct arithmetic results](source/platform/libraries/acpi/aml/object-maths.PORT.md) admit canonical Integer/String/Buffer
 operands before width-normalized mathematics. All 506 checked pairs and three

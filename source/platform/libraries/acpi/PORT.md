@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 837
-translated, 34 omitted and 710 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 838
+translated, 34 omitted and 709 pending source anchors. The fixture inventory
 records 61 native translations, one Rust-only omission and four pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
@@ -554,7 +554,9 @@ context retirement remain pending; aggregate source counts are unchanged.
 [Direct object descriptions](aml/object-descriptions.PORT.md) supply twelve nonbasic
 Concatenate labels without evaluating their payloads. The original 115 checked
 pairs and three constant pairs covered eleven labels. The method suite also
-checks a FieldUnit descriptor in both operand positions.
+checks a FieldUnit descriptor in both operand positions. The pinned resolver
+adds complete ASCII byte text, decimal Integers, lexical names, references
+and the two metadata-only labels.
 
 [Direct arithmetic results](aml/object-maths.PORT.md) admit canonical Integer/String/Buffer
 operands before width-normalized mathematics. All 506 checked pairs and three

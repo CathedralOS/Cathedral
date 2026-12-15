@@ -1,4 +1,24 @@
-# Direct nonbasic object type descriptions
+# Object descriptions and string resolution
+
+## Pinned string resolution
+
+`resolve_as_string` unwraps ordinary references within the 64-object bound
+and reports cycles. It formats a NameReference as a lexical pathname without
+searching the namespace. Integers use unsigned decimal across all 64 bits.
+String and Buffer inputs must fit the canonical nonzero ASCII representation.
+An embedded zero or a non-ASCII byte fails the whole conversion. The pin's
+lossy UTF-8 output can contain bytes outside that representation.
+
+`describe_type` also accepts Debug and RawDataBuffer metadata, returning
+`[Debug Object]` and `[Raw Data Buffer]`. A native method has the Method
+label. These labels do not add runtime objects. Existing AML Concatenate
+uses its own operand conversions and the direct description API below.
+
+The [native operator checks](../../../../../tools/acpi-operator-canary/pinned_descriptions.omg)
+compare all fourteen labels and cover the largest Integer, literal byte
+text, a relative name, a reference chain, a cycle and invalid byte extents.
+
+## Direct nonbasic object type descriptions
 
 **Tested** at the pure description boundary. The original 115 behavior/control
 pairs and three constant pairs covered eleven labels. The native method suite
@@ -62,45 +82,6 @@ Representative constants cover a long label, an ignored malformed field
 payload and an invalid table count. A static pinned-source label audit is separate
 from execution evidence. No public Rust execution or private Rust mirror is claimed.
 
-The complete suite has 115 behavior/control pairs: 66 successful labels,
-12 unsupported basic/name values, 18 opaque references, 18 invalid table/ID
-combinations and the default failure. Three constant pairs select
-Uninitialized at slot 63 with poisoned unrelated state, BufferField at slot 31
-with invalid backing metadata, and Device with a MAX object count. The static
-label audit records primary table identity, exact upstream pin/hash/lines and
-fixture/audit hashes. It does not certify generic Rust Concatenate behavior.
-
-Final receipts bind the exact 14-file source/build dependency closure, authored
-tools/cases/label audit, pinned clean Omega revision, fresh compiler binary,
-canonical runner source/lock and loaded runner binary for every batch. Each
-batch records exactly one checked-package header and one observed 0/1 pair for
-every requested behavior. Six constant proofs bind generated source and compiler.
-The verifier checks the current static label audit and all 16 original scratch
-artifacts retained under `tools/ports/acpi/aml/object-descriptions/history/prepublication`.
-The final manifest binds current artifacts and used source hashes. No public Rust,
-native, hardware or whole AML interpreter execution is claimed by this slice.
-
-```sh
-python3 tools/ports/acpi/aml/object-descriptions/verify_record.py
-python3 tools/ports/acpi/aml/object-descriptions/inventory.py --check
-```
-
-The tool README lists the complete replay commands. Both do_concat and its
-nested resolve_as_string remain pending in the 97-anchor component inventory.
-
-Provenance refinement: the original completed receipts did not record their
-dependency root or generated build configuration. Those receipts, tools and
-original manifest are preserved unchanged under `history/root-unbound` and
-are historical rather than the authoritative final-path receipts. The revised
-runtime and constant records include resolved `execution_root`, exact generated
-`build_text`, and `build_sha256`. Every batch/proof carries the same root and
-build hash; the tools verify the actual generated file before and after execution.
-The verifier requires the current repository root and exact reconstructed build
-text/hash, so a receipt bound to the scratch dependency tree is rejected.
-Production source, the 115 behavior pairs and the three constant cases are unchanged.
-
-The authoritative final replay passed after the provenance refinement. The final
-manifest includes the 16 prepublication artifacts and the 31-artifact archive of
-the earlier completed release, each preserved against its original manifest.
-Earlier root-unbound receipts are not presented as proof of the final dependency
-root. No semantic source or fixture change was required by this refinement.
+These receipts come from the retired description tools. The original
+verification covered eleven labels. Native checks above cover the current
+implementation and the additional metadata cases.
