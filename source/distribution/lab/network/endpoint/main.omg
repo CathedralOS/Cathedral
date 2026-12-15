@@ -1,0 +1,78 @@
+// One isolated link per lab. Only this process receives the device.
+// Host adapters authenticate the stream outside the guest.
+use {runtime}/kernel.omg;
+use {ipc_lab}/common.omg as log;
+use {nic}/driver.omg;
+use {wire}/ethernet.omg;
+use {chat}/link.omg;
+use {net}/channel.omg;
+use {packets}/page.omg;
+use {omega}/language/core/math/nat.omg;
+
+public machine omega_app_step(
+    first: u64,
+    second: u64,
+    gate: @|kernel|::Gate
+) -> u64
+    blocks?
+    terminates?
+{
+    let h: u64 = blocks? |kernel|::Kernel::device_op(gate, 0, 0, 0, 0);
+    transition {
+        h >= |kernel|::ERROR_BASE -> 9,
+        _ -> {
+            let ok: bool = (first == 1 || first == 2) && (blocks? exchange(gate, h, first == 1));
+            let released: u64 = blocks? |kernel|::Kernel::device_op(gate, 5, h, 0, 0);
+            transition {
+                released != 0 || (blocks? |kernel|::Kernel::device_op(gate, 1, h, 1, 0)) != |kernel|::BAD_HANDLE -> 10,
+                !ok -> 11,
+                _ -> 0
+            }
+        }
+    }
+}
+machine exchange(
+    g: @|kernel|::Gate,
+    h: u64,
+    alice: bool
+) -> bool
+    blocks?
+{
+    let mac: u64 = match alice {
+        true -> |link|::GUEST.mac,
+        false -> |link|::HOST.mac
+    };
+    let rx: u64 = |kernel|::Kernel::bootstrap(g, 0);
+    let tx: u64 = |kernel|::Kernel::bootstrap(g, 1);
+    let end: u64 = |log|::deadline_in(g, 10000);
+    mutable outbound: |ethernet|::Frame;
+    mutable inbound: |ethernet|::Frame;
+    mutable m: |channel|::Message;
+    (blocks? |driver|::start(g, h)) == mac && (blocks? |page|::take_until(g, rx, 0, end, @mutable m)) && |link|::frame(@mutable outbound, @m, alice)
+        && (blocks? receive(g, h, alice, @outbound, @mutable inbound, @mutable m, 0)) && (alice || (blocks? |driver|::send(g, h, @outbound)))
+        && (blocks? |page|::publish(g, tx, 0, @m)) && (blocks? |log|::send_cmd(g, tx, 1, 0, 0, 0))
+}
+// Alice can boot before Bob has posted an RX descriptor. Retry only this
+// fixed greeting. Bob accepts one frame and replies once.
+machine receive(
+    g: @|kernel|::Gate,
+    h: u64,
+    alice: bool,
+    outbound: @|ethernet|::Frame,
+    inbound: @mutable |ethernet|::Frame,
+    m: @mutable |channel|::Message,
+    i: u64
+) -> bool
+    blocks?
+    terminates by (i, 4000u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 4000 -> false,
+        alice && (i & 63) == 0 && !(blocks? |driver|::send(g, h, outbound)) -> false,
+        (blocks? |driver|::poll(g, h, inbound)) && |link|::extract(inbound, m, alice) -> true,
+        _ -> {
+            blocks? |log|::sleep_ticks(g, 2);
+            blocks? receive(g, h, alice, outbound, inbound, m, i + 1)
+        }
+    }
+}

@@ -1,5 +1,5 @@
-// No participant needs a NIC. Each Matrix is lent exactly one Chat launch.
-// The outer parent owns both ends of the route, never either leaf's memory.
+// The second branch is a sibling with one launch, or a dedicated provider.
+// Only the provider profile grants a NIC. Neither Chat leaf receives it.
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use {ipc_lab}/common.omg as log;
@@ -34,18 +34,28 @@ machine parent(
     let b: u64 = |task|::launch(g, 1);
     let left: u64 = |task|::launch(g, 2);
     let right: u64 = |task|::launch(g, 3);
-    let alice: u64 = blocks? launch(g, a, left);
+    let remote: bool = right >= |kernel|::ERROR_BASE;
+    let local: u64 = blocks? launch(g, a, left);
     transition {
-        alice >= |kernel|::ERROR_BASE -> 12,
+        local >= |kernel|::ERROR_BASE -> 12,
         _ -> {
-            let bob: u64 = blocks? launch(g, b, right);
-            let ok: bool = bob < |kernel|::ERROR_BASE && (blocks? connect(g, a, b));
-            let x: bool = blocks? collect(g, alice, ok);
-            let y: bool = bob < |kernel|::ERROR_BASE && (blocks? collect(g, bob, ok));
+            let peer: u64 = match remote {
+                true -> blocks? |kernel|::Kernel::task_spawn(g, b, 0),
+                false -> blocks? launch(g, b, right)
+            };
+            let ok: bool = peer < |kernel|::ERROR_BASE && (blocks? connect(g, a, b));
+            let x: bool = blocks? collect(g, local, ok);
+            let y: bool = peer < |kernel|::ERROR_BASE && (blocks? collect(g, peer, ok));
             transition {
                 !ok || !x || !y -> 13,
                 _ -> {
-                    _ = |log|::write_line(g, "Cathedral sibling Chat verified\n");
+                    _ = |log|::write_line(
+                        g,
+                        match remote {
+                            true -> "Cathedral peer Chat verified\n",
+                            false -> "Cathedral sibling Chat verified\n"
+                        }
+                    );
                     0
                 }
             }

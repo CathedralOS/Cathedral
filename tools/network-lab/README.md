@@ -2,6 +2,8 @@
 
 For separate Chat processes, configurable Matrix depths and mutual TLS,
 see [Hosted Chat across processes and machines](nodes/README.md).
+For native Cathedral tasks, try [sibling Matrices](#sibling-matrices-in-one-cathedral-guest)
+or [two Cathedral guests](#chat-between-two-cathedral-guests).
 
 On Windows x64, select **Network test · QEMU ↔ Windows (headless, no install)** in VS Code and press F5. The terminal reports the result. This builds the harness, guest and CINE peer, starts QEMU after the peer binds and checks both exits. There is no desktop window or disk install. The normal QEMU and Windows launchers are unchanged.
 
@@ -45,6 +47,66 @@ Expect both receipt lines in either order in
 `build/boot-harness-rs/chat-siblings/serial.log`. The parent checks both
 child exits before printing `Cathedral sibling Chat verified`. The harness
 also requires the initial program to return zero.
+
+## Chat between two Cathedral guests
+
+Each guest runs a parent, one Matrix, the [same Chat leaf](../../source/distribution/lab/network/siblings/leaf.omg)
+and a [dedicated provider](../../source/distribution/lab/network/endpoint/main.omg).
+Only the provider receives VirtIO-net. Each guest's broker uses local slots for
+the app and provider. No remote process ID is imported. Alice retries her
+fixed greeting while Bob boots. Bob delivers one greeting and replies once.
+Use this for a scripted exchange, with a fresh stream for each run.
+
+The host connects each private QEMU Ethernet stream to a TLS adapter.
+The adapters authenticate each other. The guests trust those adapters
+and the local host account. The guests see ordinary Ethernet frames, so
+the receipt markers alone cannot attest to TLS or to a remote app's identity.
+Use a private checkout and check both adapters' logs. No guest key, host
+bridge or Internet route is needed.
+
+### Prepare a loopback pair
+
+Use the Linux harness build above, QEMU with the `stream` backend and
+OpenSSL-enabled socat (tested with 10.0.13 and 1.8.0.3 respectively).
+Generate both [disposable certificate fixtures](nodes/README.md#run-a-mutually-authenticated-pair).
+Stage the common binaries once before running two harnesses in one checkout.
+The `chat-build` mode uses Alice's profile and stops before launching QEMU.
+
+```sh
+build/chat-harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 chat-build 60000 256 "$(command -v qemu-system-x86_64)" /usr/share/ovmf/OVMF.fd "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
+mkdir -p -m 700 build/boot-harness-rs/chat-bob build/boot-harness-rs/chat-alice
+```
+
+Start Bob's adapter, then Alice's, from the repository root. Each stops
+after one connection or the timeout. Check that both report TLS 1.3,
+matching certificate names and a listening Unix socket before booting.
+
+```sh
+keys=build/chat-fixtures
+dir=build/boot-harness-rs
+timeout 150 socat -d -d OPENSSL-LISTEN:43661,bind=127.0.0.1,reuseaddr,verify=1,cafile="$keys/alice.pem",cert="$keys/bob.pem",key="$keys/bob.key",commonname=alice.test,min-version=TLS1.3 UNIX-LISTEN:"$dir/chat-bob/chat.sock",mode=0600 &
+```
+
+```sh
+timeout 150 socat -d -d OPENSSL:127.0.0.1:43661,verify=1,cafile="$keys/bob.pem",cert="$keys/alice.pem",key="$keys/alice.key",commonname=bob.test,min-version=TLS1.3 UNIX-LISTEN:"$dir/chat-alice/chat.sock",mode=0600 &
+```
+
+Launch both guests together. Require a pass from each harness and check
+the two `serial.log` files under the directories above for the opposite
+greeting, `Cathedral peer Chat verified` and a zero exit.
+
+```sh
+build/chat-harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 chat-bob 60000 256 "$(command -v qemu-system-x86_64)" /usr/share/ovmf/OVMF.fd "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN" &
+bob=$!
+build/chat-harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 chat-alice 60000 256 "$(command -v qemu-system-x86_64)" /usr/share/ovmf/OVMF.fd "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
+alice_status=$?
+wait "$bob" && test "$alice_status" = 0
+```
+
+To check rejection, generate a second Bob certificate and key with the same
+name in a separate directory. Point only Bob's `cert` and `key` at them and
+repeat the adapter commands. Alice should report certificate verification
+failure. Stop there without booting the guests.
 
 ## Chat routing
 

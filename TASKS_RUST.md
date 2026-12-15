@@ -2,6 +2,13 @@
 
 ## Omega networking
 
+The [two-guest Chat run](tools/network-lab/README.md#chat-between-two-cathedral-guests)
+passed twice on q35 TCG with QEMU 10.0.13, including Bob starting two seconds
+late. Both Cathedral bundles exited cleanly. Only each provider has a NIC.
+Host socat adapters negotiated mutual TLS 1.3 over loopback. Alice rejected
+a second certificate for the same Bob name. The host adapters remain trusted.
+The guest exchange uses fixed drafts and the same leaf as the NIC-free run.
+
 The [chat-siblings boot](tools/network-lab/README.md#sibling-matrices-in-one-cathedral-guest)
 passed under QEMU 10.0.13 with a parent, two Matrices and two Chat tasks.
 Both leaves verified the opposite greeting and the bundle exited cleanly.
