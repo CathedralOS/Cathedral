@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 848
-translated, 35 omitted and 698 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 854
+translated, 35 omitted and 692 pending source anchors. The fixture inventory
 records 61 native translations, one Rust-only omission and four pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
@@ -12,6 +12,8 @@ requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progres
 
 The [method and table frame tests](interpreter/execution/PORT.md#method-and-table-frames)
 cover scope, source spans, argument binding, operation order and nested blocks.
+The [operation checks](interpreter/execution/PORT.md#pending-operations)
+include seven-argument calls, variable Package sizes and decoded immediates.
 
 ### Checked definition blocks
 
