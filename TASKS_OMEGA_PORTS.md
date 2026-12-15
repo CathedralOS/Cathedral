@@ -469,6 +469,9 @@ replacing the local itself leaves the selected byte intact.
 [Store through a saved reference](source/platform/libraries/acpi/interpreter/execution/PORT.md#store-through-a-saved-reference)
 uses the destination's conversion rules and evaluates a computed package
 index once. Tests include named and private values, bytes and package elements.
+The [indirect result tests](source/platform/libraries/acpi/interpreter/execution/PORT.md#indirect-result-destinations)
+cover Add, both Divide outputs and ToBuffer. Value operands and read-modify-write
+targets retain separate rules.
 
 Direct [FieldUnit description](source/platform/libraries/acpi/aml/object-concat-described.PORT.md)
 now yields `[Field]` per ACPI 6.6 Table 19.31. Evaluating a named Field in
