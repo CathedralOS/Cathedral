@@ -40,6 +40,69 @@ public machine exchange_object(
         _ -> (CallReply::Failed { code: status })
     }
 }
+// Unmap and move a private allocation to the service. The service can
+// return a read view on this request. A successful send consumes the
+// original private handle even when the application reply is an error.
+public machine exchange_backing(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    clock: u64,
+    words: @[u64; 8],
+    backing: u64
+) -> CallReply
+    reaches none
+    blocks?
+    terminates?
+{
+    let unmapped: u64 = blocks? |kernel|::Kernel::memory_unmap_object(gate, backing);
+    transition unmapped == 0u64 {
+        true -> blocks? submit(gate, peer, clock, words, backing),
+        _ -> blocks? release(gate, backing, unmapped)
+    }
+    machine submit(
+        gate: @|kernel|::Gate,
+        peer: @mutable |main|::Peer,
+        clock: u64,
+        words: @[u64; 8],
+        backing: u64
+    ) -> CallReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |main|::begin_object(gate, peer, words, backing);
+        transition status == 0u64 {
+            true -> blocks? read_view(gate, peer, clock),
+            _ -> blocks? release(gate, backing, status)
+        }
+    }
+    machine read_view(
+        gate: @|kernel|::Gate,
+        peer: @mutable |main|::Peer,
+        clock: u64
+    ) -> CallReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        peer.shared_reply_id = peer.next_id;
+        let result: CallReply = blocks? poll(gate, peer, clock);
+        peer.shared_reply_id = 0u64;
+        result
+    }
+    machine release(
+        gate: @|kernel|::Gate,
+        backing: u64,
+        status: u64
+    ) -> CallReply
+        reaches none
+        blocks?
+    {
+        _ = blocks? |kernel|::Kernel::memory_release(gate, backing);
+        CallReply::Failed { code: status }
+    }
+}
+
 public machine exchange_shared(
     gate: @|kernel|::Gate,
     peer: @mutable |main|::Peer,

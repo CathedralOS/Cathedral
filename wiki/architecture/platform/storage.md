@@ -72,6 +72,17 @@ combines the subject and both paths, checks direct versus recursive membership
 and hides parents outside the view. Only candidate slots receive the batch.
 Durable capture precedes commit. Live delivery follows it.
 
+The [watch client](../../../source/platform/libraries/storage-watch/main.omg)
+moves one private page to storage on a live open. The caller funds the page.
+Storage keeps the sole writer and returns a shared reader on the same
+connection. The [publisher](../../../source/platform/services/storage/process/watches/live.omg)
+writes records before publishing the producer position, then rings the
+connection bell. A matching even generation brackets a stable header read.
+The consumer can read records before polling. Polling advances the head and
+reports the readable range. It cannot erase a gap. Only an explicit resync
+resumes delivery after overflow. Closing or losing the connection removes
+the registration and releases the writer. The client releases its own view.
+
 Follow the [process dependencies](../../../source/platform/services/storage/process/build.omg) for the
 [engine](#pure-omega-copy-on-write-key-value-engine), [volume](#storage-volume-envelope-and-byte-region-translation)
 and [ATA driver](#ata-pio-lba28-pure-driver-protocol). The [client](../../../source/platform/libraries/user-runtime/storage/main.omg)

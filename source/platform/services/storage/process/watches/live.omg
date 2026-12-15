@@ -1,0 +1,263 @@
+// One caller-funded page per live watch. Only the recipient of the
+// exclusive allocation can start publishing. Readers advance through IPC.
+use {wire}/watch.omg as watch_wire;
+use {runtime}/kernel.omg;
+use watches/matching.omg;
+
+public data LiveWatchSlot [copy] {
+    active: bool;
+    bit: u64;
+    root: u8;
+    watch_id: u64;
+    target: u64;
+    flags: u64;
+    scope0: u64;
+    scope1: u64;
+    ring_cap: u64;
+    producer_seq: u64;
+    consumer_head: u64;
+    commit_group: u64;
+    overflow: bool;
+    overflow_at_seq: u64;
+    writer: u64;
+    signal: u64;
+    generation: u64;
+    failed: bool;
+}
+
+public machine start(
+    gate: @|kernel|::Gate,
+    slot: @mutable LiveWatchSlot,
+    writer: u64,
+    signal: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    slot.writer = writer;
+    slot.signal = signal;
+    slot.generation = 0u64;
+    slot.failed = false;
+    let pages: u64 = |kernel|::Kernel::memory_pages(gate, writer);
+    transition pages == 1u64 && signal != 0u64 {
+        true -> blocks? share(gate, slot, writer),
+        _ -> (|kernel|::INVALID_ARGUMENT)
+    }
+    machine share(
+        gate: @|kernel|::Gate,
+        slot: @mutable LiveWatchSlot,
+        writer: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let status: u64 = blocks? |kernel|::Kernel::memory_share(gate, writer);
+        transition status == 0u64 {
+            true -> blocks? publish(gate, slot),
+            _ -> (status)
+        }
+    }
+}
+
+// Odd generation while changing the header. An even generation commits
+// all preceding event stores. No unconsumed record is ever rewritten.
+public machine publish(
+    gate: @|kernel|::Gate,
+    slot: @mutable LiveWatchSlot
+) -> u64
+    reaches none
+    blocks?
+{
+    let flags: u64 = match slot.overflow {
+        true -> |watch_wire|::WATCH_ST_OVERFLOW,
+        _ -> 0u64
+    };
+    let next: u64 = slot.generation +% 2u64;
+    let header: [u64; 8] = [
+        slot.generation +% 1u64,
+        |watch_wire|::LIVE_MAGIC,
+        slot.watch_id,
+        slot.ring_cap,
+        slot.producer_seq,
+        slot.consumer_head,
+        flags,
+        slot.overflow_at_seq
+    ];
+    let rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, slot.writer, 0u64, @header, 8u64);
+    transition rc == 0u64 && !slot.failed {
+        true -> blocks? commit(gate, slot, next),
+        _ -> fail(slot)
+    }
+    machine commit(
+        gate: @|kernel|::Gate,
+        slot: @mutable LiveWatchSlot,
+        next: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let word: [u64; 8] = [next, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, slot.writer, 0u64, @word, 1u64);
+        slot.generation = next;
+        transition rc == 0u64 {
+            true -> (0u64),
+            _ -> fail(slot)
+        }
+    }
+    machine fail(
+        slot: @mutable LiveWatchSlot
+    ) -> u64
+        reaches none
+    {
+        slot.failed = true;
+        |kernel|::IO_ERROR
+    }
+}
+
+public machine deliver(
+    gate: @|kernel|::Gate,
+    slot: @mutable LiveWatchSlot,
+    batch: @|matching|::PendingBatch
+)
+    requires batch.count <= 8u64
+    reaches none
+    blocks?
+{
+    let before: u64 = slot.producer_seq;
+    let overflow: bool = slot.overflow;
+    let group: u64 = slot.commit_group +% 1u64;
+    blocks? append(gate, slot, batch, group, 0u64);
+    transition before != slot.producer_seq || overflow != slot.overflow {
+        true -> blocks? announce(gate, slot),
+        _ -> done()
+    }
+
+    machine append(
+        gate: @|kernel|::Gate,
+        slot: @mutable LiveWatchSlot,
+        batch: @|matching|::PendingBatch,
+        group: u64,
+        i: u64
+    )
+        requires i <= batch.count && batch.count <= 8u64
+        reaches none
+        blocks?
+        terminates by batch.count - i
+    {
+        transition i < batch.count && !slot.overflow && !slot.failed {
+            true -> blocks? check(gate, slot, batch, group, i),
+            _ -> done()
+        }
+    }
+    machine check(
+        gate: @|kernel|::Gate,
+        slot: @mutable LiveWatchSlot,
+        batch: @|matching|::PendingBatch,
+        group: u64,
+        i: u64
+    )
+        requires i < batch.count && batch.count <= 8u64
+        reaches none
+        blocks?
+        terminates by batch.count - i
+    {
+        let recursive: bool = (slot.flags & |watch_wire|::WATCH_FLAG_RECURSIVE) != 0u64;
+        let m: |matching|::MatchOutcome = |matching|::match_change(slot.bit, slot.target, recursive, slot.scope0, slot.scope1, @batch.changes[i]);
+        transition m {
+            |matching|::MatchOutcome::None -> blocks? append(gate, slot, batch, group, i + 1u64),
+            |matching|::MatchOutcome::Emit { kind_flags, old_parent, new_parent } ->
+                blocks? write(gate, slot, batch, group, i, kind_flags, old_parent, new_parent)
+        }
+    }
+    machine write(
+        gate: @|kernel|::Gate,
+        slot: @mutable LiveWatchSlot,
+        batch: @|matching|::PendingBatch,
+        group: u64,
+        i: u64,
+        flags: u64,
+        old_parent: u64,
+        new_parent: u64
+    )
+        requires i < batch.count && batch.count <= 8u64
+        reaches none
+        blocks?
+        terminates by batch.count - i
+    {
+        let cap: u64 = slot.ring_cap;
+        let seq: u64 = slot.producer_seq +% 1u64;
+        let words: [u64; 8] = [
+            seq,
+            group,
+            flags,
+            batch.changes[i].subject,
+            batch.changes[i].revision,
+            old_parent,
+            new_parent,
+            batch.changes[i].aux
+        ];
+        transition cap >= 1u64 && cap <= |watch_wire|::MAX_LIVE_RING_SLOTS && (slot.producer_seq -% slot.consumer_head) < cap && seq != 0u64 && group != 0u64 {
+            true -> blocks? store(gate, slot, batch, group, i, cap, words),
+            _ -> gap(slot)
+        }
+    }
+    machine store(
+        gate: @|kernel|::Gate,
+        slot: @mutable LiveWatchSlot,
+        batch: @|matching|::PendingBatch,
+        group: u64,
+        i: u64,
+        cap: u64,
+        words: [u64; 8]
+    )
+        requires i < batch.count && batch.count <= 8u64 && cap >= 1u64 && cap <= 63u64
+        reaches none
+        blocks?
+        terminates by batch.count - i
+    {
+        let offset: u64 = 8u64 + 8u64 * (slot.producer_seq % cap);
+        let status: u64 = blocks? |kernel|::Kernel::shared_write(gate, slot.writer, offset, @words, 8u64);
+        transition status == 0u64 {
+            true -> blocks? advance(gate, slot, batch, group, i),
+            _ -> gap(slot)
+        }
+    }
+    machine advance(
+        gate: @|kernel|::Gate,
+        slot: @mutable LiveWatchSlot,
+        batch: @|matching|::PendingBatch,
+        group: u64,
+        i: u64
+    )
+        requires i < batch.count && batch.count <= 8u64
+        reaches none
+        blocks?
+        terminates by batch.count - i
+    {
+        slot.producer_seq = slot.producer_seq +% 1u64;
+        slot.commit_group = group;
+        blocks? append(gate, slot, batch, group, i + 1u64)
+    }
+    machine gap(
+        slot: @mutable LiveWatchSlot
+    )
+        reaches none
+    {
+        slot.overflow = true;
+        slot.overflow_at_seq = slot.producer_seq +% 1u64;
+    }
+    machine announce(
+        gate: @|kernel|::Gate,
+        slot: @mutable LiveWatchSlot
+    )
+        reaches none
+        blocks?
+    {
+        _ = blocks? publish(gate, slot);
+        _ = |kernel|::Kernel::notify_signal(gate, slot.signal);
+    }
+    machine done()
+        reaches none
+    {
+    }
+}

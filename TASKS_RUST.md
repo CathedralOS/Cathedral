@@ -4,12 +4,18 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+Live [watch delivery](wiki/architecture/platform/storage.md#follow-a-change-watch)
+uses a caller-funded page per registration. The QEMU client checks page charges
+and refunds, reads before polling, rejects missing and oversized rings, and
+observes overflow in the shared header. All three watch boots preserved the
+volume guards. Memory budget and shared IPC boots passed with the updated
+kernel. Durable history still replays from disk on demand.
+
 Recursive [watch matching](wiki/architecture/platform/storage.md#follow-a-change-watch)
 uses a per-root object index and follows the full ancestor chain. The QEMU
 watch client verifies delivery at distances 16 and 17, including departure
 and arrival with the remote parent hidden. Watch, batch and deletion each
-passed three cold boots with intact guards. Live delivery still uses the
-bounded polling buffer pending the shared ring change.
+passed three cold boots with intact guards.
 
 The [watch workload](source/distribution/lab/watch/process/client.omg) now
 asserts exact content and metadata categories for a mixed atomic batch in

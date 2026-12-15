@@ -1,0 +1,228 @@
+// Caller-funded live delivery. Only the consumer advances its cursor,
+// via WATCH_POLL on the same connection. The connection bell is a wake
+// hint. Check the producer position again after every wake.
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/connection/call.omg;
+use {runtime}/connection/mailbox.omg;
+use {wire}/watch.omg;
+use {wire}/storage.omg;
+
+public data Ring {
+    reader: u64;
+    id: u64;
+    capacity: u64;
+}
+
+public data Snapshot [copy] {
+    case Ready(producer: u64, head: u64, flags: u64, gap: u64);
+    case Retry;
+    case Failed;
+}
+
+// The returned read right is independent of the service's writer.
+// Release it even if the connection fails before a close reply.
+public machine release(
+    gate: @|kernel|::Gate,
+    ring: @mutable Ring
+) -> u64
+    reaches none
+    blocks?
+{
+    let reader: u64 = ring.reader;
+    ring.reader = 0u64;
+    ring.id = 0u64;
+    ring.capacity = 0u64;
+    blocks? |kernel|::Kernel::memory_release(gate, reader)
+}
+
+public machine open(
+    gate: @|kernel|::Gate,
+    peer: @mutable |conn|::Peer,
+    clock: u64,
+    request: @[u64; 8],
+    ring: @mutable Ring
+) -> [u64; 8]
+    reaches none
+    blocks?
+    terminates?
+{
+    transition ring.reader == 0u64 && request[0] == |storage|::WATCH_OPEN && request[2] == 0u64 && (request[3] & ~|watch|::WATCH_FLAG_RECURSIVE) == 0u64 {
+        true -> blocks? fund(gate, peer, clock, request, ring),
+        _ -> error_reply(|kernel|::INVALID_ARGUMENT)
+    }
+    machine fund(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        request: @[u64; 8],
+        ring: @mutable Ring
+    ) -> [u64; 8]
+        reaches none
+        blocks?
+        terminates?
+    {
+        let page: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition page != 0u64 && page < |kernel|::ERROR_BASE {
+            true -> blocks? transfer(gate, peer, clock, request, ring, page),
+            _ -> error_reply(page)
+        }
+    }
+    machine transfer(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        request: @[u64; 8],
+        ring: @mutable Ring,
+        page: u64
+    ) -> [u64; 8]
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply: |call|::CallReply = blocks? |call|::exchange_backing(gate, peer, clock, request, page);
+        transition reply {
+            |call|::CallReply::Object { frame, object } -> blocks? accept(gate, ring, frame, object, request[4]),
+            |call|::CallReply::Received { frame, notification } -> {
+                match notification != 0u64 {
+                    true -> {
+                        _ = |kernel|::Kernel::notify_drop(gate, notification);
+                    },
+                    _ -> {}
+                };
+                refused(frame)
+            },
+            |call|::CallReply::Endpoint { frame, endpoint } -> {
+                _ = |kernel|::Kernel::close(gate, endpoint);
+                error_reply(|kernel|::IO_ERROR)
+            },
+            |call|::CallReply::Failed { code } -> error_reply(code)
+        }
+    }
+    machine refused(
+        frame: |conn|::Frame
+    ) -> [u64; 8]
+        reaches none
+    {
+        transition frame.bytes == 64u64 && frame.payload[0] != 0u64 {
+            true -> (frame.payload),
+            _ -> error_reply(|kernel|::IO_ERROR)
+        }
+    }
+    machine accept(
+        gate: @|kernel|::Gate,
+        ring: @mutable Ring,
+        frame: |conn|::Frame,
+        reader: u64,
+        capacity: u64
+    ) -> [u64; 8]
+        reaches none
+        blocks?
+    {
+        transition frame.bytes == 64u64 && frame.attachment == |mailbox|::SHARED_READER && frame.payload[0] == 0u64 && frame.payload[1] != 0u64
+                && capacity >= 1u64 && capacity <= |watch|::MAX_LIVE_RING_SLOTS && frame.payload[4] == capacity && |kernel|::Kernel::memory_pages(gate, reader) == 1u64 {
+            true -> opened(ring, frame, reader, capacity),
+            _ -> blocks? discard(gate, reader)
+        }
+    }
+    machine opened(
+        ring: @mutable Ring,
+        frame: |conn|::Frame,
+        reader: u64,
+        capacity: u64
+    ) -> [u64; 8]
+        reaches none
+    {
+        ring.reader = reader;
+        ring.id = frame.payload[1];
+        ring.capacity = capacity;
+        frame.payload
+    }
+    machine discard(
+        gate: @|kernel|::Gate,
+        reader: u64
+    ) -> [u64; 8]
+        reaches none
+        blocks?
+    {
+        _ = blocks? |kernel|::Kernel::memory_release(gate, reader);
+        error_reply(|kernel|::IO_ERROR)
+    }
+    machine error_reply(
+        status: u64
+    ) -> [u64; 8]
+        reaches none
+    {
+        [status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    }
+}
+
+public machine snapshot(
+    gate: @|kernel|::Gate,
+    ring: @Ring
+) -> Snapshot
+    reaches none
+    blocks?
+{
+    mutable header: [u64; 8];
+    mutable after: [u64; 8];
+    let first: u64 = blocks? |kernel|::Kernel::shared_read(gate, ring.reader, 0u64, @mutable header, 8u64);
+    let last: u64 = blocks? |kernel|::Kernel::shared_read(gate, ring.reader, 0u64, @mutable after, 1u64);
+    transition {
+        first != 0u64 || last != 0u64 -> (Snapshot::Failed),
+        header[0] != after[0] || (header[0] & 1u64) != 0u64 -> (Snapshot::Retry),
+        header[1] != |watch|::LIVE_MAGIC || header[2] != ring.id || header[3] != ring.capacity || header[5] > header[4] || (header[4] -% header[5]) > ring.capacity ->
+            (Snapshot::Failed),
+        _ -> (Snapshot::Ready { producer: header[4], head: header[5], flags: header[6], gap: header[7] })
+    }
+}
+
+public machine read(
+    gate: @|kernel|::Gate,
+    ring: @Ring,
+    sequence: u64
+) -> |watch|::WatchEventDecode
+    reaches none
+    blocks?
+{
+    let view: Snapshot = blocks? snapshot(gate, ring);
+    transition view {
+        Snapshot::Ready { producer, head, flags, gap } -> blocks? visible(gate, ring.reader, ring.capacity, sequence, producer, head),
+        _ -> (|watch|::WatchEventDecode::Invalid)
+    }
+    machine visible(
+        gate: @|kernel|::Gate,
+        reader: u64,
+        cap: u64,
+        sequence: u64,
+        producer: u64,
+        head: u64
+    ) -> |watch|::WatchEventDecode
+        reaches none
+        blocks?
+    {
+        transition sequence > head && sequence <= producer && cap > 0u64 && cap <= |watch|::MAX_LIVE_RING_SLOTS {
+            true -> blocks? fetch(gate, reader, cap, sequence),
+            _ -> (|watch|::WatchEventDecode::Invalid)
+        }
+    }
+    machine fetch(
+        gate: @|kernel|::Gate,
+        reader: u64,
+        cap: u64,
+        sequence: u64
+    ) -> |watch|::WatchEventDecode
+        requires sequence >= 1u64 && cap >= 1u64 && cap <= 63u64
+        reaches none
+        blocks?
+    {
+        mutable words: [u64; 8];
+        let offset: u64 = 8u64 + ((sequence - 1u64) % cap) * 8u64;
+        let rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader, offset, @mutable words, 8u64);
+        let bytes: [u8; 64] = |storage|::pack(words);
+        transition rc == 0u64 && words[0] == sequence {
+            true -> |watch|::decode_watch_event(@bytes[..]),
+            _ -> (|watch|::WatchEventDecode::Invalid)
+        }
+    }
+}

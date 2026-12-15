@@ -7,14 +7,22 @@
 //     expected: live watch_id (0 = new, nonzero with RESYNC flag = resync overflow)
 //               or durable subscription ID (>= 1 with DURABLE flag; idempotent reconnect)
 //     argument: watch flags (DURABLE | RECURSIVE | RESYNC | AUDIT)
-//     len:      low 32 bits = caller delivery ring capacity (1..=60),
-//               high 32 bits = durable disk max_retained events (1..=256; 0 -> default 32)
+//     len:      live capacity (1..=63), or durable max_retained in the high
+//               32 bits (1..=256; 0 -> default 32).
+//     New live opens move one private 4 KiB page. Success returns a shared
+//     reader. The writer publishes eight header words (generation, LIVE_MAGIC,
+//     watch_id, capacity, producer_seq, consumer_head, status, overflow_at_seq).
+//     Read between matching even generations. Record n is in slot (n-1) %
+//     capacity after the header. RESYNC and durable opens carry no page.
 //   WATCH_POLL (op = 24):
 //     object:   watch_id (live) or sub_id (durable; AUDIT_SUB_ID for mandatory audit)
 //     expected: consumer_head cursor (validated strictly against hostile rollback/overshoot)
 //     argument: poll flags (bit 0 = DURABLE)
-//     len:      max records to return in this sealed 4 KiB delivery page (0 -> default 62)
-//     reply:    ObjectReply with 4 KiB sealed page:
+//     len:      max records to report (0 -> default 62)
+//     live:     inline status, watch_id, status_flags, producer_seq, validated
+//               consumer_head, acked_seq, record_count, overflow_at_seq.
+//               Records remain in the shared ring until the head advances.
+//     durable:  ObjectReply with 4 KiB sealed page:
 //               [0..64)  WatchBatchHeader (magic, watch_id, status_flags, producer_seq,
 //                        consumer_head, acked_seq, record_count, overflow_at_seq)
 //               [64..)   record_count * 64-byte self-contained WatchEvent records
@@ -40,7 +48,9 @@ public const WATCH_BATCH_MAGIC: u64 = 0x3148435457485443u64;
 public const WATCH_HEADER_SIZE: u64 = 64u64;
 public const WATCH_EVENT_SIZE: u64 = 64u64;
 public const MAX_LIVE_WATCHES: u64 = 8u64;
-public const MAX_LIVE_RING_SLOTS: u64 = 8u64;
+// One 4 KiB page, eight header words, then 63 eight-word records.
+public const LIVE_MAGIC: u64 = 0x31474E4952574843u64; // CHWRING1
+public const MAX_LIVE_RING_SLOTS: u64 = 63u64;
 public const MAX_POLL_RECORDS: u64 = 62u64;
 public const MAX_DURABLE_RETAINED: u64 = 256u64;
 public const DEFAULT_DURABLE_RETAINED: u64 = 32u64;
