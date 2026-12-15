@@ -1498,6 +1498,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [PS/2 mouse packets](source/platform/drivers/ps2-mouse/PORT.md)
     preserve the last complete sample, signs and per-axis overflow.
     All nine upstream cases and the native byte sweeps passed.
+  - [x] [VGA text colors](source/platform/drivers/vga/PORT.md)
+    encode all 256 attributes and preserve the complete default palette.
+    Both native builds and all three upstream tests passed.
 - [ ] Port higher-level `uefi` conveniences only where they survive Omega's
   ownership and authority model.  Do not preserve Rust ergonomics as an API
   requirement.
