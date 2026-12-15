@@ -2,6 +2,11 @@
 
 ## Omega networking
 
+The [chat-siblings boot](tools/network-lab/README.md#sibling-matrices-in-one-cathedral-guest)
+passed under QEMU 10.0.13 with a parent, two Matrices and two Chat tasks.
+Both leaves verified the opposite greeting and the bundle exited cleanly.
+This scripted five-task run needs no NIC or desktop.
+
 [Hosted Chat nodes](tools/network-lab/nodes/README.md) now run separate Linux
 processes for both branches. Two isolated q35 Linux guests passed a two-way
 TLS exchange with distinct credentials. Loopback rejected another certificate
