@@ -410,6 +410,11 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+The [method and table frame checks](source/platform/libraries/acpi/interpreter/execution/PORT.md#method-and-table-frames)
+cover argument binding, span limits, nested operations, scope restoration
+and loop reentry. Table entry rejects a method context before changing the
+runtime. ACPI-004 and ACPI-005 remain open.
+
 ACPI-004 and ACPI-005 now [check the entire installed table set](source/platform/libraries/acpi/PORT.md#checked-definition-blocks)
 before running the first module in the hosted runner.
 

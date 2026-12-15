@@ -10,6 +10,36 @@ Checkpoint source-bound regression receipts and exact archived prior inputs live
 After later changes, `history/verify_checkpoint.py` checks the exact committed
 inputs and receipts; it makes no fresh execution claim for the current tree.
 
+## Method and table frames
+
+[Native frame checks](../../../../../../tools/acpi-method-canary/frame_contracts.omg)
+exercise the bounded adaptation of [MethodContext and Block](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L2862-L3085).
+The complete [inventory](../../inventory.json) tracks this work separately
+from the historical integer-only snapshot below.
+
+Both paths [initialize the current span](frames.omg) in a fresh frame.
+The [module loader](../../pipeline/module_initialization.omg) keeps scope and
+locals between statements. A table statement cannot request method declaration
+semantics. Method entry checks the retained declaration, span and arity before
+binding arguments. AML encodes Arg0 through Arg6 and Local0 through Local7.
+The pin allocates an extra argument slot with no corresponding opcode.
+An object argument retains its ID. Inline integers use the active AML width.
+
+The [executor](engine.omg) borrows the same source across blocks. The
+program counter and exclusive end use absolute byte offsets. A saved
+[control block](control.omg) holds the enclosing limit and where to resume.
+Finishing a scope restores its parent, a true If skips its Else, and a
+While returns to its predicate. Package and VarPackage keep their own
+[constructor state](package_literals.omg) while evaluating size expressions.
+
+The [operation stack](operands.omg) accepts values followed by up to two
+targets. A standalone result has no consumer. A contribution in the wrong
+position returns InvalidState and leaves the operation intact. The tests
+check the eighth block and sixteenth operation, then reject the next push
+without losing the current continuation. The Rust `retire_op` trace is
+omitted. The engine still pops completed operations and dispatches them
+to [execution](retire.omg) or method invocation.
+
 ## Historical integer milestone: scope and status
 
 `cathedral-acpi-execution` executes a bounded integer subset of real AML method
