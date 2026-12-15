@@ -1,0 +1,212 @@
+// A change holds only the matching registration bits on each side of
+// the mutation. Compare views before exposing either parent to a client.
+use watches/index.omg as directory;
+use {wire}/watch.omg as watch_wire;
+
+public data PendingChange [copy] {
+    kind: u64;
+    cat_flags: u64;
+    subject: u64;
+    revision: u64;
+    old_parent: u64;
+    new_parent: u64;
+    aux: u64;
+    old_anc: u64;
+    new_anc: u64;
+}
+
+public data PendingBatch [copy] {
+    changes: [PendingChange; 8];
+    count: u64;
+}
+
+public data MatchOutcome [copy] {
+    case None;
+    case Emit(kind_flags: u64, old_parent: u64, new_parent: u64);
+}
+
+public machine candidates(
+    index: @|directory|::Index,
+    batch: @PendingBatch
+) -> u64
+    reaches none
+{
+    let all: u64 = |directory|::lookup(index, 0u64);
+    gather(index, batch, 0u64, all)
+
+    machine gather(
+        index: @|directory|::Index,
+        batch: @PendingBatch,
+        i: u64,
+        found: u64
+    ) -> u64
+        requires i <= 8u64
+        reaches none
+        terminates by 8u64 - i
+    {
+        transition i < batch.count && i < 8u64 {
+            true -> include_change(index, batch, i, found),
+            _ -> (found & (|directory|::LIVE | |directory|::DURABLE))
+        }
+    }
+    machine include_change(
+        index: @|directory|::Index,
+        batch: @PendingBatch,
+        i: u64,
+        found: u64
+    ) -> u64
+        requires i < 8u64
+        reaches none
+        terminates by 8u64 - i
+    {
+        let direct: u64 = |directory|::lookup(index, batch.changes[i].subject);
+        gather(index, batch, i + 1u64, found | direct | batch.changes[i].old_anc | batch.changes[i].new_anc)
+    }
+}
+
+machine in_scope(
+    bit: u64,
+    path: u64,
+    scope0: u64,
+    scope1: u64,
+    subject: u64
+) -> bool
+    reaches none
+{
+    (scope0 == 0u64 || scope0 == subject || (path & (bit <<% |directory|::FIRST_SCOPE)) != 0u64) && (scope1 == 0u64 || scope1 == subject || (path & (bit <<% |directory|::SECOND_SCOPE)) != 0u64)
+}
+
+machine includes_parent(
+    bit: u64,
+    path: u64,
+    parent: u64,
+    target: u64,
+    recursive: bool
+) -> bool
+    reaches none
+{
+    target == 0u64 || target == parent || (recursive && (path & bit) != 0u64)
+}
+
+machine scrub_parent(
+    bit: u64,
+    parent: u64,
+    path: u64,
+    target: u64,
+    scope0: u64,
+    scope1: u64
+) -> u64
+    reaches none
+{
+    transition includes_parent(bit, path, parent, target, true) && in_scope(bit, path, scope0, scope1, 0u64) {
+        true -> (parent),
+        _ -> (0u64)
+    }
+}
+
+public machine match_change(
+    bit: u64,
+    target: u64,
+    recursive: bool,
+    scope0: u64,
+    scope1: u64,
+    ch: @PendingChange
+) -> MatchOutcome
+    reaches none
+{
+    transition ch.kind == |watch_wire|::EV_MOVED {
+        true -> match_move(bit, target, recursive, scope0, scope1, ch),
+        _ -> match_other(bit, target, recursive, scope0, scope1, ch)
+    }
+
+    machine match_move(
+        bit: u64,
+        target: u64,
+        recursive: bool,
+        scope0: u64,
+        scope1: u64,
+        ch: @PendingChange
+    ) -> MatchOutcome
+        reaches none
+    {
+        // Moving the watched root or scope root itself is invisible inside that view.
+        let is_root_self: bool = (target != 0u64 && ch.subject == target) || (scope0 != 0u64 && ch.subject == scope0) || (scope1 != 0u64 && ch.subject == scope1);
+        transition is_root_self {
+            true -> (MatchOutcome::None),
+            _ -> eval_move(bit, target, recursive, scope0, scope1, ch)
+        }
+    }
+
+    machine eval_move(
+        bit: u64,
+        target: u64,
+        recursive: bool,
+        scope0: u64,
+        scope1: u64,
+        ch: @PendingChange
+    ) -> MatchOutcome
+        reaches none
+    {
+        let was_in: bool = includes_parent(bit, ch.old_anc, ch.old_parent, target, recursive) && in_scope(bit, ch.old_anc, scope0, scope1, 0u64);
+        let now_in: bool = includes_parent(bit, ch.new_anc, ch.new_parent, target, recursive) && in_scope(bit, ch.new_anc, scope0, scope1, 0u64);
+        let op_vis: u64 = scrub_parent(bit, ch.old_parent, ch.old_anc, target, scope0, scope1);
+        let np_vis: u64 = scrub_parent(bit, ch.new_parent, ch.new_anc, target, scope0, scope1);
+        transition {
+            was_in && now_in ->
+                (MatchOutcome::Emit { kind_flags: |watch_wire|::EV_MOVED | |watch_wire|::EV_FLAG_HIERARCHY, old_parent: op_vis, new_parent: np_vis }),
+            !was_in && now_in ->
+                (MatchOutcome::Emit { kind_flags: |watch_wire|::EV_ARRIVED | |watch_wire|::EV_FLAG_HIERARCHY, old_parent: 0u64, new_parent: np_vis }),
+            was_in && !now_in ->
+                (MatchOutcome::Emit { kind_flags: |watch_wire|::EV_DEPARTED | |watch_wire|::EV_FLAG_HIERARCHY, old_parent: op_vis, new_parent: 0u64 }),
+            _ -> (MatchOutcome::None)
+        }
+    }
+
+    machine match_other(
+        bit: u64,
+        target: u64,
+        recursive: bool,
+        scope0: u64,
+        scope1: u64,
+        ch: @PendingChange
+    ) -> MatchOutcome
+        reaches none
+    {
+        let is_del: bool = ch.kind == |watch_wire|::EV_DELETED;
+        let path: u64 = match is_del {
+            true -> ch.old_anc,
+            _ -> ch.new_anc
+        };
+        let parent: u64 = match is_del {
+            true -> ch.old_parent,
+            _ -> ch.new_parent
+        };
+        let within: bool = ch.subject == target || includes_parent(bit, path, parent, target, recursive);
+        transition within && in_scope(bit, path, scope0, scope1, ch.subject) {
+            true -> emit_other(bit, target, scope0, scope1, ch, is_del),
+            _ -> (MatchOutcome::None)
+        }
+    }
+
+    machine emit_other(
+        bit: u64,
+        target: u64,
+        scope0: u64,
+        scope1: u64,
+        ch: @PendingChange,
+        is_del: bool
+    ) -> MatchOutcome
+        reaches none
+    {
+        let op_vis: u64 = scrub_parent(bit, ch.old_parent, ch.old_anc, target, scope0, scope1);
+        let np_vis: u64 = match is_del {
+            true -> 0u64,
+            _ -> scrub_parent(bit, ch.new_parent, ch.new_anc, target, scope0, scope1)
+        };
+        MatchOutcome::Emit {
+            kind_flags: ch.kind | ch.cat_flags,
+            old_parent: op_vis,
+            new_parent: np_vis
+        }
+    }
+}

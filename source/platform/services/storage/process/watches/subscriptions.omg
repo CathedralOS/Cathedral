@@ -1,0 +1,228 @@
+// Rebuild durable membership from committed subscription records at boot
+// and when registrations change. Ordinary writes only read matched records.
+use watches/index.omg as directory;
+use {eng}/page.omg as eng_page;
+use {db}/records.omg as db_rec;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as db_ops;
+
+public machine rebuild(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    index: @mutable |directory|::Index
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    |directory|::unbind(index, |directory|::DURABLE);
+    index.durable_count = 0u64;
+    let start_arr: [u8; 10] = |db_rec|::watch_sub_key(root, 0u64);
+    let sk: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@start_arr[..]);
+    blocks? loop_sub(engine, gate, clock, vol, root, index, sk)
+
+    machine loop_sub(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @mutable |directory|::Index,
+        cur: |eng_page|::KeyBuf
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cur.len <= |eng_page|::MAX_KEY_BYTES {
+            true -> blocks? next_sub(engine, gate, clock, vol, root, index, @cur),
+            _ -> done()
+        }
+    }
+
+    machine next_sub(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @mutable |directory|::Index,
+        cur: @|eng_page|::KeyBuf
+    )
+        requires cur.len <= |eng_page|::MAX_KEY_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable found: |eng_page|::KeyBuf;
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_next_key_gte(engine, gate, clock, vol, @cur.bytes[0..cur.len], @mutable found);
+        transition g {
+            |eng|::GetOutcome::NotFound -> done(),
+            |eng|::GetOutcome::Err { error } -> fail(index),
+            |eng|::GetOutcome::Found { len } -> blocks? check_sub_key(engine, gate, clock, vol, root, index, found)
+        }
+    }
+
+    machine check_sub_key(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @mutable |directory|::Index,
+        found: |eng_page|::KeyBuf
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition found.len == 10u64 && found.bytes[0] == root && found.bytes[1] == |db_rec|::KIND_WATCH_SUB {
+            true -> blocks? load_sub(engine, gate, clock, vol, root, index, found),
+            _ -> done()
+        }
+    }
+
+    machine load_sub(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @mutable |directory|::Index,
+        found: |eng_page|::KeyBuf
+    )
+        requires found.len == 10u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable sbuf: [u8; 88];
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @found.bytes[0..10], @mutable sbuf[..]);
+        transition g {
+            |eng|::GetOutcome::Err { error } -> fail(index),
+            |eng|::GetOutcome::NotFound -> fail(index),
+            |eng|::GetOutcome::Found { len } -> blocks? decode_sub(engine, gate, clock, vol, root, index, found, @sbuf, len)
+        }
+    }
+
+    machine decode_sub(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @mutable |directory|::Index,
+        found: |eng_page|::KeyBuf,
+        sbuf: @[u8; 88],
+        len: u64
+    )
+        requires found.len == 10u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition len <= 88u64 {
+            true -> blocks? on_sub(engine, gate, clock, vol, root, index, found, |db_rec|::decode_watch_sub(@sbuf[0..len])),
+            _ -> fail(index)
+        }
+    }
+
+    machine on_sub(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @mutable |directory|::Index,
+        found: |eng_page|::KeyBuf,
+        dec: |db_rec|::WatchSubDecode
+    )
+        requires found.len == 10u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let slot: u64 = index.durable_count;
+        transition dec {
+            |db_rec|::WatchSubDecode::Err { error } -> fail(index),
+            |db_rec|::WatchSubDecode::Valid { record } -> blocks? remember(engine, gate, clock, vol, root, index, found, record, slot)
+        }
+    }
+
+    machine remember(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @mutable |directory|::Index,
+        found: |eng_page|::KeyBuf,
+        record: |db_rec|::WatchSubRecord,
+        slot: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition slot < 9u64 {
+            true -> blocks? add(engine, gate, clock, vol, root, index, found, record, slot),
+            _ -> fail(index)
+        }
+    }
+    machine add(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @mutable |directory|::Index,
+        found: |eng_page|::KeyBuf,
+        record: |db_rec|::WatchSubRecord,
+        slot: u64
+    )
+        requires slot < 9u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        index.durable_ids[slot] = record.sub_id;
+        index.durable_count = slot + 1u64;
+        |directory|::bind(index, 1u64 << (8u64 + slot), record.target, record.scope0, record.scope1);
+        blocks? advance_sub(engine, gate, clock, vol, root, index, found)
+    }
+    machine fail(
+        index: @mutable |directory|::Index
+    )
+        reaches none
+    {
+        index.failed = true;
+    }
+    machine done()
+        reaches none
+    {
+    }
+    machine advance_sub(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @mutable |directory|::Index,
+        found: |eng_page|::KeyBuf
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let nk: |db_ops|::NextKeyOutcome = |db_ops|::next_key_after(@found);
+        transition nk {
+            |db_ops|::NextKeyOutcome::Exhausted -> done(),
+            |db_ops|::NextKeyOutcome::Ok { key } -> blocks? loop_sub(engine, gate, clock, vol, root, index, key)
+        }
+    }
+}

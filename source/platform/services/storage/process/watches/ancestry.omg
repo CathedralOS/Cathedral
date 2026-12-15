@@ -1,0 +1,96 @@
+// Follow parent links once, retaining only the registered targets and
+// scopes on the path. Brent's cycle check needs no depth-sized scratch.
+use watches/index.omg as directory;
+use {db}/error.omg as db_err;
+use {db}/records.omg as db_rec;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as db_ops;
+
+public data Outcome [copy] {
+    case Ok(members: u64);
+    case Err(error: |db_err|::StoreError);
+}
+
+public machine collect(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    index: @|directory|::Index,
+    parent: u64
+) -> Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        index.failed -> (Outcome::Err { error: |db_err|::StoreError::Corrupt }),
+        parent == 0u64 || index.count == 0u64 -> (Outcome::Ok { members: 0u64 }),
+        _ -> blocks? walk(engine, gate, clock, vol, root, index, parent, 0u64, parent, 1u64, 1u64)
+    }
+
+    machine walk(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @|directory|::Index,
+        current: u64,
+        members: u64,
+        anchor: u64,
+        span: u64,
+        remaining: u64
+    ) -> Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let seen: u64 = members | |directory|::lookup(index, current);
+        let result: |db_rec|::HeadOutcome = blocks? |db_ops|::head_of(engine, gate, clock, vol, root, current);
+        transition result {
+            |db_rec|::HeadOutcome::Err { error } -> missing_parent(error, seen),
+            |db_rec|::HeadOutcome::Valid { head } -> blocks? advance(engine, gate, clock, vol, root, index, head.parent, seen, anchor, span, remaining)
+        }
+    }
+
+    machine advance(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        index: @|directory|::Index,
+        parent: u64,
+        members: u64,
+        anchor: u64,
+        span: u64,
+        remaining: u64
+    ) -> Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            parent == 0u64 -> (Outcome::Ok { members: members }),
+            parent == anchor -> (Outcome::Err { error: |db_err|::StoreError::Corrupt }),
+            remaining > 1u64 -> blocks? walk(engine, gate, clock, vol, root, index, parent, members, anchor, span, remaining - 1u64),
+            span <= 0x7fff_ffff_ffff_ffffu64 -> blocks? walk(engine, gate, clock, vol, root, index, parent, members, parent, span * 2u64, span * 2u64),
+            _ -> (Outcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+    machine missing_parent(
+        error: |db_err|::StoreError,
+        members: u64
+    ) -> Outcome
+        reaches none
+    {
+        transition error {
+            |db_err|::StoreError::Missing -> (Outcome::Ok { members: members }),
+            _ -> (Outcome::Err { error: error })
+        }
+    }
+}
