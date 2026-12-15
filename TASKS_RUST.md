@@ -2,6 +2,11 @@
 
 ## Omega networking
 
+The [hosted Chat workspace](tools/native-desktop/README.md#try-the-two-chat-panes)
+exercises two app instances in one process. The [routing checks](tools/network-lab/README.md#chat-routing)
+cover nested grants, delayed delivery, withdrawal and synthetic replacement.
+This is a separate opt-in launch. It makes no change to normal desktop grants.
+
 [Legacy queue compatibility](tools/network-lab/README.md#queue-compatibility)
 now covers 256 and 1,024 entries per direction. The 51901d1fca68 kernel
 passed the same Chat bundle on QEMU 7.2.22 and 10.0.13 with a Linux CINE

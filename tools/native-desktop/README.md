@@ -21,6 +21,28 @@ For a fast restart, repeat the second command. Omit `--saved` for
 a temporary session. Rebuild after editing sources.
 No QEMU, firmware or guest disk is involved.
 
+### Try the two Chat panes
+
+After the Windows build above, run `.\build\native-desktop\omega-program.exe --chat`.
+This opens a temporary workspace with Alice on the left and Bob on the right.
+Type up to 34 printable ASCII characters and press **Enter**. Click the other
+pane or press **Tab** to reply. Each pane keeps a draft and eight recent
+messages. Your own bubble means the broker accepted a send. A route change
+can still discard a message waiting for delivery.
+
+| Key | Parent policy |
+| --- | --- |
+| F1 | Connect sibling Matrices locally. |
+| F2 | Route through three Matrix levels on Bob's side with a 750 ms delay each way. |
+| F3 | Withdraw both branches, including queued traffic. Drafts remain editable. |
+| F4 | Give Alice a separate conversation with a simulated echo service. Bob stays offline. |
+
+This [hosted exercise](chat.omg) uses separate app state and delegated
+[broker grants](../../source/distribution/lab/network/room/routes.omg)
+in one host process. Closing the window discards both conversations.
+The workspace requires no sockets or saved install. For the automated
+checks see [Chat routing](../network-lab/README.md#chat-routing).
+
 ### Work with several windows
 
 Open a user, start **Notes**, then choose **Files**. Click a visible part
