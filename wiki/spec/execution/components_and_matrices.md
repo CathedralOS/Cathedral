@@ -44,6 +44,34 @@ backing budgets partition the parent's allowance, the kernel enforces direct
 grants, and a matrix may withhold direct grants to interpose its own allocator.
 Ancestors never have to forward each allocation hop by hop.
 
+## Remote peer identity
+
+The naming authority for an environment decides which peer a name denotes.
+When a child relies on its matrix for that decision, the matrix may
+answer directly, delegate resolution, or consult its own parent under the
+same rule. It may change its bindings or supply entirely synthetic peers.
+Cathedral imposes no global mapping from names to principals.
+
+An assertion carries the authority of its source. A child whose only source
+is its matrix has no independent evidence about the outside world. If the
+child already holds a capability to a particular endpoint, changing a name
+or replacing the network provider cannot retarget that capability. Only the
+authority governing that binding can authorize a change. The matrix can
+still deny or redirect traffic within its control. It cannot produce another
+principal's proof of identity by editing its own table.
+
+Resolving a name grants no network access. Delivery of application data
+requires both a live communication grant and authentication of the peer
+specified by that grant. If the caller also requires an independent binding,
+the caller or its trusted verifier must check it before releasing the data.
+A provider-local service number alone proves no remote identity.
+
+The same delegation rules apply to local and remote grants. A provider may
+retain the grant record and select it through an authenticated channel or
+a reference scoped to the caller. The caller need not carry a self-contained
+credential. The provider must still identify the specific grant and enforce
+its rights and lifetime.
+
 ## Native gate issuance and hosted execution
 
 The [native executable contract](executables.md) lets a compatible host

@@ -44,6 +44,13 @@ Code names a service, never `34.117.12.9:443`, so revoking "may reach this servi
 
 ## Recursive networking
 
+Suppose Chat asks its Matrix for “Alice”. The Matrix can supply a simulated
+Alice and later change its answer. If Chat instead holds an independent
+capability to Alice's inbox, sending through that capability still requires
+the designated endpoint. A new route can carry the message or prevent
+delivery. Naming a local inbox “Alice” cannot make it the recipient of that
+invocation. See the [remote peer identity contract](../../spec/execution/components_and_matrices.md#remote-peer-identity).
+
 Like the compositor ([[windowing_and_compositor]]), the network provider is recursive: resolve a name, authorize outbound flows, accept inbound flows, and move packets. Any parent holding network rights can implement that interface for its children, transparently realizing VPNs, firewalls, proxies, NATs, container networks, VM NICs, and fake test internets when children resolve "the network" from their environment:
 
 - **Egress control is attenuation.** Reach narrows down the tree through normal capability algebra ([[capability_model]]).
