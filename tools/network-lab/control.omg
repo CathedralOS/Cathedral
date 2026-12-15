@@ -1,0 +1,85 @@
+// One CINE process asks its supplied provider to open a conversation.
+// The request never supplies owner, reach, service, listener or broker time.
+use {net}/control.omg as wire;
+use {net}/channel.omg;
+use {broker}/grants.omg;
+use {broker}/binding.omg;
+use {broker}/service.omg;
+use {transport}/bus.omg;
+
+public machine check(
+) -> bool {
+    mutable bus: |bus|::Bus;
+    mutable b: |service|::Broker;
+    transition {
+        !|bus|::start(@mutable bus) || !|bus|::enter(@mutable bus, 1) -> false,
+        _ -> {
+            let client: u64 = |bus|::current_link(@bus);
+            let limit: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 1200, bytes_per_second: 2400 };
+            let root: u64 = |grants|::issue(@mutable b.grants, 64, 9, 7, 5, limit);
+            let reach: u64 = |grants|::delegate(@mutable b.grants, 64, root, client, 1, limit);
+            let serve: u64 = |grants|::issue(@mutable b.grants, 63, 9, 7, 2, limit);
+            mutable link: |binding|::Binding = |binding|::Binding {
+                caller: client,
+                reach: reach,
+                listener: 63,
+                serve: serve,
+                flow: 0
+            };
+            let ok: bool = exercise(@mutable bus, @mutable b, @mutable link, root);
+            |bus|::leave(@mutable bus);
+            ok && !bus.failed
+        }
+    }
+}
+machine exercise(
+    bus: @mutable |bus|::Bus,
+    b: @mutable |service|::Broker,
+    link: @mutable |binding|::Binding,
+    root: u64
+) -> bool {
+    mutable bad: [u64; 8] = |wire|::request(|wire|::OPEN, 0);
+    bad[3] = 63;
+    let denied: [u64; 8] = |binding|::dispatch(b, link, @bad);
+    let refused: bool = (|wire|::decode(@denied, |wire|::OPEN, 0) in |wire|::Result::Denied) && link.flow == 0;
+    let opened: |wire|::Result = call(bus, b, link, |wire|::OPEN, 0);
+    let h: u64 = link.flow;
+    mutable msg: |channel|::Message;
+    msg.size = 1;
+    msg.bytes[0] = 99;
+    let caller: u64 = link.caller;
+    let cap: u64 = link.reach;
+    transition {
+        !refused || !(opened in |wire|::Result::Ready) || h == 0 -> false,
+        !(call(bus, b, link, |wire|::OPEN, 0) in |wire|::Result::Denied) -> false,
+        !(call(bus, b, link, |wire|::CLOSE, h +| 1) in |wire|::Result::Denied) -> false,
+        !(call(bus, b, link, |wire|::CHECK, h) in |wire|::Result::Ready) -> false,
+        !((call(bus, b, link, |wire|::CLOSE, h)) in |wire|::Result::Ready) -> false,
+        !(call(bus, b, link, |wire|::OPEN, 0) in |wire|::Result::Ready) || link.flow == h -> false,
+        _ -> {
+            let fresh: u64 = link.flow;
+            |service|::send(b, 63, fresh, @msg, 1) == |channel|::OK && |service|::revoke(b, 64, root, cap) && (call(bus, b, link, |wire|::CHECK, fresh) in |wire|::Result::Denied)
+                && (call(bus, b, link, |wire|::OPEN, 0) in |wire|::Result::Denied) && |service|::receive(b, caller, fresh, @mutable msg) == |channel|::DENIED
+                && msg.size == 0 && msg.bytes[0] == 0
+        }
+    }
+}
+machine call(
+    bus: @mutable |bus|::Bus,
+    b: @mutable |service|::Broker,
+    link: @mutable |binding|::Binding,
+    op: u64,
+    h: u64
+) -> |wire|::Result {
+    mutable w: [u64; 8] = |wire|::request(op, h);
+    transition {
+        |bus|::current_link(bus) != link.caller || !|bus|::request(bus, @mutable w) || |bus|::current_link(bus) != link.caller +| 1 -> |wire|::Result::Invalid,
+        _ -> {
+            w = |binding|::dispatch(b, link, @w);
+            transition {
+                !|bus|::reply(bus, @mutable w) || |bus|::current_link(bus) != link.caller -> |wire|::Result::Invalid,
+                _ -> |wire|::decode(@w, op, h)
+            }
+        }
+    }
+}

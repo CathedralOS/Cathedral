@@ -37,6 +37,10 @@ network-chat profile, a separate Matrix process with a lent launch runs
 Chat as its own child. Neither has a device. After the first round trip
 the Matrix rejects the revoked host flow and reconnection and serves a
 second, shorter request locally. Both checks passed on the same leaf.
+Chat now observes the refusals via OPEN/CHECK/CLOSE control IPC. The
+new route rejects a stale tagged page before delivering its own message.
+The paired run, nine Windows checks, isolated network-test, smoke,
+check-boundary, source layout (917 edges) and format-check passed.
 The optional OpenSSL 3 memory-pair test passed TLS 1.3 delivery, empty
 trust store rejection and hostname rejection on Windows x64.
 IPv6 UDP and direct DNS A/AAAA codec checks pass on local fixtures.

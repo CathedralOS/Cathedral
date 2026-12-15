@@ -1,7 +1,7 @@
-// One publication per page. Word zero holds the length. Each following
-// block is eight little-endian words. Transfer the read right last.
-// Snapshot untrusted bytes before interpreting them. No mapped pointers
-// or provider handle names are part of the data.
+// Word zero holds the length, word one the link-local conversation tag.
+// Zero is reserved for dedicated one-shot links that never rebind.
+// Treat this as untrusted data. Validate against the active binding before
+// delivery. A tag alone never conveys authority.
 use {runtime}/kernel.omg;
 use {runtime}/memory/main.omg as memory;
 use {net}/channel.omg;
@@ -10,6 +10,7 @@ use {omega}/language/core/math/nat.omg;
 public machine publish(
     g: @|kernel|::Gate,
     tx: u64,
+    tag: u64,
     m: @|channel|::Message
 ) -> bool
     blocks?
@@ -21,7 +22,8 @@ public machine publish(
                 |memory|::Allocation::Ready { writer } -> {
                     mutable header: [u64; 8];
                     header[0] = m.size;
-                    let ok: bool = (blocks? put(g, @writer, m, 0)) && (blocks? |memory|::write(g, @writer, 0, @header, 1)) == 0 && (blocks? offer(
+                    header[1] = tag;
+                    let ok: bool = (blocks? put(g, @writer, m, 0)) && (blocks? |memory|::write(g, @writer, 0, @header, 2)) == 0 && (blocks? offer(
                         g,
                         tx,
                         writer.handle,
@@ -58,6 +60,7 @@ machine offer(
 public machine take(
     g: @|kernel|::Gate,
     rx: u64,
+    tag: u64,
     m: @mutable |channel|::Message
 ) -> bool
     blocks?
@@ -68,9 +71,9 @@ public machine take(
     match blocks? |memory|::accept(g, rx) {
         |memory|::Acceptance::Ready { reader } -> {
             mutable words: [u64; 8];
-            let ok: bool = (blocks? |memory|::read(g, @reader, 0, @mutable words, 1)) == 0;
+            let ok: bool = (blocks? |memory|::read(g, @reader, 0, @mutable words, 2)) == 0;
             let n: u64 = words[0];
-            let valid: bool = ok && n > 0 && n <= |channel|::MAX_MESSAGE && (blocks? get(g, @reader, m, n, 0));
+            let valid: bool = ok && words[1] == tag && n > 0 && n <= |channel|::MAX_MESSAGE && (blocks? get(g, @reader, m, n, 0));
             _ = blocks? |kernel|::Kernel::memory_release(g, reader.handle);
             transition {
                 !valid -> {
@@ -103,7 +106,7 @@ machine put(
             mutable words: [u64; 8];
             pack(@mutable words, m, i, 0);
             transition {
-                (blocks? |memory|::write(g, w, 1 + i / 8, @words, 8)) != 0 -> false,
+                (blocks? |memory|::write(g, w, 2 + i / 8, @words, 8)) != 0 -> false,
                 _ -> blocks? put(g, w, m, i + 64)
             }
         }
@@ -123,7 +126,7 @@ machine get(
     mutable words: [u64; 8];
     transition {
         i >= n -> true,
-        (blocks? |memory|::read(g, r, 1 + i / 8, @mutable words, 8)) != 0 -> false,
+        (blocks? |memory|::read(g, r, 2 + i / 8, @mutable words, 8)) != 0 -> false,
         _ -> {
             unpack(@words, m, n, i, 0);
             blocks? get(g, r, m, n, i + 64)

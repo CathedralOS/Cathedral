@@ -34,6 +34,14 @@ Build the lab above and the harness in the next section first. Run the Windows p
 
 The [sample](../../source/distribution/lab/network/chat/chat.omg) exchanges fixed greetings. The initial process starts a provider with the sole NIC grant and a [nested Matrix](../../source/distribution/lab/network/native/nested.omg) with only the Chat launch. Chat receives no device or launch authority. Its parent forwards the first request through the supervisor to the provider. Each hop takes a private snapshot from a read-only page. The provider applies its own limits and sends a UDP/IPv4 frame. The [Windows peer](peer.omg) checks the source and destination before answering. The Matrix revokes the host grant, checks that retrying the old flow and reconnecting both fail, then supplies a simulated peer on an isolated interface. The same running Chat task checks a shorter second reply so a replay of the first cannot pass. This is a minimal parent process exercising Matrix policy, independent of the stock graphical desktop. The [platform IPC adapter](../../source/platform/services/network/ipc/page.omg) accepts 1–1,200 bytes on a one-shot shared page. Each tunneled greeting carries a distinct test pattern through byte 1,200, checked by the receiver. The demo uses loopback ports 41670 and 41671 for an Ethernet tunnel and documentation addresses inside it. Any process on the same host could impersonate a peer. There is no internet route, encryption or identity proof.
 
+### Follow a connection
+
+1. Chat asks its supplied provider to `OPEN` on a dedicated channel. The [eight-word request](../../source/platform/contracts/network/control.omg) has no caller ID, host, port or grant selector. The [provider binding](../../source/platform/services/network/binding.omg) associates the channel with the caller and the available route.
+2. The provider checks both grants and returns a link-local flow handle. Chat exchanges a page tagged with that handle. A tag only correlates data with an active conversation. The broker checks the authenticated endpoint and charges its budget on every send.
+3. After withdrawal, the child observes `CHECK` and `OPEN` refusals over [guest IPC](../../source/platform/services/network/ipc/conversation.omg). The Matrix supplies a different binding. Chat opens it, sends a deliberately stale page, then sends the shorter greeting. The stale page must be rejected before the greeting can pass. Chat then sends `CLOSE`. The [CINE control check](control.omg) uses the same messages and dispatch on a scheduled pair.
+
+The sample runs one serial conversation per dedicated channel. Its process roles follow a fixed test sequence. An interactive provider still needs a request loop, cancellation and a binding to desktop permission changes.
+
 ## Verify the device without a peer
 
 The [network-test profile](../boot-harness-rs/profiles/network.json) runs separately through the normal harness. Use the F5 compiler, library and LLVM paths.

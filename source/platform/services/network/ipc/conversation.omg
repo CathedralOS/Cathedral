@@ -1,0 +1,62 @@
+use {net}/control.omg;
+use {runtime}/kernel.omg;
+use {broker}/binding.omg;
+use {broker}/service.omg;
+
+public machine call(
+    g: @|kernel|::Gate,
+    rx: u64,
+    tx: u64,
+    op: u64,
+    flow: u64
+) -> |control|::Result
+    blocks?
+{
+    let request: [u64; 8] = |control|::request(op, flow);
+    mutable reply: [u64; 8];
+    transition {
+        !|control|::valid(@request) || !(blocks? send(g, tx, @request, 64)) -> |control|::Result::Invalid,
+        (blocks? |kernel|::Kernel::receive(g, rx, @mutable reply)) != 64 -> |control|::Result::Invalid,
+        _ -> |control|::decode(@reply, op, flow)
+    }
+}
+public machine handle(
+    g: @|kernel|::Gate,
+    rx: u64,
+    tx: u64,
+    b: @mutable |service|::Broker,
+    link: @mutable |binding|::Binding
+) -> |control|::Result
+    blocks?
+{
+    mutable request: [u64; 8];
+    transition {
+        (blocks? |kernel|::Kernel::receive(g, rx, @mutable request)) != 64 -> |control|::Result::Invalid,
+        _ -> {
+            let reply: [u64; 8] = |binding|::dispatch(b, link, @request);
+            transition {
+                !(blocks? send(g, tx, @reply, 64)) -> |control|::Result::Invalid,
+                _ -> |control|::decode(@reply, request[1], request[2])
+            }
+        }
+    }
+}
+machine send(
+    g: @|kernel|::Gate,
+    tx: u64,
+    w: @[u64; 8],
+    fuel: u64
+) -> bool
+    blocks?
+    terminates by fuel
+{
+    let result: u64 = |kernel|::Kernel::send(g, tx, w, 64);
+    transition {
+        result == 64 -> true,
+        result != |kernel|::WOULD_BLOCK || fuel == 0 -> false,
+        _ -> {
+            _ = blocks? |kernel|::Kernel::yield_now(g);
+            blocks? send(g, tx, w, fuel - 1)
+        }
+    }
+}

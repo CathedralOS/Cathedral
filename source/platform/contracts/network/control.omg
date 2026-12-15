@@ -1,0 +1,59 @@
+// One dedicated endpoint per supplied service, one conversation at a
+// time. OPEN requests its current route. The provider authenticates the
+// endpoint and supplies all routing data. A page is valid only during a
+// successful conversation. Serial control, no pipelined replies.
+use channel.omg;
+public const OPEN: u64 = 1;
+public const CHECK: u64 = 2;
+public const CLOSE: u64 = 3;
+const VERSION: u64 = 0x4e455401;
+const RESPONSE: u64 = 0x4e455481;
+
+public machine request(
+    op: u64,
+    flow: u64
+) -> [u64; 8] {
+    [VERSION, op, flow, 0, 0, 0, 0, 0]
+}
+public machine valid(
+    words: @[u64; 8]
+) -> bool {
+    words[0] == VERSION && words[3] == 0 && empty(words) && match {
+        words[1] == OPEN -> words[2] == 0,
+        words[1] == CHECK || words[1] == CLOSE -> words[2] != 0,
+        _ -> false
+    }
+}
+machine empty(
+    w: @[u64; 8]
+) -> bool {
+    w[4] == 0 && w[5] == 0 && w[6] == 0 && w[7] == 0
+}
+public machine response(
+    op: u64,
+    flow: u64
+) -> [u64; 8] {
+    let status: u64 = match flow == 0 {
+        true -> |channel|::DENIED,
+        false -> |channel|::OK
+    };
+    [RESPONSE, op, flow, status, 0, 0, 0, 0]
+}
+public data Result [copy] {
+    case Invalid;
+    case Denied;
+    case Ready(flow: u64);
+}
+public machine decode(
+    words: @[u64; 8],
+    op: u64,
+    expected: u64
+) -> Result {
+    transition {
+        op < OPEN || op > CLOSE || (op == OPEN) != (expected == 0) -> Result::Invalid,
+        words[0] != RESPONSE || words[1] != op || !empty(words) -> Result::Invalid,
+        words[3] == |channel|::DENIED && words[2] == 0 -> Result::Denied,
+        words[3] != |channel|::OK || words[2] == 0 || (op != OPEN && words[2] != expected) -> Result::Invalid,
+        _ -> Result::Ready { flow: words[2] }
+    }
+}

@@ -1,0 +1,47 @@
+// Retained by the provider for one authenticated channel. Only its owner
+// replaces this record, after closing the old flow or withdrawing its grant.
+use service.omg;
+use {net}/control.omg;
+
+public data Binding {
+    caller: u64;
+    reach: u64;
+    listener: u64;
+    serve: u64;
+    flow: u64;
+}
+public machine active(
+    b: @|service|::Broker,
+    link: @Binding
+) -> bool {
+    let h: u64 = link.flow;
+    let i: u64 = h % 8;
+    h != 0 && b.flows[i].handle == h && b.flows[i].client == link.caller && b.flows[i].server == link.listener
+}
+public machine dispatch(
+    b: @mutable |service|::Broker,
+    link: @mutable Binding,
+    request: @[u64; 8]
+) -> [u64; 8] {
+    let op: u64 = request[1];
+    transition {
+        !|control|::valid(request) -> |control|::response(op, 0),
+        op == |control|::OPEN -> {
+            transition {
+                active(b, link) -> |control|::response(op, 0),
+                _ -> {
+                    let h: u64 = |service|::connect(b, link.caller, link.reach, link.listener, link.serve);
+                    link.flow = h;
+                    |control|::response(op, h)
+                }
+            }
+        },
+        request[2] != link.flow || !active(b, link) -> |control|::response(op, 0),
+        op == |control|::CHECK -> |control|::response(op, link.flow),
+        op == |control|::CLOSE && |service|::close(b, link.caller, link.flow) -> {
+            link.flow = 0;
+            |control|::response(op, request[2])
+        },
+        _ -> |control|::response(op, 0)
+    }
+}
