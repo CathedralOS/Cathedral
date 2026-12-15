@@ -1,4 +1,5 @@
 use {runtime}/kernel.omg;
+use exchange.omg;
 use {ipc_lab}/common.omg as log;
 use {wire}/ethernet.omg;
 use {wire}/arp.omg;
@@ -21,10 +22,15 @@ public machine omega_app_step(
         device == |kernel|::BAD_HANDLE -> blocks? supervisor(gate),
         device >= |kernel|::ERROR_BASE -> 9,
         _ -> {
-            let rc: u64 = blocks? probe(gate, device);
+            let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1);
+            let sent: bool = blocks? |log|::send_cmd(gate, tx, first, 0, 0, 0);
+            let rc: u64 = match first == 2 {
+                true -> blocks? |exchange|::provider(gate, device),
+                false -> blocks? probe(gate, device)
+            };
             let released: u64 = blocks? |kernel|::Kernel::device_op(gate, 5, device, 0, 0);
             transition {
-                released != 0 -> 10,
+                !sent || released != 0 -> 10,
                 (blocks? |kernel|::Kernel::device_op(gate, 1, device, 1, 0)) != |kernel|::BAD_HANDLE -> 11,
                 _ -> rc
             }
@@ -40,12 +46,29 @@ machine supervisor(
     _ = |log|::write_line(g, "Network supervisor has no device\n");
     let launch: u64 = |kernel|::Kernel::launch_at(g, 0);
     let child: u64 = blocks? |kernel|::Kernel::task_spawn(g, launch, 0);
+    let role: u64 = match child < |kernel|::ERROR_BASE {
+        true -> blocks? |exchange|::client(g, launch),
+        false -> 0
+    };
+    let chat: bool = role == 2;
+    let ok: bool = role == 1 || chat;
+    match !ok && child < |kernel|::ERROR_BASE {
+        true -> {
+            _ = blocks? |kernel|::Kernel::task_cancel(g, child);
+        },
+        false -> {}
+    };
     mutable result: [u64; 8];
     let status: u64 = blocks? |kernel|::Kernel::task_wait(g, child, @mutable result);
     transition {
         child >= |kernel|::ERROR_BASE || status != 0 -> 1,
         result[0] != 0 -> 2,
         result[1] != 0 -> result[1],
+        !ok -> 20,
+        chat -> {
+            _ = |log|::write_line(g, "Hello from Windows\nCathedral chat: verified\n");
+            0
+        },
         _ -> {
             _ = |log|::write_line(g, "Cathedral network: verified\n");
             0

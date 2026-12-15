@@ -9,6 +9,22 @@ omega build --target windows_x86_64 --build-dir build/tools/network-lab tools/ne
 
 The Windows lab binds two ephemeral loopback datagram sockets. A short receive timeout makes missing replies fail the check. The guest desktop and Store receive no network authority.
 
+## Exchange a message between QEMU and Windows
+
+Build the lab and harness first. Run the Windows peer in one terminal, then start the guest in another. The peer waits up to 60 seconds per receive, so on a cold build start it when the harness has staged the EFI image. If the build takes longer, rerun with the cached image.
+
+```powershell
+.\build\tools\network-lab\omega-program.exe chat
+```
+
+```powershell
+.\build\tools\harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-chat 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
+```
+
+The [sample](../../source/distribution/lab/network/chat/chat.omg) exchanges fixed greetings. A device-less guest client lends a read-only view of its message to a separate provider, which takes a private snapshot, applies the broker limits and sends a UDP/IPv4 frame. The [Windows peer](peer.omg) checks the source and destination before answering. The guest requires the exact reply, then verifies revocation and device release. The one-shot shared page carries at most 56 bytes. The demo uses loopback ports 41670 and 41671 for an Ethernet tunnel and documentation addresses inside it. Any process on the same host could impersonate a peer. There is no internet route, encryption or identity proof.
+
+## Verify the device without a peer
+
 The [network-test profile](../boot-harness-rs/profiles/network.json) runs separately through the normal harness. Use the F5 compiler, library and LLVM paths.
 
 ```powershell

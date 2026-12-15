@@ -1,0 +1,81 @@
+use {omega}/language/core/authority/network_authority.omg as auth;
+use {omega}/language/core/authority/process_authority.omg as proc;
+use {system}/network.omg as sockets;
+use {system}/console.omg;
+use {wire}/ethernet.omg;
+use {net}/channel.omg;
+use {chat}/chat.omg;
+use {chat}/link.omg;
+use udp.omg;
+
+// QEMU socket backend carries complete Ethernet frames inside loopback UDP.
+public machine run(
+) -> bool
+    blocks?
+    reaches |proc|::StandardOutput + |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    let local: |sockets|::EndpointAddress = |sockets|::ipv4_endpoint(127, 0, 0, 1, 41670);
+    match blocks? |sockets|::NetworkService::bind_datagram(local) {
+        |sockets|::DatagramSocketOutcome::Ok { socket } -> {
+            let ms: [u8; 4] = [96, 234, 0, 0];
+            let ok: bool = (blocks? |udp|::Options::timeout(socket.socket.handle, 65535, 4102, @ms, 4)) == 0 && (blocks? wait(@socket, 8));
+            _ = blocks? |sockets|::NetworkService::close_datagram(socket);
+            ok
+        },
+        _ -> false
+    }
+}
+
+machine wait(
+    socket: @|sockets|::DatagramSocket,
+    fuel: u64
+) -> bool
+    terminates by fuel
+    blocks?
+    reaches |proc|::StandardOutput + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    mutable f: |ethernet|::Frame;
+    mutable msg: |channel|::Message;
+    |console|::Console::write_line("Waiting for QEMU on loopback");
+    match blocks? |sockets|::NetworkService::receive_datagram(socket, @mutable f.bytes[..], 1514) {
+        |sockets|::DatagramReceiveOutcome::Ok { count, peer } -> {
+            |console|::Console::write_line("Received Ethernet frame");
+            f.size = count;
+            transition {
+                fuel == 0 -> false,
+                peer.port != 41671 || peer.octets[0] != 127 || peer.octets[1] != 0 || peer.octets[2] != 0 || peer.octets[3] != 1 -> {
+                    |console|::Console::write_line("Unexpected tunnel endpoint");
+                    false
+                },
+                !|link|::extract(@f, @mutable msg, false) -> blocks? wait(socket, fuel - 1),
+                !|chat|::respond(@mutable msg) || !|link|::frame(@mutable f, @msg, false) -> {
+                    |console|::Console::write_line("Unexpected chat body");
+                    false
+                },
+                _ -> {
+                    |console|::Console::write_line("Hello from Cathedral");
+                    blocks? send(socket, @f)
+                }
+            }
+        },
+        _ -> false
+    }
+}
+machine send(
+    socket: @|sockets|::DatagramSocket,
+    f: @|ethernet|::Frame
+) -> bool
+    blocks?
+    reaches |auth|::NetworkInitiateContact + |auth|::NetworkSend
+{
+    let n: u64 = f.size;
+    let dst: |sockets|::EndpointAddress = |sockets|::ipv4_endpoint(127, 0, 0, 1, 41671);
+    transition {
+        n == 0 || n > 1514 -> false,
+        _ ->
+            match blocks? |sockets|::NetworkService::send_datagram_to(socket, dst, @f.bytes[0..n]) {
+                |sockets|::TransferOutcome::Ok { count } -> count == n,
+                _ -> false
+            }
+    }
+}

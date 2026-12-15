@@ -7,7 +7,12 @@ the nested grant and quota checks, a two-socket UDP exchange through the
 broker and IPv4 wire checks. UEFI smoke and the isolated QEMU network-test
 passed with a userspace VirtIO-net ARP exchange and device release.
 Source layout, harness self-test and changed-file formatting passed. These
-are opt-in labs. Live Matrix IPC bindings and remote authentication remain open.
+are opt-in labs. The network-chat guest and Windows peer exchanged both
+greetings twice through shared pages, the broker and the loopback Ethernet
+tunnel. The initial program learns the profile from its child's control link.
+Firmware can emit other frames before the first chat message. The peer skips
+unmatched frames within a bounded attempt count. Live desktop grants and
+remote authentication remain open.
 
 ## Active direction: Omega-owned desktop behavior
 
