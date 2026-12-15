@@ -120,7 +120,10 @@ original composition.
 ## Optional named evaluation
 
 The caller supplies an absolute path, up to seven arguments and a method
-step budget. A name missing from an existing level returns `Absent`. A
+step budget. For a name missing from an existing level, `evaluate_if_present`
+returns `Absent`. The required [evaluate](evaluation.omg) entry reports
+`MissingObject` with the complete requested path. The [EDU routing check](../../../../../tools/edu-register-canary/pinned_link_objects.omg)
+requires `_PRT`. Device initialization can still omit `_STA` and `_INI`. A
 missing ancestor reports its first missing level. If a method exists, the
 caller receives the execution outcome, step count and fault offset, including
 a failure to resolve a different name in the method body. Ordinary named
@@ -132,7 +135,10 @@ integer, its alias, a one-argument method, a device, a region, a field, two
 missing leaves, a missing ancestor and a method that refers to a missing
 object. ACPICA 20250404 also returned 42 and 49 for the method and alias and
 reported AE_NOT_FOUND inside the failing method. The Cathedral suite checks
-both DSDT Integer widths. [Executable fixture](../../../../../tools/acpi-method-canary/optional_evaluation.omg)
+both DSDT Integer widths. For each entry, an error inside the failing method
+retains the execution offset 47. The required entry also invokes the native
+profile's only interface method, checking rejection of an Integer and a zero
+result for the String `"Cathedral"`. [Executable fixture](../../../../../tools/acpi-method-canary/optional_evaluation.omg)
 
 ## Device initialization
 

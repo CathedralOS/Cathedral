@@ -15,6 +15,22 @@ public data Evaluation [copy] {
     case Object(object_id: u64);
     case Method(result: |engine|::ExecutionResult);
 }
+// Only an absent leaf of an existing scope becomes MissingObject. A failed
+// ancestor lookup and an error inside a called method retain their origin.
+public machine evaluate(
+    state: @mutable |program|::Program,
+    path: |model|::Path,
+    arguments: @[|model|::Value; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    budget: u64
+) -> Evaluation {
+    let result: Evaluation = evaluate_if_present(state, path, arguments, count, size, budget);
+    transition result {
+        Evaluation::Absent -> Evaluation::LookupFailure { reason: |model|::Outcome::MissingObject, path: path },
+        _ -> result
+    }
+}
 public machine evaluate_if_present(
     state: @mutable |program|::Program,
     path: |model|::Path,
@@ -44,12 +60,13 @@ machine resolve_object(
     size: |integers|::IntegerSize,
     budget: u64
 ) -> Evaluation {
-    let found: |model|::Lookup = |namespace|::locate(state.store.space, path);
+    let found: |model|::Lookup = |namespace|::locate_in(@state.store.space, path);
     let id: u64 = found.object;
     transition {
         found.outcome == |model|::Outcome::MissingLevel -> Evaluation::Absent,
         found.outcome != |model|::Outcome::Success -> Evaluation::LookupFailure { reason: found.outcome, path: path },
-        !|namespace|::entry_at(state.store.space, found.index).has_object -> Evaluation::Absent,
+        found.index >= 32 || found.index >= state.store.space.count -> Evaluation::LookupFailure { reason: |model|::Outcome::InvalidState, path: path },
+        !state.store.space.entries[found.index].has_object -> Evaluation::Absent,
         id >= state.store.space.object_count || id >= 64 -> Evaluation::LookupFailure { reason: |model|::Outcome::InvalidState, path: path },
         _ -> {
             let value: |model|::Value = state.store.space.objects[id].value;
