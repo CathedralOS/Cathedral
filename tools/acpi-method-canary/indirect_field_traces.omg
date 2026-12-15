@@ -162,9 +162,20 @@ machine test_mixed(
         |normal|::mem(true, 0x40008, 2, 0xa5)
     ];
     let indexed: bool = |normal|::expect(@MIXED[..], size, |normal|::MAIN, @words[..], 0);
+    // The Rust pin sends one-byte DATA transactions despite the WordAcc
+    // declaration. Only the initial 16-bit selector matches our transfer.
+    mutable narrow: [|handler|::Word; 12] = words;
+    narrow[1].width = 1;
+    narrow[3].width = 1;
+    narrow[5].width = 1;
+    narrow[7].width = 1;
+    narrow[9].width = 1;
+    narrow[11].width = 1;
     words[5].value = 0xa5;
     words[9].value = 0xa5;
-    indexed && |normal|::expect(@MIXED[..], size, |normal|::MAIN, @words[..], 0) && incomplete(@MIXED[..], size, @words[0..5])
+    indexed && |normal|::expect(@MIXED[..], size, |normal|::MAIN, @words[..], 0)
+        && incomplete(@MIXED[..], size, @words[0..5])
+        && stopped(@MIXED[..], size, @narrow[..], 1)
 }
 
 machine test_partial(
@@ -192,7 +203,15 @@ machine test_partial(
         |normal|::mem(true, 0x40008, 1, 0x01),
         |normal|::mem(true, 0x40009, 1, 0x6b)
     ];
+    // The Rust pin omits the four re-selections between Preserve reads
+    // and writes. The third command would write DATA instead of INDX.
+    let once: [|handler|::Word; 16] = [
+        words[0], words[1], words[3], words[4], words[5], words[7],
+        words[8], words[9], words[10], words[11],
+        words[12], words[13], words[15], words[16], words[17], words[19]
+    ];
     |normal|::expect(@|index|::ORIGINAL[..], size, |normal|::MAIN, @words[..], 0)
+        && stopped(@|index|::ORIGINAL[..], size, @once[..], 2)
 }
 
 machine incomplete(
@@ -200,8 +219,17 @@ machine incomplete(
     size: |integers|::IntegerSize,
     words: @[|handler|::Word]
 ) -> bool {
+    stopped(body, size, words, words.length)
+}
+
+machine stopped(
+    body: @[u8],
+    size: |integers|::IntegerSize,
+    words: @[|handler|::Word],
+    expected: u64
+) -> bool {
     let trace: |handler|::Trace = |normal|::evaluate(body, size, |normal|::MAIN, words, 256);
-    trace.used == words.length && |methods|::error(trace.result, |exec|::ExecutionOutcome::UnresolvedRegion)
+    trace.used == expected && |methods|::error(trace.result, |exec|::ExecutionOutcome::UnresolvedRegion)
 }
 
 machine flat_partial(
