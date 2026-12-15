@@ -61,10 +61,11 @@ also switches between maximized and windowed.
 
 Click outside the child or press **F7** to return. **F11** reopens
 the child in the same place. Its frame position lasts for this session.
-The window stays inside its immediate parent's work area. Its monitor
-keeps its aspect ratio; any unused strips are outside the guest's input
-area. When the lease is too small for the title controls, only the
-monitor is shown within it. **F7** still returns to the parent.
+The child renders at the exact width and height of its client area.
+Resizing the window rearranges the desktop instead of scaling it.
+On a small desktop the parent can omit the frame or cover its own
+dock to give the child its whole display. **F7** still returns to the
+parent. Neither option uses space outside the parent's lease.
 
 | Shortcut | What opens |
 | --- | --- |
@@ -154,7 +155,8 @@ at the picker regardless of the last destination.
    note slots. Switch to Colors with F9.
 3. Click **Nested**, the blue frame with a purple inset, or press
    **F11**. Click **Nested on the new bar** to go deeper. Continue as
-   memory permits. Each desktop sees the same monitor dimensions.
+   memory permits. Each desktop sees its own resolution and a local
+   origin of (0, 0).
 4. Return to a parent and click Notes on its bar. Click its Nested
    icon again to return to the same subtree. Drafts, Settings and
    restrictions stay in memory. **F7** moves up one level. **F11**
@@ -556,13 +558,12 @@ through the picker and each visible level using Cathedral's
 World assigns local group and channel names and captures a press for the
 original child. Windows capture keeps releases outside the window visible.
 Each owner delegates a local monitor through World with the inherited
-input restrictions. The [host compositor](projection.omg) retains the
-parent image, fits the live display into the [frame](nesting.omg)
-and maps pointer events back through that same fitted rectangle.
-Only the visible work area inside that picture is available for a
-further lease. Moving, resizing
-or maximizing a child changes only that projection. The host uses the
-same composition rule when it parks a group of desktops.
+input restrictions. The [host compositor](projection.omg) clips the
+[frame](nesting.omg) to the parent grant and copies matching rows at
+one pixel per client pixel. Pointer coordinates translate by the same
+offset. Moving a window changes that offset; changing its client extent
+issues a new grant. A host resize rebuilds the visible chain from the
+outermost owner inward, including parked ancestors.
 [Task management](tasks.omg)
 uses the stock Matrix [instance catalogue](../../source/distribution/matrix/service/children/workspace/catalogue.omg)
 and [close decisions](../../source/distribution/matrix/service/children/control/main.omg).
@@ -649,7 +650,7 @@ even for direct instructions outside the supplied gate.
 
 On Windows pass `--check-nesting` first, followed by the same staged
 app arguments as the GUI. The [native check](branch_checks.omg) opens
-ten levels, parks and reopens a branch under a narrower grant and
+ten levels, resizes the host, parks and reopens a branch under a narrower grant and
 returns through the parked parents. Exit zero means success.
 
 The Linux x86-64 target runs a [workspace check](check.omg) with the same

@@ -245,7 +245,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                         true -> |workspace|::compose(@mutable d.session, @mutable d.surface),
                         false -> {}
                     };
-                    match d.frame.source.height > d.surface.size.height && !d.inspector.visible {
+                    match d.frame.source.height > d.session.host.height && !d.inspector.visible && !|workspace|::framed(@d.session) {
                         true -> |controls|::warning(@mutable d.surface, d.session.io.failed,
                             d.store.saved && d.session.changed, d.store.recovered && d.session.depth == 0),
                         false -> {}
@@ -355,14 +355,15 @@ machine measure(window: u64, d: @mutable Desktop) terminates? {
                     d.surface.size = |viewport|::Size { width: 800, height: 640 };
                     d.overlay = true;
                 },
-                active && !d.down && (d.overlay || size.width != d.surface.size.width || size.height != d.surface.size.height) -> {
-                    |workspace|::resize(@mutable d.session, @mutable d.surface, size);
+                active && !d.down && (d.overlay || size.width != d.session.host.width || size.height != d.session.host.height) -> {
+                    |branches|::resize(@mutable d.path, @mutable d.session, @mutable d.surface, size);
                     d.overlay = false;
                 },
                 _ -> {}
             };
-            let source: |viewport|::Size = |viewport|::Size { width: d.surface.size.width,
-                height: d.surface.size.height +| match warning { true -> 40, false -> 0 } };
+            let monitor: |viewport|::Size = match d.inspector.visible { true -> d.surface.size, false -> d.session.host };
+            let source: |viewport|::Size = |viewport|::Size { width: monitor.width,
+                height: monitor.height +| match warning { true -> 40, false -> 0 } };
             d.surface.dirty = d.surface.dirty || changed || d.frame.source.height != source.height;
             d.frame = |viewport|::fit(d.width, d.height, source);
         },
@@ -376,19 +377,19 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
     let physical: u64 = |viewport|::map(d.frame, raw);
     let hit: bool = |viewport|::inside(d.frame, raw);
     let frame: bool = !picking && !d.inspector.visible && d.menu.target == 0
-        && ((kind == 513 && hit && !d.down && (physical >> 16) < d.surface.size.height) || (kind == 514 && d.down))
+        && ((kind == 513 && hit && !d.down && (physical >> 16) < d.session.host.height) || (kind == 514 && d.down))
         && |workspace|::frame_event(@mutable d.session, @mutable d.surface, kind == 513, physical & 0xffff, physical >> 16);
     let outside: bool = !d.inspector.visible && !d.down && (kind == 513 || kind == 516)
-        && !|panes|::inside(|workspace|::view(@d.session, d.surface.size), physical & 0xffff, physical >> 16);
-    let arg: u64 = match d.inspector.visible || (physical >> 16) >= d.surface.size.height {
+        && !|panes|::inside(|workspace|::view(@d.session), physical & 0xffff, physical >> 16);
+    let arg: u64 = match d.inspector.visible || (physical >> 16) >= d.session.host.height {
         true -> physical,
-        false -> |workspace|::local(@d.session, d.surface.size, physical)
+        false -> |workspace|::local(@d.session, physical)
     };
     let control: u64 = match !frame && !outside && hit && !d.down && !d.inspector.visible && !|workspace|::modal(@d.session) && (kind == 513 || kind == 516) {
         true -> |install|::hit(@d.session, arg & 0xffff, arg >> 16, kind == 516),
         false -> 0
     };
-    match (!outside || frame) && !picking && d.menu.target == 0 && control == 0 && kind == 513 && hit && !d.inspector.visible && (arg >> 16) < d.surface.size.height {
+    match (!outside || frame) && !picking && d.menu.target == 0 && control == 0 && kind == 513 && hit && !d.inspector.visible && (physical >> 16) < d.session.host.height {
         true -> { _ = |win|::Messages::capture(window); },
         false -> {}
     };
@@ -695,7 +696,7 @@ machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates?
             let index: u64 = d.session.depth -| 1;
             d.last = match index < 3 && d.session.layers[index].window.drag != 0 {
                 true -> pos,
-                false -> |workspace|::local(@d.session, d.surface.size, pos)
+                false -> |workspace|::local(@d.session, pos)
             };
             |workspace|::motion(@mutable d.session, @mutable d.surface, pos & 0xffff, pos >> 16);
         },
@@ -796,7 +797,7 @@ machine display(window: u64, d: @mutable Desktop) terminates? {
     transition !d.inspector.visible && index < 3 && |workspace|::framed(@d.session) {
         true -> {
             |projection|::render(@d.session.layers[index], @d.surface, @mutable d.output);
-            match d.frame.source.height > d.surface.size.height {
+            match d.frame.source.height > d.session.host.height {
                 true -> |controls|::warning(@mutable d.output, d.session.io.failed,
                     d.store.saved && d.session.changed, false),
                 false -> {}

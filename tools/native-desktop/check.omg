@@ -149,7 +149,7 @@ machine entry() blocks? crashes? Trap terminates? {
     key(@mutable w, @mutable s, 16);
     key(@mutable w, @mutable s, 6);
     check(w.depth == 2 && w.levels[1].notes.app.confirmed[0] == 98);
-    persisted(@w, @mutable s);
+    persisted(@w);
     |workspace|::shortcut(@mutable w, @mutable s, 2);
     |workspace|::shortcut(@mutable w, @mutable s, 2);
     |workspace|::shortcut(@mutable w, @mutable s, 0);
@@ -161,6 +161,7 @@ machine entry() blocks? crashes? Trap terminates? {
     check(w.refused && w.depth == 3);
     |workspace|::leave(@mutable w, @mutable s, false);
     check(w.depth == 2 && |tasks|::active(@w.levels[1].bar.owner) == 3);
+    verify(!w.descend, "FAIL: child launch survived closing its owner");
     |workspace|::leave(@mutable w, @mutable s, false);
     check(w.depth == 1 && w.levels[0].notes.app.draft[0] == 97);
     check(!|tasks|::select(@mutable w.levels[0].bar.owner, 3));
@@ -189,7 +190,33 @@ machine entry() blocks? crashes? Trap terminates? {
     disconnected(@mutable w, @mutable s);
 }
 
+// Deliberately over-request a child inside a tiny parent. Check the
+// final pixels independently of window placement and pointer routing.
+machine clipped_frame() crashes? Trap terminates? {
+    mutable layer: |projection|::Layer;
+    mutable source: |screen|::Screen;
+    mutable output: |screen|::Screen;
+    layer.behind.size = |viewport|::Size { width: 800, height: 600 };
+    layer.parent = |panes|::rect(20, 10, 4, 3);
+    layer.work = |panes|::rect(1, 1, 3000, 3000);
+    source.size = |viewport|::Size { width: 3, height: 2 };
+    source.pixels[0] = 11;
+    source.pixels[1] = 12;
+    source.pixels[2] = 13;
+    source.pixels[3] = 14;
+    source.pixels[4] = 15;
+    source.pixels[5] = 16;
+    |projection|::render(@layer, @source, @mutable output);
+    verify(output.pixels[8820] == 0 && output.pixels[8821] == 11 && output.pixels[8822] == 12
+        && output.pixels[8823] == 13 && output.pixels[8824] == 0 && output.pixels[9621] == 14
+        && output.pixels[9623] == 16 && output.pixels[10421] == 0, "FAIL: nested frame escaped or scaled");
+    source.size.width = 4;
+    |projection|::render(@layer, @source, @mutable output);
+    verify(output.pixels[8821] == 0 && output.pixels[9623] == 0, "FAIL: stale nested frame presented");
+}
+
 machine visual() crashes? Trap terminates? {
+    clipped_frame();
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
     |workspace|::start(@mutable w, @mutable s);
@@ -309,19 +336,19 @@ crashes? Trap terminates? {
     check(w.depth == 1);
     compact(w, s);
     pin(w, s, 0, |tasks|::MATRIX, false);
-    let floating: |rect|::Rectangle = |workspace|::view(w, s.size);
+    let floating: |rect|::Rectangle = |workspace|::view(w);
     verify(floating.width < 784, "FAIL: Nested did not start windowed");
     |workspace|::float_child(w, s);
-    let expanded: |rect|::Rectangle = |workspace|::view(w, s.size);
-    let box: |rect|::Rectangle = client_bounds(w, s.size);
-    verify(w.depth == 2 && box.width == 784 && expanded.y == 44 && expanded.height == 460
-        && expanded.width == 613 && expanded.x == 93, "FAIL: maximized 4:3 image stretched");
-    verify(|workspace|::frame_event(w, s, true, box.x +| 1, box.y +| 20) && w.depth == 2,
-        "FAIL: letterbox click reached a desktop");
+    let expanded: |rect|::Rectangle = |workspace|::view(w);
+    verify(w.depth == 2 && expanded.width == 784 && expanded.y == 44 && expanded.height == 460
+        && expanded.x == 8 && s.size.width == 784 && s.size.height == 460, "FAIL: maximized lease");
+    let point: u64 = |workspace|::local(w, 9 | (64u64 << 16));
+    verify(point == 1 + (20u64 << 16) && !|workspace|::frame_event(w, s, true, 9, 64),
+        "FAIL: client pixels were not translated one-to-one");
     pin(w, s, 1, |tasks|::MATRIX, false);
     |workspace|::float_child(w, s);
-    check(w.depth == 3 && w.levels[2].bar.view.bounds.height == 600);
-    check(w.levels[2].bar.view.bounds.x == 0 && w.levels[2].bar.view.bar.y == 512);
+    verify(w.depth == 3 && w.levels[2].bar.view.bounds.height == 356 && s.size.width == 768
+        && w.levels[2].bar.view.bounds.x == 0 && w.levels[2].bar.view.bar.y == 268, "FAIL: child resolution");
     check(mark(@w.levels[0], @w.layers[1].behind) && mark(@w.levels[2], s)
         && w.layers[2].behind.pixels[8 * 800 + 8] == 0x233850 && !w.io.failed);
     |console|::Console::write_line("PASS: mouse-launched Matrices retain their local monitors and Choosers");
@@ -347,7 +374,7 @@ crashes? Trap terminates? {
     click(w, s, 324, 300);
     pin(w, s, 0, |tasks|::MATRIX, false);
     pin(w, s, 1, |tasks|::MATRIX, false);
-    verify(w.depth == 3 && w.levels[2].bar.view.app.height == 384, "FAIL: large margin geometry");
+    verify(w.depth == 3 && w.levels[2].bar.view.app.height == 168, "FAIL: large margin geometry");
     verify(w.levels[2].bar.view.bar.height == 128 && w.levels[2].bar.directory.config.height == 128, "FAIL: large margin bar");
     pin(w, s, 2, |tasks|::NOTES, false);
     verify(|tasks|::active(@w.levels[2].bar.owner) == |tasks|::NOTES && !w.io.failed, "FAIL: large margin notes");
@@ -359,7 +386,7 @@ machine resized(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) 
     let ticket: [u64; 8] = |tasks|::row(@w.levels[0].bar.owner, 2);
     let hd: |viewport|::Size = |viewport|::Size { width: 1920, height: 1080 };
     |workspace|::resize(w, s, hd);
-    verify(w.depth == 3 && w.levels[2].bar.view.app.width == 1904 && w.levels[2].bar.view.app.height == 976, "FAIL: HD geometry");
+    verify(w.depth == 3 && w.levels[2].bar.view.app.width == 1872 && w.levels[2].bar.view.app.height == 696, "FAIL: HD geometry");
     verify(w.levels[2].notes.epoch > old && w.levels[2].notes.app.draft[0] == 97, "FAIL: HD draft");
     verify(mark(@w.levels[0], @w.layers[1].behind) && mark(@w.levels[2], s), "FAIL: HD marks");
     pin(w, s, 0, |tasks|::NOTES, false);
@@ -367,11 +394,13 @@ machine resized(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) 
     |workspace|::resize(w, s, |viewport|::Size { width: 1357, height: 853 });
     pin(w, s, 0, |tasks|::MATRIX, false);
     let again: [u64; 8] = |tasks|::row(@w.levels[0].bar.owner, 2);
-    verify(w.depth == 3 && ticket[1] == again[1] && w.levels[2].bar.view.app.width == 1341, "FAIL: parked ticket");
+    verify(w.depth == 3 && ticket[1] == again[1] && w.levels[2].bar.view.app.width == 1309, "FAIL: parked ticket");
     verify(w.levels[2].notes.app.draft[0] == 97 && !w.io.failed, "FAIL: restored notes");
     floating(w, s);
     |workspace|::resize(w, s, |viewport|::Size { width: 4096, height: 2304 });
-    verify(w.levels[2].bar.view.app.width == 4080 && w.levels[2].bar.view.app.height == 2200, "FAIL: 4K geometry");
+    let lease: |rect|::Rectangle = |workspace|::view(w);
+    verify(w.levels[2].bar.view.app.width +| 16 == lease.width && w.levels[2].bar.view.app.height +| 104 == lease.height
+        && s.size.width == lease.width && s.size.height == lease.height, "FAIL: 4K geometry");
     verify(mark(@w.levels[0], @w.layers[1].behind) && !w.io.failed, "FAIL: 4K mark");
     |workspace|::resize(w, s, |viewport|::baseline());
     |console|::Console::write_line("PASS: 1080p and 4096 x 2304 views, three bars, odd-width parked restore and unchanged Notes draft");
@@ -379,21 +408,13 @@ machine resized(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) 
 
 // The same branch carries a dirty Notes editor through both frame
 // modes. Its parent still owns the title, resize edge and exposed apps.
-// Title controls and borders belong to the frame, not the fitted picture.
-machine client_bounds(w: @|workspace|::Session, size: |viewport|::Size) -> |rect|::Rectangle {
-    let index: u64 = w.depth -| 1;
-    transition index < 3 {
-        true -> |nesting|::client(@w.layers[index].window, |projection|::area(@w.layers[index], size)),
-        false -> |settings|::full(size)
-    }
-}
 machine floating(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
-    let size: |viewport|::Size = s.size;
+    let size: |viewport|::Size = w.host;
     let ticket: u64 = |tasks|::ticket(@w.levels[1].bar.owner, |tasks|::MATRIX);
-    let a: |rect|::Rectangle = |projection|::area(@w.layers[2], size);
+    let a: |rect|::Rectangle = |projection|::area(@w.layers[2]);
     |workspace|::float_child(w, s);
     let r: |rect|::Rectangle = |nesting|::frame(@w.layers[2].window, a);
-    let first: |rect|::Rectangle = client_bounds(w, s.size);
+    let first: |rect|::Rectangle = |workspace|::view(w);
     verify(w.depth == 3 && first.width < a.width && first.x > a.x && first.y > a.y
         && mark(@w.levels[0], @w.layers[1].behind) && mark(@w.levels[2], s), "FAIL: independent bars in a floating grant");
     let x: u64 = a.x +| r.x +| 100;
@@ -402,31 +423,31 @@ machine floating(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
     let epoch: u64 = w.seat.epoch;
     |workspace|::motion(w, s, x +| 25, y +| 10);
     let pixel: u64 = (a.y +| r.y +| 10) *| size.width +| a.x +| r.x +| 25;
-    let before: u32 = s.pixels[pixel % 9601024];
-    |nesting|::outline(s, @w.layers[2].window, a);
-    let drawn: bool = s.pixels[pixel % 9601024] != before;
-    |nesting|::outline(s, @w.layers[2].window, a);
-    verify(drawn && s.pixels[pixel % 9601024] == before && w.seat.epoch == epoch, "FAIL: transient move preview");
+    let before: u32 = w.layers[2].behind.pixels[pixel % 9601024];
+    |nesting|::outline(@mutable w.layers[2].behind, @w.layers[2].window, a);
+    let drawn: bool = w.layers[2].behind.pixels[pixel % 9601024] != before;
+    |nesting|::outline(@mutable w.layers[2].behind, @w.layers[2].window, a);
+    verify(drawn && w.layers[2].behind.pixels[pixel % 9601024] == before && w.seat.epoch == epoch, "FAIL: transient move preview");
     verify(|workspace|::frame_event(w, s, false, x +| 25, y +| 10), "FAIL: drag finish");
-    let moved: |rect|::Rectangle = client_bounds(w, s.size);
+    let moved: |rect|::Rectangle = |workspace|::view(w);
     verify(moved.x == first.x +| 25 && moved.y == first.y +| 10 && moved.width == first.width, "FAIL: nested move");
     let right: u64 = moved.x +| moved.width;
     let bottom: u64 = moved.y +| moved.height +| 5;
     frame_drag(w, s, right, bottom, right +| 36, bottom +| 18);
-    let sized: |rect|::Rectangle = client_bounds(w, s.size);
+    let sized: |rect|::Rectangle = |workspace|::view(w);
     |workspace|::toggle(w, true);
     pin(w, s, 2, |tasks|::NOTES, false);
     verify(sized.width == moved.width +| 36 && sized.height == moved.height +| 18
-        && w.seat.path[2].children[0].grant.width == size.width && w.seat.path[2].children[0].grant.height == size.height
+        && w.seat.path[2].children[0].grant.width == sized.width && w.seat.path[2].children[0].grant.height == sized.height
         && w.levels[2].notes.app.draft[0] == 97 && !w.io.failed, "FAIL: clipped child grant after resize");
     key(w, s, 16);
     verify(w.levels[2].notes.app.length == 1 && w.seat.path[2].children[0].grant.keys == 0,
         "FAIL: floating child bypassed keyboard restriction");
     |workspace|::toggle(w, true);
     |workspace|::resize(w, s, |viewport|::baseline());
-    verify(w.levels[2].bar.view.bounds.height == 600 && mark(@w.levels[2], s), "FAIL: compact fallback");
+    verify(w.levels[2].bar.view.bounds.height == 356 && mark(@w.levels[2], s), "FAIL: compact fallback");
     |workspace|::resize(w, s, size);
-    let restored: |rect|::Rectangle = client_bounds(w, s.size);
+    let restored: |rect|::Rectangle = |workspace|::view(w);
     verify(restored.width == sized.width && restored.y == sized.y,
         "FAIL: compact fallback lost the preferred rectangle");
     frame_click(w, s, sized.x +| sized.width -| 16, sized.y -| 18);
@@ -435,11 +456,11 @@ machine floating(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
     verify(w.depth == 2 && w.live == 3, "FAIL: minimize did not park Nested");
     pin(w, s, 1, 4, false);
     frame_click(w, s, sized.x +| sized.width -| 60, sized.y -| 18);
-    let zoom: |rect|::Rectangle = client_bounds(w, s.size);
+    let zoom: |rect|::Rectangle = |workspace|::view(w);
     verify(zoom.width == a.width && zoom.y == a.y +| 36 && |tasks|::ticket(@w.levels[1].bar.owner, 4) == ticket,
         "FAIL: frame maximize changed the instance");
     frame_click(w, s, zoom.x +| zoom.width -| 66, zoom.y -| 18);
-    let normal: |rect|::Rectangle = client_bounds(w, s.size);
+    let normal: |rect|::Rectangle = |workspace|::view(w);
     verify(normal.x == sized.x && normal.y == sized.y && normal.width == sized.width && normal.height == sized.height,
         "FAIL: visible restore button did not restore the floating window");
     |workspace|::up(w, s);
@@ -448,7 +469,7 @@ machine floating(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
     let outer: |rect|::Rectangle = |nesting|::frame(@w.layers[1].window, root);
     frame_drag(w, s, root.x +| outer.x +| 24, root.y +| outer.y +| 12, 0, 0);
     frame_drag(w, s, root.x +| outer.width -| 4, root.y +| outer.height -| 4, 0, 0);
-    let small: |rect|::Rectangle = client_bounds(w, s.size);
+    let small: |rect|::Rectangle = |workspace|::view(w);
     let note: |rect|::Rectangle = |panes|::frame(w.levels[0].windows.items[3], root);
     let px: u64 = root.x +| note.x +| note.width -| 125;
     let py: u64 = root.y +| note.y +| 15;
@@ -461,7 +482,7 @@ machine floating(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
     verify(w.depth == 1 && w.live == 3 && w.levels[0].windows.focus == 3 && w.levels[0].windows.drag == 0,
         "FAIL: exposed parent click or release");
     pin(w, s, 0, 4, false);
-    let reopened: |rect|::Rectangle = client_bounds(w, s.size);
+    let reopened: |rect|::Rectangle = |workspace|::view(w);
     verify(w.depth == 2 && reopened.width == small.width, "FAIL: parked child placement");
     |workspace|::float_child(w, s);
     pin(w, s, 1, 4, false);
@@ -852,6 +873,9 @@ machine configure(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen
 machine routed() crashes? Trap {
     mutable seat: |routing|::Seat;
     seat.size = |viewport|::baseline();
+    seat.displays[0] = |settings|::full(seat.size);
+    seat.displays[1] = seat.displays[0];
+    seat.displays[2] = seat.displays[0];
     seat.layout = |settings|::within(|settings|::initial(), |settings|::full(seat.size));
     let press: |screen|::Event = |screen|::Event { kind: 0x100000101, a: 34, b: 546 };
     let first: |routing|::Delivery = |routing|::route(@mutable seat, 3, 1, press);
@@ -870,7 +894,9 @@ machine routed() crashes? Trap {
     |console|::Console::write_line("PASS: delegated view, pointer capture, host bounds and key grants");
 }
 
-machine persisted(w: @|workspace|::Session, s: @mutable |screen|::Screen) crashes? Trap terminates? {
+machine persisted(w: @|workspace|::Session) crashes? Trap terminates? {
+    mutable display: |screen|::Screen;
+    display.size = w.host;
     mutable image: |snapshot|::Image;
     mutable restarted: |workspace|::Session;
     |snapshot|::encode(w, @mutable image, 7);
@@ -881,14 +907,14 @@ machine persisted(w: @|workspace|::Session, s: @mutable |screen|::Screen) crashe
     check(restarted.realms[1].config.margin == 8 && restarted.realms[1].config.height == 80);
     check(restarted.realms[1].notes.count == 1 && restarted.realms[1].notes.records[0].bytes[4] == 98);
     let destination: u64 = restarted.destination;
-    |workspace|::start(@mutable restarted, s);
-    |resume|::open(@mutable restarted, s, 0);
-    |resume|::open(@mutable restarted, s, 0x102);
+    |workspace|::start(@mutable restarted, @mutable display);
+    |resume|::open(@mutable restarted, @mutable display, 0);
+    |resume|::open(@mutable restarted, @mutable display, 0x102);
     check(restarted.depth == 0 && restarted.picker.directory.users == 1);
-    |resume|::open(@mutable restarted, s, destination);
+    |resume|::open(@mutable restarted, @mutable display, destination);
     check(restarted.user == 1 && restarted.depth == 2 && restarted.levels[1].notes.app.draft[0] == 98);
     check(!restarted.changed && !restarted.io.failed && |resume|::position(@restarted) == destination);
-    |workspace|::up(@mutable restarted, s);
+    |workspace|::up(@mutable restarted, @mutable display);
     check(|tasks|::active(@restarted.levels[0].bar.owner) == |tasks|::NOTES && restarted.levels[0].notes.app.length == 0);
     |console|::Console::write_line("PASS: relaunched profile, Matrix and Notes through Chooser without drafts");
     image.bytes[482] = image.bytes[482] ^ 1;
@@ -905,10 +931,10 @@ machine drag(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, x: 
 // Press in host pixels, using the same inverse mapping as the desktop.
 machine projected_click(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, x: u64, y: u64)
 crashes? Trap terminates? {
-    let view: |rect|::Rectangle = |workspace|::view(w, s.size);
-    let monitor: |viewport|::Size = s.size;
-    let point: |rect|::Rectangle = |projection|::scale(|panes|::rect(x, y, 1, 1), monitor, view);
-    let local: u64 = |workspace|::local(w, monitor, point.x | ((point.y & 0xffff) << 16));
+    let view: |rect|::Rectangle = |workspace|::view(w);
+    let point: |rect|::Rectangle = |panes|::rect(view.x +| x, view.y +| y, 1, 1);
+    let local: u64 = |workspace|::local(w, point.x | ((point.y & 0xffff) << 16));
+    verify((local & 0xffff) == x && (local >> 16) == y, "FAIL: projected pointer changed a client pixel");
     verify(!|workspace|::frame_event(w, s, true, point.x, point.y), "FAIL: frame intercepted client press");
     transition { _ -> click(w, s, local & 0xffff, local >> 16) }
 }
@@ -1434,13 +1460,13 @@ machine shell() blocks? crashes? Trap terminates? {
     |workspace|::shortcut(@mutable w, @mutable s, 2);
     verify(w.depth == 2 && w.levels[1].bar.reported && !w.io.failed, "FAIL: interpreted Nested");
     |workspace|::resize(@mutable w, @mutable s, |viewport|::Size { width: 1357, height: 853 });
-    let child: |rect|::Rectangle = client_bounds(@w, s.size);
+    let child: |rect|::Rectangle = |workspace|::view(@w);
     verify(child.width < w.levels[0].bar.view.app.width && mark(@w.levels[1], @s) && !w.io.failed,
         "FAIL: floating interpreted Chooser");
     |workspace|::shortcut(@mutable w, @mutable s, 1);
     verify(w.levels[1].windows.focus == 3 && !w.io.failed, "FAIL: child Notes");
     frame_drag(@mutable w, @mutable s, child.x, child.y -| 12, child.x +| 28, child.y +| 7);
-    let moved: |rect|::Rectangle = client_bounds(@w, s.size);
+    let moved: |rect|::Rectangle = |workspace|::view(@w);
     verify(moved.x == child.x +| 28 && moved.y == child.y +| 19
         && mark(@w.levels[1], @s) && w.levels[1].windows.focus == 3 && !w.io.failed,
         "FAIL: moving interpreted nested desktop");
@@ -1508,6 +1534,8 @@ machine loss_check(app: @|packages|::Package) crashes? Trap terminates? {
     verify(w.depth == 2 && w.live == 2, "FAIL: parent closed child with installed draft");
     key(@mutable w, @mutable s, 6);
     check(park(@mutable w, @mutable s, 1, 4096));
+    verify(!w.io.failed, "FAIL: child save failed IPC");
+    verify(w.shelves[1].items[0].files.count == 1, "FAIL: child save did not publish");
     pin(@mutable w, @mutable s, 0, |tasks|::MATRIX, true);
     verify(w.depth == 1 && w.live == 1 && !w.io.failed, "FAIL: parent did not retire saved child on X");
     |workspace|::shortcut(@mutable w, @mutable s, 2);
@@ -1628,7 +1656,7 @@ machine files_workflow() blocks? crashes? Trap terminates? {
     verify(idle(@mutable w, @mutable s, 1000) && w.depth == 2 && w.levels[1].windows.focus == 7
         && w.levels[1].files.process.view.painted && !w.levels[1].files.process.session.storage.enabled,
         "FAIL: Files launch in floating child");
-    let bound: |rect|::Rectangle = client_bounds(@w, s.size);
+    let bound: |rect|::Rectangle = |workspace|::view(@w);
     frame_drag(@mutable w, @mutable s, bound.x +| 16, bound.y -| 12, bound.x +| 32, bound.y);
     let body: |rect|::Rectangle = |panes|::client(@w.levels[1].windows, 7, |desk|::area(@w.levels[1]));
     let width: u64 = w.levels[1].files.process.view.width;
@@ -1644,7 +1672,7 @@ machine files_workflow() blocks? crashes? Trap terminates? {
     key(@mutable w, @mutable s, 5);
     check(idle(@mutable w, @mutable s, 1000));
     let nested: |broker|::Review = |broker|::review(@w);
-    let moved: |rect|::Rectangle = client_bounds(@w, s.size);
+    let moved: |rect|::Rectangle = |workspace|::view(@w);
     verify(moved.x == bound.x +| 16, "FAIL: Files child window did not move");
     verify(nested.depth == 2 && nested.source == 7 && nested.intent.verb == |listing|::MKDIR,
         "FAIL: Files did not receive local folder clicks");

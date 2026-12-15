@@ -1,7 +1,6 @@
-// Host-only compositor. Guests render in local monitor coordinates. Neither
-// the host window's placement nor the backing stack determines a guest grant.
+// An owner grants a local rectangle. Its child paints exactly that many
+// pixels starting at (0,0). Only this compositor knows the host offset.
 use {matrix}/children/configuration/placement.omg as place;
-use viewport.omg;
 use screen.omg;
 use nesting.omg;
 use settings.omg;
@@ -9,58 +8,41 @@ use panes.omg;
 
 public data Layer {
     window: |nesting|::Window;
-    // Retain the parent between turns. Never pass these pixels to a guest.
     behind: |screen|::Screen;
     parent: |place|::Rectangle;
     work: |place|::Rectangle;
 }
 
-// Pixels sample floor(offset * source / destination). Project both
-// lease endpoints with the inverse ceiling so even the first and last
-// pixels correspond to the parent's work area, never adjacent chrome.
-public machine scale(r: |place|::Rectangle, from: |viewport|::Size, into: |place|::Rectangle) -> |place|::Rectangle {
-    let left: u64 = edge(r.x, from.width, into.width);
-    let top: u64 = edge(r.y, from.height, into.height);
-    let right: u64 = edge(r.x +| r.width, from.width, into.width);
-    let bottom: u64 = edge(r.y +| r.height, from.height, into.height);
-    |panes|::rect(into.x +| left, into.y +| top, right -| left, bottom -| top)
-    machine edge(offset: u64, extent: u64, pixels: u64) -> u64 {
-        transition extent > 0 {
-            true -> |panes|::min(pixels, (offset *| pixels +| (extent - 1)) / extent),
-            false -> (0)
-        }
-    }
+machine clip(limit: |place|::Rectangle, r: |place|::Rectangle) -> |place|::Rectangle {
+    let left: u64 = match r.x < limit.x { true -> limit.x, false -> r.x };
+    let top: u64 = match r.y < limit.y { true -> limit.y, false -> r.y };
+    let right: u64 = |panes|::min(limit.x +| limit.width, r.x +| r.width);
+    let bottom: u64 = |panes|::min(limit.y +| limit.height, r.y +| r.height);
+    |panes|::rect(left, top, right -| left, bottom -| top)
 }
 
-// Use the same aspect fit for the live monitor and a frozen parent
-// captured before a host resize. Padding belongs to the compositor.
-machine picture(bounds: |place|::Rectangle, size: |viewport|::Size) -> |place|::Rectangle {
-    transition bounds.width <= 4096 && bounds.height <= 4096 {
-        true -> {
-            let frame: |viewport|::Frame = |viewport|::fit(bounds.width as i32, bounds.height as i32, size);
-            transition { _ -> |panes|::rect(bounds.x +| frame.left, bounds.y +| frame.top, frame.width, frame.height) }
-        },
-        false -> |panes|::rect(bounds.x, bounds.y, 0, 0)
-    }
+// The parent's display, work lease and proposed frame are distinct
+// limits. Never trust a placement to stay inside the authority it uses.
+public machine area(layer: @Layer) -> |place|::Rectangle {
+    let parent: |place|::Rectangle = clip(|settings|::full(layer.behind.size), layer.parent);
+    clip(parent, |panes|::local(layer.work, layer.parent))
 }
-public machine area(layer: @Layer, size: |viewport|::Size) -> |place|::Rectangle {
-    scale(layer.work, layer.behind.size, picture(|settings|::full(size), layer.behind.size))
+public machine client(layer: @Layer) -> |place|::Rectangle {
+    let lease: |place|::Rectangle = area(layer);
+    clip(lease, |nesting|::client(@layer.window, lease))
 }
-public machine client(layer: @Layer, size: |viewport|::Size) -> |place|::Rectangle {
-    picture(|nesting|::client(@layer.window, area(layer, size)), size)
-}
-public machine coordinates(r: |place|::Rectangle, size: |viewport|::Size, raw: u64) -> u64 {
-    |viewport|::map(|viewport|::Frame { left: r.x, top: r.y, width: r.width, height: r.height, source: size }, raw)
+public machine coordinates(r: |place|::Rectangle, raw: u64) -> u64 {
+    // Captured releases can be outside the original client.
+    let x: u64 = |panes|::min((raw & 0xffff) -| r.x, r.width -| 1);
+    let y: u64 = |panes|::min((raw >> 16) -| r.y, r.height -| 1);
+    x | ((y & 0xffff) << 16)
 }
 
-// Only the immediate parent's visible monitor can supply a lease.
 public machine capture(layer: @mutable Layer, previous: @Layer, source: @|screen|::Screen,
     work: |place|::Rectangle) terminates? {
-    let size: |viewport|::Size = source.size;
-    let view: |place|::Rectangle = client(previous, size);
-    layer.parent = view;
-    layer.work = scale(work, size, view);
-    transition { _ -> render(previous, source, @mutable layer.behind) }
+    layer.parent = client(previous);
+    layer.work = work;
+    render(previous, source, @mutable layer.behind)
 }
 public machine first(layer: @mutable Layer, source: @|screen|::Screen, work: |place|::Rectangle) {
     layer.parent = |settings|::full(source.size);
@@ -68,75 +50,39 @@ public machine first(layer: @mutable Layer, source: @|screen|::Screen, work: |pl
     layer.behind.size = source.size;
     layer.behind.pixels = source.pixels;
 }
-public machine render(layer: @Layer, source: @|screen|::Screen, output: @mutable |screen|::Screen) terminates? {
-    let size: |viewport|::Size = source.size;
-    let a: |place|::Rectangle = area(layer, size);
-    output.size = size;
-    let full: |place|::Rectangle = |settings|::full(size);
-    paint(@layer.behind, output, full);
-    match |nesting|::usable(a) {
-        true -> |nesting|::decorate(output, @layer.window, a),
-        false -> {}
-    };
-    paint(source, output, |nesting|::client(@layer.window, a));
-    transition { _ -> |nesting|::outline(output, @layer.window, a) }
-}
 
-machine paint(source: @|screen|::Screen, output: @mutable |screen|::Screen, bounds: |place|::Rectangle) terminates? {
-    let r: |place|::Rectangle = picture(bounds, source.size);
-    match r.width != bounds.width || r.height != bounds.height {
-        true -> {
-            output.area = bounds;
-            |screen|::fill(output, 0, 0, bounds.width, bounds.height, 0x101827);
-        },
+public machine render(layer: @Layer, source: @|screen|::Screen, output: @mutable |screen|::Screen) terminates? {
+    let lease: |place|::Rectangle = area(layer);
+    let destination: |place|::Rectangle = client(layer);
+    output.size = layer.behind.size;
+    output.pixels = layer.behind.pixels;
+    match |nesting|::usable(lease) {
+        true -> |nesting|::decorate(output, @layer.window, lease),
         false -> {}
     };
-    let width: u64 = source.size.width;
-    let height: u64 = source.size.height;
-    transition {
-        width == 0 || height == 0 || r.width == 0 || r.height == 0
-            || r.x +| r.width > output.size.width || r.y +| r.height > output.size.height -> {},
-        width == output.size.width && width == r.width && height == r.height && r.y == 0 -> {
-            output.pixels = source.pixels;
-        },
-        _ -> {
-            mutable columns: [u64; 4096];
-            offsets(@mutable columns, width, r.width, 0);
-            transition { _ -> rows(source, output, @columns, r, 0) }
-        }
-    }
-    machine offsets(columns: @mutable [u64; 4096], source: u64, width: u64, x: u64) terminates? {
-        transition width > 0 && x < width && x < 4096 {
+    // Never stretch a stale frame or copy its old stride into a new lease.
+    match destination.width == source.size.width && destination.height == source.size.height {
+        true -> rows(source, output, destination, 0),
+        false -> {}
+    };
+    transition { _ -> |nesting|::outline(output, @layer.window, lease) }
+
+    machine rows(source: @|screen|::Screen, output: @mutable |screen|::Screen, r: |place|::Rectangle, y: u64) terminates? {
+        transition y < r.height && r.width > 0 && r.x +| r.width <= output.size.width && r.y +| y < output.size.height {
             true -> {
-                columns[x] = (x *| source) / width;
-                transition { _ -> offsets(columns, source, width, x + 1) }
-            },
-            false -> {}
-        }
-    }
-    machine rows(source: @|screen|::Screen, output: @mutable |screen|::Screen, columns: @[u64; 4096],
-        r: |place|::Rectangle, y: u64) terminates? {
-        transition y < r.height && r.height > 0 {
-            true -> {
-                let row: u64 = ((y *| source.size.height) / r.height) *| source.size.width;
                 let start: u64 = (r.y +| y) *| output.size.width +| r.x;
-                pixels(source, output, columns, row, start, r.width, 0);
-                transition { _ -> rows(source, output, columns, r, y +| 1) }
+                copy_row(source, output, y *| source.size.width, start, r.width);
+                transition { _ -> rows(source, output, r, y +| 1) }
             },
             false -> {}
         }
     }
-    machine pixels(source: @|screen|::Screen, output: @mutable |screen|::Screen, columns: @[u64; 4096],
-        row: u64, start: u64, width: u64, x: u64) terminates? {
-        transition x < width && x < 4096 {
+    machine copy_row(source: @|screen|::Screen, output: @mutable |screen|::Screen,
+        from: u64, to: u64, remaining: u64) terminates? {
+        transition remaining > 0 && from < 9601024 && to < 9601024 {
             true -> {
-                let input: u64 = row +| columns[x];
-                let at: u64 = start +| x;
-                match input < 9601024 && at < 9601024 {
-                    true -> { output.pixels[at] = source.pixels[input]; },
-                    false -> {}
-                };
-                transition { _ -> pixels(source, output, columns, row, start, width, x + 1) }
+                output.pixels[to] = source.pixels[from];
+                transition { _ -> copy_row(source, output, from + 1, to + 1, remaining - 1) }
             },
             false -> {}
         }

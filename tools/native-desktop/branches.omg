@@ -120,7 +120,8 @@ public machine down(path: @mutable Path, w: @mutable |workspace|::Session, s: @m
             };
             match ready {
                 true -> {
-                    let work: |place|::Rectangle = |desk|::area(@w.levels[2]);
+                    next.host = w.host;
+                    let work: |place|::Rectangle = |desk|::nested_lease(@w.levels[2]);
                     |desk|::compose(@mutable w.levels[2], s);
                     |projection|::capture(@mutable next.layers[0], @w.layers[2], s, work);
                     match fresh {
@@ -137,7 +138,7 @@ public machine down(path: @mutable Path, w: @mutable |workspace|::Session, s: @m
                     match !fresh {
                         true -> {
                             |workspace|::inherit(w, keys, read_only);
-                            let size: |viewport|::Size = s.size;
+                            let size: |viewport|::Size = w.host;
                             |workspace|::resize(w, s, size);
                         },
                         false -> {}
@@ -145,6 +146,53 @@ public machine down(path: @mutable Path, w: @mutable |workspace|::Session, s: @m
                     true
                 },
                 false -> { drop_top(@mutable path.parents, w.link); false }
+            }
+        },
+        false -> (false)
+    }
+}
+// A host resize changes the outer lease first. Walk the parked owners
+// without switching their selected apps, then reissue each grant on the
+// way back. Never infer a larger lease from the new host dimensions.
+public machine resize(path: @mutable Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
+    size: |viewport|::Size) terminates? {
+    let target: u64 = w.base_depth;
+    transition size.width == w.host.width && size.height == w.host.height {
+        true -> |workspace|::resize(w, s, size),
+        false -> ascend(path, w, s, size, target)
+    }
+    machine ascend(path: @mutable Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
+        size: |viewport|::Size, target: u64) terminates? {
+        transition {
+            w.base_depth == 0 -> {
+                |workspace|::resize(w, s, size);
+                transition { _ -> restore(path, w, s, target) }
+            },
+            suspend_page(path, w) -> ascend(path, w, s, size, target),
+            _ -> {
+                w.refused = true;
+                let old: |viewport|::Size = w.host;
+                transition { _ -> |workspace|::resize(w, s, old) }
+            }
+        }
+    }
+    machine restore(path: @mutable Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
+        target: u64) terminates? {
+        transition {
+            w.base_depth >= target -> {},
+            path.children.top.address != 0 && down(path, w, s) -> restore(path, w, s, target),
+            _ -> { w.refused = true; }
+        }
+    }
+}
+machine suspend_page(path: @mutable Path, w: @mutable |workspace|::Session) -> bool terminates? {
+    let dirty: bool = !|workspace|::local_clean(w, 0);
+    transition path.parents.top.address != 0 && push(@mutable path.children, w, dirty) {
+        true -> {
+            mutable parent: |workspace|::Session;
+            transition pop(@mutable path.parents, @mutable parent) {
+                true -> { $w = parent; w.deeper_pending = path.children.top.pending; true },
+                false -> { drop_top(@mutable path.children, w.link); false }
             }
         },
         false -> (false)

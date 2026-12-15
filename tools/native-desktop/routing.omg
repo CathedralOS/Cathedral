@@ -1,6 +1,7 @@
-// Each Matrix owns a World. The host maps the pointer to the selected
-// monitor before routing. Ancestors delegate the monitor and restrict
-// keys; only the selected desktop divides it between Chooser and app.
+// Route from the host through each owner's actual child rectangle.
+// Pointer messages arrive in foreground-local coordinates; restore their
+// host origin once, then let each World translate and check its own edge.
+use {matrix}/children/configuration/placement.omg as place;
 use {world}/level.omg;
 use {world}/geometry.omg;
 use {world}/children.omg;
@@ -16,6 +17,7 @@ use {omega}/language/core/math/nat.omg;
 
 public data Seat {
     size: |viewport|::Size;
+    displays: [|place|::Rectangle; 3];
     layout: |settings|::Layout;
     editing: bool;
     withheld_at: u64;
@@ -45,12 +47,21 @@ public machine forward(seat: @mutable Seat, depth: u64, ticket: u64, event: |scr
         false -> {}
     };
     let root: |geometry|::Grant = |geometry|::Grant { epoch: seat.epoch, width: seat.size.width, height: seat.size.height, keys: mask };
+    let index: u64 = depth -| 1;
+    let origin: |place|::Rectangle = match depth > 0 && index < 3 {
+        true -> seat.displays[index],
+        false -> |settings|::full(seat.size)
+    };
+    let pointer: bool = event.kind & 255 == |protocol|::POINTER;
     let named: |screen|::Event = |screen|::Event {
-        kind: 0x100020000 | (event.kind & 0x7ff), a: event.a, b: event.b
+        kind: 0x100020000 | (event.kind & 0x7ff),
+        a: match pointer { true -> event.a +| origin.x, false -> event.a },
+        b: match pointer { true -> event.b +| origin.y, false -> event.b }
     };
     transition {
         depth > 3 || !|geometry|::valid_grant(root) -> empty(),
-        named.kind & 255 == |protocol|::POINTER && (named.a >= root.width || named.b >= root.height) -> empty(),
+        pointer && (event.a >= origin.width || event.b >= origin.height
+            || named.a >= root.width || named.b >= root.height) -> empty(),
         _ -> descend(seat, ticket, root, named, 0)
     }
 }
@@ -60,7 +71,19 @@ requires i <= 3 terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
     let nested: bool = i < seat.depth;
     let picker: bool = seat.depth == 0;
     let app: u64 = match nested { true -> seat.epoch, false -> ticket };
-    let current: |settings|::Layout = seat.layout;
+    mutable current: |settings|::Layout = seat.layout;
+    match nested && i < 3 {
+        true -> {
+            let child: |place|::Rectangle = seat.displays[i];
+            let parent: |place|::Rectangle = match i == 0 {
+                true -> |settings|::full(seat.size),
+                false -> seat.displays[i -| 1]
+            };
+            current.app = |place|::Rectangle { x: child.x -| parent.x, y: child.y -| parent.y,
+                width: child.width, height: child.height };
+        },
+        false -> {}
+    };
     let editing: bool = seat.editing && !nested;
     // Change only the grant crossing this parent-child edge. Further
     // descendants can delegate at most the keyboard mask they inherited.
@@ -90,9 +113,8 @@ machine deliver(world: @mutable |level|::World, view: |geometry|::Grant, delegat
 }
 machine arrange(world: @mutable |level|::World, view: |geometry|::Grant,
     delegate_all: bool, picker: bool, app: u64, current: |settings|::Layout, keys: u64) -> bool {
-    let pane: |geometry|::Rect = match delegate_all {
-        true -> |geometry|::Rect { x: 0, y: 0, width: view.width, height: view.height },
-        false -> |geometry|::Rect { x: current.app.x, y: current.app.y, width: current.app.width, height: current.app.height }
+    let pane: |geometry|::Rect = |geometry|::Rect {
+        x: current.app.x, y: current.app.y, width: current.app.width, height: current.app.height
     };
     let chrome: |geometry|::Rect = match picker {
         true -> |geometry|::Rect { x: 0, y: 0, width: view.width, height: view.height },

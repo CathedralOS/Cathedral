@@ -54,6 +54,7 @@ machine exercise(path: @mutable |branches|::Path, w: @mutable |workspace|::Sessi
         !descend(path, w, s, 3) -> (3),
         w.depth != 1 || w.io.failed || w.base_depth != 9
             || w.levels[0].bar.view.bounds.x != 0 -> (4),
+        !resize_chain(path, w, s) -> (11),
         !|branches|::up(path, w, s, true) || w.depth != 3 -> (5),
         _ -> {
             |workspace|::toggle(w, false);
@@ -88,6 +89,10 @@ machine descend(path: @mutable |branches|::Path, w: @mutable |workspace|::Sessio
         false -> (true)
     }
 }
+machine resize_chain(path: @mutable |branches|::Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) -> bool terminates? {
+    |branches|::resize(path, w, s, |viewport|::Size { width: 1357, height: 853 });
+    transition { _ -> (w.base_depth == 9 && w.host.width == 1357 && consistent(w, s)) }
+}
 machine step(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) -> bool terminates? {
     |workspace|::shortcut(w, s, 2);
     transition { _ -> consistent(w, s) }
@@ -95,18 +100,16 @@ machine step(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) -> 
 machine consistent(w: @|workspace|::Session, s: @|screen|::Screen) -> bool {
     let index: u64 = w.depth -| 1;
     let view: |viewport|::Size = s.size;
-    let r: |place|::Rectangle = |workspace|::view(w, view);
-    let origin: u64 = |workspace|::local(w, view, r.x | ((r.y & 0xffff) << 16));
-    let error: u64 = (r.width *| view.height -| r.height *| view.width)
-        +| (r.height *| view.width -| r.width *| view.height);
-    w.depth > 0 && index < 3 && !w.io.failed && origin == 0 && r.y >= 36 && r.width < view.width
-        && r.width > 0 && r.height > 0 && error <= view.width +| view.height
-        && leased(@w.layers[index], view, r)
+    let r: |place|::Rectangle = |workspace|::view(w);
+    let origin: u64 = |workspace|::local(w, r.x | ((r.y & 0xffff) << 16));
+    w.depth > 0 && index < 3 && !w.io.failed && origin == 0 && r.y >= 36 && r.width < w.host.width
+        && r.width > 0 && r.height > 0 && r.width == view.width && r.height == view.height
+        && leased(@w.layers[index], r)
         && w.levels[index].bar.view.bounds.x == 0 && w.levels[index].bar.view.bounds.y == 0
         && w.levels[index].bar.view.bounds.width == view.width && w.levels[index].bar.view.bounds.height == view.height
 }
-machine leased(layer: @|projection|::Layer, size: |viewport|::Size, picture: |place|::Rectangle) -> bool {
-    let area: |place|::Rectangle = |projection|::area(layer, size);
+machine leased(layer: @|projection|::Layer, picture: |place|::Rectangle) -> bool {
+    let area: |place|::Rectangle = |projection|::area(layer);
     let outer: |place|::Rectangle = |nesting|::frame(@layer.window, area);
     inside(layer.parent, area) && inside(area, picture) && drag_limits(area)
         && outer.x +| outer.width <= area.width && outer.y +| outer.height <= area.height
