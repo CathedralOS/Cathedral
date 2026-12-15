@@ -65,6 +65,7 @@ use {session}/session.omg;
 use {contracts}/user.omg;
 
 machine entry() blocks? crashes? Trap terminates? {
+    blocks? nested_stock();
     scale();
     geometry();
     images();
@@ -213,7 +214,7 @@ machine pin(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen,
 }
 
 // Check the composed Apps mark and prompt placement independently of
-// the coordinates used to send clicks. The last level has one fewer pin.
+// the coordinates used to send clicks.
 machine mark(l: @|desk|::Level, s: @|screen|::Screen) -> bool {
     let bar: |rect|::Rectangle = |settings|::absolute(l.bar.view, l.bar.view.bar);
     let ask: |rect|::Rectangle = |chrome|::button(@l.bar, 11);
@@ -308,9 +309,13 @@ crashes? Trap terminates? {
     check(w.depth == 1);
     compact(w, s);
     pin(w, s, 0, |tasks|::MATRIX, false);
+    verify(w.levels[1].bar.view.bounds.width < 784, "FAIL: Nested did not start windowed");
+    |workspace|::float_child(w, s);
     check(w.depth == 2 && w.levels[1].bar.view.bounds.width == 784);
     check(w.levels[1].bar.view.bounds.height == 496 && w.levels[1].bar.view.bar.y == 408);
     pin(w, s, 1, |tasks|::MATRIX, false);
+    // Exercise the maximized branch even after the grant grows.
+    w.levels[1].child_frame.maximized = true;
     check(w.depth == 3 && w.levels[2].bar.view.bounds.height == 392);
     check(w.levels[2].bar.view.bounds.x == 16 && w.levels[2].bar.view.bar.y == 304);
     check(mark(@w.levels[0], s) && mark(@w.levels[1], s) && mark(@w.levels[2], s));
@@ -411,6 +416,11 @@ machine floating(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
     verify(w.levels[2].bar.view.bounds.width == sized.width && w.levels[2].bar.view.bounds.y == sized.y,
         "FAIL: compact fallback lost the preferred rectangle");
     click(w, s, sized.x +| sized.width -| 16, sized.y -| 18);
+    verify(w.refused && w.depth == 3 && w.levels[2].notes.app.draft[0] == 97, "FAIL: frame closed a dirty branch");
+    click(w, s, sized.x +| sized.width -| 104, sized.y -| 18);
+    verify(w.depth == 2 && w.live == 3, "FAIL: minimize did not park Nested");
+    pin(w, s, 1, 4, false);
+    click(w, s, sized.x +| sized.width -| 60, sized.y -| 18);
     verify(w.levels[2].bar.view.bounds.width == a.width && |tasks|::ticket(@w.levels[1].bar.owner, 4) == ticket,
         "FAIL: frame maximize changed the instance");
     |workspace|::up(w, s);
@@ -494,7 +504,6 @@ machine lookup(b: @mutable |bus|::Bus) crashes? Trap {
 machine catalogues(w: @mutable |workspace|::Session) crashes? Trap {
     mutable p: |selection|::Exchange;
     mutable d: |directory|::Directory;
-    d.allow_nested = true;
     let before: u64 = w.io.attachments;
     check(|bus|::enter(@mutable w.io, 0));
     |selection|::message(@mutable p, |code|::ENTRIES, 1, 0, 0, 0, 0, 0, 0);
@@ -1329,6 +1338,32 @@ machine windows() crashes? Trap terminates? {
 }
 
 
+machine nested_stock() blocks? crashes? Trap terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    check(blocks? |stock|::mount(@mutable w.library));
+    match w.library.folio_ready {
+        true -> {
+            |workspace|::start(@mutable w, @mutable s);
+            click(@mutable w, @mutable s, 400, 300);
+            key(@mutable w, @mutable s, 5);
+            verify(w.depth == 1 && !w.io.failed, "FAIL: stock root");
+            |workspace|::shortcut(@mutable w, @mutable s, 2);
+            verify(w.depth == 2 && !w.io.failed, "FAIL: stock child");
+            |workspace|::shortcut(@mutable w, @mutable s, 2);
+            verify(w.depth == 3, "FAIL: stock grandchild launch");
+            verify(w.levels[2].bar.interpreted, "FAIL: Chooser initialization");
+            verify(w.levels[2].wall.app.state == |runner|::PARKED, "FAIL: Background startup");
+            verify(w.levels[2].bar.interpreter.state != |runner|::EMPTY, "FAIL: Chooser not started");
+            verify(w.levels[2].bar.interpreter.state == |runner|::PARKED, "FAIL: Chooser did not park");
+            verify(w.levels[2].bar.reported, "FAIL: stock grandchild chooser");
+            verify(!w.io.failed, "FAIL: stock grandchild IPC");
+            |console|::Console::write_line("PASS: full stock nested desktops");
+        },
+        false -> {}
+    };
+}
+
 machine shell() blocks? crashes? Trap terminates? {
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
@@ -1360,7 +1395,6 @@ machine shell() blocks? crashes? Trap terminates? {
     |workspace|::shortcut(@mutable w, @mutable s, 2);
     verify(w.depth == 2 && w.levels[1].bar.reported && !w.io.failed, "FAIL: interpreted Nested");
     |workspace|::resize(@mutable w, @mutable s, |viewport|::Size { width: 1357, height: 853 });
-    |workspace|::float_child(@mutable w, @mutable s);
     let child: |rect|::Rectangle = w.levels[1].bar.view.bounds;
     verify(child.width < w.levels[0].bar.view.app.width && mark(@w.levels[1], @s) && !w.io.failed,
         "FAIL: floating interpreted Chooser");
@@ -1550,7 +1584,6 @@ machine files_workflow() blocks? crashes? Trap terminates? {
         && w.levels[0].guests[0].session.edit.outcome == |editing|::SAVED, "FAIL: one-use owner save");
     |console|::Console::write_line("PASS: Files and Folio created a folder and document, declined and retried a scoped save, refused replay");
     |workspace|::shortcut(@mutable w, @mutable s, 2);
-    |workspace|::float_child(@mutable w, @mutable s);
     |workspace|::hotkey(@mutable w, @mutable s, 7);
     verify(idle(@mutable w, @mutable s, 1000) && w.depth == 2 && w.levels[1].windows.focus == 7
         && w.levels[1].files.process.view.painted && !w.levels[1].files.process.session.storage.enabled,

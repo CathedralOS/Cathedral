@@ -1,0 +1,96 @@
+// Native paging uses Windows host memory, outside the Linux desktop check.
+use {system}/arguments.omg as args;
+use workspace.omg;
+use branches.omg;
+use screen.omg;
+use stock.omg;
+use viewport.omg;
+
+public machine requested() -> bool {
+    mutable flag: [u8; 16];
+    transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+        |args|::ArgumentRead::Ok { length } -> (length == 15 && flag[0] == 45 && flag[1] == 45
+            && flag[2] == 99 && flag[3] == 104 && flag[4] == 101 && flag[5] == 99 && flag[6] == 107
+            && flag[7] == 45 && flag[8] == 110 && flag[9] == 101 && flag[10] == 115
+            && flag[11] == 116 && flag[12] == 105 && flag[13] == 110 && flag[14] == 103),
+        _ -> (false)
+    }
+}
+public machine verify() -> i32 blocks? terminates? {
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    mutable path: |branches|::Path;
+    transition blocks? |stock|::mount(@mutable w.library) {
+        true -> {
+            |workspace|::start(@mutable w, @mutable s);
+            |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 0x100000101, a: 400, b: 300 });
+            |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 0x100000001, a: 400, b: 300 });
+            |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 2, a: 5, b: 1 });
+            |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 2, a: 5, b: 0 });
+            |workspace|::resize(@mutable w, @mutable s, |viewport|::Size { width: 1440, height: 900 });
+            let code: i32 = exercise(@mutable path, @mutable w, @mutable s);
+            |branches|::finish(@mutable path);
+            code
+        },
+        false -> (1)
+    }
+}
+
+machine exercise(path: @mutable |branches|::Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) -> i32 terminates? {
+    // Keep an unsaved editor in the linked root while it is parked.
+    match !w.library.ready {
+        true -> {
+            |workspace|::shortcut(w, s, 1);
+            |workspace|::input(w, s, |screen|::Event { kind: 2, a: 15, b: 1 });
+            |workspace|::input(w, s, |screen|::Event { kind: 2, a: 15, b: 0 });
+        },
+        false -> {}
+    };
+    transition {
+        w.depth != 1 || w.io.failed -> (2),
+        !descend(path, w, s, 3) -> (3),
+        w.depth != 1 || w.io.failed || w.base_depth != 9
+            || w.levels[0].bar.view.bounds.x == 0 -> (4),
+        !|branches|::up(path, w, s, true) || w.depth != 3 -> (5),
+        _ -> {
+            |workspace|::toggle(w, false);
+            |workspace|::shortcut(w, s, 2);
+            transition {
+                !w.descend || !|branches|::down(path, w, s) -> (6),
+                w.read_only_at != 1 -> (7),
+                !w.library.ready -> protect(path, w, s),
+                !back(path, w, s, 3) || w.base_depth != 0 || w.io.failed -> (8),
+                _ -> (0)
+            }
+        }
+    }
+}
+machine protect(path: @mutable |branches|::Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) -> i32 terminates? {
+    |workspace|::leave(w, s, true);
+    transition {
+        !w.close_branch || !|branches|::close(path, w, s) -> (9),
+        w.base_depth != 0 || !w.refused || w.io.failed || w.levels[0].notes.app.draft[0] != 97 -> (10),
+        _ -> (0)
+    }
+}
+machine descend(path: @mutable |branches|::Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, remaining: u64) -> bool terminates? {
+    transition remaining > 0 {
+        true -> {
+            |workspace|::shortcut(w, s, 2);
+            |workspace|::shortcut(w, s, 2);
+            |workspace|::shortcut(w, s, 2);
+            transition w.descend && !w.io.failed && |branches|::down(path, w, s) {
+                true -> descend(path, w, s, remaining - 1),
+                false -> (false)
+            }
+        },
+        false -> (true)
+    }
+}
+machine back(path: @mutable |branches|::Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, remaining: u64) -> bool terminates? {
+    transition {
+        remaining == 0 -> (true),
+        !|branches|::up(path, w, s, false) || w.depth != 3 -> (false),
+        _ -> back(path, w, s, remaining - 1)
+    }
+}

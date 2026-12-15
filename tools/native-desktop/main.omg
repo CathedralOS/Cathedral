@@ -7,6 +7,8 @@ use screen.omg;
 use viewport.omg;
 use placement.omg;
 use workspace.omg;
+use branches.omg;
+use branch_checks.omg;
 use broker.omg;
 use decision.omg;
 use open_with.omg;
@@ -37,6 +39,7 @@ data Desktop {
     fixed: |viewport|::Size;
     overlay: bool;
     session: |workspace|::Session;
+    path: |branches|::Path;
     store: |storage|::Store;
     inspector: |inspector|::Inspector;
     menu: |install|::Menu;
@@ -52,6 +55,13 @@ data Desktop {
 }
 
 machine entry_start() blocks? terminates? {
+    match |branch_checks|::requested() {
+        true -> {
+            let code: i32 = blocks? |branch_checks|::verify();
+            |process|::ProcessExit::exit_process(code);
+        },
+        false -> {}
+    };
     blocks? desktop();
     // A native file picker can start background RPC workers. Finish the
     // process after the owner closes its windows and unmounts storage.
@@ -99,6 +109,7 @@ machine desktop() blocks? terminates? {
                         false -> {}
                     };
                     blocks? pump(window, @mutable d);
+                    |branches|::finish(@mutable d.path);
                     match !direct && !|viewport|::supported(d.fixed) {
                         true -> { blocks? |placement|::save(d.position); },
                         false -> {}
@@ -143,12 +154,12 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                 cancelled || kind == 16 || kind == 18 || (kind == 274 && key & 0xfff0 == 0xf060)
                     || (kind == 260 && key == 115) -> {
                     // Record navigation on exit, without flushing the disk for every switch.
-                    match d.store.saved && !d.session.io.failed && !d.store.recovered {
+                    match d.store.saved && d.session.base_depth == 0 && !d.session.io.failed && !d.store.recovered {
                         true -> { d.session.changed = d.session.changed || d.session.destination != |resume|::position(@d.session); },
                         false -> {}
                     };
                     let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
-                    let clean: bool = saved && |loss|::branch(@mutable d.session, 0);
+                    let clean: bool = saved && !|branches|::pending(@d.path) && |loss|::branch(@mutable d.session, 0);
                     transition clean || (blocks? |win|::discard(window)) {
                         true -> { _ = |gui|::WindowsGuiHost::window_destroy(window); },
                         false -> { d.surface.dirty = true; transition { _ -> blocks? pump(window, d) } }
@@ -159,6 +170,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                         true -> { blocks? button(window, d, kind, message.words[3]); },
                         false -> { blocks? host_input(window, d, kind, key, message.words[3]); }
                     };
+                    blocks? navigate(window, d);
                     match |workspace|::needs_prompt(@mutable d.session, @mutable d.surface) {
                         true -> {
                             let discard: bool = blocks? |win|::discard_app(window);
@@ -504,6 +516,40 @@ machine reload(d: @mutable Desktop) blocks? terminates? {
         false -> {}
     }
 }
+machine navigate(window: u64, d: @mutable Desktop) blocks? terminates? {
+    match {
+        d.session.park_branch -> {
+            d.session.park_branch = false;
+            match !|branches|::up(@mutable d.path, @mutable d.session, @mutable d.surface, true) {
+                true -> blocks? |win|::explain(window, "Could not park this desktop. Close unused apps and retry."),
+                false -> {}
+            };
+        },
+        d.session.close_branch -> {
+            match !|branches|::close(@mutable d.path, @mutable d.session, @mutable d.surface) {
+                true -> blocks? |win|::explain(window, "Could not restore the parent. Press F8 to retry."),
+                false -> {}
+            };
+        },
+        _ -> |branches|::collect(@mutable d.path, @mutable d.session)
+    };
+    transition d.session.descend {
+        true -> {
+            let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
+            d.down = false;
+            d.surface.dirty = true;
+            transition saved && |branches|::down(@mutable d.path, @mutable d.session, @mutable d.surface) {
+                true -> {},
+                false -> {
+                    let keep: bool = d.path.children.top.address != 0;
+                    |workspace|::return_from_branch(@mutable d.session, @mutable d.surface, keep);
+                    blocks? |win|::explain(window, "Could not open Nested. Close unused apps or check the workspace save.")
+                }
+            }
+        },
+        false -> {}
+    }
+}
 machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u64) blocks? terminates? {
     match kind == 8 {
         true -> { d.control = false; d.shift = false; d.chord = 0; },
@@ -600,6 +646,10 @@ machine host_input(window: u64, d: @mutable Desktop, kind: u64, key: u64, arg: u
                 false -> { d.session.refused = false; }
             };
             d.surface.dirty = true;
+        },
+        !d.down && d.session.base_depth != 0 && d.session.depth == 1 && press && key == 118 -> {
+            d.surface.dirty = true;
+            d.session.park_branch = true;
         },
         !d.down && !d.inspector.visible && d.session.depth > 1 &&
             press && key == 118 -> {

@@ -51,12 +51,11 @@ instance through minimize and restore. A new independent launch opens
 at 1x. The Files browser and a document opened for editing request 2x
 whenever the window is large enough.
 
-Each Matrix keeps its own stacking order. Opening **Nested** gives the
-child the whole work area and its own bar. The parent keeps its windows.
-On Windows press **Ctrl+F11** inside a nested desktop to float it above
-the parent's apps. Drag the top strip to move it or the right or bottom
-edge to resize it. Release to apply the outline. The upper-right square
-or **Ctrl+F11** maximizes it again. Its own bar stays inside the frame.
+Each Matrix keeps its own stacking order. **Nested** opens in a window
+above the parent's apps, with its own bar. Drag the title to move it or
+the right or bottom edge to resize it. Release to apply the outline.
+The title buttons minimize, maximize and close the subtree. **Ctrl+F11**
+switches between maximized and windowed.
 
 Click an exposed parent app or press **F7** to return. **F11** reopens
 the child in the same place. Its frame position lasts for this session.
@@ -150,16 +149,20 @@ at the picker regardless of the last destination.
    F2 reloads, F3 copies and F4 cycles through notes. Each level has eight
    note slots. Switch to Colors with F9.
 3. Click **Nested**, the blue frame with a purple inset, or press
-   **F11**. The child opens inside the app area. Its own Chooser bar
-   appears just above the parent's. Click **Nested on the new bar** to
-   enter the third level. All three bars remain visible.
+   **F11**. Click **Nested on the new bar** to go deeper. Up to three
+   bars share a view. Launching another child parks that view and
+   recenters the next window so the work area doesn't shrink forever.
+   The new window fills small displays. Continue as memory permits.
 4. Click Notes on a lower bar to work in that Matrix. Click its Nested
    icon again to return to the same subtree. Drafts, Settings and
    restrictions stay in memory. **F7** moves up one level. **F11**
    reopens the child. The X on the Nested icon closes its subtree if
    every affected level can close safely.
 5. **F8 Close** retires the current level and all its children. Reopen the
-   same child to check that its saved note survived. **F12 Users** returns
+   same child to check that its saved note survived. Only the first
+   three levels have persistent stores. Deeper branches are temporary:
+   park them with F7 to keep their data; closing them discards it.
+   **F12 Users** returns
    to the user picker. Both check for unsaved Notes and Settings in every
    affected level, including hidden children. Resume the relevant level
    and save through the editor before retrying. To discard all unsaved
@@ -573,7 +576,14 @@ process-local [syscall adapter](../hosted-x64/core/bridge.omg) and
 [service broker](../hosted-x64/core/mail.omg). The linked apps use the
 following transport separately.
 
-The [transport](transport/bus.omg) creates a Cathedral kernel session for the window.
+The Windows host [parks a view](branches.omg) between input turns.
+The two private stacks hold compressed ancestors and parked descendants.
+Only the active view runs. Opening a fresh view copies the verified
+executables, inherits restrictions and starts a separate bus. Returning
+restores the parked owners, not a new launch. These process-local pages
+never enter the workspace file.
+
+The [transport](transport/bus.omg) creates a Cathedral kernel session per view.
 The picker has one client and provider pair. Each level has four more
 pairs for Chooser, Background, Colors and Notes. These adapters live for the
 session and the kernel schedules their turns. The Matrix catalogue still
@@ -630,6 +640,11 @@ An isolated runtime must enforce the
 even for direct instructions outside the supplied gate.
 
 ## Regression check
+
+On Windows pass `--check-nesting` first, followed by the same staged
+app arguments as the GUI. The [native check](branch_checks.omg) opens
+ten levels, parks and reopens a branch under a narrower grant and
+returns through the parked parents. Exit zero means success.
 
 The Linux x86-64 target runs a [workspace check](check.omg) with the same
 picker, task catalogue, editor, presentation and close logic. Mouse

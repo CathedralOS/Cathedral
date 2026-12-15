@@ -690,9 +690,10 @@ The Matrix assigns the rectangles and focus, without changing saved
 settings. QEMU reflows up to three occupied slots, including a running
 nested Matrix. The same surface budget can refuse a third app alongside
 an active child desktop. Windows tiles the application windows. Its
-owner tools float. Nested starts maximized. Ctrl+F11 switches to a
-parent-owned movable frame with independent child input and chrome.
-Exposing an ancestor window allows returning to that Matrix.
+owner tools float. Nested starts in a movable frame with independent
+child input and chrome. Ctrl+F11 toggles maximize. The Windows host
+parks earlier views in memory after three visible levels. F7 returns
+to the parent across views; only the first three levels persist.
 
 On Windows [Ask and Terminal](tools/native-desktop/OPERATIONS.md)
 resolve installed titles against current offers, with a separate approval.

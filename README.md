@@ -121,9 +121,11 @@ icons when the grid has room. Saved Windows workspaces remember the arrangement.
 
 Click the blue frame with a purple inset to enter **Nested** above the
 parent's bar. Click the same icon on the new bar to go another level deeper.
-Each bar controls its own Matrix. On Windows, **Ctrl+F11** floats a nested desktop so you can move and resize it. F11 also enters a child, F7 returns
-to the parent and F8 closes the current subtree. The title-bar X exits
-the Windows session. F6 opens the inspector.
+Each bar controls its own Matrix. On Windows, Nested opens in a movable,
+resizable window. **Ctrl+F11** toggles maximize. F11 enters a child, F7
+returns to the parent and F8 closes the current subtree. F6 opens the
+inspector. Keep launching Nested to go deeper: the host parks earlier
+windows in memory. Only the first three levels persist across restarts.
 Drag an edge or maximize to give the Matrices more space. The window
 remembers its size and position. For a [fixed desktop size](tools/native-desktop/README.md#resize-the-desktop)
 append `--size=1920x1080` to the Windows command.

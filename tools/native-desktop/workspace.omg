@@ -47,7 +47,24 @@ public data Realm [copy] {
     color: [u8; 6];
     revision: u64;
 }
+// Private continuation of the host's parked stack. Never published to
+// guests, the instance catalogue or the saved workspace.
+public data Page [copy] {
+    address: u64;
+    length: u64;
+    pending: bool;
+}
 public data Session {
+    link: Page;
+    base_depth: u64;
+    outer: |nesting|::Window;
+    park_branch: bool;
+    inherited_keys_denied: bool;
+    inherited_read_only: bool;
+    deeper_pending: bool;
+    descend: bool;
+    close_branch: bool;
+    to_picker: bool;
     library: |stock|::Library;
     io: |bus|::Bus;
     seat: |routing|::Seat;
@@ -74,13 +91,13 @@ public machine toggle(w: @mutable Session, keyboard: bool) {
     let i: u64 = w.depth -| 1;
     transition {
         w.depth == 0 || i >= 3 -> {},
-        keyboard && (w.seat.withheld_at == 0 || w.seat.withheld_at == w.depth) -> {
+        keyboard && !w.inherited_keys_denied && (w.seat.withheld_at == 0 || w.seat.withheld_at == w.depth) -> {
             |command|::cancel(@mutable w.levels[i].prompt);
             cancel_reviews(w, i);
             w.levels[i].no_keys = !w.levels[i].no_keys;
             grants(w);
         },
-        !keyboard && (w.read_only_at == 0 || w.read_only_at == w.depth) -> {
+        !keyboard && !w.inherited_read_only && (w.read_only_at == 0 || w.read_only_at == w.depth) -> {
             |command|::cancel(@mutable w.levels[i].prompt);
             cancel_reviews(w, i);
             w.levels[i].no_writes = !w.levels[i].no_writes;
@@ -128,8 +145,8 @@ machine cancel_reviews(w: @mutable Session, i: u64) terminates by i -> |nat|::Na
 // Recompute from each owner's local policy on every switch, so that a
 // narrower child policy survives the parent changing its own grants.
 machine grants(w: @mutable Session) {
-    w.seat.withheld_at = restricted(w.depth, w.levels[0].no_keys, w.levels[1].no_keys, w.levels[2].no_keys);
-    w.read_only_at = restricted(w.depth, w.levels[0].no_writes, w.levels[1].no_writes, w.levels[2].no_writes);
+    w.seat.withheld_at = restricted(w.depth, w.inherited_keys_denied || w.levels[0].no_keys, w.levels[1].no_keys, w.levels[2].no_keys);
+    w.read_only_at = restricted(w.depth, w.inherited_read_only || w.levels[0].no_writes, w.levels[1].no_writes, w.levels[2].no_writes);
     let i: u64 = w.depth -| 1;
     match w.depth != 0 && i < 3 {
         true -> {
@@ -147,7 +164,7 @@ machine grants(w: @mutable Session) {
 // preserves the services under which it was launched.
 public machine child_storage(w: @mutable Session) {
     let i: u64 = w.depth -| 1;
-    transition w.depth > 0 && i < 2 && !w.levels[i].bar.owner.no_app_storage {
+    transition w.depth > 0 && i < 3 && !w.levels[i].bar.owner.no_app_storage {
         true -> { w.levels[i].omit_child_storage = !w.levels[i].omit_child_storage; },
         false -> {}
     }
@@ -176,6 +193,18 @@ public machine start(w: @mutable Session, s: @mutable |screen|::Screen) terminat
 // Reissue the view down the visible branch. Changing the grant never
 // launches a task, changes focus or replays a user selection. A parked
 // level will pick up its parent's current rectangle in enter().
+machine root_bounds(w: @Session, s: @mutable |screen|::Screen) -> |placement|::Rectangle terminates? {
+    let full: |placement|::Rectangle = |settings|::full(s.size);
+    transition w.base_depth != 0 && |nesting|::shown(@w.outer, full) {
+        true -> {
+            s.area = full;
+            |screen|::fill(s, 0, 0, full.width, full.height, 0x101827);
+            |nesting|::decorate(s, @w.outer, full);
+            transition { _ -> |nesting|::client(@w.outer, full) }
+        },
+        false -> (full)
+    }
+}
 public machine resize(w: @mutable Session, s: @mutable |screen|::Screen, size: |viewport|::Size) terminates? {
     transition |viewport|::supported(size) && !w.io.failed {
         true -> {
@@ -184,7 +213,10 @@ public machine resize(w: @mutable Session, s: @mutable |screen|::Screen, size: |
             w.seat.epoch = w.seat.epoch +| 1;
             transition w.depth == 0 {
                 true -> picker(w, s),
-                false -> layout_branch(w, s, 0, |settings|::full(size))
+                false -> {
+                    let root: |placement|::Rectangle = root_bounds(w, s);
+                    transition { _ -> layout_branch(w, s, 0, root) }
+                }
             }
         },
         false -> {}
@@ -255,6 +287,10 @@ public machine motion(w: @mutable Session, s: @mutable |screen|::Screen, x: u64,
     let i: u64 = w.depth -| 1;
     let parent: u64 = dragging(w);
     transition {
+        w.outer.drag != 0 -> {
+            |nesting|::motion(@mutable w.outer, |settings|::full(s.size), x, y);
+            s.dirty = true;
+        },
         parent < 2 -> {
             let a: |placement|::Rectangle = |desk|::area(@w.levels[parent]);
             |nesting|::motion(@mutable w.levels[parent].child_frame, a, x, y);
@@ -272,7 +308,10 @@ public machine outline(w: @Session, s: @mutable |screen|::Screen) terminates? {
     let parent: u64 = dragging(w);
     transition parent < 2 {
         true -> |nesting|::outline(s, @w.levels[parent].child_frame, |desk|::area(@w.levels[parent])),
-        false -> {}
+        false -> {
+            let full: |placement|::Rectangle = |settings|::full(s.size);
+            transition { _ -> |nesting|::outline(s, @w.outer, full) }
+        }
     }
 }
 machine dragging(w: @Session) -> u64 {
@@ -298,14 +337,19 @@ machine child_bounds(l: @mutable |desk|::Level, s: @mutable |screen|::Screen) ->
 }
 public machine float_child(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
     let parent: u64 = w.depth -| 2;
-    transition w.depth > 1 && parent < 2 && !modal(w) && !w.io.failed && dragging(w) == 2
-        && |nesting|::usable(w.levels[parent].bar.view.app) {
-        true -> {
-            w.levels[parent].child_frame.floating = !w.levels[parent].child_frame.floating;
+    transition {
+        modal(w) || w.io.failed || dragging(w) != 2 || w.outer.drag != 0 -> {},
+        w.depth == 1 && w.base_depth != 0 -> {
+            w.outer.maximized = !w.outer.maximized;
             let size: |viewport|::Size = s.size;
             transition { _ -> resize(w, s, size) }
         },
-        false -> {}
+        w.depth > 1 && parent < 2 && |nesting|::usable(w.levels[parent].bar.view.app) -> {
+            w.levels[parent].child_frame.maximized = !w.levels[parent].child_frame.maximized;
+            let size: |viewport|::Size = s.size;
+            transition { _ -> resize(w, s, size) }
+        },
+        _ -> {}
     }
 }
 
@@ -329,11 +373,30 @@ public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |sc
     let down: bool = raw.kind & 0x7ff == 257 && w.depth > 1 && !modal(w) && !w.io.failed;
     let parent: u64 = dragging(w);
     transition {
+        w.outer.drag != 0 && raw.kind & 0x7ff == 1 -> {
+            let size: |viewport|::Size = s.size;
+            let action: u64 = |nesting|::finish(@mutable w.outer, |settings|::full(size), raw.a, raw.b);
+            transition action {
+                |panes|::CLOSE -> close_from(w, s, 0, false),
+                |nesting|::PARK -> { w.park_branch = true; },
+                _ -> resize(w, s, size)
+            }
+        },
+        w.outer.drag != 0 -> {},
+        w.base_depth != 0 && !modal(w) && raw.kind & 0x7ff == 257
+            && |nesting|::begin(@mutable w.outer, |settings|::full(s.size), raw.a, raw.b) -> {},
         parent < 2 && raw.kind & 0x7ff == 1 -> {
             let a: |placement|::Rectangle = |desk|::area(@w.levels[parent]);
-            |nesting|::finish(@mutable w.levels[parent].child_frame, a, raw.a, raw.b);
+            let action: u64 = |nesting|::finish(@mutable w.levels[parent].child_frame, a, raw.a, raw.b);
             let size: |viewport|::Size = s.size;
-            transition { _ -> resize(w, s, size) }
+            transition action {
+                |panes|::CLOSE -> close_from(w, s, parent + 1, false),
+                |nesting|::PARK -> {
+                    w.depth = parent + 2;
+                    transition { _ -> up(w, s) }
+                },
+                _ -> resize(w, s, size)
+            }
         },
         parent < 2 -> {},
         down && capture(@mutable w.levels[0], raw) -> {},
@@ -624,6 +687,7 @@ machine forward(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|
     let i: u64 = depth -| 1;
     match depth > 0 && depth < 4 && i < 3 {
         true -> {
+            w.seat.layouts[0].app = w.levels[0].bar.view.bounds;
             w.seat.layouts[1] = w.levels[0].bar.view;
             w.seat.layouts[2] = w.levels[1].bar.view;
             w.seat.layouts[3] = w.levels[2].bar.view;
@@ -653,7 +717,7 @@ machine forward(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|
             dispatch(w, s, routed.depth, routed.bar, event);
             // A launch can change focus on the down edge. Unwind capture
             // on the old path and release the exact Chooser that got it.
-            transition w.depth != before && routed.bar && raw.kind & 0x7ff == 257 {
+            transition (w.depth != before || w.descend) && routed.bar && raw.kind & 0x7ff == 257 {
                 true -> {
                     _ = |routing|::route(@mutable w.seat, before, selected,
                         |screen|::Event { kind: raw.kind & ~0x700, a: raw.a, b: raw.b });
@@ -693,17 +757,6 @@ machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, target: u64,
             true -> {
                 w.user = user;
                 transition { _ -> enter(w, s) }
-            },
-            false -> {}
-        }
-    }
-    machine seed_editor(w: @mutable Session, realm: u64, remaining: u64) terminates? {
-        let length: u64 = w.library.folio.length;
-        transition remaining > 0 && realm < 9 && length > 0 && length <= 2097152 {
-            true -> {
-                let installed: bool = |packages|::install(@mutable w.shelves[realm], @w.library.folio.bytes[0..length], true) in |packages|::Result::Added;
-                w.io.failed = w.io.failed || !installed;
-                transition { _ -> seed_editor(w, realm + 1, remaining - 1) }
             },
             false -> {}
         }
@@ -755,6 +808,7 @@ machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, target: u64,
                 };
                 transition { _ -> show(@mutable w.io, @mutable w.levels[i], s) }
             },
+            into_child && level == w.depth && level == 3 -> { w.descend = true; },
             into_child && level == w.depth -> enter(w, s),
             _ -> {}
         }
@@ -765,20 +819,62 @@ machine dispatch(w: @mutable Session, s: @mutable |screen|::Screen, target: u64,
 public machine shortcut(w: @mutable Session, s: @mutable |screen|::Screen, index: u64) terminates? {
     let before: u64 = w.depth;
     let i: u64 = before -| 1;
-    transition before != 0 && i < 3 && !w.levels[i].bar.app.editing && (index < 2 || before < 3) {
+    transition before != 0 && i < 3 && !w.levels[i].bar.app.editing {
         true -> {
             let view: |settings|::Layout = w.levels[i].bar.view;
             let dock: |layout|::Dock = w.levels[i].bar.app.dock;
             let x: u64 = view.bounds.x +| view.bar.x +| dock.pins +| dock.pitch *| index +| dock.pitch / 2;
             let y: u64 = view.bounds.y +| view.bar.y +| (view.bar.height / 2);
             input(w, s, |screen|::Event { kind: 0x100000101, a: x, b: y });
-            transition w.depth == before {
+            transition w.depth == before && !w.descend {
                 true -> input(w, s, |screen|::Event { kind: 0x100000001, a: x, b: y }),
                 false -> {}
             }
         },
         false -> {}
     }
+}
+
+machine seed_editor(w: @mutable Session, realm: u64, remaining: u64) terminates? {
+    let length: u64 = w.library.folio.length;
+    transition remaining > 0 && realm < 9 && length > 0 && length <= 2097152 {
+        true -> {
+            let installed: bool = |packages|::install(@mutable w.shelves[realm], @w.library.folio.bytes[0..length], true) in |packages|::Result::Added;
+            w.io.failed = w.io.failed || !installed;
+            transition { _ -> seed_editor(w, realm + 1, remaining - 1) }
+        },
+        false -> {}
+    }
+}
+
+// Each further branch gets a fresh bus and private stores, not a picker.
+public machine start_branch(w: @mutable Session, s: @mutable |screen|::Screen, absent: bool) terminates? {
+    w.outer.viewport = true;
+    w.user = 1;
+    w.levels[0].bar.owner.no_app_storage = absent;
+    w.seat.size = s.size;
+    _ = |bus|::start(@mutable w.io);
+    match w.library.folio_ready { true -> seed_editor(w, 0, 3), false -> {} };
+    transition { _ -> enter(w, s) }
+}
+public machine inherit(w: @mutable Session, keys_denied: bool, read_only: bool) {
+    w.inherited_keys_denied = keys_denied;
+    w.inherited_read_only = read_only;
+    cancel_reviews(w, 0);
+    grants(w)
+}
+public machine parked(w: @Session) -> bool {
+    w.live == 3 && |tasks|::ticket(@w.levels[2].bar.owner, |tasks|::MATRIX) != 0
+}
+public machine return_from_branch(w: @mutable Session, s: @mutable |screen|::Screen, keep: bool) terminates? {
+    match keep {
+        true -> |tasks|::park(@mutable w.levels[2].bar.owner),
+        false -> { _ = |tasks|::retire(@mutable w.levels[2].bar.owner, |tasks|::MATRIX); }
+    };
+    w.descend = false;
+    w.levels[2].bar.refresh = true;
+    let size: |viewport|::Size = s.size;
+    transition { _ -> resize(w, s, size) }
 }
 
 machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
@@ -795,7 +891,7 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
             };
             let bounds: |placement|::Rectangle = match i > 0 && parent < 3 {
                 true -> child_bounds(@mutable w.levels[parent], s),
-                false -> |settings|::full(s.size)
+                false -> root_bounds(w, s)
             };
             transition i < w.live {
                 true -> {
@@ -812,7 +908,7 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
                     let backing: Realm = w.realms[realm];
                     let absent: bool = match i > 0 && parent < 3 {
                         true -> w.levels[parent].bar.owner.no_app_storage || w.levels[parent].omit_child_storage,
-                        false -> false
+                        false -> w.levels[0].bar.owner.no_app_storage
                     };
                     w.levels[i].bar.owner.no_app_storage = absent;
                     match !absent {
@@ -834,21 +930,19 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
                         },
                         false -> {}
                     };
-                    transition { _ -> boot(@mutable w.io, @mutable w.levels[i], s, backing, bounds, i < 2) }
+                    transition { _ -> boot(@mutable w.io, @mutable w.levels[i], s, backing, bounds) }
                 }
             }
         },
         false -> {}
     }
 }
-machine boot(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen, backing: Realm, bounds: |placement|::Rectangle, nested: bool) terminates? {
-    l.bar.directory.allow_nested = nested;
+machine boot(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen, backing: Realm, bounds: |placement|::Rectangle) terminates? {
     l.bar.directory.config = match |settings|::valid(backing.config) {
         true -> backing.config,
         false -> |settings|::initial()
     };
     l.bar.view = |settings|::within(l.bar.directory.config, bounds);
-    l.bar.owner.maximum = match nested { true -> 3, false -> 2 };
     l.colors.bytes = backing.color;
     l.colors.revision = backing.revision;
     l.notes.files = backing.notes;
@@ -1070,9 +1164,15 @@ public machine up(w: @mutable Session, s: @mutable |screen|::Screen) terminates?
 }
 
 public machine can_leave(w: @Session, first: u64) -> bool terminates? {
+    transition w.deeper_pending {
+        true -> (false),
+        false -> local_clean(w, first)
+    }
+}
+public machine local_clean(w: @Session, first: u64) -> bool terminates? {
     transition first < w.live && first < 3 {
         true -> { transition !|launcher|::pending(@w.levels[first].bar) && |tasks|::safe_to_close(@w.levels[first].bar.owner) {
-            true -> can_leave(w, first + 1),
+            true -> local_clean(w, first + 1),
             false -> (false)
         } },
         false -> (true)
@@ -1087,9 +1187,14 @@ public machine discard_subtree(w: @mutable Session, s: @mutable |screen|::Screen
 }
 machine close(w: @mutable Session, s: @mutable |screen|::Screen, all: bool, discard: bool) terminates? {
     let first: u64 = match all { true -> 0, false -> w.depth -| 1 };
+    w.to_picker = all && w.base_depth != 0;
+    transition { _ -> close_from(w, s, first, discard) }
+}
+machine close_from(w: @mutable Session, s: @mutable |screen|::Screen, first: u64, discard: bool) terminates? {
     transition {
         w.depth == 0 -> {},
         !discard && !|loss|::branch(w, first) -> { w.refused = true; },
+        first == 0 && w.base_depth != 0 -> { w.close_branch = true; },
         _ -> {
             w.refused = false;
             retire(w, first);
