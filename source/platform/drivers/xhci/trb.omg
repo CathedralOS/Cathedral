@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2021 Hiroki Tokunaga
+// Modified Omega translation of https://github.com/rust-osdev/xhci
+// f2254c86d5ba12754259bf0ae483c6c8dc821aad, src/ring/trb/{mod,transfer,event}.rs.
+// Four initialized dwords only. No DMA, queue access or device authority.
+// xHCI 1.2 section 6.4.1. Normal and Isoch share these field positions.
+public const CYCLE: u32 = 1;
+public const EVALUATE_NEXT: u32 = 2;
+public const INTERRUPT_ON_SHORT_PACKET: u32 = 4;
+public const NO_SNOOP: u32 = 8;
+public const CHAIN: u32 = 16;
+public const INTERRUPT_ON_COMPLETION: u32 = 32;
+public const IMMEDIATE_DATA: u32 = 64;
+public const BLOCK_EVENT_INTERRUPT: u32 = 512;
+
+public data Mode [copy] {
+    case Normal;
+    case Isoch(burst_count: u8, last_burst_packets: u8, frame_id: u16, asap: bool);
+}
+
+public data Transfer [copy] {
+    buffer: u64;
+    length: u32;
+    td_size_or_tbc: u8;
+    interrupter: u16;
+    flags: u32;
+    mode: Mode;
+}
+
+public data Encoded [copy] {
+    case Invalid;
+    case Words(raw: [u32; 4]);
+}
+
+public machine encode(
+    t: Transfer
+) -> Encoded {
+    transition t.length <= 0x1ffff && t.td_size_or_tbc <= 31 && t.interrupter <= 1023 && (t.flags & 0xfffffd80) == 0 {
+        false -> Encoded::Invalid,
+        true -> {
+            let status: u32 = t.length | ((t.td_size_or_tbc as u32) << 17) | ((t.interrupter as u32) << 22);
+            transition t.mode {
+                Mode::Normal -> words(t.buffer, status, t.flags | 0x400),
+                Mode::Isoch { burst_count, last_burst_packets, frame_id, asap } ->
+                    match burst_count <= 3 && last_burst_packets <= 15 && frame_id <= 2047 {
+                        false -> Encoded::Invalid,
+                        true -> {
+                            let start: u32 = match asap {
+                                true -> 0x80000000,
+                                false -> 0
+                            };
+                            let control: u32 = t.flags | 0x1400 | ((burst_count as u32) << 7) | ((last_burst_packets as u32) << 16) | ((frame_id as u32) << 20) | start;
+                            words(t.buffer, status, control)
+                        }
+                    }
+            }
+        }
+    }
+}
+machine words(
+    buffer: u64,
+    status: u32,
+    control: u32
+) -> Encoded {
+    Encoded::Words {
+        raw: [
+            (buffer & 0xffffffff) as u32,
+            (buffer >> 32) as u32,
+            status,
+            control
+        ]
+    }
+}
+
+// xHCI 1.2 section 6.4.2.2. Preserve unknown completion codes for diagnosis.
+public data Record [copy] {
+    case Invalid;
+    case Unsupported(kind: u8);
+    case Data(transfer: Transfer);
+    case CommandCompletion(pointer: u64, parameter: u32, code: u8, vf: u8, slot: u8, cycle: bool);
+}
+
+public machine known_code(
+    code: u8
+) -> bool {
+    code <= 36 && code != 30
+}
+
+public machine decode(
+    raw: [u32; 4]
+) -> Record {
+    let pointer: u64 = (raw[0] as u64) | ((raw[1] as u64) << 32);
+    let control: u32 = raw[3];
+    let kind: u8 = ((control >> 10) & 63) as u8;
+    transition {
+        kind == 1 && (control & 0xffff0180) != 0 -> Record::Invalid,
+        kind == 1 -> transfer(pointer, raw[2], control, Mode::Normal),
+        kind == 5 ->
+            transfer(
+                pointer,
+                raw[2],
+                control,
+                Mode::Isoch {
+                    burst_count: ((control >> 7) & 3) as u8,
+                    last_burst_packets: ((control >> 16) & 15) as u8,
+                    frame_id: ((control >> 20) & 2047) as u16,
+                    asap: (control >> 31) != 0
+                }
+            ),
+        kind == 33 && ((pointer & 15) != 0 || (control & 0x3fe) != 0) -> Record::Invalid,
+        kind == 33 ->
+            Record::CommandCompletion {
+                pointer: pointer,
+                parameter: raw[2] & 0xffffff,
+                code: (raw[2] >> 24) as u8,
+                vf: ((control >> 16) & 255) as u8,
+                slot: (control >> 24) as u8,
+                cycle: (control & CYCLE) != 0
+            },
+        _ -> Record::Unsupported { kind: kind }
+    }
+}
+
+machine transfer(
+    buffer: u64,
+    status: u32,
+    control: u32,
+    mode: Mode
+) -> Record {
+    Record::Data {
+        transfer: Transfer {
+            buffer: buffer,
+            length: status & 0x1ffff,
+            td_size_or_tbc: ((status >> 17) & 31) as u8,
+            interrupter: (status >> 22) as u16,
+            flags: control & 0x27f,
+            mode: mode
+        }
+    }
+}

@@ -1501,6 +1501,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [VGA text colors](source/platform/drivers/vga/PORT.md)
     encode all 256 attributes and preserve the complete default palette.
     Both native builds and all three upstream tests passed.
+  - [x] [xHCI transfers and completions](source/platform/drivers/xhci/PORT.md)
+    encode Normal and Isoch TRBs and decode Command Completion events.
+    The three upstream cases and exhaustive type checks passed.
 - [ ] Port higher-level `uefi` conveniences only where they survive Omega's
   ownership and authority model.  Do not preserve Rust ergonomics as an API
   requirement.
