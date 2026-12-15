@@ -673,31 +673,23 @@ machine invoke_frame(
             started.outcome == |execution_model|::ExecutionOutcome::Success && index < 4 -> push(runtime, index, started.frame, namespace_count),
             started.outcome == |execution_model|::ExecutionOutcome::UnresolvedSynchronization && index < 4 && id < 64 && runtime.local_methods.entries[id].present && |private_sync|::visible(runtime, 1u64 <<% id, 0) -> {
                 let declaration: |model|::MethodDefinition = runtime.local_methods.entries[id];
-                let child: |execution_model|::FrameResult = |frames|::bind_arguments(
-                    declaration.scope,
-                    @arguments,
-                    operation.value_arity,
-                    runtime.frames[caller].size,
-                    declaration.body,
-                    runtime.length
-                );
-                transition child.outcome == |execution_model|::ExecutionOutcome::Success {
-                    false -> child.outcome,
+                let facts: |object_metadata|::MethodFacts = |object_metadata|::method_flags(declaration.flags);
+                let gate: |execution_model|::ExecutionOutcome = |private_sync|::enter(@mutable runtime.locks, id, facts.sync_level);
+                match gate == |execution_model|::ExecutionOutcome::Success {
                     true -> {
-                        let facts: |object_metadata|::MethodFacts = |object_metadata|::method_flags(declaration.flags);
-                        let gate: |execution_model|::ExecutionOutcome = |private_sync|::enter(@mutable runtime.locks, id, facts.sync_level);
-                        match gate == |execution_model|::ExecutionOutcome::Success {
-                            true -> {
-                                mutable frame: |execution_model|::Frame = child.frame;
-                                frame.method_gate = |execution_model|::MethodGate::Held { object: id };
-                                push(runtime, index, frame, namespace_count)
-                            },
-                            false -> gate
-                        }
-                    }
+                        mutable frame: |execution_model|::Frame = started.frame;
+                        frame.host_request = |execution_model|::HostRequest::None;
+                        frame.method_gate = |execution_model|::MethodGate::Held { object: id };
+                        push(runtime, index, frame, namespace_count)
+                    },
+                    false -> gate
                 }
             },
-            started.outcome == |execution_model|::ExecutionOutcome::UnresolvedSynchronization -> {
+            started.outcome == |execution_model|::ExecutionOutcome::UnresolvedSynchronization && index < 4 -> {
+                // Keep the checked callee outside the active stack. The caller
+                // has already evaluated and popped the call's arguments.
+                runtime.frames[index] = started.frame;
+                runtime.frames[index].namespace_base = namespace_count;
                 runtime.frames[caller].host_request = started.frame.host_request;
                 started.outcome
             },

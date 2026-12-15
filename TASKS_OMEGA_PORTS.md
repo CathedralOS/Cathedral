@@ -456,7 +456,9 @@ tracks nested ownership and separates local contention from a pending
 firmware release. Native tests cover simulated exchanges and retries.
 The [original AML fixture](source/platform/libraries/acpi/PORT.md#global-lock-test-origin)
 checks serialization and firmware acquisition requests at both widths.
-A private mutex control executes the four acquisitions and releases.
+The [single-caller simulation](tools/acpi-method-canary/global_lock_execution.omg)
+runs both serialized methods and all four acquisitions and releases. MAIN
+returns zero, or eight with the one-byte change to CHEK's success result.
 Concurrent execution and a live synchronization provider remain open.
 
 The [hosted adapter path test](tools/acpi-method-canary/adapter_path.omg)
