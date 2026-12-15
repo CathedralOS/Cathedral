@@ -1,0 +1,129 @@
+use {net}/channel.omg;
+use {omega}/language/core/math/nat.omg;
+
+// Each grant targets exactly one provider-local interface and service.
+// Ancestor bits stay valid until the entire subtree is retired.
+public data Grant [copy] {
+    handle: u64;
+    owner: u64;
+    interface_id: u64;
+    service: u64;
+    rights: u64;
+    ancestors: u64;
+    limit: |channel|::Budget;
+    open: u64;
+    queued: u64;
+    second: u64;
+    traffic: u64;
+}
+public data Table [copy] {
+    slots: [Grant; 16];
+    serial: u64;
+}
+
+public machine bit(
+    slot: u64
+) -> u64
+    requires slot < 16
+{
+    1u64 << slot
+}
+
+public machine allows(
+    g: Grant,
+    caller: u64,
+    handle: u64,
+    right: u64
+) -> bool {
+    handle != 0 && g.handle == handle && g.owner == caller && (g.rights & right) == right
+}
+
+// Called only by the provider's policy owner, never by the request dispatcher.
+public machine issue(
+    t: @mutable Table,
+    owner: u64,
+    interface_id: u64,
+    service: u64,
+    rights: u64,
+    limit: |channel|::Budget
+) -> u64 {
+    transition {
+        owner == 0 || interface_id == 0 || service == 0 || rights == 0 || rights > 7 -> 0,
+        _ -> allocate(t, owner, interface_id, service, rights, limit, 0, 0)
+    }
+}
+
+public machine delegate(
+    t: @mutable Table,
+    caller: u64,
+    parent: u64,
+    child: u64,
+    rights: u64,
+    limit: |channel|::Budget
+) -> u64 {
+    let g: Grant = t.slots[parent % 16];
+    transition {
+        !allows(g, caller, parent, |channel|::DELEGATE) || child == 0 || rights == 0 || (g.rights & rights) != rights -> 0,
+        limit.flows > g.limit.flows || limit.queued_bytes > g.limit.queued_bytes || limit.bytes_per_second > g.limit.bytes_per_second -> 0,
+        _ -> allocate(t, child, g.interface_id, g.service, rights, limit, g.ancestors, 0)
+    }
+}
+
+machine allocate(
+    t: @mutable Table,
+    owner: u64,
+    interface_id: u64,
+    service: u64,
+    rights: u64,
+    limit: |channel|::Budget,
+    parents: u64,
+    i: u64
+) -> u64
+    terminates by (i, 16u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 16 || t.serial >= 0x0fffffffffffffff -> 0,
+        t.slots[i].handle != 0 -> allocate(t, owner, interface_id, service, rights, limit, parents, i + 1),
+        _ -> {
+            let serial: u64 = t.serial + 1;
+            let handle: u64 = (serial << 4) | i;
+            t.serial = serial;
+            t.slots[i] = Grant {
+                handle: handle,
+                owner: owner,
+                interface_id: interface_id,
+                service: service,
+                rights: rights,
+                ancestors: parents | bit(i),
+                limit: limit,
+                open: 0,
+                queued: 0,
+                second: 0,
+                traffic: 0
+            };
+            handle
+        }
+    }
+}
+
+public machine remove(
+    t: @mutable Table,
+    mask: u64,
+    i: u64
+)
+    terminates by (i, 16u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 16 -> {},
+        _ -> {
+            match (t.slots[i].ancestors & mask) != 0 {
+                true -> {
+                    let blank: Grant;
+                    t.slots[i] = blank;
+                },
+                false -> {}
+            };
+            remove(t, mask, i + 1)
+        }
+    }
+}

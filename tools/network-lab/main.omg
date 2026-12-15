@@ -1,0 +1,44 @@
+use {omega}/language/core/authority/network_authority.omg as auth;
+use udp.omg;
+use policy.omg;
+use {omega}/language/core/authority/process_authority.omg as proc;
+use {system}/console.omg;
+use {net}/channel.omg;
+use {broker}/service.omg;
+use {broker}/grants.omg;
+
+public machine entry()
+    blocks?
+    reaches |proc|::StandardOutput + |auth|::Network + |auth|::NetworkSend + |auth|::NetworkReceive + |auth|::NetworkInitiateContact + |auth|::NetworkServe
+    crashes? Trap
+    terminates?
+{
+    match |policy|::check() {
+        true -> |console|::Console::write_line("PASS nested grants, queue and rate limits, withdrawal and disconnect"),
+        false -> {
+            crash Trap;
+        }
+    };
+    mutable b: |service|::Broker;
+    let limit: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 8, bytes_per_second: 10 };
+    let root: u64 = |grants|::issue(@mutable b.grants, 1, 1, 5, 5, limit);
+    let reach: u64 = |grants|::delegate(@mutable b.grants, 1, root, 2, 1, limit);
+    let serve: u64 = |grants|::issue(@mutable b.grants, 3, 1, 5, 2, limit);
+    let h: u64 = |service|::connect(@mutable b, 2, reach, 3, serve);
+    mutable msg: |channel|::Message;
+    msg.size = 5;
+    msg.bytes[0] = 42;
+    match h != 0 && |service|::send(@mutable b, 2, h, @msg, 1) == 1 && (blocks? |udp|::check(@mutable b, h)) && |service|::receive(
+            @mutable b,
+            2,
+            h,
+            @mutable msg
+        ) == 1 && msg.bytes[0] == 43 && |service|::revoke(@mutable b, 1, root, reach) && !|service|::close(@mutable b, 3, h) {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    };
+    |service|::disconnect(@mutable b, 1);
+    |console|::Console::write_line("PASS Windows UDP loopback through broker");
+}

@@ -1,0 +1,121 @@
+use {omega}/language/core/authority/network_authority.omg as auth;
+use {system}/network.omg as sockets;
+use {net}/channel.omg;
+use {broker}/service.omg;
+
+public boundary trait Options {
+    machine timeout(
+        socket: u64,
+        level: i32,
+        option: i32,
+        milliseconds: @[u8; 4],
+        length: i32
+    ) -> i32
+        blocks?
+        reaches none;
+}
+
+public machine bound(
+    socket: u64
+) -> bool
+    blocks?
+{
+    let ms: [u8; 4] = [208, 7, 0, 0];
+    (blocks? Options::timeout(socket, 65535, 4102, @ms, 4)) == 0
+}
+
+public machine check(
+    b: @mutable |service|::Broker,
+    h: u64
+) -> bool
+    blocks?
+    reaches |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    let local: |sockets|::EndpointAddress = |sockets|::ipv4_endpoint(127, 0, 0, 1, 0);
+    match blocks? |sockets|::NetworkService::bind_datagram(local) {
+        |sockets|::DatagramSocketOutcome::Ok { socket } -> {
+            let ok: bool = blocks? peer(b, h, @socket, local);
+            _ = blocks? |sockets|::NetworkService::close_datagram(socket);
+            ok
+        },
+        _ -> false
+    }
+}
+
+machine peer(
+    b: @mutable |service|::Broker,
+    h: u64,
+    sender: @|sockets|::DatagramSocket,
+    local: |sockets|::EndpointAddress
+) -> bool
+    blocks?
+    reaches |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    match blocks? |sockets|::NetworkService::bind_datagram(local) {
+        |sockets|::DatagramSocketOutcome::Ok { socket } -> {
+            let pass: bool = blocks? exchange(b, h, sender, @socket);
+            _ = blocks? |sockets|::NetworkService::close_datagram(socket);
+            pass
+        },
+        _ -> false
+    }
+}
+
+machine exchange(
+    b: @mutable |service|::Broker,
+    h: u64,
+    local: @|sockets|::DatagramSocket,
+    remote: @|sockets|::DatagramSocket
+) -> bool
+    blocks?
+    reaches |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    mutable msg: |channel|::Message;
+    transition {
+        !(blocks? bound(local.socket.handle)) || !(blocks? bound(remote.socket.handle)) -> false,
+        |service|::receive(b, 3, h, @mutable msg) != 1 -> false,
+        !(blocks? transfer(local, remote, @mutable msg)) || msg.bytes[0] != 42 -> false,
+        _ -> {
+            msg.bytes[0] = 43;
+            (blocks? transfer(remote, local, @mutable msg)) && |service|::send(b, 3, h, @msg, 1) == 1
+        }
+    }
+}
+
+machine transfer(
+    src: @|sockets|::DatagramSocket,
+    dst: @|sockets|::DatagramSocket,
+    msg: @mutable |channel|::Message
+) -> bool
+    blocks?
+    reaches |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    let n: u64 = msg.size;
+    transition {
+        n == 0 || n > 1200 -> false,
+        _ ->
+            match blocks? |sockets|::NetworkService::send_datagram_to(src, dst.local, @msg.bytes[0..n]) {
+                |sockets|::TransferOutcome::Ok { count } -> {
+                    msg.bytes[0] = 0;
+                    count == n && (blocks? receive(dst, src.local.port, msg, n))
+                },
+                _ -> false
+            }
+    }
+}
+
+machine receive(
+    dst: @|sockets|::DatagramSocket,
+    port: u16,
+    msg: @mutable |channel|::Message,
+    n: u64
+) -> bool
+    blocks?
+    reaches |auth|::NetworkReceive
+{
+    match blocks? |sockets|::NetworkService::receive_datagram(dst, @mutable msg.bytes[..], 1200) {
+        |sockets|::DatagramReceiveOutcome::Ok { count, peer } ->
+            count == n && peer.port == port && peer.octets[0] == 127 && peer.octets[1] == 0 && peer.octets[2] == 0 && peer.octets[3] == 1,
+        _ -> false
+    }
+}

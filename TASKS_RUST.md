@@ -1,5 +1,13 @@
 # Rust reference OS: tasks and handoff
 
+## Omega networking
+
+Start with the [network lab](tools/network-lab/README.md). Windows x64 passed
+the nested grant and quota checks and a two-socket UDP exchange through the
+broker. Source layout and changed-file formatting passed. This is an opt-in
+lab. No desktop application gets an implicit socket. Native device transport,
+live Matrix IPC bindings and remote authentication remain separate work.
+
 ## Active direction: Omega-owned desktop behavior
 
 **Owner instruction, 2026-10-26:** focus on driving the Omega implementation

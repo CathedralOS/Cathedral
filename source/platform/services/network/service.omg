@@ -1,0 +1,253 @@
+use grants.omg;
+use account.omg;
+use {net}/channel.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Flow [copy] {
+    handle: u64;
+    path: u64;
+    client: u64;
+    server: u64;
+    to_server: |channel|::Message;
+    to_client: |channel|::Message;
+}
+
+public data Broker {
+    grants: |grants|::Table;
+    flows: [Flow; 8];
+    serial: u64;
+}
+
+// The listener is supplied by the provider after a Serve registration.
+// Flow handles are useful only on the two authenticated endpoint links.
+public machine connect(
+    b: @mutable Broker,
+    caller: u64,
+    reach: u64,
+    listener: u64,
+    serve: u64
+) -> u64 {
+    let a: |grants|::Grant = b.grants.slots[reach % 16];
+    let z: |grants|::Grant = b.grants.slots[serve % 16];
+    let path: u64 = a.ancestors | z.ancestors;
+    transition {
+        !|grants|::allows(a, caller, reach, |channel|::REACH) || !|grants|::allows(z, listener, serve, |channel|::SERVE) -> 0,
+        a.interface_id != z.interface_id || a.service != z.service || caller == listener -> 0,
+        !|account|::fits(@b.grants, path, 0, 0, 0) -> 0,
+        _ -> open_slot(b, caller, listener, path, 0)
+    }
+}
+
+machine open_slot(
+    b: @mutable Broker,
+    caller: u64,
+    listener: u64,
+    path: u64,
+    i: u64
+) -> u64
+    terminates by (i, 8u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 8 || b.serial >= 0x1fffffffffffffff -> 0,
+        b.flows[i].handle != 0 -> open_slot(b, caller, listener, path, i + 1),
+        _ -> {
+            let serial: u64 = b.serial + 1;
+            let handle: u64 = (serial << 3) | i;
+            b.serial = serial;
+            b.flows[i].handle = handle;
+            b.flows[i].path = path;
+            b.flows[i].client = caller;
+            b.flows[i].server = listener;
+            |account|::update(@mutable b.grants, path, 0, 0, true, 0);
+            handle
+        }
+    }
+}
+
+machine endpoint(
+    f: @Flow,
+    caller: u64,
+    handle: u64
+) -> bool {
+    handle != 0 && f.handle == handle && (f.client == caller || f.server == caller)
+}
+
+public machine send(
+    b: @mutable Broker,
+    caller: u64,
+    handle: u64,
+    msg: @|channel|::Message,
+    second: u64
+) -> u64 {
+    let i: u64 = handle % 8;
+    let path: u64 = b.flows[i].path;
+    let outbound: bool = b.flows[i].client == caller;
+    transition {
+        !endpoint(@b.flows[i], caller, handle) -> |channel|::DENIED,
+        msg.size == 0 || msg.size > |channel|::MAX_MESSAGE -> |channel|::TOO_LARGE,
+        (outbound && b.flows[i].to_server.size != 0) || (!outbound && b.flows[i].to_client.size != 0) -> |channel|::BUSY,
+        !|account|::fits(@b.grants, path, msg.size, second, 0) -> |channel|::BUSY,
+        _ -> {
+            |account|::update(@mutable b.grants, path, msg.size, second, true, 0);
+            match outbound {
+                true -> enqueue(@mutable b.flows[i].to_server, msg),
+                false -> enqueue(@mutable b.flows[i].to_client, msg)
+            };
+            |channel|::OK
+        }
+    }
+}
+
+machine enqueue(
+    dst: @mutable |channel|::Message,
+    src: @|channel|::Message
+) {
+    let blank: |channel|::Message;
+    dst.bytes = blank.bytes;
+    copy_payload(dst, src, 0);
+    dst.size = src.size;
+}
+
+machine copy_payload(
+    dst: @mutable |channel|::Message,
+    src: @|channel|::Message,
+    i: u64
+)
+    terminates by (i, 1200u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 1200 || i >= src.size -> {},
+        _ -> {
+            dst.bytes[i] = src.bytes[i];
+            copy_payload(dst, src, i + 1)
+        }
+    }
+}
+
+public machine receive(
+    b: @mutable Broker,
+    caller: u64,
+    handle: u64,
+    dst: @mutable |channel|::Message
+) -> u64 {
+    let i: u64 = handle % 8;
+    let path: u64 = b.flows[i].path;
+    dst.size = 0;
+    transition {
+        !endpoint(@b.flows[i], caller, handle) -> |channel|::DENIED,
+        _ -> {
+            match b.flows[i].client == caller {
+                true -> drain(@mutable b.flows[i].to_client, dst),
+                false -> drain(@mutable b.flows[i].to_server, dst)
+            };
+            transition {
+                dst.size == 0 -> |channel|::EMPTY,
+                _ -> {
+                    |account|::update(@mutable b.grants, path, dst.size, 0, false, 0);
+                    |channel|::OK
+                }
+            }
+        }
+    }
+}
+
+machine drain(
+    src: @mutable |channel|::Message,
+    dst: @mutable |channel|::Message
+) {
+    dst.bytes = src.bytes;
+    dst.size = src.size;
+    src.size = 0;
+}
+
+public machine close(
+    b: @mutable Broker,
+    caller: u64,
+    handle: u64
+) -> bool {
+    let i: u64 = handle % 8;
+    transition {
+        !endpoint(@b.flows[i], caller, handle) -> false,
+        _ -> {
+            retire(b, i);
+            true
+        }
+    }
+}
+
+machine retire(
+    b: @mutable Broker,
+    i: u64
+)
+    requires i < 8
+{
+    let path: u64 = b.flows[i].path;
+    let queued: u64 = b.flows[i].to_client.size +| b.flows[i].to_server.size;
+    match queued != 0 {
+        true -> |account|::update(@mutable b.grants, path, queued, 0, false, 0),
+        false -> {}
+    };
+    |account|::update(@mutable b.grants, path, 0, 0, false, 0);
+    let blank: Flow;
+    b.flows[i] = blank;
+}
+
+// An owner can withdraw its own grant or one of its descendants.
+public machine revoke(
+    b: @mutable Broker,
+    caller: u64,
+    authority: u64,
+    target: u64
+) -> bool {
+    let a: |grants|::Grant = b.grants.slots[authority % 16];
+    let g: |grants|::Grant = b.grants.slots[target % 16];
+    transition {
+        !|grants|::allows(a, caller, authority, 0) || target == 0 || g.handle != target || (g.ancestors & |grants|::bit(authority % 16)) == 0 -> false,
+        _ -> {
+            withdraw(b, |grants|::bit(target % 16), 0);
+            true
+        }
+    }
+}
+
+public machine disconnect(
+    b: @mutable Broker,
+    caller: u64
+) {
+    let mask: u64 = owned(@b.grants, caller, 0, 0);
+    withdraw(b, mask, 0)
+}
+
+machine owned(
+    t: @|grants|::Table,
+    caller: u64,
+    mask: u64,
+    i: u64
+) -> u64
+    terminates by (i, 16u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 16 -> mask,
+        t.slots[i].owner == caller -> owned(t, caller, mask | |grants|::bit(i), i + 1),
+        _ -> owned(t, caller, mask, i + 1)
+    }
+}
+
+machine withdraw(
+    b: @mutable Broker,
+    mask: u64,
+    i: u64
+)
+    terminates by (i, 8u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 8 -> |grants|::remove(@mutable b.grants, mask, 0),
+        _ -> {
+            match (b.flows[i].path & mask) != 0 {
+                true -> retire(b, i),
+                false -> {}
+            };
+            withdraw(b, mask, i + 1)
+        }
+    }
+}

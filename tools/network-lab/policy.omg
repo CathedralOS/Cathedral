@@ -1,0 +1,46 @@
+use {net}/channel.omg;
+use {broker}/service.omg;
+use {broker}/grants.omg;
+
+public machine check(
+) -> bool {
+    mutable b: |service|::Broker;
+    let cap: |channel|::Budget = |channel|::Budget { flows: 2, queued_bytes: 8, bytes_per_second: 10 };
+    let root: u64 = |grants|::issue(@mutable b.grants, 1, 1, 5, 5, cap);
+    let matrix: u64 = |grants|::delegate(@mutable b.grants, 1, root, 2, 5, cap);
+    let a: u64 = |grants|::delegate(@mutable b.grants, 2, matrix, 3, 1, cap);
+    let z: u64 = |grants|::delegate(@mutable b.grants, 2, matrix, 4, 1, cap);
+    let serve: u64 = |grants|::issue(@mutable b.grants, 5, 1, 5, 2, cap);
+    let other: u64 = |grants|::issue(@mutable b.grants, 6, 2, 5, 2, cap);
+    let wrong: u64 = |grants|::issue(@mutable b.grants, 5, 1, 6, 2, cap);
+    let x: u64 = |service|::connect(@mutable b, 3, a, 5, serve);
+    let y: u64 = |service|::connect(@mutable b, 4, z, 5, serve);
+    mutable msg: |channel|::Message;
+    msg.size = 5;
+    msg.bytes[0] = 42;
+    msg.bytes[5] = 255;
+    mutable recv: |channel|::Message;
+    transition {
+        x == 0 || y == 0 || x == y -> false,
+        |grants|::delegate(@mutable b.grants, 3, a, 8, 1, cap) != 0 || |grants|::delegate(@mutable b.grants, 2, matrix, 8, 2, cap) != 0 -> false,
+        |service|::connect(@mutable b, 3, a, 5, serve) != 0 || |service|::send(@mutable b, 4, x, @msg, 1) != 0 -> false,
+        |service|::send(@mutable b, 3, x, @msg, 1) != 1 || |service|::send(@mutable b, 3, x, @msg, 1) != 2 -> false,
+        |service|::send(@mutable b, 4, y, @msg, 1) != 2 || |service|::receive(@mutable b, 4, x, @mutable recv) != 0 -> false,
+        |service|::receive(@mutable b, 5, x, @mutable recv) != 1 || recv.size != 5 || recv.bytes[0] != 42 || recv.bytes[5] != 0 -> false,
+        |service|::receive(@mutable b, 5, x, @mutable recv) != 4 || |service|::send(@mutable b, 4, y, @msg, 1) != 1 -> false,
+        |service|::receive(@mutable b, 5, y, @mutable recv) != 1 || |service|::send(@mutable b, 5, y, @msg, 1) != 2 -> false,
+        |service|::send(@mutable b, 5, y, @msg, 2) != 1 || |service|::revoke(@mutable b, 3, a, z) -> false,
+        !|service|::revoke(@mutable b, 1, root, matrix) || |service|::receive(@mutable b, 4, y, @mutable recv) != 0 -> false,
+        |service|::close(@mutable b, 3, x) || |service|::connect(@mutable b, 3, a, 5, serve) != 0 -> false,
+        |service|::connect(@mutable b, 1, root, 6, other) != 0 || |service|::connect(@mutable b, 1, root, 5, wrong) != 0 -> false,
+        |service|::connect(@mutable b, 9, root, 5, serve) != 0 -> false,
+        _ -> {
+            let fresh: u64 = |grants|::delegate(@mutable b.grants, 1, root, 3, 1, cap);
+            let h: u64 = |service|::connect(@mutable b, 3, fresh, 5, serve);
+            msg.size = 1201;
+            let invalid: bool = |service|::send(@mutable b, 3, h, @msg, 3) == 3;
+            |service|::disconnect(@mutable b, 1);
+            h != 0 && fresh != a && h != x && invalid && !|service|::close(@mutable b, 3, h) && b.grants.slots[serve % 16].open == 0 && b.grants.slots[serve % 16].queued == 0
+        }
+    }
+}
