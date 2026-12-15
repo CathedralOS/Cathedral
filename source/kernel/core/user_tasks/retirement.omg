@@ -1,13 +1,14 @@
 // Rotating reference settlement, finite-wave IPC escrow retirement, frame-batch
-// reclamation, and dead-task closing policy matching
-// source-rs/kernel/core/user_tasks/memory/{references,escrow,retirement,closing}.rs.
+// reclamation, and dead-task closing policy.
 use {omega}/language/core/math/nat.omg;
 use {cathedral_kernel_contracts}/user.omg;
 use {cathedral_kernel_contracts}/memory.omg as kmem;
 use {cathedral_core_ipc}/table.omg as itable;
 use {cathedral_core_ipc}/memory.omg as imem;
-use regions.omg;
-use funding.omg;
+use memory/regions.omg;
+use memory/readers.omg;
+use memory/page_objects.omg;
+use capacity/funding.omg;
 
 public const MAX_TASKS: u64 = |user|::MAX_TASKS; // 31
 public const MAX_REGIONS: u64 = |kmem|::MAX_REGIONS; // 2232
@@ -708,7 +709,7 @@ public machine retirement_settle(
     }
 }
 
-// Finite IPC-discard snapshot retirement (`escrow.rs`).
+// Finite IPC-discard snapshot retirement.
 public machine retirement_escrow_step(
     ret: @mutable Retirement,
     reg: @mutable |regions|::Regions,
@@ -793,7 +794,7 @@ public machine retirement_escrow_step(
     {
         ret.escrow_slots[w] = ret.escrow_slots[w] & bit_not_u64(1u64 << b);
         let slot: u64 = w * 64u64 + b;
-        transition |regions|::regions_drop_read(reg, slot) {
+        transition |readers|::regions_drop_read(reg, slot) {
             |regions|::DropReadOutcome::Some { object } -> set_obj(ret, object),
             |regions|::DropReadOutcome::None -> done()
         }
@@ -857,7 +858,7 @@ public machine retirement_escrow_step(
     }
 }
 
-// Explicit release step (`retirement.rs`): detaches alias on first visit, then
+// Explicit release step: detaches alias on first visit, then
 // reclaims at most FRAME_BATCH pages per visit across suspension.
 public machine retirement_release_step(
     ret: @mutable Retirement,
@@ -898,7 +899,7 @@ public machine retirement_release_step(
         requires slot < MAX_TASKS
         reaches none
     {
-        transition |regions|::regions_access(reg, slot, handle) {
+        transition |page_objects|::regions_access(reg, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> (ReleaseStep::Err { code: code }),
             |regions|::RegionIndexOutcome::Ok { index } -> detach_kind(ret, reg, fund, slot, handle, index)
         }
@@ -931,7 +932,7 @@ public machine retirement_release_step(
         reaches none
     {
         clear_read_map(reg, rslot);
-        _ = |regions|::regions_drop_read(reg, rslot);
+        _ = |readers|::regions_drop_read(reg, rslot);
         ret.has_release[slot] = true;
         ret.releases[slot] = obj;
         step_reclaim(ret, reg, fund, slot, obj)
@@ -967,7 +968,7 @@ public machine retirement_release_step(
         requires slot < MAX_TASKS
         reaches none
     {
-        transition |regions|::regions_release(reg, slot, handle) {
+        transition |page_objects|::regions_release(reg, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> (ReleaseStep::Err { code: code }),
             |regions|::RegionIndexOutcome::Ok { index } -> record_and_reclaim(ret, reg, fund, slot, index)
         }
@@ -1020,7 +1021,7 @@ public machine retirement_release_step(
     }
 }
 
-// Dead-task closing step (`closing.rs`): inherits pending release, scans at most
+// Dead-task closing step: inherits pending release, scans at most
 // SCAN_BATCH entries, preserves escrow-owned unpublished read slots, and cleans
 // at most one page object per visit.
 public machine retirement_closing_step(
@@ -1195,7 +1196,7 @@ public machine retirement_closing_step(
     {
         let unmapped: u64 = pages_if_mapped(reg, obj, was_mapped);
         reg.reads[r_idx].has_mapping = false;
-        _ = |regions|::regions_drop_read(reg, r_idx);
+        _ = |readers|::regions_drop_read(reg, r_idx);
         let st: ReclaimStep = retirement_reclaim_step(ret, reg, fund, obj);
         set_cursor_ret(cursor, obj, !st.done);
         ClosingStep { done: false, refunded: st.refunded, unmapped_pages: unmapped }
@@ -1258,7 +1259,7 @@ public machine retirement_closing_step(
         reaches none
     {
         let unmapped: u64 = pick_pages(was_mapped, pages);
-        |regions|::regions_close(reg, e_idx, slot);
+        |page_objects|::regions_close(reg, e_idx, slot);
         let st: ReclaimStep = retirement_reclaim_step(ret, reg, fund, e_idx);
         set_cursor_ret(cursor, e_idx, !st.done);
         ClosingStep { done: false, refunded: st.refunded, unmapped_pages: unmapped }

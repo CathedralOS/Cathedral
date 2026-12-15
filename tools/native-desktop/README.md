@@ -433,7 +433,7 @@ or fails validation. An existing guest build supplies a sample at
 
 The [reader](preview.omg) opens one snapshot read-only, excluding writers.
 The [image loader](image.omg) uses the kernel's
-[shared decoder](../../source/kernel/core/user_tasks/program.omg), copies the
+[shared decoder](../../source/kernel/core/user_tasks/admission/program.omg), copies the
 initialized bytes, zero-fills the remaining memory and reports the entry,
 stack size and access rights. The loaded image is data in the host. It is
 never entered, granted a service, persisted or installed by this action.

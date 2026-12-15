@@ -126,7 +126,7 @@ input and saves, exercise both budgets and corrupt every reply field.
 
 ## Execution and checks
 
-* [Loader and memory](core/state.omg) use the kernel [program decoder](../../source/kernel/core/user_tasks/program.omg) and
+* [Loader and memory](core/state.omg) use the kernel [program decoder](../../source/kernel/core/user_tasks/admission/program.omg) and
   per-image stack geometry. Reset clears the whole backing. Every memory
   operation checks its full extent and permission, including instruction
   fetch. The loader records the end of the immutable executable segment
