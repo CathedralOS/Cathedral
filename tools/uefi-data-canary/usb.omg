@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) The uefi-rs contributors
+// Modified Omega translation of rust-osdev/uefi-rs c0facddf9ba42b74906a37fca2869e6cdbc8da6a.
+// uefi/src/proto/usb/io.rs. See usb.PORT.md. No firmware pointers or protocol calls.
+use {uefi}/usb.omg as usb;
+
+machine check() -> bool {
+    let plan: |usb|::Control = |usb|::prepare(0, 0, 0, 0, |usb|::Phase::DataIn, 4);
+    let input: |usb|::Endpoint = |usb|::endpoint(1, true);
+    let output: |usb|::Endpoint = |usb|::endpoint(0x81, false);
+    let endpoint: bool = match output { |usb|::Endpoint::Address { value } -> value == 1, _ -> false };
+    let config: |usb|::Input = |usb|::Input::Setup { plan: plan };
+    let bulk: |usb|::Input = |usb|::Input::Bulk { address: input };
+    let interrupt: |usb|::Input = |usb|::Input::Interrupt { address: input };
+    let reply: [u8; 5] = [0xab, 0xab, 0xab, 0xab, 0xff];
+    mutable bytes: [u8; 4];
+    let bounds: bool = !|usb|::receive(config, @reply[..], @mutable bytes[..])
+        && !|usb|::receive(config, @reply[0..3], @mutable bytes[0..3])
+        && !|usb|::receive(|usb|::Input::Bulk { address: output }, @reply[0..4], @mutable bytes[..]) && bytes[0] == 0
+        && |usb|::receive(bulk, @reply[0..3], @mutable bytes[..]) && bytes[2] == 0xab && bytes[3] == 0;
+    bounds && endpoint && received(config) && received(bulk) && received(interrupt)
+        && |usb|::endpoint(0, true) in |usb|::Endpoint::Invalid
+        && |usb|::endpoint(0x90, false) in |usb|::Endpoint::Invalid
+        && fields() && languages()
+}
+
+machine received(pipe: |usb|::Input) -> bool {
+    let reply: [u8; 4] = [0xab, 0xab, 0xab, 0xab];
+    mutable bytes: [u8; 4];
+    |usb|::receive(pipe, @reply[..], @mutable bytes[..])
+        && bytes[0] == 0xab && bytes[1] == 0xab && bytes[2] == 0xab && bytes[3] == 0xab
+}
+
+machine fields() -> bool {
+    let encoded: bool = match |usb|::prepare(0x21, 6, 0x1234, 0xabcd, |usb|::Phase::DataIn, 0x3412) {
+        |usb|::Control::Prepared { direction, setup } -> {
+            let p: [u8; 8] = |usb|::setup_packet(setup);
+            direction.raw == 0 && p[0] == 0xa1 && p[1] == 6 && p[2] == 0x34 && p[3] == 0x12
+                && p[4] == 0xcd && p[5] == 0xab && p[6] == 0x12 && p[7] == 0x34
+        },
+        _ -> false
+    };
+    let out: bool = match |usb|::prepare(0xa1, 0, 0, 0, |usb|::Phase::DataOut, 65535) {
+        |usb|::Control::Prepared { direction, setup } -> direction.raw == 1 && setup.request_type == 0x21 && setup.length == 65535,
+        _ -> false
+    };
+    let none: bool = match |usb|::prepare(0x80, 0, 0, 0, |usb|::Phase::None, 0) {
+        |usb|::Control::Prepared { direction, setup } -> direction.raw == 2 && setup.request_type == 128,
+        _ -> false
+    };
+    encoded && out && none
+        && |usb|::prepare(0, 0, 0, 0, |usb|::Phase::None, 1) in |usb|::Control::Invalid
+        && |usb|::prepare(0, 0, 0, 0, |usb|::Phase::DataIn, 65536) in |usb|::Control::Invalid
+}
+
+machine languages() -> bool {
+    let table: [u8; 5] = [0, 9, 4, 0x11, 4];
+    let last: bool = match |usb|::language(@table[1..5], 1) {
+        |usb|::Language::Id { value } -> value == 0x411,
+        _ -> false
+    };
+    last && |usb|::language(@table[0..0], 0) in |usb|::Language::End
+        && |usb|::language(@table[1..5], 0xffffffffffffffff) in |usb|::Language::End
+        && |usb|::language(@table[..], 0) in |usb|::Language::Invalid
+}

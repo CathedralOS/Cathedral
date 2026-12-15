@@ -1504,6 +1504,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [xHCI transfers and completions](source/platform/drivers/xhci/PORT.md)
     encode Normal and Isoch TRBs and decode Command Completion events.
     The three upstream cases and exhaustive type checks passed.
+  - [x] [USB setup and receive data](source/platform/libraries/uefi/usb.PORT.md)
+    use the dual-licensed uefi-rs pin. Both upstream cases and native
+    control, bulk, interrupt and language-table checks passed.
 - [ ] Port higher-level `uefi` conveniences only where they survive Omega's
   ownership and authority model.  Do not preserve Rust ergonomics as an API
   requirement.
