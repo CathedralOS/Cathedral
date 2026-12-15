@@ -33,7 +33,8 @@ unmatched frames within a bounded attempt count. The same exchange passed
 using the extracted CINE transport with a scheduled linked Chat responder
 and two frozen-page transfers. The Windows desktop built and the Linux
 desktop check under WSL returned success with 51 PASS lines without staged
-CXEs. Live desktop grants and remote authentication remain open.
+CXEs. Live desktop grants and remote authentication remain open pending
+the [peer identity policy](OWNER_QUESTIONS.md#who-may-bind-a-remote-identity-to-a-desktop-network-grant).
 
 Windows IPv4 and IPv6 TCP loopback checks passed with nested withdrawal,
 peer EOF and replacement by an isolated in-memory service. The optional
