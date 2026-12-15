@@ -25,6 +25,11 @@ answer and the resulting device behavior. Include a fixture that hides a
 required device unless the OS claims a foreign identity. Native qualification
 must report that device as unsupported without changing identity.
 
+The [hosted native profile](pipeline/PORT.md#native-identity) supplies
+`"Cathedral"` and advertises no interface groups. Use the completed device
+walk to check each required path. An unavailable path fails that requirement.
+A failed walk retains its own error. Boot and live providers remain separate.
+
 ## Inputs that must remain separate
 
 | Input | Establishes | Does not establish |

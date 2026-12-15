@@ -28,7 +28,38 @@ public data Progress [copy] {
     host_request: |exec|::HostRequest;
     visited: u64;
     initialized_devices: u64;
+    initialized_paths: [|model|::Path; 32];
     steps: u64;
+}
+// A profile can check required paths without invoking a stateful _STA twice.
+// Initialization alone cannot establish hardware support or grant access.
+public data Requirement [copy] {
+    case Incomplete;
+    case Unavailable;
+    case Initialized;
+}
+public machine requirement(
+    progress: @Progress,
+    path: |model|::Path
+) -> Requirement {
+    transition progress.outcome in Outcome::Complete && progress.initialized_devices <= 32 && path.absolute && path.count > 0 && |names|::path_valid(path) {
+        true -> find_initialized(progress, path, 0),
+        false -> Requirement::Incomplete
+    }
+}
+machine find_initialized(
+    progress: @Progress,
+    path: |model|::Path,
+    index: u64
+) -> Requirement
+    requires index <= 32
+    terminates by 32 - index
+{
+    transition {
+        index >= 32 || index >= progress.initialized_devices -> Requirement::Unavailable,
+        |names|::path_equal(progress.initialized_paths[index], path) -> Requirement::Initialized,
+        _ -> find_initialized(progress, path, index + 1)
+    }
 }
 // All methods, including the two root initializers, draw from one budget.
 // Each visit belongs to the namespace snapshot taken after the root initializers.
@@ -75,8 +106,7 @@ machine start(
                 true -> {
                     _ = run_named(state, bus, INI, size, budget, @mutable progress);
                 },
-                false -> {
-                }
+                false -> {}
             };
             let snapshot: |model|::Namespace = state.store.space;
             let first: |walk|::Visit = |walk|::begin(@snapshot);
@@ -99,12 +129,10 @@ machine visit(
     terminates by 32 - count
 {
     transition progress.outcome in Outcome::Complete {
-        false -> {
-        },
+        false -> {},
         true ->
             match cursor {
-                |walk|::Visit::End -> {
-                },
+                |walk|::Visit::End -> {},
                 |walk|::Visit::Failure { reason } -> {
                     progress.outcome = Outcome::NamespaceFailure { reason: reason };
                 },
@@ -145,10 +173,19 @@ machine process_device(
             _ = run_named(state, scope, INI, size, budget, progress);
             match progress.outcome in Outcome::Complete {
                 true -> {
-                    progress.initialized_devices = progress.initialized_devices +% 1;
+                    let index: u64 = progress.initialized_devices;
+                    match index < 32 {
+                        true -> {
+                            progress.initialized_paths[index] = scope;
+                            progress.initialized_devices = index + 1;
+                        },
+                        false -> {
+                            progress.path = scope;
+                            progress.outcome = Outcome::NamespaceFailure { reason: |model|::Outcome::Capacity };
+                        }
+                    };
                 },
-                false -> {
-                }
+                false -> {}
             };
             true
         },

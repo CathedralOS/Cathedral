@@ -78,6 +78,13 @@ before interpreting the original Q35 methods. Its answer is diagnostic.
 There is no route installation, Operation Region provider or general AML
 service. The desktop supplies no interpreter.
 
+The hosted [native profile](source/platform/libraries/acpi/pipeline/PORT.md#native-identity)
+can install a read-only `_OS` of `"Cathedral"` and an `_OSI` that claims no
+interface groups before loading any firmware. On Linux x86-64 with Omega
+`51901d1fca68`, the method suite checked both Integer widths, including a
+required device hidden under this identity. The loader and operator suites
+also passed. The EDU snapshot driver still uses its existing profile.
+
 The [AML compatibility policy](wiki/spec/boot/firmware_compatibility.md#resolving-aml-compatibility-questions)
 uses ACPICA to settle ambiguous behavior within existing authority and
 resource limits. Both named Buffer Store decisions are implemented. The

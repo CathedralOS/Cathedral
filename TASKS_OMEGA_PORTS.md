@@ -410,6 +410,11 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+ACPI-004 now has an opt-in [native identity](source/platform/libraries/acpi/pipeline/PORT.md#native-identity)
+before module loading. The device walk records initialized paths, so a
+profile can report a missing required device without retrying initialization.
+No interface groups or live providers are enabled.
+
 Pending normal, banked and indexed Field stores retain the evaluated String
 or Buffer before its declaring method retires. The runner reports the source
 and target registers at both AML widths. [Execution and fixtures](source/platform/libraries/acpi/interpreter/execution/PORT.md)

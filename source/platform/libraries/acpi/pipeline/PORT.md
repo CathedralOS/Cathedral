@@ -132,8 +132,7 @@ integer, its alias, a one-argument method, a device, a region, a field, two
 missing leaves, a missing ancestor and a method that refers to a missing
 object. ACPICA 20250404 also returned 42 and 49 for the method and alias and
 reported AE_NOT_FOUND inside the failing method. The Cathedral suite checks
-both DSDT Integer widths. Native host methods require the firmware identity
-policy and an adapter. [Executable fixture](../../../../../tools/acpi-method-canary/optional_evaluation.omg)
+both DSDT Integer widths. [Executable fixture](../../../../../tools/acpi-method-canary/optional_evaluation.omg)
 
 ## Device initialization
 
@@ -154,6 +153,14 @@ private names retire. Earlier AML effects remain in the Program. A second attemp
 reports `AlreadyStarted`. Invalid input bounds or a mismatched DSDT width
 are rejected before the stage starts. Region reads stop at the existing
 service boundary. The live kernel has no automatic invocation of this stage.
+
+`device_initialization::requirement` looks up an absolute device path in
+the completed walk. It returns `Initialized` for a present device after its
+optional initializer succeeds, and `Unavailable` for an absent, pruned or
+missing device. An invalid path, failed walk or repeated attempt returns
+`Incomplete`, even if earlier devices initialized. Retaining up to 32 paths
+avoids running a potentially stateful status method again. A successful
+lookup does not establish that a driver or the hardware works.
 
 In a 365-byte DSDT, the root, bus and four device initializers wrote the trace
 `0x123469` under ACPICA 20250404. Pinned Rust wrote `0x1239`. Its combined
@@ -237,6 +244,32 @@ object. ACPICA and the pinned Rust interpreter return type 9 through both
 names in an 89-byte DSDT. Obtaining
 ownership also requires the shared FACS handshake and the host mutex.
 [Global Lock contract](../ADAPTER.md#facs-global-lock-exchange) · [Executable checks](../../../../../tools/acpi-method-canary/predefined_lock.omg)
+
+### Native identity
+
+To select the [native profile](../ADAPTER.md#firmware-identity), call
+[`native_identity::prepare`](native_identity.omg) with a reserved source
+unit, the DSDT Integer width and the Debug policy. Check for `Loaded` before
+appending the checked DSDT and SSDT terms with distinct source units through
+[`secondary_tables`](secondary_tables.omg). The initial namespace uses 10 of
+32 entries and four of 64 objects. The definitions occupy 25 of 1,024 source
+bytes and one of 16 units. The ordinary firmware loader remains unprofiled.
+
+The adapter defines the String `_OS` as `"Cathedral"` and a one-argument
+`_OSI` method that returns Zero. No interface group is approved. The ordinary
+dispatcher checks arity and charges for execution, including calls during
+module loading. The four predefined objects are read-only by object ID, so
+an alias cannot change the answer. Replacement declarations fail the table
+load. The driver cannot retry initialization with different answers.
+
+The [identity fixture](../../../../../tools/acpi-method-canary/native_profile.omg)
+uses a module-level query and two devices. With ACPICA 20250404 defaults,
+`Windows 2015` returned Ones, `HIDE` initialized and `SHOW` stayed absent.
+For a control at each DSDT width, substituting `OSID` and `QRY0` for ACPICA's
+reserved objects let the same firmware run with the Cathedral String and a
+method returning Zero. Only `SHOW` initialized and the trace changed from
+1 to 2. Cathedral uses the reserved names directly. The profile must report
+a required `HIDE` as unavailable and leave the active identity unchanged.
 
 ## Loading a definition block from an AML Buffer
 
