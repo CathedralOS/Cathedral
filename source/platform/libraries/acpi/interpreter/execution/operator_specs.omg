@@ -76,27 +76,58 @@ public machine value_count(
         _ -> (255)
     }
 }
-// Decode and retirement must agree on whether the current position takes
-// a location. Increment and Decrement read the location before writing and
-// cannot take a reference returned by DerefOf as the value to increment.
+// ACPI 6.6 chapter 20. A NameString can denote a value, a retained
+// location, or the optional source of CondRefOf. A Match code is raw data.
+// Package element lists have their own bounded parser.
+public data OperandRole [copy] {
+    case TermArg;
+    case SuperName;
+    case SimpleName;
+    case OptionalName;
+    case Target;
+    case LoadName;
+    case MatchCode;
+    case Complete;
+}
+
+public machine role(
+    op: @|execution_model|::Operation
+) -> OperandRole {
+    let code: u64 = op.opcode;
+    transition {
+        op.count < op.value_arity ->
+            match {
+                code == 0x89 && (op.count == 1 || op.count == 3) -> OperandRole::MatchCode,
+                code == 0x5b20 && op.count == 0 -> OperandRole::LoadName,
+                (code == 0x86 || (code >= 0x5b23 && code <= 0x5b27)) && op.count == 0 -> OperandRole::SuperName,
+                _ -> OperandRole::TermArg
+            },
+        op.count - op.value_arity >= op.target_arity -> OperandRole::Complete,
+        code == 0x5b12 && op.count == 0 -> OperandRole::OptionalName,
+        code == 0x9d -> OperandRole::SimpleName,
+        code == 0x70 || code == 0x71 || code == 0x75 || code == 0x76 || code == 0x87 -> OperandRole::SuperName,
+        _ -> OperandRole::Target
+    }
+}
+
+machine reference_expression(
+    code: u64
+) -> bool {
+    code == 0x71 || code == 0x83 || code == 0x88
+}
+// Decode and retirement use the same grammar. A reference in a value
+// position stays first-class. Only a pending output consumes its location.
 machine computed_destination(
     op: @|execution_model|::Operation,
     expression: u64
 ) -> bool {
+    let position: OperandRole = role(op);
     transition {
-        op.count < op.value_arity || op.count - op.value_arity >= op.target_arity -> false,
-        expression == 0x88 -> indexed_destination(op.opcode, op.count),
-        expression == 0x83 -> op.opcode != 0x75 && op.opcode != 0x76 && indexed_destination(op.opcode, op.count),
+        op.count < op.value_arity || position == OperandRole::Complete -> false,
+        op.opcode == 0x75 || op.opcode == 0x76 -> expression == 0x88 || expression == 0x71,
+        op.opcode == 0x70 || position == OperandRole::Target -> reference_expression(expression),
         _ -> false
     }
-}
-// SimpleName and the source of CondRefOf retain their own operand grammar.
-machine indexed_destination(
-    opcode: u64,
-    operand: u64
-) -> bool {
-    (opcode == 0x5b12 && operand == 1) || opcode == 0x5b20 || opcode == 0x70 || (opcode >= 0x72 && opcode <= 0x82) || opcode == 0x84 || opcode == 0x85
-        || opcode == 0x88 || (opcode >= 0x96 && opcode <= 0x99) || opcode == 0x9c || opcode == 0x9e || opcode == 0x5b28 || opcode == 0x5b29
 }
 
 public machine target_count(

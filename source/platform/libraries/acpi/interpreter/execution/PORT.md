@@ -456,6 +456,29 @@ and the errors for byte destinations and out-of-range package slots. The
 pinned Rust evaluator reports StoreToInvalidReferenceType for both stores.
 [Reference target fixture](../../../../../../tools/acpi-method-canary/indexed_references.omg)
 
+### Operand roles and RefOf destinations
+
+[OperandRole](operator_specs.omg) adapts ResolveBehaviour and
+[the operand selection rule](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L2996)
+to the bounded operation stack. Decode distinguishes values, SimpleName,
+SuperName, the conditional source of CondRefOf and optional targets. Match
+comparison bytes and the Load NameString have separate roles. The bounded
+[Package parser](package_literals.omg) consumes member lists directly.
+
+When an output accepts RefOf, [retirement](reference_of.omg) passes the
+resolved location to its parent. A Local or Arg stays a frame binding.
+In a value position RefOf still produces a reference. Increment and
+Decrement reject the explicit reference as an unsupported operand.
+CopyObject still requires a SimpleName.
+
+The 223-byte [REFTARG TermList](../../../../../../tools/acpi-method-canary/reference_destinations.omg)
+was compiled by iASL 20250404 with optimizations off. At both widths
+ACPIExec and the native suite returned 0x22 through an alias, 0x23 from
+the Add case, 23 decimal combining the Divide results, 0x42 and 0x55
+through Local0 and Arg0, and 0xba through a byte field. The following
+DerefOf read the saved remainder of 2. Increment failed with
+AE_AML_OPERAND_TYPE in ACPICA and UnsupportedValue in Cathedral.
+
 ### Saved Index references
 
 The bounded [Index executor](index_execution.omg) adapts `do_index` from
