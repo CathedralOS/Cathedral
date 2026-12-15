@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use {pipeline}/pci_field_words.omg as words;
+use {pipeline}/normal_store_pass.omg as stores;
 use {pipeline}/pci_field_location.omg as field_location;
 use {pipeline}/module_initialization.omg as init;
 use {pipeline}/program.omg;
@@ -48,6 +50,8 @@ machine width(size: |integers|::IntegerSize) -> bool {
     let wrap: bool = query(@mutable own.program, dev, 0x50415257, 128) in |field_location|::Location::OutsideFunction;
     let qword: bool = query(@mutable own.program, dev, 0x30445751, 128) in |field_location|::Location::UnsupportedWidth;
     let memory: bool = query(@mutable own.program, dev, 0x30535953, 128) in |field_location|::Location::UnsupportedField;
+    let locked: u64 = |fixture|::region(@own.program, dev, 0x3044494d);
+    let refused: bool = |words|::begin(@own.program, |exec|::FieldOperand::Read { object: locked }, 128, 11) in |words|::Admission::RequiresGlobalLock;
     let untouched: bool = |methods|::number(|methods|::call(@mutable own.program, size, |fixture|::READ), 0);
     let last: bool = match query(@mutable own.program, dev, 0x3044494d, 128) {
         |field_location|::Location::Located { base, geometry, address } ->
@@ -62,9 +66,21 @@ machine width(size: |integers|::IntegerSize) -> bool {
         |field_location|::Location::AddressFailure { observation } -> |fixture|::failure(observation, |exec|::ExecutionOutcome::WorkLimit),
         _ -> false
     };
-    original && own.outcome in |init|::InitializationOutcome::Loaded && bad_end && unaligned && wrap && qword && memory && untouched && last && once && budget
+    original && altered(@pinned.program, id) && refused && own.outcome in |init|::InitializationOutcome::Loaded && bad_end && unaligned && wrap && qword && memory && untouched && last && once && budget
 }
 machine query(state: @mutable |program|::Program, scope: |model|::Path, name: u32, budget: u64) -> |field_location|::Location {
     let id: u64 = |fixture|::region(state, scope, name);
     |field_location|::locate(state, id, budget)
+}
+
+machine altered(state: @|program|::Program, id: u64) -> bool {
+    let pending: |exec|::FieldOperand = |exec|::FieldOperand::Store { object: id, value: 0xa5 };
+    transition |words|::begin(state, pending, 128, 12) {
+        |words|::Admission::Store { source,.. } -> {
+            mutable changed: |words|::Source = source;
+            changed.region.base = 4095;
+            |words|::pass(@changed, 0, 12) in |stores|::Pass::InvalidGeometry
+        },
+        _ -> false
+    }
 }

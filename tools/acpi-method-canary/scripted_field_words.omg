@@ -17,6 +17,12 @@ use {pipeline}/normal_store_pass.omg as stores;
 use method_regions.omg as methods;
 use indirect_words.omg as indirect;
 use pci_method_words.omg as pci_words;
+use {pipeline}/pci_field_words.omg as protocol;
+
+data Source [copy] {
+    case Linear(request: |fields|::Request, size: |integers|::IntegerSize);
+    case Pci(source: |protocol|::Source);
+}
 
 data Word [copy] {
     pci_function: u32;
@@ -118,27 +124,19 @@ machine access(
     correlation: u64
 ) -> |exec|::ExecutionOutcome {
     let request: |fields|::Request = |fields|::snapshot(@state.store.space, frame.field_operand);
-    let at: u64 = $used;
+    let pci: bool = match request {
+        |fields|::Request::Normal { region,.. } -> region.space in |regions|::Space::PciConfig,
+        _ -> false
+    };
     transition {
-        at < words.length && words[at].space in |regions|::Space::PciConfig -> {
-            let pair: bool = frame.field_value_resume in |exec|::FieldValueResume::Update || frame.field_value_resume in |exec|::FieldValueResume::Quotient;
-            let outcome: |exec|::ExecutionOutcome = |pci_words|::service(state, frame, words[at]);
-            match outcome == |exec|::ExecutionOutcome::Success || (pair && frame.field_value_resume in |exec|::FieldValueResume::Stored) {
-                true -> {
-                    $used = at + 1;
-                },
-                false -> {
-                }
-            };
-            outcome
-        },
+        pci -> |pci_words|::service(state, frame, words, used, correlation),
         |field_completion|::readable(frame) -> {
             let result: |reads|::Step = match request {
                 |fields|::Request::Normal { .. } ->
                     match |reads|::begin(@request, frame.size, correlation) {
                         |reads|::Admission::Ready { transfer,.. } -> {
                             mutable current: |reads|::Transfer = transfer;
-                            collect(@mutable current, words, used, 257)
+                            collect(@mutable current, 0, words, used, 257)
                         },
                         _ -> |reads|::Step::Invalid
                     },
@@ -149,7 +147,10 @@ machine access(
         frame.field_value_resume in |exec|::FieldValueResume::Stored || frame.field_value_resume in |exec|::FieldValueResume::Quotient
             || frame.field_value_resume in |exec|::FieldValueResume::PreparedBytes -> {
             let finished: bool = match request {
-                |fields|::Request::Normal { region,.. } -> passes(@request, frame.size, region.space, words, used, 0, correlation),
+                |fields|::Request::Normal { region,.. } -> {
+                    let source: Source = Source::Linear { request: request, size: frame.size };
+                    passes(@source, 0, region.space, words, used, 0, correlation)
+                },
                 _ -> |indirect|::store(@request, frame.size, words, used, correlation)
             };
             match finished {
@@ -163,6 +164,7 @@ machine access(
 
 machine collect(
     current: @mutable |reads|::Transfer,
+    function: u32,
     words: @[Word],
     used: @mutable u64,
     left: u64
@@ -176,10 +178,10 @@ machine collect(
             match at < words.length && left > 0 {
                 true -> {
                     let word: Word = words[at];
-                    transition matches(word, current.region.space, false, request.address, request.width) && |reads|::accept(current, request, word.value) {
+                    transition word_matches(word, current.region.space, function, false, request.address, request.width) && |reads|::accept(current, request, word.value) {
                         true -> {
                             $used = at + 1;
-                            collect(current, words, used, left - 1)
+                            collect(current, function, words, used, left - 1)
                         },
                         false -> |reads|::Step::Invalid
                     }
@@ -191,8 +193,8 @@ machine collect(
 }
 
 machine passes(
-    request: @|fields|::Request,
-    size: |integers|::IntegerSize,
+    source: @Source,
+    function: u32,
     space: |regions|::Space,
     words: @[Word],
     used: @mutable u64,
@@ -202,14 +204,18 @@ machine passes(
     requires ordinal <= 2048
     terminates by 2048 - ordinal
 {
-    transition |stores|::begin(request, size, ordinal, correlation) {
+    let pass: |stores|::Pass = match source {
+        Source::Linear { request, size } -> |stores|::begin(@request, size, ordinal, correlation),
+        Source::Pci { source as pci } -> |protocol|::pass(@pci, ordinal, correlation)
+    };
+    transition pass {
         |stores|::Pass::End { total } -> (ordinal == total),
         |stores|::Pass::Ready { base, total, transfer } ->
             match ordinal < total && total <= 2048 && ordinal < 2048 {
                 true -> {
                     mutable current: |tx|::WriteTransfer = transfer;
-                    transition send(@mutable current, space, base, words, used, 514) {
-                        true -> passes(request, size, space, words, used, ordinal + 1, correlation),
+                    transition send(@mutable current, space, base, function, words, used, 514) {
+                        true -> passes(source, function, space, words, used, ordinal + 1, correlation),
                         false -> false
                     }
                 },
@@ -223,6 +229,7 @@ machine send(
     current: @mutable |tx|::WriteTransfer,
     space: |regions|::Space,
     base: u64,
+    function: u32,
     words: @[Word],
     used: @mutable u64,
     left: u64
@@ -237,7 +244,7 @@ machine send(
                 true -> {
                     let word: Word = words[at];
                     let writing: bool = request.kind in |tx|::RequestKind::Write;
-                    let same: bool = matches(word, space, writing, base + request.offset, request.width) && (!writing || request.value == word.value);
+                    let same: bool = word_matches(word, space, function, writing, base + request.offset, request.width) && (!writing || request.value == word.value);
                     transition same {
                         false -> false,
                         true -> {
@@ -248,7 +255,7 @@ machine send(
                             transition |write|::complete(current, reply) == |tx|::Acceptance::Accepted {
                                 true -> {
                                     $used = at + 1;
-                                    send(current, space, base, words, used, left - 1)
+                                    send(current, space, base, function, words, used, left - 1)
                                 },
                                 false -> false
                             }
@@ -274,4 +281,20 @@ machine matches(
         _ -> false
     };
     same_space && word.writing == writing && word.address == address && word.width == width
+}
+
+machine word_matches(
+    word: Word,
+    space: |regions|::Space,
+    function: u32,
+    writing: bool,
+    address: u64,
+    width: u64
+) -> bool {
+    transition space in |regions|::Space::PciConfig {
+        true -> word.space in |regions|::Space::PciConfig && word.pci_function == function
+            && word.address == address && word.width == width && word.writing == writing
+            && ((width == 1 && word.value <= 0xff) || (width == 2 && word.value <= 0xffff) || (width == 4 && word.value <= 0xffffffff)),
+        false -> matches(word, space, writing, address, width)
+    }
 }
