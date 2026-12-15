@@ -4,6 +4,10 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The harness checks kernel-arch and hardware-facts directly. Nine import-only
+projects and a constant-return paging stub have been retired. The behavioral
+[page table checks](wiki/tools/checks/canaries.md) remain.
+
 The refactored dispatcher passed QEMU smoke and both matrix-desktop-test
 boots. The split installer produced the same disk bytes as its predecessor
 on the two-program desktop fixture. The [timer wake and page-entry codec](wiki/tools/checks/canaries.md)
