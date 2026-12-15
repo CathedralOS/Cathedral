@@ -1,3 +1,4 @@
+use chat.omg;
 use {omega}/language/core/authority/time_authority.omg as time;
 use {omega}/language/core/process/process_exit.omg as process;
 use {system}/families/windows/gui_host.omg as gui;
@@ -29,6 +30,7 @@ use sandbox.omg;
 use image.omg;
 
 public boundary trait Clock {
+    machine milliseconds() -> u64 reaches |time|::ClockObservation;
     machine sleep(milliseconds: u32) reaches |time|::ClockObservation + |time|::ExecutionDelay;
 }
 
@@ -59,6 +61,13 @@ data Desktop {
 }
 
 machine entry_start() blocks? terminates? {
+    match |chat|::requested() {
+        true -> {
+            chat_window();
+            |process|::ProcessExit::exit_process(0);
+        },
+        false -> {}
+    };
     match |branch_checks|::requested() {
         true -> {
             let code: i32 = blocks? |branch_checks|::verify();
@@ -852,4 +861,59 @@ machine paint(window: u64, s: @|screen|::Screen, x: i32, y: i32, w: i32, h: i32,
     };
     _ = |win|::Display::blit(device, x, y, w, h, 0, 0, columns, rows, @s.pixels, @info, 0, 0x00cc0020);
     _ = |gui|::WindowsGuiHost::release_dc(window, device);
+}
+
+// A separate temporary workspace keeps Chat out of the saved desktop and
+// gives it no host network, file picker or storage operations.
+machine chat_window() terminates? {
+    mutable desk: |chat|::Desk;
+    mutable s: |screen|::Screen;
+    let class_name: [u8; 7] = [35,51,50,55,55,48,0];
+    let title: [u8; 17] = [67,97,116,104,101,100,114,97,108,32,45,32,67,104,97,116,0];
+    let window: u64 = |gui|::WindowsGuiHost::window_create_client(@class_name[..], @title[..], 0x10cf0000, 60, 60, 800, 600);
+    |chat|::select(@mutable desk, 1);
+    s.dirty = true;
+    transition { _ -> chat_events(window, @mutable desk, @mutable s) }
+}
+machine chat_events(window: u64, desk: @mutable |chat|::Desk, s: @mutable |screen|::Screen) terminates? {
+    mutable msg: |gui|::WindowsMessage;
+    let received: bool = |gui|::WindowsGuiHost::pump_message(@mutable msg);
+    let kind: u64 = |gui|::windows_message_kind(@msg);
+    let key: u64 = |gui|::windows_message_word_parameter(@msg);
+    transition {
+        window == 0 || !|gui|::WindowsGuiHost::is_window(window) -> {},
+        received && (kind == 16 || kind == 18 || (kind == 273 && (key & 0xffff) == 2)) -> {
+            _ = |gui|::WindowsGuiHost::window_destroy(window);
+        },
+        _ -> {
+            mutable client: |gui|::WindowsRectangle;
+            _ = |gui|::WindowsGuiHost::client_rectangle(window, @mutable client);
+            let f: |viewport|::Frame = |viewport|::fit(client.right, client.bottom, |viewport|::baseline());
+            let now: u64 = Clock::milliseconds();
+            match received && |gui|::windows_message_window(@msg) == window {
+                true -> {
+                    let raw: u64 = msg.words[3];
+                    match kind != 513 || |viewport|::inside(f, raw) {
+                        true -> {
+                            let p: u64 = |viewport|::map(f, raw);
+                            |chat|::input(desk, kind, key, p & 0xffff, p >> 16, now);
+                        },
+                        false -> {}
+                    };
+                    s.dirty = s.dirty || kind == 5 || kind == 15 || kind == 256 || kind == 258 || kind == 513;
+                },
+                false -> {}
+            };
+            match |chat|::poll(desk, now) || s.dirty {
+                true -> {
+                    |chat|::draw(desk, s);
+                    present(window, s, f, client.right, client.bottom);
+                    s.dirty = false;
+                },
+                false -> {}
+            };
+            match !received { true -> Clock::sleep(8), false -> {} };
+            transition { _ -> chat_events(window, desk, s) }
+        }
+    }
 }

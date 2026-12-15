@@ -1,0 +1,55 @@
+use {app}/conversation.omg as app;
+use {net}/channel.omg;
+use routes.omg;
+
+public data Session {
+    alice: |app|::Chat;
+    bob: |app|::Chat;
+    route: |routes|::Route;
+}
+
+public machine submit(
+    s: @mutable Session,
+    bob: bool,
+    now: u64
+) -> u64 {
+    transition bob {
+        true -> submit_one(@mutable s.bob, @mutable s.route, |routes|::BOB, now),
+        false -> submit_one(@mutable s.alice, @mutable s.route, |routes|::ALICE, now)
+    }
+}
+
+machine submit_one(
+    c: @mutable |app|::Chat,
+    r: @mutable |routes|::Route,
+    caller: u64,
+    now: u64
+) -> u64 {
+    mutable m: |channel|::Message;
+    transition {
+        !|app|::prepare(c, @mutable m) -> |channel|::EMPTY,
+        _ -> {
+            let result: u64 = |routes|::send(r, caller, @m, now);
+            match result == |channel|::OK {
+                true -> |app|::accepted(c),
+                false -> {}
+            };
+            result
+        }
+    }
+}
+
+public machine poll(
+    s: @mutable Session,
+    now: u64
+) -> bool {
+    mutable m: |channel|::Message;
+    let a: bool = |routes|::take(@mutable s.route, |routes|::ALICE, @mutable m, now) && |app|::deliver(@mutable s.alice, @m);
+    transition {
+        s.route.peer == |routes|::ECHO && |routes|::take(@mutable s.route, |routes|::ECHO, @mutable m, now) -> {
+            _ = |routes|::send(@mutable s.route, |routes|::ECHO, @m, now);
+            true
+        },
+        _ -> (|routes|::take(@mutable s.route, |routes|::BOB, @mutable m, now) && |app|::deliver(@mutable s.bob, @m)) || a
+    }
+}

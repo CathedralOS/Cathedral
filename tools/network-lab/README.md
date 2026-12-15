@@ -20,6 +20,22 @@ omega build --target windows_x86_64 --build-dir build/tools/network-lab tools/ne
 
 The Windows lab binds two ephemeral loopback datagram sockets. A short receive timeout makes missing replies fail the check. The guest desktop and Store receive no network authority.
 
+## Chat routing
+
+The [two-pane workspace](../native-desktop/README.md#try-the-two-chat-panes)
+and [routing checks](rooms/main.omg) share the same Chat app and broker.
+Run the checks on Linux x86-64 with the commands below. Success is silent.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/chat-rooms tools/network-lab/rooms/build.omg
+build/chat-rooms/omega-program
+```
+
+The checks include simultaneous sends, history wrap, malformed input,
+backpressure, six levels of delegation on each side, delay, stale handles,
+withdrawal and an independently required Bob endpoint refusing an echo
+substitute. Local endpoint numbers are scoped to this broker.
+
 ## Run the guest and peer separately
 
 Build the lab above and the harness in the next section first. Run the Windows peer in one terminal, then start the guest in another. The peer waits up to five minutes per receive. The [CINE adapter](cine.omg) runs Chat on an isolated client/provider pair using the [desktop transport](../native-desktop/transport/bus.omg). The linked client receives a frozen page through the scheduled kernel session. Only the Windows provider opens a socket. This command runs a console lab independently of the desktop and saved workspace.

@@ -1,0 +1,85 @@
+use {omega}/language/core/math/nat.omg;
+use {app}/conversation.omg as app;
+use {room}/routes.omg;
+use {room}/session.omg;
+use {broker}/service.omg;
+use {net}/channel.omg;
+
+public machine entry() crashes? Trap {
+    mutable s: |session|::Session;
+    validate();
+    transition {
+        !|routes|::replace(@mutable s.route, 1, 1, false, false, true) -> { crash Trap; },
+        _ -> check(@mutable s)
+    }
+}
+machine check(s: @mutable |session|::Session) crashes? Trap {
+    |app|::edit(@mutable s.alice, 65);
+    |app|::edit(@mutable s.bob, 66);
+    transition {
+        |session|::submit(s, false, 0) != 1 || s.bob.count != 0 || s.bob.draft.length != 1 -> { crash Trap; },
+        |session|::submit(s, true, 0) != 1 || !|session|::poll(s, 0) -> { crash Trap; },
+        s.bob.history[1].bytes[0] != 65 || s.alice.history[1].bytes[0] != 66 || s.alice.history[1].mine -> { crash Trap; },
+        _ -> replacement(s)
+    }
+}
+machine replacement(s: @mutable |session|::Session) crashes? Trap {
+    let stale: u64 = s.route.flow;
+    mutable m: |channel|::Message;
+    m.size = 1;
+    m.bytes[0] = 88;
+    |app|::edit(@mutable s.alice, 67);
+    transition {
+        !|routes|::replace(@mutable s.route, 6, 6, true, false, true) -> { crash Trap; },
+        |service|::send(@mutable s.route.broker, 2, stale, @m, 1) != 0 -> { crash Trap; },
+        |session|::submit(s, false, 1000) != 1 || |session|::poll(s, 1749) -> { crash Trap; },
+        !|session|::poll(s, 1750) || s.bob.history[2].bytes[0] != 67 -> { crash Trap; },
+        _ -> revoke(s)
+    }
+}
+machine revoke(s: @mutable |session|::Session) crashes? Trap {
+    |app|::edit(@mutable s.alice, 68);
+    let result: u64 = |session|::submit(s, false, 2000);
+    |app|::edit(@mutable s.alice, 69);
+    transition {
+        result != 1 || |session|::submit(s, false, 2001) != |channel|::BUSY -> { crash Trap; },
+        |routes|::replace(@mutable s.route, 1, 1, false, true, true) -> { crash Trap; },
+        |session|::submit(s, false, 3000) != 0 || |session|::poll(s, 3000) || s.alice.draft.length != 1 -> { crash Trap; },
+        !|routes|::replace(@mutable s.route, 2, 3, false, true, false) -> { crash Trap; },
+        |session|::submit(s, false, 3100) != 1 || !|session|::poll(s, 3100) || !|session|::poll(s, 3101) -> { crash Trap; },
+        s.bob.count != 3 || s.alice.history[5].bytes[0] != 69 -> { crash Trap; },
+        _ -> {}
+    }
+}
+machine validate() crashes? Trap {
+    mutable c: |app|::Chat;
+    mutable m: |channel|::Message;
+    m.size = 35;
+    let oversized: bool = |app|::deliver(@mutable c, @m);
+    m.size = 1;
+    m.bytes[0] = 13;
+    let invalid: bool = |app|::deliver(@mutable c, @m);
+    |app|::edit(@mutable c, 81);
+    |app|::edit(@mutable c, 8);
+    transition {
+        oversized || invalid || c.count != 0 || |app|::prepare(@c, @mutable m) -> { crash Trap; },
+        _ -> history(@mutable c, @mutable m, 0)
+    }
+}
+machine history(c: @mutable |app|::Chat, m: @mutable |channel|::Message, i: u64)
+    terminates by (i, 10u64) -> |nat|::Nat::BoundedDistance
+    crashes? Trap
+{
+    m.size = 1;
+    transition {
+        i >= 10 && c.count == 8 && c.history[0].bytes[0] == 73 && c.history[1].bytes[0] == 74 -> {},
+        i >= 10 -> { crash Trap; },
+        _ -> {
+            m.bytes[0] = (65 + i) as u8;
+            transition |app|::deliver(c, m) {
+                true -> history(c, m, i + 1),
+                false -> { crash Trap; }
+            }
+        }
+    }
+}

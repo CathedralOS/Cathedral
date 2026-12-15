@@ -1,0 +1,134 @@
+// Hosted parent policy. Each branch receives only its side of a duplex flow.
+// Matrix principals 10..15 and 20..25 delegate to distinct Chat leaves.
+use {broker}/grants.omg;
+use {broker}/service.omg;
+use {net}/channel.omg;
+use {omega}/language/core/math/nat.omg;
+
+public const ALICE: u64 = 2;
+public const BOB: u64 = 3;
+public const ECHO: u64 = 4;
+public data Route {
+    broker: |service|::Broker;
+    flow: u64;
+    peer: u64;
+    delayed: bool;
+    due: [u64; 2];
+}
+
+public machine stop(
+    r: @mutable Route
+) {
+    |service|::disconnect(@mutable r.broker, 1);
+    r.flow = 0;
+    r.peer = 0;
+    r.due[0] = 0;
+    r.due[1] = 0;
+}
+
+// Keep broker generations across replacement, including failed attempts.
+// A caller with an independent binding refuses the synthetic endpoint.
+public machine replace(
+    r: @mutable Route,
+    left: u64,
+    right: u64,
+    delayed: bool,
+    simulated: bool,
+    require_bob: bool
+) -> bool {
+    stop(r);
+    transition {
+        left == 0 || right == 0 || left > 6 || right > 6 || (simulated && require_bob) -> false,
+        _ -> {
+            let budget: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 68, bytes_per_second: 256 };
+            let target: u64 = match simulated {
+                true -> ECHO,
+                false -> BOB
+            };
+            let a: u64 = branch(@mutable r.broker.grants, budget, 10, left, ALICE, |channel|::REACH);
+            let b: u64 = branch(@mutable r.broker.grants, budget, 20, right, target, |channel|::SERVE);
+            let flow: u64 = |service|::connect(@mutable r.broker, ALICE, a, target, b);
+            transition flow == 0 {
+                true -> {
+                    stop(r);
+                    false
+                },
+                false -> {
+                    r.peer = target;
+                    r.flow = flow;
+                    r.delayed = delayed;
+                    true
+                }
+            }
+        }
+    }
+}
+
+machine branch(
+    t: @mutable |grants|::Table,
+    budget: |channel|::Budget,
+    first: u64,
+    depth: u64,
+    leaf: u64,
+    right: u64
+) -> u64 {
+    let root: u64 = |grants|::issue(t, 1, 1, 1, right | |channel|::DELEGATE, budget);
+    descend(t, budget, first, depth, leaf, right, 1, root)
+}
+machine descend(
+    t: @mutable |grants|::Table,
+    budget: |channel|::Budget,
+    next: u64,
+    depth: u64,
+    leaf: u64,
+    right: u64,
+    owner: u64,
+    grant: u64
+) -> u64
+    terminates by depth -> |nat|::Nat::Descending
+{
+    transition {
+        grant == 0 -> 0,
+        depth == 0 -> |grants|::delegate(t, owner, grant, leaf, right, budget),
+        _ -> {
+            let child: u64 = |grants|::delegate(t, owner, grant, next, right | |channel|::DELEGATE, budget);
+            descend(t, budget, next +| 1, depth - 1, leaf, right, next, child)
+        }
+    }
+}
+
+public machine send(
+    r: @mutable Route,
+    caller: u64,
+    message: @|channel|::Message,
+    now: u64
+) -> u64 {
+    let status: u64 = |service|::send(@mutable r.broker, caller, r.flow, message, now / 1000);
+    match status == |channel|::OK {
+        true -> {
+            let slot: u64 = match caller == ALICE {
+                true -> 1,
+                false -> 0
+            };
+            r.due[slot % 2] = now +| match r.delayed {
+                true -> 750,
+                false -> 0
+            };
+        },
+        false -> {}
+    };
+    status
+}
+
+public machine take(
+    r: @mutable Route,
+    caller: u64,
+    message: @mutable |channel|::Message,
+    now: u64
+) -> bool {
+    let slot: u64 = match caller == ALICE {
+        true -> 0,
+        false -> 1
+    };
+    now >= r.due[slot % 2] && |service|::receive(@mutable r.broker, caller, r.flow, message) == |channel|::OK
+}

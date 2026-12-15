@@ -1,0 +1,123 @@
+// One app instance owns one draft and eight recent messages. The caller
+// supplies a private inbox. No addresses, grant selectors or routing here.
+use {net}/channel.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Line [copy] {
+    bytes: [u8; 34];
+    length: u64;
+    mine: bool;
+}
+public data Chat {
+    draft: Line;
+    history: [Line; 8];
+    next: u64;
+    count: u64;
+}
+
+public machine edit(
+    c: @mutable Chat,
+    key: u64
+) {
+    let n: u64 = c.draft.length;
+    transition {
+        key == 8 && n > 0 && n <= 34 -> {
+            c.draft.bytes[n - 1] = 0;
+            c.draft.length = n - 1;
+        },
+        key >= 32 && key <= 126 && n < 34 -> {
+            c.draft.bytes[n] = key as u8;
+            c.draft.length = n + 1;
+        },
+        _ -> {}
+    }
+}
+
+public machine prepare(
+    c: @Chat,
+    m: @mutable |channel|::Message
+) -> bool {
+    let empty: |channel|::Message;
+    m.bytes = empty.bytes;
+    m.size = 0;
+    transition {
+        c.draft.length == 0 || c.draft.length > 34 -> false,
+        _ -> {
+            copy(@c.draft, m, 0);
+            m.size = c.draft.length;
+            true
+        }
+    }
+    machine copy(
+        line: @Line,
+        m: @mutable |channel|::Message,
+        i: u64
+    )
+        terminates by (i, 34u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition i < 34 && i < line.length {
+            true -> {
+                m.bytes[i] = line.bytes[i];
+                copy(line, m, i + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+// Called only after the provider accepts the draft. A refusal leaves it editable.
+public machine accepted(
+    c: @mutable Chat
+) {
+    mutable line: Line = c.draft;
+    line.mine = true;
+    append(c, line);
+    let empty: Line;
+    c.draft = empty;
+}
+
+public machine deliver(
+    c: @mutable Chat,
+    m: @|channel|::Message
+) -> bool {
+    mutable line: Line;
+    transition {
+        m.size == 0 || m.size > 34 || !decode(@mutable line, m, 0) -> false,
+        _ -> {
+            line.length = m.size;
+            append(c, line);
+            true
+        }
+    }
+    machine decode(
+        line: @mutable Line,
+        m: @|channel|::Message,
+        i: u64
+    ) -> bool
+        terminates by (i, 34u64) -> |nat|::Nat::BoundedDistance
+    {
+        transition {
+            i >= m.size -> true,
+            i >= 34 || m.bytes[i] < 32 || m.bytes[i] > 126 -> false,
+            _ -> {
+                line.bytes[i] = m.bytes[i];
+                decode(line, m, i + 1)
+            }
+        }
+    }
+}
+
+machine append(
+    c: @mutable Chat,
+    line: Line
+) {
+    let i: u64 = c.next % 8;
+    c.history[i] = line;
+    c.next = (i + 1) % 8;
+    match c.count < 8 {
+        true -> {
+            c.count = c.count + 1;
+        },
+        false -> {}
+    };
+}
