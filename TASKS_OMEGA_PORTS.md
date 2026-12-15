@@ -428,6 +428,11 @@ The native suite covers [seven uACPI README examples](source/platform/libraries/
 from the Rust pin. Fourteen control results agree with ACPICA 20250404,
 including both local values after rebinding a reference.
 
+The [Global Lock model](source/platform/libraries/acpi/ADAPTER.md#facs-global-lock-exchange)
+tracks nested ownership and separates local contention from a pending
+firmware release. Native tests cover simulated exchanges and retries.
+Concurrent execution and a live synchronization provider remain open.
+
 Pending normal, banked and indexed Field stores retain the evaluated String
 or Buffer before its declaring method retires. The runner reports the source
 and target registers at both AML widths. [Execution and fixtures](source/platform/libraries/acpi/interpreter/execution/PORT.md)
