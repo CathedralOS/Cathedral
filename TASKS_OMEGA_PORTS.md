@@ -396,10 +396,10 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
 - [x] **ACPI-003 — Port topology extraction.** Produce inert typed descriptions
   of CPUs, interrupt controllers, timers, and PCI configuration regions.
   Discovery conveys facts, not MMIO or interrupt authority.
-- [ ] **ACPI-004 — Port AML syntax and namespace construction.** Keep parsing and
+- [x] **ACPI-004 — Port AML syntax and namespace construction.** Keep parsing and
   namespace building deterministic and bounded.  Do not attach live operation-
   region handlers yet.
-- [ ] **ACPI-005 — Port the AML interpreter core.** Arithmetic, values, methods,
+- [x] **ACPI-005 — Port the AML interpreter core.** Arithmetic, values, methods,
   control flow, packages, fields, and upstream semantic tests.  Represent
   operation-region access as an explicit unresolved service boundary.
 - [x] **ACPI-006 — Add AML resource limits.** Bound input, namespace growth,
@@ -409,6 +409,23 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
 - [x] **ACPI-007 — Define the later Cathedral adapter.** Specify—but do not yet
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
+
+### Current AML verification
+
+ACPI-004 and ACPI-005 cover the [bounded AML core](source/platform/libraries/acpi/PORT.md#bounded-aml-core).
+All 320 anchors across the six pinned AML source files have dispositions.
+The [dispatch checks](source/platform/libraries/acpi/interpreter/execution/PORT.md#bounded-dispatch)
+verify the 64 fixed operation layouts at both widths. Both Linux x86-64
+Omega builds (51901d1fca68 and 7c4e09cba19) pass the native method suite.
+The release build also passes the operator, loader, resource, lock and
+hosted EDU checks.
+
+The Rust test inventory records 63 native translations, one Rust-only
+omission and two pending uACPI cases. One BIOS asset awaits redistribution
+rights. Live providers and concurrent interpreter access remain separate.
+The historical notes below report the scope at each checkpoint.
+
+### AML implementation history
 
 The [headerless loader](source/platform/libraries/acpi/pipeline/PORT.md#headerless-table-loading)
 constructs an interpreter from a DSDT revision. Raw table calls allocate
@@ -425,7 +442,7 @@ cover argument binding, span limits, nested operations, scope restoration
 and loop reentry. Table entry rejects a method context before changing the
 runtime. [Pending operations](source/platform/libraries/acpi/interpreter/execution/PORT.md#pending-operations)
 share one constructor. Seven-argument calls and variable Package sizes match
-ACPIExec at both widths. ACPI-004 and ACPI-005 remain open.
+ACPIExec at both widths.
 
 ACPI-004 and ACPI-005 now [check the entire installed table set](source/platform/libraries/acpi/PORT.md#checked-definition-blocks)
 before running the first module in the hosted runner. The [copied platform

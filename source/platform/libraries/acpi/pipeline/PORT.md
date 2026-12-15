@@ -2,20 +2,17 @@
 
 This package connects the bounded static loader to the bounded generic method
 executor. It adds no hardware access, firmware invocation, physical mapping or
-production boot import. ACPI-005 interpreter coverage remains pending; the bounded Program resource
-profile satisfies ACPI-006 within its documented scope.
+production boot import. The [bounded Program profile](resource-limits.PORT.md)
+is tested for ACPI-004 through ACPI-006.
 
 ## Source and licensing
 
 The upstream reference is rust-osdev/acpi at
 `257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5`, MIT OR Apache-2.0, copyright 2018
-Isaac Woods. The existing [AML port](../aml/PORT.md), its inventory, and
-`tools/ports/acpi/aml/provenance.json` retain the source and licensing audit.
-This adapter and its synthetic test inputs are original Cathedral code. Its
-method declaration semantics reuse the translated loader in `aml/loader.omg`;
-execution remains the partial translation documented by
-[the executor](../interpreter/execution/generic.PORT.md). No upstream source symbol is
-newly classified as fully translated solely because this adapter exists.
+Isaac Woods. The [AML port](../aml/PORT.md) and [inventory](../inventory.json)
+retain the source and licensing audit. The adapter uses the translated
+loader in `aml/loader.omg` and the [bounded executor](../interpreter/execution/PORT.md).
+The original declaration capture notes describe the narrower static path.
 
 ## Declaration capture
 

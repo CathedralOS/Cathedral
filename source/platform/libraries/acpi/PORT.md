@@ -2,13 +2,37 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 898
-translated, 77 omitted and 606 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 899
+translated, 77 omitted and 605 pending source anchors. The fixture inventory
 records 63 native translations, one Rust-only omission and two pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
-requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
+requires firmware redistribution rights.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
+
+### Bounded AML core
+
+ACPI-004 and ACPI-005 are **tested** for the [bounded Program profile](pipeline/resource-limits.PORT.md).
+The six files under `src/aml/` have 320 source anchors. Of these, 286 map
+to implementations and 34 have recorded omissions. The omissions include
+Rust trait plumbing, allocator and synchronization details, formatting,
+lexical false positives and the live handler registry. The wider inventory
+also covers platform integration, Rust tools and tests.
+
+The [static loader](aml/PORT.md) retains declaration spans and aliases.
+The [module loader](pipeline/module_initialization.omg) adds executable
+terms, retaining each table only on successful completion. See the
+[dispatch loop](interpreter/execution/PORT.md#bounded-dispatch) for
+method, package and field execution. All three layers use ordinary owned
+data. Physical access, live host services, concurrent method execution and
+device changes after the initialization walk remain outside this profile.
+
+The native checks cover the upstream semantic groups with the
+[recorded differences](#five-tests-with-different-reference-results).
+Two upstream uACPI cases (`ref_to_local` and `copy_object_to_self`) remain
+pending in the test inventory. Neither is counted as passing. The captured
+BIOS table is also excluded from native coverage. The current results
+below supersede the standalone checkpoint notes for the combined path.
 
 The Field read, output and write entries now cover the complete bounded
 sequence from the [resolved request](interpreter/execution/field_request.omg)
