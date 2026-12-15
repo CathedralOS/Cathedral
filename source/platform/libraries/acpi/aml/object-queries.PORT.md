@@ -14,8 +14,23 @@ restart a fresh budget indefinitely. Each inspected object consumes one unit;
 zero budget inspects none. Budgets above64, arena counts above64, entry counts
 above32 and invalid starting IDs reject. A followed invalid ID or repeated target
 rejects immediately; exhausted work retains the pending ID and visited bitmap.
-The pin's unbounded ID unwrap and separate eight-name loop become this explicit
-bounded policy. No new string-path parsing or method evaluation occurs.
+The walk returns immediately on a terminal value or failure. No string-path
+parsing or method evaluation occurs.
+
+### Pinned name resolution
+
+`resolve_pinned` applies the eight iterations of
+[`resolve_name_path`](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L2336)
+in addition to the 64-object limit. The Rust loop must observe the terminal
+value in one of those iterations. Seven name lookups followed by a value
+succeed. After eight lookups, a pending value yields WorkLimit. Ordinary
+object references use only the shared inspection budget. An absent name
+on the last lookup still returns MissingObject. A repeated ID yields
+ReferenceCycle as soon as it is seen.
+
+The [native path checks](../../../../../tools/acpi-operator-canary/name_chains.omg)
+exercise those boundaries, a mixed cycle and a chain spanning all 64 slots.
+The ObjectType, SizeOf and SuperName paths keep the shared budget.
 
 These checks validate relevant resolution paths, not every namespace entry or
 payload. Existing duplicate-entry and level rules remain namespace policies.
