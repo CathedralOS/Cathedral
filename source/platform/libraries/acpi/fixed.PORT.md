@@ -22,6 +22,18 @@ MADT keeps all 17 pinned entry variants, unknown entry headers, and bounded raw 
 
 MCFG framing requires whole 16-byte records unless `allow_partial_tail` is explicitly true; that pin compatibility quirk reports discarded byte count. Each indexed record rejects an inverted bus interval. The parser does not reject multiple disjoint ranges in one segment. It does not compute an ECAM access or prove address usability. HPET validates its 56-byte prefix and revision 1, preserving unknown/reserved descriptive bits without a hardware compatibility claim.
 
+### MADT snapshot limit
+
+The [hosted EDU register test](../../../../tools/edu-register-canary/madt_bounds.omg)
+places an unknown two-byte entry at offset 4094 of a checksummed 4096-byte
+MADT. The reader returns its final byte and refuses the next index. A cursor
+at 4095 reports truncation, 4096 ends iteration, and 4097 is out of range.
+Reducing the declared length to 4095 and updating the checksum makes even
+the header at 4094 incomplete. The remaining snapshot byte stays outside
+the table. The raw-byte helper carries its caller's offset and index bounds
+into the checked addition. These cases ran on Linux x86-64 with Omega
+`51901d1fca68`.
+
 ## Primary facts and deviations
 
 The [ACPI 6.6 software programming model](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html), particularly GAS §5.2.3.2, FADT §5.2.9, and MADT §5.2.12, supplies serialized format facts. [ACPICA's primary table header](https://raw.githubusercontent.com/acpica/acpica/master/source/include/actbl.h) supplies historical FADT size constants. [Intel HPET 1.0a](https://www.intel.com/content/dam/www/public/us/en/documents/technical-specifications/software-developers-hpet-spec-1-0a.pdf) supplies HPET §2.3.4 and§3.2.4. [Intel's EDK II MCFG declaration](https://github.com/tianocore/edk2/blob/master/MdePkg/Include/IndustryStandard/MemoryMappedConfigurationSpaceAccessTable.h) cross-checks MCFG byte offsets; [PCI-SIG's multiple-base-address ECN](https://pcisig.com/PCIFirmware/ECN/Firmware/EnablingMultipleBaseAddressesperPCISegmentGroup) permits disjoint ranges in a segment. Only numeric specification facts were taken from these additional sources.

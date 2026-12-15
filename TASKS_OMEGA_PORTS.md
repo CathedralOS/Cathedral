@@ -729,6 +729,9 @@ ACPI-002 evidence: [fixed parsers](source/platform/libraries/acpi/fixed.PORT.md)
 FADT, all 17 pinned MADT entry kinds, MCFG and HPET. All 291 Omega scenarios and
 three body mutations pass; 236 compiled Rust declaration layout facts and 30
 pinned flag getter observations provide separate reference evidence.
+The hosted [MADT boundary fixture](tools/edu-register-canary/madt_bounds.omg)
+also reads the last two-byte entry in a full 4 KiB snapshot and checks a
+shorter declared extent, truncation, end of table and invalid offsets.
 
 ACPI-003 evidence: [topology extraction](source/platform/libraries/acpi/topology.PORT.md)
 passes 77 Omega scenarios and three body mutations. Ordered typed CPU/controller
