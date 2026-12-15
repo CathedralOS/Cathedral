@@ -1,9 +1,7 @@
-// CLI entrypoint for `tools/boot/timing/report`.
-//
-// Usage:
-//   timing-report --self-test
-//   timing-report <serial-log> [--all] [--verify-waits] [--verify-waits-only]
-
+// Serial-log timing reports share one argument reader and file decoder.
+use control.omg;
+use hop_latency.omg as hl;
+use startup_timeline.omg as timeline;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
@@ -27,7 +25,14 @@ data Argv {
     count: u64;
 }
 
+data View [copy] {
+    case Phases;
+    case Control;
+    case Hops;
+    case Timeline(neg: bool, mag: u64);
+}
 data CliOpts [copy] {
+    view: View;
     ok: bool;
     self_test: bool;
     include_all: bool;
@@ -100,12 +105,63 @@ machine parse_opts(
     reaches none
     terminates?
 {
+    let cmd: Token = argv.items[1];
+    let len: u64 = |tio|::clamp_u64(cmd.len, MAX_ARG_LEN);
+    let sub: @[u8] = @cmd.bytes[0..len];
     mutable opts: CliOpts;
-    opts.ok = true;
-    let cnt: u64 = |tio|::clamp_u64(argv.count, MAX_ARGS);
-    loop (argv, 1, cnt, @mutable opts);
-    finalize(@mutable opts);
-    opts
+    opts.log = argv.items[2];
+    opts.ok = argv.count == 3;
+    transition {
+        |tio|::slice_eq(sub, "control") -> {
+            opts.view = View::Control;
+            opts
+        },
+        |tio|::slice_eq(sub, "hop-latency") -> {
+            opts.view = View::Hops;
+            opts
+        },
+        |tio|::slice_eq(sub, "startup-timeline") -> {
+            parse_timeline(argv, @mutable opts);
+            opts
+        },
+        _ -> {
+            parse_phases(argv, @mutable opts);
+            opts
+        }
+    }
+
+    machine parse_timeline(
+        argv: @Argv,
+        opts: @mutable CliOpts
+    )
+        terminates?
+    {
+        let tok: Token = argv.items[3];
+        let len: u64 = |tio|::clamp_u64(tok.len, MAX_ARG_LEN);
+        let idx: |tio|::I64Res = |tio|::parse_i64_at(@tok.bytes[0..len], 0);
+        transition argv.count == 4 {
+            true -> {
+                opts.ok = idx.ok && idx.next == len;
+                opts.view = View::Timeline { neg: idx.neg, mag: idx.mag };
+            },
+            false -> {
+                opts.view = View::Timeline { neg: true, mag: 1 };
+            }
+        }
+    }
+
+    machine parse_phases(
+        argv: @Argv,
+        opts: @mutable CliOpts
+    )
+        terminates?
+    {
+        opts.view = View::Phases;
+        opts.ok = argv.count < MAX_ARGS;
+        let cnt: u64 = |tio|::clamp_u64(argv.count, MAX_ARGS);
+        loop (argv, 1, cnt, opts);
+        finalize(opts);
+    }
 
     machine loop(
         argv: @Argv,
@@ -243,9 +299,58 @@ machine run_log(
         mutable text: |tio|::FileBuf;
         |tio|::decode_log_bytes(raw, @mutable text);
         let tlen: u64 = |tio|::clamp_u64(text.len, |tio|::FILE_CAP);
-        transition opts.verify_waits_only {
-            true -> run_verify_only(@text.bytes[0..tlen]),
-            false -> run_full(@text.bytes[0..tlen], opts.include_all, opts.verify_waits)
+
+        let text_bytes: @[u8] = @text.bytes[0..tlen];
+        mutable out: |tio|::OutBuf;
+        mutable err: [u8; 256];
+        transition opts.view {
+            View::Control -> {
+                let n: u64 = |control|::render_report(text_bytes, @mutable out, @mutable err);
+                transition n == 0 {
+                    true -> emit(@out),
+                    false -> fail(@err[0..n])
+                }
+            },
+            View::Hops -> {
+                |hl|::render_report(text_bytes, @mutable out);
+                emit(@out)
+            },
+            View::Timeline { neg, mag } -> {
+                transition |timeline|::render_report(text_bytes, neg, mag, @mutable out) {
+                    true -> emit(@out),
+                    false -> fail("startup start index out of range")
+                }
+            },
+            View::Phases -> {
+                transition opts.verify_waits_only {
+                    true -> run_verify_only(text_bytes),
+                    false -> run_full(text_bytes, opts.include_all, opts.verify_waits)
+                }
+            }
+        }
+    }
+
+    machine fail(
+        msg: @[u8]
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
+        |stderr|::ErrorConsole::write_line(msg);
+        1
+    }
+
+    machine emit(
+        out: @|tio|::OutBuf
+    ) -> i32
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    {
+        transition out.overflow {
+            true -> fail("timing report exceeds output limit"),
+            false -> {
+                let len: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+                |console|::Console::write(@out.bytes[0..len]);
+                0
+            }
         }
     }
 
@@ -357,14 +462,12 @@ machine run_log(
     machine emit_report(
         st: @|rep|::SummaryState
     ) -> i32
-        reaches |proc_auth|::StandardOutput
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
         terminates?
     {
         mutable out: |tio|::OutBuf;
         |rep|::format_report(st, @mutable out);
-        let len: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
-        |console|::Console::write(@out.bytes[0..len]);
-        0
+        emit(@out)
     }
 }
 
@@ -398,7 +501,7 @@ public machine main()
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
         terminates?
     {
-        transition |rep|::self_test() {
+        transition |rep|::self_test() && |control|::self_test() && |hl|::self_test() && |timeline|::self_test() {
             true -> ok_st(),
             false -> bad_st()
         }
@@ -424,7 +527,7 @@ public machine main()
     ) -> i32
         reaches |proc_auth|::StandardError
     {
-        |stderr|::ErrorConsole::write_line("usage: timing-report [--self-test | <serial-log> [--all] [--verify-waits] [--verify-waits-only]]");
+        |stderr|::ErrorConsole::write_line("usage: timing-report <serial-log> [--all] [--verify-waits] [--verify-waits-only]\n       timing-report control|hop-latency <serial-log>\n       timing-report startup-timeline <serial-log> [index]\n       timing-report --self-test");
         2
     }
 }

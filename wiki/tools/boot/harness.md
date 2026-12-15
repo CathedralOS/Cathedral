@@ -418,8 +418,7 @@ Individual native pure-Omega engines live beside `harness/`:
 [bundle-v2](../../../tools/boot/image/bundle/build.omg), [disk-image](../../../tools/boot/image/disk/build.omg),
 [artifact-capture](../../../tools/boot/image/artifacts/build.omg), [elf-limits](../../../tools/boot/image/elf-limits/build.omg),
 [probe-programs](../../../tools/boot/image/probes/build.omg), [resource-budgets](../../../tools/boot/image/budgets/build.omg),
-[timing-report](../../../tools/boot/timing/report/build.omg), [control-timing](../../../tools/boot/timing/control/build.omg),
-and [trace-timing](../../../tools/boot/timing/trace/build.omg).
+and [timing-report](../../../tools/boot/timing/serial/build.omg).
 
 Click **NEW USER** to create a user, click its avatar to enter, then click **Notes**, **Colors**, or **Split** and click the app to focus it. Notes: type, F1 save/check, F2 reload. Colors: Enter changes color. Both apps have an **X** button (Notes asks Save / Discard / Cancel for unsaved drafts, or Discard / Cancel without storage). Entering a user replaces the boot picker with the full display and bottom taskbar; restart QEMU to switch users. The picker lists users horizontally; the user's launcher shows app tiles. Default QEMU input uses an absolute virtual mouse with PS/2 fallback. The taskbar's SETTINGS saves bar height and outer spacing and applies them immediately without closing apps; Cancel discards local edits, and SAVED; RESTART means live apply failed after commit (retry Save or restart). Build logs and serial output appear in the integrated terminal; close QEMU or press Ctrl+C to stop.
 
@@ -521,8 +520,9 @@ to boot independently while keeping the saved image for recovery.
 Timing and trace analyzers run directly in pure Omega:
 - `build/host/desktop-timing/omega-program report <artifact-dir>` summarizes `boot-N-latency.json` and `boot-N-boot-timing.json`.
 - `build/host/desktop-soak/omega-program report-dir <artifact-dir>` validates soak heap headroom (`>= 32 KiB`), accounting floors, and cold reopen summaries.
-- `build/host/control-timing/omega-program <serial.log>` breaks `Matrix t:` intervals into elapsed, charged CPU, and off-CPU time.
-- `build/host/trace-timing/omega-program hop-latency <serial.log>` and `startup-timeline <serial.log> [INDEX]` analyze stage hop latency and matrix startup request timelines.
+- `build/host/timing-report/omega-program control <serial.log>` breaks `Matrix t:` intervals into elapsed, charged CPU, and off-CPU time.
+- `build/host/timing-report/omega-program <serial.log> [--all] [--verify-waits]` summarizes kernel phases and optionally verifies periodic waits. Use `--verify-waits-only` to skip the phase summary.
+- `build/host/timing-report/omega-program hop-latency <serial.log>` and `startup-timeline <serial.log> [INDEX]` analyze stage hop latency and matrix startup request timelines.
 
 Runs default to QEMU TCG (`-machine q35 -cpu Haswell -accel tcg -smp 1`); compare timing numbers only within the same accelerator.
 
