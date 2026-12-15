@@ -1,10 +1,11 @@
 // Synthetic MADT fixtures for the copied-table interrupt model.
 use {tables}/apic_model.omg as model;
+use {tables}/q35_topology.omg as board;
 use {tables}/topology.omg as t;
 use {tables}/bytes.omg;
 
 public machine entry() crashes? Trap {
-    transition aggregate() && selection() && maximum() {
+    transition aggregate() && selection() && maximum() && q35() {
         true -> {},
         false -> { crash Trap; }
     }
@@ -127,6 +128,35 @@ machine selection() -> bool {
         _ -> false
     };
     empty && nmi && absent && plain && missing && |model|::inspect(@b, 51, boot) in |model|::Model::Invalid
+}
+
+// Append a valid non-APIC record *after* both required board matches.
+machine q35() -> bool {
+    mutable b: [u8; 4096];
+    header(@mutable b);
+    b[45] = 8;
+    b[48] = 1;
+    b[52] = 1;
+    b[53] = 12;
+    b[58] = 0xc0;
+    b[59] = 0xfe;
+    seal(@mutable b, 64);
+    let plain: bool = |board|::q35(@b, 64);
+    b[64] = 255;
+    b[65] = 2;
+    seal(@mutable b, 66);
+    let unknown: bool = |board|::q35(@b, 66);
+    let id: |t|::ObservedBootApic = |t|::ObservedBootApic { known: false, id: 0 };
+    b[64] = 12;
+    b[65] = 24;
+    seal(@mutable b, 88);
+    let gic: bool = |t|::topology_next(@b, 88, 64, id).fact in |t|::TopologyFact::GicDistributor
+        && !|board|::q35(@b, 88) && |model|::inspect(@b, 88, id) in |model|::Model::Invalid;
+    b[64] = 6;
+    b[65] = 16;
+    seal(@mutable b, 80);
+    plain && unknown && gic && |t|::topology_next(@b, 80, 64, id).fact in |t|::TopologyFact::Other
+        && !|board|::q35(@b, 80) && |model|::inspect(@b, 80, id) in |model|::Model::Invalid
 }
 
 machine maximum() -> bool {

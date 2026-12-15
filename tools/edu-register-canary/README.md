@@ -40,6 +40,22 @@ CPU 0 and an effective local APIC address of `0xfee00000`. It walks to the
 end of the table so a later duplicate or address override is visible. The
 same native check accepts the captured table on standard input.
 
+Both the kernel and the firmware probe now reject mixed interrupt models
+even when the q35 matches come first. The [hosted cases](../acpi-apic-canary/main.omg)
+cover a trailing GIC distributor, I/O SAPIC and unknown extension. Both
+Omega 51901d1fca68 and 7c4e09cba19 passed. Rebuilding the firmware probe
+with f60505df4a11 and repeating the nine q35/OVMF boots reproduced all
+exit codes and GSI bytes, including empty outputs for absent and duplicate
+devices. Probe SHA-256 was
+`650fb0a258e87f0c5037e3f2789bee84147108725e8d7a5b620dde3c73cb06c5`.
+
+The stock kernel rebuilt with 51901d1fca68 (SHA-256
+`f3b13a773ebf60e7bd316220a55cc6e55d126a671b1d87d797939613e59980eb`)
+passed direct stock smoke and the EDU window run with the bundle below
+on QEMU 10.0.13 and OVMF 2025.02. The latter matched the earlier log from
+the supervisor translation check through GSI 16, all five IPC phases and
+the zero return. This exercises the existing supervisor register check.
+
 ```sh
 build/edu-register-canary/omega-program madt < madt.bin
 ```

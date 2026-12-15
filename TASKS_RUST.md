@@ -12249,6 +12249,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   aligned 32-bit operations on identification, liveness, IRQ status, raise and
   acknowledge registers individually. DMA control shares the first BAR page,
   so mapping that whole page into the driver would exceed the grant.
+  The [q35 MADT check](tools/edu-register-canary/README.md#delivery-to-the-local-apic)
+  rejects known non-APIC controllers even after a valid CPU and I/O APIC.
+  All nine firmware placements still passed. The rebuilt 51901d1fca68
+  kernel passed stock smoke and EDU-window at 19.0 with all five IPC
+  phases. This covers the existing kernel-mediated check and routing.
   Omega `63ed2c66b718` booted the existing EDU IPC and stock smoke kernels and
   ran all four small callback controls. The full ring-3 register candidate
   still stops in the compiler's structural checker at the selected interrupt

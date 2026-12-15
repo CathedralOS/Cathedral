@@ -41,6 +41,13 @@ structural failures, and a full 4096-byte table with 2022 extension records.
 Changing the final record length to zero and resealing the checksum
 invalidates the whole result.
 
+The [q35 board check](tables/q35_topology.omg) shares the model's
+classification of extensions while enforcing the EDU fixture's specific
+CPU and controller requirements. A checksummed GIC distributor or I/O
+SAPIC after both required matches now fails the board check. An unknown
+two-byte extension still passes. Neither case supplies a boot CPU
+observation. See [the guest results](../../../../tools/edu-register-canary/README.md#delivery-to-the-local-apic).
+
 ```sh
 omega build --target linux_x86_64 --build-dir build/apic-model tools/acpi-apic-canary/build.omg
 build/apic-model/omega-program
