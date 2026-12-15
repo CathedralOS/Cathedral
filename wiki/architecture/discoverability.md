@@ -7,7 +7,7 @@ event that starts the work.
 | Event | First decision | Next owner |
 | --- | --- | --- |
 | Firmware enters the kernel | [Check the system table](../../source/kernel/boot/uefi/main.omg) | [Firmware discovery](../../source/kernel/boot/uefi/firmware/firmware.omg) |
-| A task traps | [Trap entry](../../source/kernel/boot/uefi/interrupts/traps.omg) | [Execution](../../source/kernel/boot/uefi/interrupts/session_loop.omg) and [core policies](../../source/kernel/core/README.md) |
+| A task traps | [Trap entry](../../source/kernel/boot/uefi/runtime/interrupts/traps.omg) | [Execution](../../source/kernel/boot/uefi/runtime/execution/session_loop.omg) and [core policies](../../source/kernel/core/README.md) |
 | The stock bundle starts | [Boot Matrix](../../source/distribution/matrix/boot/README.md) | [Provider and session admission](../../source/distribution/matrix/boot/process/admission/admission.omg) |
 | A user signs in | [Session](../../source/distribution/desktop/session/README.md) | [Seat selection](../../source/distribution/matrix/process/program/seat.omg) |
 | A Matrix takes a turn | [Process](../../source/distribution/matrix/process/program/main.omg) | [Owner commands](../../source/distribution/matrix/process/program/commands.omg) or [child launch](../../source/distribution/matrix/process/children/launch/launch.omg) |

@@ -3,7 +3,7 @@
 Start at [efi_main](main.omg). Follow [firmware ownership](firmware/firmware.omg)
 through firmware exit and into [memory setup](lab/memory/main.omg). That
 continuation installs [interrupt handlers](lab/memory/install.omg). The
-[timer loop](interrupts/timer.omg) enters [bundle execution](interrupts/session_loop.omg)
+[timer loop](runtime/interrupts/timer.omg) enters [bundle execution](runtime/execution/session_loop.omg)
 for a supplied initial program. [Core](../../core/README.md) owns the
 machine-independent policy.
 

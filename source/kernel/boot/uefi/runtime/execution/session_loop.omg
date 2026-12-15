@@ -1,0 +1,1116 @@
+// Enter at run_bundle_session. The turn loop owns scheduling and deferred work.
+// Trap classification and user copies for each syscall live under syscalls/.
+use devices/firmware_snapshot.omg;
+use devices/queue_pair.omg as pair;
+use devices/ac97_hw.omg as ac97;
+use execution/address_space.omg as aspace;
+use execution/bundle_v2.omg as bv2;
+use interrupts/context.omg as ctx;
+use devices/hw_io.omg as hw;
+use execution/runtime_state.omg as rstate;
+use devices/serial.omg as serial_out;
+use execution/session_memory.omg as smem;
+use execution/session_spawn.omg as sspawn;
+use devices/virtio_input.omg as vdrv;
+use {arch}/isa/x86_64/interrupts/fx_state.omg as fx;
+use {core_scheduler}/scheduler.omg as sch;
+use {core_scheduler}/shares.omg;
+use {core_session}/ipc_ops.omg as iops;
+use {core_session}/memory_devices.omg as mdev;
+use {core_session}/session.omg as sess;
+use {core_session}/traps.omg as straps;
+use {kernel_contracts}/framebuffer.omg as kfb;
+use {kernel_contracts}/user.omg;
+use {omega}/language/core/hardware/assembly.omg;
+use {omega}/language/core/math/nat.omg;
+use syscalls/result.omg as result_ops;
+use syscalls/dispatch.omg as dispatch_ops;
+use execution/completion.omg as completion_ops;
+use execution/entry_state.omg as entry_state_ops;
+
+// --- Top-level session entry ------------------------------------------------
+
+data TurnStep [copy] {
+    finished: bool;
+    has_next: bool;
+    next_slot: u64;
+}
+
+const MAX_SESSION_TURNS: u64 = 0xFFFFFFFFFFFFFFFFu64;
+
+public machine run_bundle_session(
+    context: @|ctx|::BootstrapInterruptContext,
+    state: @mutable |rstate|::KernelWorkState
+) -> bool
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+{
+    run_bundle_with_slices(
+        context,
+        @mutable state.session,
+        @mutable state.pool[..],
+        @mutable state.free_bitmap,
+        state.ram_pool_base,
+        state.kernel_pml4_entry0,
+        state.has_framebuffer,
+        state.framebuffer,
+        @state.bundle,
+        @mutable state.task_exec,
+        state.fx_base_frame,
+        state.region_table_frame,
+        state.elf_stage_frame,
+        state.virtio_vq_frame,
+        @state.snapshot,
+        @mutable state.virtio_drv,
+        @mutable state.ac97_drv,
+        @mutable state.fx_scratch,
+        @mutable state.com2_irq_armed,
+        state.tsc_origin,
+        state.tsc_hz
+    )
+}
+
+machine run_bundle_with_slices(
+    context: @|ctx|::BootstrapInterruptContext,
+    s: @mutable |sess|::Session,
+    pool: @mutable [u8],
+    bitmap: @mutable [u64; 256],
+    pool_base: u64,
+    kernel_pml4_entry0: u64,
+    has_fb: bool,
+    fb: |kfb|::Framebuffer,
+    bundle: @|bv2|::ParsedBundle,
+    task_exec: @mutable [|rstate|::TaskExecState; 31],
+    fx_base_frame: u64,
+    region_table_frame: u64,
+    elf_stage_frame: u64,
+    virtio_vq_frame: u64,
+    snapshot: @|firmware_snapshot|::Snapshot,
+    virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+    ac97_drv: @mutable |ac97|::Ac97Driver,
+    fx_scratch: @mutable |fx|::FxSaveStorage,
+    com2_irq_armed: @mutable bool,
+    tsc_origin: u64,
+    tsc_hz: u64
+) -> bool
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+{
+    transition pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES {
+        true ->
+            start_session(
+                context,
+                s,
+                pool,
+                bitmap,
+                pool_base,
+                kernel_pml4_entry0,
+                has_fb,
+                fb,
+                bundle,
+                task_exec,
+                fx_base_frame,
+                region_table_frame,
+                elf_stage_frame,
+                virtio_vq_frame,
+                snapshot,
+                virtio_drv,
+                ac97_drv,
+                fx_scratch,
+                com2_irq_armed,
+                tsc_origin,
+                tsc_hz
+            ),
+        _ -> (false)
+    }
+
+    machine start_session(
+        context: @|ctx|::BootstrapInterruptContext,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        kernel_pml4_entry0: u64,
+        has_fb: bool,
+        fb: |kfb|::Framebuffer,
+        bundle: @|bv2|::ParsedBundle,
+        task_exec: @mutable [|rstate|::TaskExecState; 31],
+        fx_base_frame: u64,
+        region_table_frame: u64,
+        elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        fx_scratch: @mutable |fx|::FxSaveStorage,
+        com2_irq_armed: @mutable bool,
+        tsc_origin: u64,
+        tsc_hz: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
+        |hw|::fx_save_to_pool(pool, fx_scratch, fx_base_frame, |rstate|::FX_TEMPLATE_SLOT);
+        let has_ac97: bool = |ac97|::ac97_probe(ac97_drv, pool, bitmap, pool_base);
+        let ok: bool = |sspawn|::session_init_from_bundle(
+            s,
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            has_fb,
+            fb,
+            has_ac97,
+            |pair|::present(),
+            |firmware_snapshot|::size(snapshot),
+            bundle,
+            task_exec,
+            fx_base_frame
+        );
+        transition !ok {
+            true -> (false),
+            _ ->
+                enter_loop(
+                    context,
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    fx_base_frame,
+                    region_table_frame,
+                    elf_stage_frame,
+                    virtio_vq_frame,
+                    snapshot,
+                    virtio_drv,
+                    ac97_drv,
+                    fx_scratch,
+                    com2_irq_armed,
+                    tsc_origin,
+                    tsc_hz
+                )
+        }
+    }
+
+    machine enter_loop(
+        context: @|ctx|::BootstrapInterruptContext,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        kernel_pml4_entry0: u64,
+        has_fb: bool,
+        fb: |kfb|::Framebuffer,
+        bundle: @|bv2|::ParsedBundle,
+        task_exec: @mutable [|rstate|::TaskExecState; 31],
+        fx_base_frame: u64,
+        region_table_frame: u64,
+        elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        fx_scratch: @mutable |fx|::FxSaveStorage,
+        com2_irq_armed: @mutable bool,
+        tsc_origin: u64,
+        tsc_hz: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
+        |serial_out|::initial_program_starting();
+        |hw|::pic_unmask_irq1();
+        mutable fx_loaded_slot: u64 = 32u64;
+        let empty_w: |sess|::ReadinessWait = |sess|::empty_readiness_wait();
+        driver_loop(
+            context,
+            s,
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            has_fb,
+            fb,
+            bundle,
+            task_exec,
+            fx_base_frame,
+            region_table_frame,
+            elf_stage_frame,
+            virtio_vq_frame,
+            snapshot,
+            virtio_drv,
+            ac97_drv,
+            fx_scratch,
+            @mutable fx_loaded_slot,
+            com2_irq_armed,
+            @empty_w,
+            tsc_origin,
+            tsc_hz,
+            false,
+            0u64,
+            MAX_SESSION_TURNS
+        )
+    }
+
+    machine driver_loop(
+        context: @|ctx|::BootstrapInterruptContext,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        kernel_pml4_entry0: u64,
+        has_fb: bool,
+        fb: |kfb|::Framebuffer,
+        bundle: @|bv2|::ParsedBundle,
+        task_exec: @mutable [|rstate|::TaskExecState; 31],
+        fx_base_frame: u64,
+        region_table_frame: u64,
+        elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        fx_scratch: @mutable |fx|::FxSaveStorage,
+        fx_loaded_slot: @mutable u64,
+        com2_irq_armed: @mutable bool,
+        empty_w: @|sess|::ReadinessWait,
+        tsc_origin: u64,
+        tsc_hz: u64,
+        has_scheduled: bool,
+        scheduled_slot: u64,
+        remaining: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+        terminates by remaining -> |nat|::Nat::Descending
+    {
+        transition remaining > 0u64 {
+            true ->
+                continue_driver(
+                    context,
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    fx_base_frame,
+                    region_table_frame,
+                    elf_stage_frame,
+                    virtio_vq_frame,
+                    snapshot,
+                    virtio_drv,
+                    ac97_drv,
+                    fx_scratch,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    empty_w,
+                    tsc_origin,
+                    tsc_hz,
+                    has_scheduled,
+                    scheduled_slot,
+                    remaining - 1u64
+                ),
+            _ -> (false)
+        }
+    }
+
+    machine continue_driver(
+        context: @|ctx|::BootstrapInterruptContext,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        kernel_pml4_entry0: u64,
+        has_fb: bool,
+        fb: |kfb|::Framebuffer,
+        bundle: @|bv2|::ParsedBundle,
+        task_exec: @mutable [|rstate|::TaskExecState; 31],
+        fx_base_frame: u64,
+        region_table_frame: u64,
+        elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        fx_scratch: @mutable |fx|::FxSaveStorage,
+        fx_loaded_slot: @mutable u64,
+        com2_irq_armed: @mutable bool,
+        empty_w: @|sess|::ReadinessWait,
+        tsc_origin: u64,
+        tsc_hz: u64,
+        has_scheduled: bool,
+        scheduled_slot: u64,
+        remaining: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+        terminates by remaining -> |nat|::Nat::Descending
+    {
+        let step: TurnStep = run_one_turn(
+            context,
+            s,
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            has_fb,
+            fb,
+            bundle,
+            task_exec,
+            fx_base_frame,
+            region_table_frame,
+            elf_stage_frame,
+            virtio_vq_frame,
+            snapshot,
+            virtio_drv,
+            ac97_drv,
+            fx_scratch,
+            fx_loaded_slot,
+            com2_irq_armed,
+            empty_w,
+            tsc_origin,
+            tsc_hz,
+            has_scheduled,
+            scheduled_slot
+        );
+        transition step.finished {
+            true -> (true),
+            _ ->
+                driver_loop(
+                    context,
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    fx_base_frame,
+                    region_table_frame,
+                    elf_stage_frame,
+                    virtio_vq_frame,
+                    snapshot,
+                    virtio_drv,
+                    ac97_drv,
+                    fx_scratch,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    empty_w,
+                    tsc_origin,
+                    tsc_hz,
+                    step.has_next,
+                    step.next_slot,
+                    remaining
+                )
+        }
+    }
+
+    machine run_one_turn(
+        context: @|ctx|::BootstrapInterruptContext,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        kernel_pml4_entry0: u64,
+        has_fb: bool,
+        fb: |kfb|::Framebuffer,
+        bundle: @|bv2|::ParsedBundle,
+        task_exec: @mutable [|rstate|::TaskExecState; 31],
+        fx_base_frame: u64,
+        region_table_frame: u64,
+        elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        fx_scratch: @mutable |fx|::FxSaveStorage,
+        fx_loaded_slot: @mutable u64,
+        com2_irq_armed: @mutable bool,
+        empty_w: @|sess|::ReadinessWait,
+        tsc_origin: u64,
+        tsc_hz: u64,
+        has_scheduled: bool,
+        scheduled_slot: u64
+    ) -> TurnStep
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
+        transition has_scheduled && scheduled_slot < 31u64 {
+            true ->
+                run_slot(
+                    context,
+                    s,
+                    pool,
+                    pool_base,
+                    region_table_frame,
+                    task_exec,
+                    fx_base_frame,
+                    virtio_vq_frame,
+                    snapshot,
+                    virtio_drv,
+                    ac97_drv,
+                    fx_scratch,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    empty_w,
+                    tsc_origin,
+                    tsc_hz,
+                    scheduled_slot
+                ),
+            _ ->
+                boot_turn(
+                    context,
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    fx_base_frame,
+                    region_table_frame,
+                    elf_stage_frame,
+                    ac97_drv,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    tsc_origin,
+                    tsc_hz
+                )
+        }
+    }
+
+    machine boot_turn(
+        context: @|ctx|::BootstrapInterruptContext,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        kernel_pml4_entry0: u64,
+        has_fb: bool,
+        fb: |kfb|::Framebuffer,
+        bundle: @|bv2|::ParsedBundle,
+        task_exec: @mutable [|rstate|::TaskExecState; 31],
+        fx_base_frame: u64,
+        region_table_frame: u64,
+        elf_stage_frame: u64,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        fx_loaded_slot: @mutable u64,
+        com2_irq_armed: @mutable bool,
+        tsc_origin: u64,
+        tsc_hz: u64
+    ) -> TurnStep
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
+        let ticks: u64 = context.state.ticks.load(NoOrdering);
+        let now_us: u64 = |hw|::cpu_time_us(ticks, tsc_origin, tsc_hz);
+        drain_irqs(context, s, ticks);
+        drain_deferred(
+            s,
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            region_table_frame,
+            elf_stage_frame,
+            fx_base_frame,
+            has_fb,
+            fb,
+            bundle,
+            task_exec,
+            ac97_drv,
+            fx_loaded_slot,
+            com2_irq_armed,
+            ticks,
+            now_us,
+            0u64
+        );
+        let wmask: u32 = |completion_ops|::compute_writable_mask(s, pool, pool_base, task_exec, |completion_ops|::writable_candidates(s, ticks));
+        |iops|::session_wake_waits(s, ticks, wmask);
+        _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, now_us);
+
+        transition |sch|::scheduler_finished(@s.scheduler) && !|straps|::session_deferred_pending(s) {
+            true -> finish_session(s.tasks[0].report.exit),
+            _ -> pick_next(s, ticks)
+        }
+        machine finish_session(
+            ex: |sess|::ExitOutcome
+        ) -> TurnStep
+            reaches |assembly|::PortIo
+        {
+            report_exit(ex);
+            TurnStep { finished: true, has_next: false, next_slot: 0u64 }
+        }
+        machine report_exit(
+            ex: |sess|::ExitOutcome
+        )
+            reaches |assembly|::PortIo
+        {
+            transition ex {
+                |sess|::ExitOutcome::Returned { status } -> |serial_out|::initial_program_returned(status),
+                |sess|::ExitOutcome::Fault { vector, error, address, instruction } -> |serial_out|::initial_program_faulted(vector, error),
+                _ -> noop_ex()
+            }
+            machine noop_ex()
+                reaches none
+            {
+            }
+        }
+    }
+
+    machine drain_irqs(
+        context: @|ctx|::BootstrapInterruptContext,
+        s: @mutable |sess|::Session,
+        ticks: u64
+    )
+        reaches |assembly|::PortIo
+    {
+        let ser: u64 = context.state.irq_serial_pending.load(NoOrdering);
+        let irq_mask: u32 = match ser != 0u64 {
+            true -> (1u32 << (|hw|::DEVICE_ID_COM2 as u32)),
+            _ -> (0u32)
+        };
+        clear_ser(context, ser != 0u64);
+        |mdev|::session_device_interrupts(s, irq_mask);
+        mutable kbuf: [u16; 64];
+        let kpoll: |hw|::KeyboardPollResult = |hw|::keyboard_poll_batch(@mutable kbuf);
+        let ck: u64 = clamp_64(kpoll.count);
+        |mdev|::session_keyboard_poll(s, ticks, kpoll.lost, @kbuf[0u64..ck]);
+
+        machine clear_ser(
+            context: @|ctx|::BootstrapInterruptContext,
+            had: bool
+        )
+            reaches none
+        {
+            transition had {
+                true -> do_c(context),
+                _ -> done_c()
+            }
+            machine do_c(
+                context: @|ctx|::BootstrapInterruptContext
+            )
+                reaches none
+            {
+                context.state.irq_serial_pending.store(0u64, NoOrdering);
+            }
+            machine done_c()
+                reaches none
+            {
+            }
+        }
+        machine clamp_64(
+            v: u64
+        ) -> u64
+            ensures result <= 64u64
+            reaches none
+        {
+            transition v <= 64u64 {
+                true -> (v),
+                _ -> (64u64)
+            }
+        }
+    }
+
+    machine drain_deferred(
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        kernel_pml4_entry0: u64,
+        region_table_frame: u64,
+        elf_stage_frame: u64,
+        fx_base_frame: u64,
+        has_fb: bool,
+        fb: |kfb|::Framebuffer,
+        bundle: @|bv2|::ParsedBundle,
+        task_exec: @mutable [|rstate|::TaskExecState; 31],
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        fx_loaded_slot: @mutable u64,
+        com2_irq_armed: @mutable bool,
+        ticks: u64,
+        now_us: u64,
+        step: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && step <= 64u64
+        reaches |assembly|::PortIo
+        terminates by step -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition step < 64u64 && |straps|::session_deferred_pending(s) {
+            true ->
+                run_one_deferred(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    region_table_frame,
+                    elf_stage_frame,
+                    fx_base_frame,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    ac97_drv,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    ticks,
+                    now_us,
+                    step
+                ),
+            _ -> done_d()
+        }
+        machine run_one_deferred(
+            s: @mutable |sess|::Session,
+            pool: @mutable [u8],
+            bitmap: @mutable [u64; 256],
+            pool_base: u64,
+            kernel_pml4_entry0: u64,
+            region_table_frame: u64,
+            elf_stage_frame: u64,
+            fx_base_frame: u64,
+            has_fb: bool,
+            fb: |kfb|::Framebuffer,
+            bundle: @|bv2|::ParsedBundle,
+            task_exec: @mutable [|rstate|::TaskExecState; 31],
+            ac97_drv: @mutable |ac97|::Ac97Driver,
+            fx_loaded_slot: @mutable u64,
+            com2_irq_armed: @mutable bool,
+            ticks: u64,
+            now_us: u64,
+            step: u64
+        )
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+                && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+                && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+                && step < 64u64
+            reaches |assembly|::PortIo
+            terminates by step -> |nat|::Nat::IncreasingTo(64u64)
+        {
+            |sspawn|::session_reap_step(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, ticks, now_us);
+            invalidate_reaped_fx(task_exec, fx_loaded_slot);
+            |sspawn|::session_spawn_step(
+                s,
+                pool,
+                bitmap,
+                pool_base,
+                kernel_pml4_entry0,
+                region_table_frame,
+                elf_stage_frame,
+                fx_base_frame,
+                has_fb,
+                fb,
+                bundle,
+                task_exec,
+                com2_irq_armed,
+                now_us
+            );
+            |smem|::process_deferred_memory(s, pool, bitmap, pool_base, region_table_frame, task_exec);
+            let wmask: u32 = |completion_ops|::compute_writable_mask(s, pool, pool_base, task_exec, |completion_ops|::writable_candidates(s, ticks));
+            |iops|::session_wake_waits(s, ticks, wmask);
+            drain_deferred(
+                s,
+                pool,
+                bitmap,
+                pool_base,
+                kernel_pml4_entry0,
+                region_table_frame,
+                elf_stage_frame,
+                fx_base_frame,
+                has_fb,
+                fb,
+                bundle,
+                task_exec,
+                ac97_drv,
+                fx_loaded_slot,
+                com2_irq_armed,
+                ticks,
+                now_us,
+                step + 1u64
+            )
+        }
+        machine invalidate_reaped_fx(
+            task_exec: @[|rstate|::TaskExecState; 31],
+            fx_loaded_slot: @mutable u64
+        )
+            reaches none
+        {
+            let cur: u64 = $fx_loaded_slot;
+            transition cur < 31u64 {
+                true -> check_active(task_exec, fx_loaded_slot, cur),
+                _ -> done_d()
+            }
+            machine check_active(
+                task_exec: @[|rstate|::TaskExecState; 31],
+                fx_loaded_slot: @mutable u64,
+                cur: u64
+            )
+                requires cur < 31u64
+                reaches none
+            {
+                transition !task_exec[cur].active {
+                    true -> clear_fx(fx_loaded_slot),
+                    _ -> done_d()
+                }
+            }
+            machine clear_fx(
+                fx_loaded_slot: @mutable u64
+            )
+                reaches none
+            {
+                $fx_loaded_slot = 32u64;
+            }
+        }
+        machine done_d()
+            reaches none
+        {
+        }
+    }
+
+    machine pick_next(
+        s: @mutable |sess|::Session,
+        ticks: u64
+    ) -> TurnStep
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    {
+        transition |sch|::scheduler_advance(@mutable s.scheduler, |sch|::Event::Continue, ticks, false) {
+            |shares|::SlotOutcome::Some { slot } -> (TurnStep { finished: false, has_next: true, next_slot: slot }),
+            |shares|::SlotOutcome::None -> idle_then_step()
+        }
+    }
+
+    machine idle_then_step(
+    ) -> TurnStep
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    {
+        |hw|::idle_wait_for_irq();
+        TurnStep { finished: false, has_next: false, next_slot: 0u64 }
+    }
+
+    machine run_slot(
+        context: @|ctx|::BootstrapInterruptContext,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        pool_base: u64,
+        region_table_frame: u64,
+        task_exec: @mutable [|rstate|::TaskExecState; 31],
+        fx_base_frame: u64,
+        virtio_vq_frame: u64,
+        snapshot: @|firmware_snapshot|::Snapshot,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        fx_scratch: @mutable |fx|::FxSaveStorage,
+        fx_loaded_slot: @mutable u64,
+        com2_irq_armed: @mutable bool,
+        empty_w: @|sess|::ReadinessWait,
+        tsc_origin: u64,
+        tsc_hz: u64,
+        slot: u64
+    ) -> TurnStep
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && slot < 31u64
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
+        |completion_ops|::apply_pending_completion(s, pool, pool_base, task_exec, slot);
+        |entry_state_ops|::load_user_entry(context, @task_exec[slot]);
+        |hw|::run_user_with_fx(pool, fx_scratch, fx_base_frame, fx_loaded_slot, slot);
+        |entry_state_ops|::save_user_trap(context, @mutable task_exec[slot]);
+
+        let vec: u64 = context.state.trap_vector.load(NoOrdering);
+        let err: u64 = context.state.trap_error_code.load(NoOrdering);
+        let cr2: u64 = context.state.trap_cr2.load(NoOrdering);
+        let rip: u64 = task_exec[slot].rip;
+        let ticks: u64 = context.state.ticks.load(NoOrdering);
+        let now_us: u64 = |hw|::cpu_time_us(ticks, tsc_origin, tsc_hz);
+
+        let sys_ev: |sch|::Event = handle_syscall_if_any(
+            s,
+            pool,
+            pool_base,
+            region_table_frame,
+            task_exec,
+            slot,
+            vec,
+            ticks,
+            now_us,
+            com2_irq_armed,
+            virtio_vq_frame,
+            snapshot,
+            virtio_drv,
+            ac97_drv,
+            empty_w
+        );
+        let cause: |straps|::SwitchCause = classify_trap_vec(vec, err, cr2, rip);
+
+        let ser: u64 = context.state.irq_serial_pending.load(NoOrdering);
+        let irq_mask: u32 = match ser != 0u64 {
+            true -> (1u32 << (|hw|::DEVICE_ID_COM2 as u32)),
+            _ -> (0u32)
+        };
+        clear_ser2(context, ser != 0u64);
+        mutable kbuf: [u16; 64];
+        let kpoll: |hw|::KeyboardPollResult = poll_kbd_if_irq(vec, @mutable kbuf);
+        let ck: u64 = clamp_64_r(kpoll.count);
+        let wmask: u32 = |completion_ops|::compute_writable_mask(s, pool, pool_base, task_exec, |completion_ops|::writable_candidates(s, ticks));
+
+        let dec: |straps|::TrapDecision = |straps|::session_trap_schedule(s, cause, sys_ev, ticks, now_us, irq_mask, kpoll.lost, @kbuf[0u64..ck], wmask);
+        let go_next: bool = dec.has_next && !dec.return_to_boot && dec.next < 31u64;
+        TurnStep { finished: false, has_next: go_next, next_slot: dec.next }
+
+        machine poll_kbd_if_irq(
+            vec: u64,
+            out: @mutable [u16; 64]
+        ) -> |hw|::KeyboardPollResult
+            ensures result.count <= 64u64
+            reaches |assembly|::PortIo
+        {
+            transition vec != 128u64 {
+                true -> |hw|::keyboard_poll_batch(out),
+                _ -> (|hw|::KeyboardPollResult { count: 0u64, lost: false })
+            }
+        }
+
+        machine clear_ser2(
+            context: @|ctx|::BootstrapInterruptContext,
+            had: bool
+        )
+            reaches none
+        {
+            transition had {
+                true -> do_c(context),
+                _ -> done_c()
+            }
+            machine do_c(
+                context: @|ctx|::BootstrapInterruptContext
+            )
+                reaches none
+            {
+                context.state.irq_serial_pending.store(0u64, NoOrdering);
+            }
+            machine done_c()
+                reaches none
+            {
+            }
+        }
+        machine clamp_64_r(
+            v: u64
+        ) -> u64
+            ensures result <= 64u64
+            reaches none
+        {
+            transition v <= 64u64 {
+                true -> (v),
+                _ -> (64u64)
+            }
+        }
+        machine classify_trap_vec(
+            vec: u64,
+            err: u64,
+            cr2: u64,
+            rip: u64
+        ) -> |straps|::SwitchCause
+            reaches none
+        {
+            transition {
+                vec == 128u64 -> (|straps|::SwitchCause::Syscall),
+                vec == 32u64 -> (|straps|::SwitchCause::Timer),
+                vec == 33u64 || vec == 35u64 -> (|straps|::SwitchCause::Device),
+                _ -> (|straps|::SwitchCause::Fault { vector: vec, error: err, address: cr2, instruction: rip })
+            }
+        }
+        machine handle_syscall_if_any(
+            s: @mutable |sess|::Session,
+            pool: @mutable [u8],
+            pool_base: u64,
+            region_table_frame: u64,
+            task_exec: @mutable [|rstate|::TaskExecState; 31],
+            slot: u64,
+            vec: u64,
+            ticks: u64,
+            now_us: u64,
+            com2_irq_armed: @mutable bool,
+            virtio_vq_frame: u64,
+            snapshot: @|firmware_snapshot|::Snapshot,
+            virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+            ac97_drv: @mutable |ac97|::Ac97Driver,
+            empty_w: @|sess|::ReadinessWait
+        ) -> |sch|::Event
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+                && slot < 31u64
+            reaches |assembly|::PortIo
+        {
+            let pml4: u64 = task_exec[slot].pml4_frame;
+            transition vec == 128u64 && pml4 < |aspace|::RAM_POOL_FRAMES {
+                true ->
+                    run_sys(
+                        s,
+                        pool,
+                        pool_base,
+                        region_table_frame,
+                        task_exec,
+                        slot,
+                        pml4,
+                        ticks,
+                        now_us,
+                        com2_irq_armed,
+                        virtio_vq_frame,
+                        snapshot,
+                        virtio_drv,
+                        ac97_drv,
+                        empty_w
+                    ),
+                _ -> (|sch|::Event::Continue)
+            }
+        }
+        machine run_sys(
+            s: @mutable |sess|::Session,
+            pool: @mutable [u8],
+            pool_base: u64,
+            region_table_frame: u64,
+            task_exec: @mutable [|rstate|::TaskExecState; 31],
+            slot: u64,
+            pml4: u64,
+            ticks: u64,
+            now_us: u64,
+            com2_irq_armed: @mutable bool,
+            virtio_vq_frame: u64,
+            snapshot: @|firmware_snapshot|::Snapshot,
+            virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+            ac97_drv: @mutable |ac97|::Ac97Driver,
+            empty_w: @|sess|::ReadinessWait
+        ) -> |sch|::Event
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+                && slot < 31u64
+                && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches |assembly|::PortIo
+        {
+            let num: u64 = task_exec[slot].gprs[0]; // rax
+            let a0: u64 = task_exec[slot].gprs[5]; // rdi
+            let a1: u64 = task_exec[slot].gprs[4]; // rsi
+            let a2: u64 = task_exec[slot].gprs[3]; // rdx
+            let res: |result_ops|::SyscallDispatchResult = |dispatch_ops|::dispatch_syscall(
+                s,
+                pool,
+                pool_base,
+                region_table_frame,
+                pml4,
+                slot,
+                num,
+                a0,
+                a1,
+                a2,
+                ticks,
+                now_us,
+                com2_irq_armed,
+                virtio_vq_frame,
+                snapshot,
+                virtio_drv,
+                ac97_drv,
+                empty_w
+            );
+            apply_immediate(pool, pool_base, pml4, task_exec, slot, @res);
+            res.event
+        }
+        machine apply_immediate(
+            pool: @mutable [u8],
+            pool_base: u64,
+            pml4: u64,
+            task_exec: @mutable [|rstate|::TaskExecState; 31],
+            slot: u64,
+            res: @|result_ops|::SyscallDispatchResult
+        )
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
+            transition res.write_rax {
+                true -> write_res(pool, pool_base, pml4, task_exec, slot, res),
+                _ -> done_imm()
+            }
+            machine write_res(
+                pool: @mutable [u8],
+                pool_base: u64,
+                pml4: u64,
+                task_exec: @mutable [|rstate|::TaskExecState; 31],
+                slot: u64,
+                res: @|result_ops|::SyscallDispatchResult
+            )
+                requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
+                reaches none
+            {
+                let clen: u64 = clamp_80_r(res.copyout_len);
+                let ok: bool = match clen == 0u64 {
+                    true -> (true),
+                    _ -> |aspace|::space_copy_to_user(pool, pool_base, pml4, res.copyout_addr, @res.copyout[0u64..clen], clen)
+                };
+                task_exec[slot].gprs[0] = match ok {
+                    true -> (res.rax),
+                    _ -> (|user|::BAD_ADDRESS)
+                };
+            }
+            machine clamp_80_r(
+                v: u64
+            ) -> u64
+                ensures result <= 80u64
+                reaches none
+            {
+                transition v <= 80u64 {
+                    true -> (v),
+                    _ -> (80u64)
+                }
+            }
+            machine done_imm()
+                reaches none
+            {
+            }
+        }
+    }
+}

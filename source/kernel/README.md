@@ -6,7 +6,7 @@ The [UEFI handoff](boot/uefi/README.md) explains which state survives firmware e
 
 | If you came from | Follow |
 | --- | --- |
-| A task making a call | [ABI](contracts/README.md) → [trap entry](boot/uefi/interrupts/traps.omg) → [session loop](boot/uefi/interrupts/session_loop.omg) |
+| A task making a call | [ABI](contracts/README.md) → [trap entry](boot/uefi/runtime/interrupts/traps.omg) → [runtime](../../wiki/architecture/kernel/runtime.md) |
 | A process launch | [Image admission](core/user_tasks/program.omg) → [task policy](core/user_tasks/README.md) |
 | An authority or scheduling question | [Core](core/README.md) separates shared policy from CPU state |
 | A CPU or board operation | [Architecture](arch/README.md) selects the machine mechanisms |

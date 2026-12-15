@@ -1,0 +1,107 @@
+use execution/address_space.omg as aspace;
+use devices/serial.omg as serial_out;
+use {core_session}/memory_devices.omg as mdev;
+use {core_session}/session.omg as sess;
+use {kernel_contracts}/user.omg;
+use {omega}/language/core/hardware/assembly.omg;
+use {omega}/language/core/math/nat.omg;
+use syscalls/result.omg as result_ops;
+
+public machine handle(
+    s: @mutable |sess|::Session,
+    pool: @[u8],
+    pool_base: u64,
+    pml4: u64,
+    slot: u64,
+    addr: u64,
+    len: u64
+) -> |result_ops|::SyscallDispatchResult
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+    reaches |assembly|::PortIo
+{
+    transition len > |user|::MAX_WRITE {
+        true -> |result_ops|::from_outcome(|mdev|::session_write_op(s, slot, len, false, true), 0u64),
+        _ -> copy_and_emit(s, pool, pool_base, pml4, slot, addr, len)
+    }
+    machine copy_and_emit(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        addr: u64,
+        len: u64
+    ) -> |result_ops|::SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && pml4 < |aspace|::RAM_POOL_FRAMES
+            && len <= |user|::MAX_WRITE
+        reaches |assembly|::PortIo
+    {
+        mutable buf: [u8; 256];
+        let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable buf[0u64..len], len);
+        let plan: |mdev|::WritePlan = |mdev|::route_write(s, slot, @buf[0u64..len], ok);
+        maybe_emit(@buf[0u64..len], len, plan.serial);
+        |result_ops|::from_outcome(plan.outcome, 0u64)
+    }
+    machine maybe_emit(
+        buf: @[u8],
+        len: u64,
+        ok: bool
+    )
+        requires len <= buf.length
+        reaches |assembly|::PortIo
+    {
+        transition ok {
+            true -> write_com1_slice(buf, len),
+            _ -> done_io()
+        }
+        machine done_io()
+            reaches none
+        {
+        }
+    }
+}
+
+machine write_com1_slice(
+    buf: @[u8],
+    len: u64
+)
+    requires len <= buf.length
+    reaches |assembly|::PortIo
+{
+    step(buf, len, 0u64);
+
+    machine step(
+        buf: @[u8],
+        len: u64,
+        i: u64
+    )
+        requires len <= buf.length && i <= len
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
+        transition i < len {
+            true -> put(buf, len, i),
+            _ -> done()
+        }
+    }
+
+    machine put(
+        buf: @[u8],
+        len: u64,
+        i: u64
+    )
+        requires len <= buf.length && i < len
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
+        |serial_out|::serial_byte(buf[i]);
+        step(buf, len, i + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}

@@ -1,5 +1,11 @@
 # Cathedral OS tasks and handoff
 
+The [UEFI runtime](wiki/architecture/kernel/runtime.md) now separates interrupt
+entry, session execution, device adapters and syscall families. The release
+alpha.5 compiler built the kernel. QEMU 10.0.13 passed smoke, chat-siblings
+and network-test, including clean app exits. Source layout, boundary and
+changed-source formatting passed.
+
 For current code paths start with the [Omega source map](source/README.md).
 Earlier Rust and migration results below are historical.
 

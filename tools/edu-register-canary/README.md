@@ -332,7 +332,7 @@ qemu-system-x86_64 -machine q35,accel=tcg -cpu Haswell -m 256M -smp 1 -nodefault
 
 Set `OVMF` to a combined x86-64 OVMF firmware image. QEMU 8.2.2 returned
 status 67 with EDU at 01.0, 69 at 02.0, 71 at 03.0 and 33 with the EDU
-device omitted. The board's [EDU discovery](../../source/kernel/boot/uefi/interrupts/edu_discovery.omg)
+device omitted. The board's [EDU discovery](../../source/kernel/boot/uefi/runtime/devices/edu/edu_discovery.omg)
 scans all populated functions on the root bus and reads the PCI interrupt pin.
 It qualifies a single conventional endpoint and reports its slot, function,
 assigned BAR and zero-based pin. Multiple EDU devices are ambiguous. The
@@ -368,7 +368,7 @@ ranges. The firmware result applies before the kernel switches CR3.
 The EFI guest borrows one 104-byte register view of the discovered BAR. Its
 resource profile describes five aligned four-byte fields with individual read
 and write permissions. Reserved gaps have no accessor. The same view remains
-live through every operation in the probe. [Register view](../../source/kernel/boot/uefi/interrupts/edu_aperture.omg) The probe enables memory decoding, masks
+live through every operation in the probe. [Register view](../../source/kernel/boot/uefi/runtime/devices/edu/edu_aperture.omg) The probe enables memory decoding, masks
 INTx and verifies that bus mastering stays clear. It reads the device ID,
 writes `0x396c08e1` to liveness, observes `0xc693f71e` and restores the
 previous value. It raises IRQ status bits `0x21`, acknowledges bit zero,
