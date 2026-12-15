@@ -13,6 +13,8 @@ use {pipeline}/device_initialization.omg as devices;
 use {pipeline}/secondary_tables.omg as tables;
 use method_regions.omg as methods;
 use objects.omg;
+use pci_addresses.omg as fixture;
+use {aml}/names.omg;
 
 // BOOT starts at Ones and records _OSI("Windows 2015") before device init.
 // HIDE requires "Microsoft Windows NT" and writes 1 from _INI.
@@ -76,16 +78,80 @@ const FLAG: u32 = 0x47414c46;
 public machine check() -> bool {
     let plain: |model|::NamespaceResult = |namespace|::firmware_namespace();
     plain.outcome == |model|::Outcome::Success && plain.space.read_only_count == 0
+        && plain.space.count == 8 && plain.space.object_count == 2 && seeded(@plain.space)
         && |namespace|::get(plain.space, |methods|::path(OS)).outcome == |model|::Outcome::MissingObject
         && |namespace|::get(plain.space, |methods|::path(OSI)).outcome == |model|::Outcome::MissingObject
         && width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+
+machine scope(space: @|model|::Namespace, path: |model|::Path) -> bool {
+    let found: |model|::Lookup = |namespace|::level($space, path);
+    let index: u64 = found.index;
+    found.outcome == |model|::Outcome::Success && index < space.count && index < 32
+        && space.entries[index].has_level && space.entries[index].level == |model|::LevelKind::Scope
+        && !space.entries[index].has_object && !space.entries[index].alias
+}
+
+machine seeded(space: @|model|::Namespace) -> bool {
+    let rev: |model|::Lookup = |namespace|::get_in(space, |methods|::path(0x5645525f));
+    let lock: |model|::Lookup = |namespace|::get_in(space, |methods|::path(0x5f4c475f));
+    let version: bool = rev.outcome == |model|::Outcome::Success && rev.object < 64 && match space.objects[rev.object].value {
+        |model|::Value::Integer { number } -> number == 2,
+        _ -> false
+    };
+    version && lock.outcome == |model|::Outcome::Success && lock.object < 64
+        && space.objects[lock.object].value in |model|::Value::GlobalLock
+        && scope(space, |names|::root()) && scope(space, |methods|::path(0x4550475f))
+        && scope(space, |methods|::path(0x5f42535f)) && scope(space, |methods|::path(0x5f49535f))
+        && scope(space, |methods|::path(0x5f52505f)) && scope(space, |methods|::path(0x5f5a545f))
+}
+
+// A plain loader can install its own Method (_OSI, 1) { Return (Arg0) }.
+machine unprofiled(size: |integers|::IntegerSize) -> bool {
+    let local: [u8; 9] = [0x14, 0x08, 0x5f, 0x4f, 0x53, 0x49, 1, 0xa4, 0x68];
+    mutable loaded: |init|::Initialized = |fixture|::load(@local[..], size);
+    mutable args: [|model|::Value; 7];
+    args[0] = |model|::Value::Integer { number: 1 };
+    loaded.outcome in |init|::InitializationOutcome::Loaded
+        && |methods|::number(|program|::run_program(@mutable loaded.program, |methods|::path(OSI), @args, 1, size, 64), 1)
 }
 
 machine width(size: |integers|::IntegerSize) -> bool {
     let host: |init|::Initialized = |native|::prepare(1, size, |model|::DebugOutput::NoDebugger);
     let ready: bool = host.outcome in |init|::InitializationOutcome::Loaded && host.program.sources.count == 1
         && host.program.store.space.read_only_count == 4 && host.program.store.space.count == 10;
-    ready && queries(host.program, size) && immutable(host.program, size) && collisions(host.program)
+    ready && host.program.length == 25 && seeded(@host.program.store.space) && unprofiled(size)
+        && argument_types(host.program, size) && queries(host.program, size) && immutable(host.program, size) && collisions(host.program)
+}
+
+// iASL -oa. ASKI, ASKB and ASKS call _OSI with One, Buffer { 0 } and
+// "Example". PASS forwards Arg0, VIEW aliases _OSI and ORDN returns Arg0.
+const TYPES: [u8; 82] = [
+    0x14, 0x0c, 0x41, 0x53, 0x4b, 0x49, 0x00, 0xa4, 0x5f, 0x4f, 0x53, 0x49,
+    0x01, 0x14, 0x10, 0x41, 0x53, 0x4b, 0x42, 0x00, 0xa4, 0x5f, 0x4f, 0x53,
+    0x49, 0x11, 0x04, 0x0a, 0x01, 0x00, 0x14, 0x14, 0x41, 0x53, 0x4b, 0x53,
+    0x00, 0xa4, 0x5f, 0x4f, 0x53, 0x49, 0x0d, 0x45, 0x78, 0x61, 0x6d, 0x70,
+    0x6c, 0x65, 0x00, 0x14, 0x0c, 0x50, 0x41, 0x53, 0x53, 0x01, 0xa4, 0x5f,
+    0x4f, 0x53, 0x49, 0x68, 0x06, 0x5f, 0x4f, 0x53, 0x49, 0x56, 0x49, 0x45,
+    0x57, 0x14, 0x08, 0x4f, 0x52, 0x44, 0x4e, 0x01, 0xa4, 0x68
+];
+
+machine argument_types(initial: |program|::Program, size: |integers|::IntegerSize) -> bool {
+    mutable state: |program|::Program = initial;
+    let loaded: |init|::LoadResult = |tables|::append(@mutable state, 2, @TYPES[..], 256, 256);
+    mutable args: [|model|::Value; 7];
+    args[0] = |model|::Value::Integer { number: 1 };
+    let count: u64 = state.store.space.object_count;
+    let bad: |exec|::ExecutionOutcome = |exec|::ExecutionOutcome::UnsupportedValue;
+    loaded.outcome in |init|::InitializationOutcome::Loaded
+        && |methods|::error(|program|::run_program(@mutable state, |methods|::path(OSI), @args, 1, size, 64), bad)
+        && |methods|::error(|program|::run_program(@mutable state, |methods|::path(0x57454956), @args, 1, size, 64), bad)
+        && state.store.space.object_count == count
+        && |methods|::error(|methods|::call(@mutable state, size, 0x494b5341), bad)
+        && |methods|::error(|methods|::call(@mutable state, size, 0x424b5341), bad)
+        && |methods|::error(|program|::run_program(@mutable state, |methods|::path(0x53534150), @args, 1, size, 64), bad)
+        && |methods|::number(|methods|::call(@mutable state, size, 0x534b5341), 0)
+        && |methods|::number(|program|::run_program(@mutable state, |methods|::path(0x4e44524f), @args, 1, size, 64), 1)
 }
 
 machine name(state: @mutable |program|::Program, size: |integers|::IntegerSize) -> bool {

@@ -256,11 +256,26 @@ appending the checked DSDT and SSDT terms with distinct source units through
 bytes and one of 16 units. The ordinary firmware loader remains unprofiled.
 
 The adapter defines the String `_OS` as `"Cathedral"` and a one-argument
-`_OSI` method that returns Zero. No interface group is approved. The ordinary
+`_OSI` method that returns Zero for each String. No interface group is approved. The ordinary
 dispatcher checks arity and charges for execution, including calls during
 module loading. The four predefined objects are read-only by object ID, so
 an alias cannot change the answer. Replacement declarations fail the table
 load. The driver cannot retry initialization with different answers.
+
+The [method dispatcher](../interpreter/execution/engine.omg) checks the
+retained declaration path and the protected object ID. An alias of the
+native query has the same contract. An unprofiled table can define a method
+with the same spelling and its own argument behavior. An external call
+with a wrong type fails before staging objects. Nested calls check the
+evaluated argument before entering the method.
+
+The native tests at both widths check root and all five Scope levels,
+Integer `_REV` equal to 2, the distinct Global Lock object, the 25-byte
+profile and its object and entry counts. With iASL `-oa` and ACPIExec
+20250404, `_OSI (One)`, `_OSI (Buffer (1) { 0 })`, forwarding Integer
+Arg0 and passing One to an alias all produced `AE_TYPE`. Cathedral
+reports `UnsupportedValue` and no result. The String `"Example"` produced
+zero, and an ordinary method returning its Integer argument produced one.
 
 The [identity fixture](../../../../../tools/acpi-method-canary/native_profile.omg)
 uses a module-level query and two devices. With ACPICA 20250404 defaults,
