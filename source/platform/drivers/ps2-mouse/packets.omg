@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2018 Philipp Oppermann, 2015 Gerd Zellweger and The libcpu Developers
+// Modified Omega translation of https://github.com/rust-osdev/ps2-mouse
+// 68803c8dba7c2008eb3b95c47452d51305227ff7, src/lib.rs. See PORT.md.
+// The caller supplies bytes. Completion replaces callback dispatch.
+
+public const LEFT_BUTTON: u8 = 1;
+public const RIGHT_BUTTON: u8 = 2;
+public const MIDDLE_BUTTON: u8 = 4;
+public const ALWAYS_ONE: u8 = 8;
+public const X_SIGN: u8 = 16;
+public const Y_SIGN: u8 = 32;
+public const X_OVERFLOW: u8 = 64;
+public const Y_OVERFLOW: u8 = 128;
+
+public data Sample [copy] {
+    flags: u8;
+    x: i16;
+    y: i16;
+}
+public data Phase [copy] {
+    case Header;
+    case Horizontal;
+    case Vertical;
+}
+public data Decoder {
+    phase: Phase;
+    current: Sample;
+    completed: Sample;
+}
+
+public machine start(
+) -> Decoder {
+    let empty: Sample = Sample { flags: 0, x: 0, y: 0 };
+    Decoder { phase: Phase::Header, current: empty, completed: empty }
+}
+
+public machine moved(
+    sample: Sample
+) -> bool {
+    sample.x != 0 || sample.y != 0
+}
+
+public machine pressed(
+    sample: Sample,
+    buttons: u8
+) -> bool {
+    (sample.flags & buttons & 7) != 0
+}
+
+// Only the first octet carries the sync bit. The remaining two accept
+// every byte, including values that would look like valid headers.
+public machine feed(
+    decoder: @mutable Decoder,
+    octet: u8
+) -> bool {
+    let flags: u8 = decoder.current.flags;
+    transition decoder.phase {
+        Phase::Header -> {
+            transition (octet & ALWAYS_ONE) != 0 {
+                true -> {
+                    decoder.current.flags = octet;
+                    decoder.phase = Phase::Horizontal;
+                    false
+                },
+                false -> false
+            }
+        },
+        Phase::Horizontal -> {
+            decoder.current.x = delta(octet, flags, X_SIGN, X_OVERFLOW, decoder.current.x);
+            decoder.phase = Phase::Vertical;
+            false
+        },
+        Phase::Vertical -> {
+            decoder.current.y = delta(octet, flags, Y_SIGN, Y_OVERFLOW, decoder.current.y);
+            decoder.completed = decoder.current;
+            decoder.phase = Phase::Header;
+            true
+        }
+    }
+}
+
+// Overflow preserves that axis's preceding value, including its sign.
+machine delta(
+    octet: u8,
+    flags: u8,
+    sign: u8,
+    overflow: u8,
+    previous: i16
+) -> i16 {
+    transition {
+        (flags & overflow) != 0 -> previous,
+        (flags & sign) != 0 -> (octet as i16) - 256,
+        _ -> octet as i16
+    }
+}

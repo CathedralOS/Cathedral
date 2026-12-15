@@ -1495,6 +1495,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
 - [ ] Port selected pure pieces and tests from APIC, xHCI, USB, PS/2, VGA, and
   comparable rust-osdev projects, one independently reviewable package at a
   time.
+  - [x] [PS/2 mouse packets](source/platform/drivers/ps2-mouse/PORT.md)
+    preserve the last complete sample, signs and per-axis overflow.
+    All nine upstream cases and the native byte sweeps passed.
 - [ ] Port higher-level `uefi` conveniences only where they survive Omega's
   ownership and authority model.  Do not preserve Rust ergonomics as an API
   requirement.
