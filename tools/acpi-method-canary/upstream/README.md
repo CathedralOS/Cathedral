@@ -38,8 +38,11 @@ build/acpi-upstream/omega-program 32 '\_SB.TPD0._CRS' < /tmp/touchpad.aml
 Pass `--tables` before the width and concatenate complete, checksummed tables
 on standard input, starting with a DSDT. The option supports up to 16 tables
 and 1,024 AML bytes in total. The runner uses the DSDT revision for the
-integer width and the input order for source identities. An SSDT failure
-stops the query. Method and module diagnostics count from the start of the
+integer width and the input order for source identities. Before running any
+AML, it checks every signature, length, checksum and the total AML length.
+A malformed secondary table therefore returns input status 2 even if the
+DSDT contains invalid AML. An SSDT load failure stops the query.
+Method and module diagnostics count from the start of the
 packed TermLists, excluding every 36-byte table header.
 
 ```sh

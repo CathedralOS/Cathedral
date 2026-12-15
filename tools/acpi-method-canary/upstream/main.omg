@@ -28,7 +28,7 @@ use {field_protocol}/model.omg as protocol;
 use {field_access}/model.omg as field_plan;
 use {execution}/execution_model.omg as execution;
 use {integers}/integers.omg;
-use {tables}/sdt.omg;
+use {pipeline}/definition_blocks.omg as tables;
 use {tables}/headers.omg;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
@@ -228,25 +228,36 @@ machine run(
 ) -> i32
     reaches |proc_auth|::StandardOutput
 {
-    let dsdt: bool = table.length >= 4 && table[0] == 68;
-    let signature: |headers|::Signature = match dsdt {
-        true -> |headers|::SIGNATURE_DSDT,
-        false -> |headers|::SIGNATURE_SSDT
+    let mode: |tables|::Mode = match query.mode {
+        InputMode::Single -> |tables|::Mode::Single,
+        InputMode::Installed -> |tables|::Mode::Installed,
+        _ -> |tables|::Mode::WithData
     };
-    let parsed: |headers|::SdtResult = |sdt|::parse(table, signature);
-    let first_end: u64 = parsed.value.length as u64;
-    transition {
-        parsed.error != 0 || first_end < 36 || first_end > 1060 || first_end > table.length || (query.mode == InputMode::Single && first_end != table.length) ->
-            fail("invalid DSDT or SSDT header, length, or checksum"),
-        query.mode != InputMode::Single && !dsdt -> fail("a table set must begin with a DSDT"),
-        dsdt && ((parsed.value.revision < 2) != (query.width == 32)) -> fail("width disagrees with the DSDT revision"),
-        _ -> execute(@table[36..first_end], @table[first_end..table.length], query)
+    transition |tables|::parse(table, mode) {
+        |tables|::Result::Rejected { reason, index } -> match {
+            reason == |tables|::Error::MissingDsdt -> fail("a table set must begin with a DSDT"),
+            reason == |tables|::Error::TooManyTables -> fail("more than 16 AML tables"),
+            reason == |tables|::Error::TermsTooLong -> fail("table exceeds the 1024-byte TermList limit"),
+            index != 0 -> fail("invalid secondary SSDT header, length, or checksum"),
+            _ -> fail("invalid DSDT or SSDT header, length, or checksum")
+        },
+        |tables|::Result::Ready { blocks } -> {
+            let first: |tables|::Block = blocks.entries[0];
+            let start: u64 = first.content_start;
+            let end: u64 = first.end;
+            transition {
+                first.header.signature.raw == |headers|::SIGNATURE_DSDT.raw && ((first.header.revision < 2) != (query.width == 32)) -> fail("width disagrees with the DSDT revision"),
+                start <= end && end <= table.length -> execute(@table[start..end], @table[end..table.length], @blocks, query),
+                _ -> fail("invalid AML content extent")
+            }
+        }
     }
 }
 
 machine execute(
     terms: @[u8],
     remaining_tables: @[u8],
+    blocks: @|tables|::Blocks,
     query: Query
 ) -> i32
     reaches |proc_auth|::StandardOutput
@@ -285,11 +296,11 @@ machine execute(
         admitted != |execution|::ExecutionOutcome::Success -> fail("invalid located table, checksum, or physical extent"),
         _ -> {
             mutable prepared: |module_initialization|::Initialized = |module_initialization|::prepare_firmware_with_tables(input, terms.length, 1, size, 1024, 1024, query.debugger, locations, catalog);
-            finish(@mutable prepared, remaining_tables, query, size)
+            finish(@mutable prepared, remaining_tables, blocks, query, size)
         }
     }
 }
-machine finish(prepared: @mutable |module_initialization|::Initialized, remaining_tables: @[u8], query: Query, size: |integers|::IntegerSize) -> i32
+machine finish(prepared: @mutable |module_initialization|::Initialized, remaining_tables: @[u8], blocks: @|tables|::Blocks, query: Query, size: |integers|::IntegerSize) -> i32
     reaches |proc_auth|::StandardOutput {
     transition prepared.outcome {
         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
@@ -300,7 +311,7 @@ machine finish(prepared: @mutable |module_initialization|::Initialized, remainin
             3
         },
         |module_initialization|::InitializationOutcome::Loaded -> match query.mode {
-            InputMode::Installed -> append_tables(@mutable prepared.program, remaining_tables, query, size, 1),
+            InputMode::Installed -> append_tables(@mutable prepared.program, remaining_tables, blocks, query, size, 1),
             _ -> evaluate(@mutable prepared.program, query, size, remaining_tables)
         }
     }
@@ -328,21 +339,20 @@ machine catalog_tables(catalog: @mutable |table_catalog|::Catalog, remaining: @[
     }
 }
 machine append_tables(
-    state: @mutable |program|::Program, remaining: @[u8], query: Query, size: |integers|::IntegerSize, count: u64
+    state: @mutable |program|::Program, remaining: @[u8], blocks: @|tables|::Blocks, query: Query, size: |integers|::IntegerSize, count: u64
 ) -> i32 requires count <= 16 reaches |proc_auth|::StandardOutput terminates by 16 - count {
     transition {
-        remaining.length == 0 -> evaluate(state, query, size, remaining),
+        remaining.length == 0 && count == blocks.count -> evaluate(state, query, size, remaining),
         count >= 16 || state.sources.count >= 16 -> fail("more than 16 AML tables"),
         _ -> {
-            let header: |headers|::SdtResult = |sdt|::parse(remaining, |headers|::SIGNATURE_SSDT);
-            let end: u64 = header.value.length as u64;
-            transition header.error == 0 && end >= 36 && end <= remaining.length {
+            let end: u64 = blocks.entries[count].header.length as u64;
+            transition count < blocks.count && end >= 36 && end <= remaining.length {
                 false -> fail("invalid secondary SSDT header, length, or checksum"),
                 true -> {
                     let unit: u64 = |table_sources|::next_unit(@state.sources);
                     let installed: |module_initialization|::LoadResult = |secondary_tables|::append_checked_at(state, unit, @remaining[0..end], 1024, 1024, |names|::root());
                     transition installed.outcome {
-                        |module_initialization|::InitializationOutcome::Loaded -> append_tables(state, @remaining[end..remaining.length], query, size, count + 1),
+                        |module_initialization|::InitializationOutcome::Loaded -> append_tables(state, @remaining[end..remaining.length], blocks, query, size, count + 1),
                         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
                             module_error(query,size,reason,installed.offset,installed.field_fault,installed.host_request,remaining)
                         },

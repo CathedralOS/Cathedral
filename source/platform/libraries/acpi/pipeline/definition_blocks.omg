@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Bounded adaptation of tools/aml-test-tools/src/tables.rs from rust-osdev/acpi
+// 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5, copyright 2018 Isaac Woods.
+use {tables}/headers.omg;
+use {tables}/sdt.omg;
+
+public data Mode [copy] {
+    case Single;
+    case Installed;
+    // The caller separately validates a catalog or located SDT after the DSDT.
+    case WithData;
+}
+public data Block [copy] {
+    header: |headers|::SdtHeader;
+    content_start: u64;
+    end: u64;
+}
+public data Blocks [copy] {
+    count: u64;
+    entries: [Block; 16];
+}
+public data Error [copy] {
+    case InvalidTable;
+    case MissingDsdt;
+    case TooManyTables;
+    case TermsTooLong;
+}
+public data Result [copy] {
+    case Rejected(reason: Error, index: u64);
+    case Ready(blocks: Blocks);
+}
+
+// Each half-open content range indexes the original immutable input. Only
+// publish the index after checking every requested block, before running AML.
+public machine parse(
+    input: @[u8],
+    mode: Mode
+) -> Result {
+    mutable blocks: Blocks;
+    transition input.length <= 5156 {
+        true -> scan(input, mode, @mutable blocks, 0, 0, 1024),
+        false -> Result::Rejected { reason: Error::TermsTooLong, index: 0 }
+    }
+}
+machine scan(
+    input: @[u8],
+    mode: Mode,
+    blocks: @mutable Blocks,
+    index: u64,
+    start: u64,
+    budget: u64
+) -> Result
+    requires start <= input.length && input.length <= 5156 && index <= 16 && budget <= 1024
+    terminates by 16 - index
+{
+    transition index < 16 {
+        false -> Result::Rejected { reason: Error::TooManyTables, index: index },
+        true -> {
+            let checked: |headers|::SdtResult = decode(@input[start..input.length], index);
+            let length: u64 = checked.value.length as u64;
+            transition {
+                checked.error != |headers|::ERROR_OK || length < |headers|::SDT_HEADER_LENGTH || length > input.length - start ->
+                    Result::Rejected { reason: Error::InvalidTable, index: index },
+                index == 0 && mode != Mode::Single && checked.value.signature.raw != |headers|::SIGNATURE_DSDT.raw ->
+                    Result::Rejected { reason: Error::MissingDsdt, index: 0 },
+                mode == Mode::Single && length != input.length -> Result::Rejected { reason: Error::InvalidTable, index: index },
+                _ -> {
+                    let end: u64 = start + length;
+                    let terms: u64 = length - |headers|::SDT_HEADER_LENGTH;
+                    blocks.entries[index] = Block {
+                        header: checked.value,
+                        content_start: start + |headers|::SDT_HEADER_LENGTH,
+                        end: end
+                    };
+                    blocks.count = index + 1;
+                    transition {
+                        terms > budget -> Result::Rejected { reason: Error::TermsTooLong, index: index },
+                        mode == Mode::Installed && end < input.length -> scan(input, mode, blocks, index + 1, end, budget - terms),
+                        _ -> Result::Ready { blocks: $blocks }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Only the first image can be a DSDT. parse checks the full signature,
+// declared bounds and checksum before exposing the decoded header.
+machine decode(
+    remaining: @[u8],
+    index: u64
+) -> |headers|::SdtResult {
+    transition index == 0 && remaining.length > 0 && remaining[0] == 0x44 {
+        true -> |sdt|::parse(remaining, |headers|::SIGNATURE_DSDT),
+        false -> |sdt|::parse(remaining, |headers|::SIGNATURE_SSDT)
+    }
+}
