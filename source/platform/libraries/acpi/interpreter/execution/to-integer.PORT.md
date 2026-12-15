@@ -24,8 +24,9 @@ selected-width Buffer prefixes, and all nine conversion errors retain the
 canonical helper contract. The existing StrictDecimalHex String profile accepts
 complete decimal or 0x/0X digits and rejects empty, whitespace, sign, suffix,
 invalid ASCII and overflow. Not every malformed lexical outcome is mandated by
-the ACPI specification. Ordinary operand decoding still excludes field reads;
-direct helper support for BufferField does not add field bytecode evaluation.
+the ACPI specification. The original direct helper evidence covers
+conversion in isolation. The method suite now covers
+[named field targets](PORT.md#conversion-and-byte-result-destinations).
 
 [ACPI 6.6 §19.6.141](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#tointeger-convert-data-to-integer)
 defines ToInteger. [§19.3.5.5](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#implicit-result-object-conversion)
@@ -35,7 +36,9 @@ copy target path. Named Integer/String/Buffer targets become Integer while
 retaining object identity and clearing obsolete owned backing. The expression
 contributes the converted inline Integer. Local/Arg targets retain canonical
 binding and explicit-reference redirection rules. Null discards only the write;
-Debug remains UnresolvedService. Regions and invalid destinations fail closed.
+Debug remains UnresolvedService when a debugger is present. A named field
+retains its descriptor and receives the converted Integer. An OperationRegion
+write awaits explicit service. Invalid destinations fail closed.
 The pinned `do_to_integer` calls `do_store`; that behavior is a recorded
 difference, not evidence against the primary target rule.
 

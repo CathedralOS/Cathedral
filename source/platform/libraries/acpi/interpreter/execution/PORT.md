@@ -675,6 +675,30 @@ the order of reads and writes. It changes the upper nibble before Preserve,
 supplies a high byte outside the Integer for the wide case, and stops on
 missing or out-of-order acknowledgements. No live provider is installed.
 
+### Conversion and byte result destinations
+
+The named field check precedes ordinary data replacement for explicit
+conversions. [ToInteger](to_integer_execution.omg) writes the Integer and
+[byte results](byte_result.omg) stage a String or Buffer. A BufferField
+updates its original backing. A region Field retains a detached request
+and contributes the staged result only after all passes complete. The
+64-object limit is checked before requesting any writes.
+
+The [CONVERT and BACKING fixtures](../../../../../../tools/acpi-method-canary/field_result_targets.omg)
+use the same methods with a DWordAcc location at 0x40000 or a four-byte
+BufferField. At both DSDT revisions, iASL and ACPIExec 20250404 and the
+Omega canary agree on the expression results of ToInteger, ToBuffer,
+ToHexString, Concatenate and Mid. BufferField readbacks are 1234,
+0x11223344, 0x35417830, 0x44434241 and 0x48474645.
+
+ACPICA's simulated region also contained those packed values. Cathedral
+uses the [FieldUnit source policy](../../field_sources/PORT.md) for the
+scripted region. Each String character takes a separate write, and an
+eight-byte ToBuffer result requires two four-byte writes. A missing
+acknowledgement leaves the result pending. With one free object slot,
+an incomplete ToBuffer leaves it free, a completed result consumes it,
+and the next attempt fails before issuing another write.
+
 ## Bank selection at the Field service boundary
 
 A named BankField read or integer Store retains two ordered parts of the

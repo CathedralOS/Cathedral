@@ -6,6 +6,8 @@
 use {aml}/model.omg;
 use execution_model.omg;
 use generic_target_bridge.omg;
+use named_field_store.omg;
+use field_request.omg;
 use operands.omg;
 use debug_store.omg;
 // Preparation contains detached bytes. All mutation below is staged until
@@ -30,7 +32,8 @@ public machine commit(
 ) -> |execution_model|::ExecutionOutcome {
     let admitted: |execution_model|::ExecutionOutcome = |generic_target_bridge|::original_target(store, frame, target, replace_type);
     transition {
-        admitted == |execution_model|::ExecutionOutcome::Success -> stage(input, store, frame, prepared, target, replace_type),
+        admitted == |execution_model|::ExecutionOutcome::Success || |named_field_store|::destination(store, target) ->
+            stage(input, store, frame, prepared, target, replace_type),
         admitted == |execution_model|::ExecutionOutcome::UnresolvedService && target in |execution_model|::Target::Debug && prepared.length <= 256 ->
             |debug_store|::detached(frame, prepared.string, prepared.length, prepared.bytes),
         _ -> (admitted)
@@ -46,8 +49,20 @@ machine stage(
 ) -> |execution_model|::ExecutionOutcome {
     mutable staged: Stage = Stage { store: store, frame: frame };
     let result: |execution_model|::ExecutionOutcome = apply(input, @mutable staged, prepared, target, replace_type);
-    transition result == |execution_model|::ExecutionOutcome::Success {
-        true -> publish(store, frame, staged),
+    transition {
+        result == |execution_model|::ExecutionOutcome::Success -> publish(store, frame, staged),
+        result == |execution_model|::ExecutionOutcome::UnresolvedRegion && |named_field_store|::destination(store, target) -> {
+            // Keep only the detached bytes while the service is pending. The
+            // temporary object slot belongs to the staged store.
+            frame.field_operand = staged.frame.field_operand;
+            match frame.field_operand in |execution_model|::FieldOperand::BytesStore {
+                true -> {
+                    frame.field_value_resume = |execution_model|::FieldValueResume::PreparedBytes;
+                },
+                false -> {}
+            };
+            result
+        },
         _ -> (result)
     }
 }
@@ -91,6 +106,50 @@ machine apply(
             bytes: prepared.bytes
         };
         staged.store.space.object_count = id + 1;
+        transition |named_field_store|::destination(@staged.store, target) {
+            true -> field(input, staged, target, id),
+            false -> ordinary(input, staged, target, replace_type, id)
+        }
+    }
+    machine field(
+        input: @[u8; 1024],
+        staged: @mutable Stage,
+        target: |execution_model|::Target,
+        id: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        transition target {
+            |execution_model|::Target::Named { object_id } ->
+                match |named_field_store|::is_field(@staged.store, object_id) {
+                    true ->
+                        |named_field_store|::retire(
+                            input,
+                            @mutable staged.store,
+                            @mutable staged.frame,
+                            object_id,
+                            |execution_model|::Operand::Object { object_id: id }
+                        ),
+                    false -> {
+                        staged.frame.field_operand = |field_request|::bytes_operand(
+                            input,
+                            staged.frame.source_length,
+                            staged.frame.body.unit,
+                            @staged.store,
+                            object_id,
+                            id
+                        );
+                        |execution_model|::ExecutionOutcome::UnresolvedRegion
+                    }
+                },
+            _ -> |execution_model|::ExecutionOutcome::InvalidTarget
+        }
+    }
+    machine ordinary(
+        input: @[u8; 1024],
+        staged: @mutable Stage,
+        target: |execution_model|::Target,
+        replace_type: bool,
+        id: u64
+    ) -> |execution_model|::ExecutionOutcome {
         let written: |execution_model|::ExecutionOutcome = |generic_target_bridge|::write_generic_target(
             input,
             @mutable staged.store,

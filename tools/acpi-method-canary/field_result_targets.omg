@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// iASL -oa, CONVERT and BACKING. Identical methods target either a DWordAcc
+// region field or a CreateDWordField over an ordinary four-byte Buffer.
+use {aml}/byte_storage.omg as storage;
+use {integers}/integers.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/engine.omg;
+use {pipeline}/program.omg;
+use {pipeline}/module_initialization.omg as init;
+use scripted_field_words.omg as handler;
+use normal_method_fields.omg as normal;
+use pci_addresses.omg as fixture;
+use method_regions.omg as methods;
+
+const REGION: [u8; 137] = [
+    0x5b, 0x80, 0x52, 0x45, 0x47, 0x30, 0x00, 0x0c, 0x00, 0x00, 0x04, 0x00,
+    0x0a, 0x10, 0x5b, 0x81, 0x0b, 0x52, 0x45, 0x47, 0x30, 0x03, 0x57, 0x4f,
+    0x52, 0x44, 0x20, 0x14, 0x12, 0x49, 0x4e, 0x54, 0x30, 0x00, 0xa4, 0x99,
+    0x0d, 0x31, 0x32, 0x33, 0x34, 0x00, 0x57, 0x4f, 0x52, 0x44, 0x14, 0x11,
+    0x42, 0x55, 0x46, 0x30, 0x00, 0xa4, 0x96, 0x0c, 0x44, 0x33, 0x22, 0x11,
+    0x57, 0x4f, 0x52, 0x44, 0x14, 0x0e, 0x53, 0x54, 0x52, 0x30, 0x00, 0xa4,
+    0x98, 0x0a, 0xa5, 0x57, 0x4f, 0x52, 0x44, 0x14, 0x14, 0x43, 0x41, 0x54,
+    0x30, 0x00, 0xa4, 0x73, 0x0d, 0x41, 0x42, 0x00, 0x0d, 0x43, 0x44, 0x00,
+    0x57, 0x4f, 0x52, 0x44, 0x14, 0x18, 0x4d, 0x49, 0x44, 0x30, 0x00, 0xa4,
+    0x9e, 0x0d, 0x58, 0x45, 0x46, 0x47, 0x48, 0x59, 0x00, 0x0a, 0x01, 0x0a,
+    0x04, 0x57, 0x4f, 0x52, 0x44, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44, 0x00,
+    0xa4, 0x57, 0x4f, 0x52, 0x44
+];
+const BACKING: [u8; 130] = [
+    0x08, 0x44, 0x41, 0x54, 0x41, 0x11, 0x03, 0x0a, 0x04, 0x8a, 0x44, 0x41,
+    0x54, 0x41, 0x0a, 0x00, 0x57, 0x4f, 0x52, 0x44, 0x14, 0x12, 0x49, 0x4e,
+    0x54, 0x30, 0x00, 0xa4, 0x99, 0x0d, 0x31, 0x32, 0x33, 0x34, 0x00, 0x57,
+    0x4f, 0x52, 0x44, 0x14, 0x11, 0x42, 0x55, 0x46, 0x30, 0x00, 0xa4, 0x96,
+    0x0c, 0x44, 0x33, 0x22, 0x11, 0x57, 0x4f, 0x52, 0x44, 0x14, 0x0e, 0x53,
+    0x54, 0x52, 0x30, 0x00, 0xa4, 0x98, 0x0a, 0xa5, 0x57, 0x4f, 0x52, 0x44,
+    0x14, 0x14, 0x43, 0x41, 0x54, 0x30, 0x00, 0xa4, 0x73, 0x0d, 0x41, 0x42,
+    0x00, 0x0d, 0x43, 0x44, 0x00, 0x57, 0x4f, 0x52, 0x44, 0x14, 0x18, 0x4d,
+    0x49, 0x44, 0x30, 0x00, 0xa4, 0x9e, 0x0d, 0x58, 0x45, 0x46, 0x47, 0x48,
+    0x59, 0x00, 0x0a, 0x01, 0x0a, 0x04, 0x57, 0x4f, 0x52, 0x44, 0x14, 0x0b,
+    0x52, 0x45, 0x41, 0x44, 0x00, 0xa4, 0x57, 0x4f, 0x52, 0x44
+];
+const INT0: u32 = 0x30544e49;
+const BUF0: u32 = 0x30465542;
+const STR0: u32 = 0x30525453;
+const CAT0: u32 = 0x30544143;
+const MID0: u32 = 0x3044494d;
+const READ: u32 = 0x44414552;
+
+machine check(size: |integers|::IntegerSize) -> bool {
+    let integer: [|handler|::Word; 1] = [word(1234)];
+    let buffer: [|handler|::Word; 2] = [word(0x11223344), word(0)];
+    let hex: [|handler|::Word; 4] = [word(0x30), word(0x78), word(0x41), word(0x35)];
+    let cat: [|handler|::Word; 4] = [word(0x41), word(0x42), word(0x43), word(0x44)];
+    let mid: [|handler|::Word; 4] = [word(0x45), word(0x46), word(0x47), word(0x48)];
+    let count: u64 = match size {
+        |integers|::IntegerSize::FourBytes -> 1,
+        _ -> 2
+    };
+    let missing: |handler|::Trace = |normal|::evaluate(@REGION[..], size, CAT0, @cat[0..3], 256);
+    |methods|::error(missing.result, |exec|::ExecutionOutcome::UnresolvedRegion) && missing.used == 3
+        && |normal|::expect(@REGION[..], size, INT0, @integer[..], 1234)
+        && region(size, BUF0, @buffer[0..count], 0x11223344)
+        && region(size, STR0, @hex[..], 0x35417830)
+        && region(size, CAT0, @cat[..], 0x44434241)
+        && region(size, MID0, @mid[..], 0x48474645)
+        && capacity(size, @buffer[0..count]) && backing(size)
+}
+
+machine capacity(size: |integers|::IntegerSize, words: @[|handler|::Word]) -> bool {
+    mutable loaded: |init|::Initialized = |fixture|::load(@REGION[..], size);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    state.store.space.object_count = 63;
+    let missing: |handler|::Trace = |handler|::run(state, size, BUF0, @words[0..0], 256);
+    let unchanged: bool = state.store.space.object_count == 63 && missing.used == 0
+        && |methods|::error(missing.result, |exec|::ExecutionOutcome::UnresolvedRegion);
+    let accepted: |handler|::Trace = |handler|::run(state, size, BUF0, words, 256);
+    let last: bool = state.store.space.object_count == 64 && accepted.used == words.length
+        && result(state, size, BUF0, accepted.result, 0x11223344);
+    let full: |handler|::Trace = |handler|::run(state, size, BUF0, words, 256);
+    unchanged && last && full.used == 0 && |methods|::error(full.result, |exec|::ExecutionOutcome::Capacity)
+}
+
+machine word(value: u64) -> |handler|::Word {
+    |normal|::mem(true, 0x40000, 4, value)
+}
+
+machine region(size: |integers|::IntegerSize, name: u32, words: @[|handler|::Word], expected: u64) -> bool {
+    mutable loaded: |init|::Initialized = |fixture|::load(@REGION[..], size);
+    let trace: |handler|::Trace = |handler|::run(@mutable loaded.program, size, name, words, 256);
+    trace.used == words.length && result(@loaded.program, size, name, trace.result, expected)
+        && |methods|::error(|methods|::call(@mutable loaded.program, size, READ), |exec|::ExecutionOutcome::UnresolvedRegion)
+}
+
+machine backing(size: |integers|::IntegerSize) -> bool {
+    mutable loaded: |init|::Initialized = |fixture|::load(@BACKING[..], size);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    |methods|::number(|methods|::call(state, size, INT0), 1234)
+        && |methods|::number(|methods|::call(state, size, READ), 1234)
+        && written(state, size, BUF0, 0x11223344)
+        && written(state, size, STR0, 0x35417830)
+        && written(state, size, CAT0, 0x44434241)
+        && written(state, size, MID0, 0x48474645)
+}
+
+machine written(state: @mutable |program|::Program, size: |integers|::IntegerSize, name: u32, expected: u64) -> bool {
+    let returned: |engine|::ExecutionResult = |methods|::call(state, size, name);
+    result(state, size, name, returned, expected) && |methods|::number(|methods|::call(state, size, READ), expected)
+}
+
+machine result(state: @|program|::Program, size: |integers|::IntegerSize, name: u32, returned: |engine|::ExecutionResult, expected: u64) -> bool {
+    returned.outcome == |exec|::ExecutionOutcome::Success && match returned.operand {
+        |exec|::Operand::Object { object_id } -> {
+            let data: |storage|::ByteRead = |storage|::read_bytes(@state.source, state.length, state.unit, @state.store, object_id);
+            let wide: bool = name == BUF0 && size in |integers|::IntegerSize::EightBytes;
+            data.outcome == |storage|::ByteOutcome::Success && (data.kind in |storage|::ByteKind::Buffer) == (name == BUF0)
+                && ((wide && data.length == 8 && data.bytes[4] == 0 && data.bytes[5] == 0 && data.bytes[6] == 0 && data.bytes[7] == 0)
+                    || (!wide && data.length == 4))
+                && (data.bytes[0] as u64) == (expected & 0xff) && (data.bytes[1] as u64) == ((expected >> 8) & 0xff)
+                && (data.bytes[2] as u64) == ((expected >> 16) & 0xff) && (data.bytes[3] as u64) == (expected >> 24)
+        },
+        _ -> false
+    }
+}
