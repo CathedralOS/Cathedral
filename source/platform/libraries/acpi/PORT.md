@@ -2,12 +2,37 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 750
-translated, 21 omitted and 810 pending source anchors. The fixture inventory
-records a native translation for 47 of 66 Rust tests and compiled AML from
+The pinned corpus contains 52 Rust files. Its current source map records 769
+translated, 21 omitted and 791 pending source anchors. The fixture inventory
+records a native translation for 52 of 66 Rust tests and compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
+
+### Five tests with different reference results
+
+These translations keep the original AML and test the observable differences
+under Cathedral's [compatibility policy](../../../../wiki/spec/boot/firmware_compatibility.md#resolving-aml-compatibility-questions).
+The original Rust tests pass at the pin. The following results were tested
+on Linux x86-64 with Omega `51901d1fca68` and ACPICA 20250404. All 22 TermLists
+assembled with `iasl -oa` at DSDT revisions 1 and 2 matched the native fixtures.
+
+In [three DerefOf methods](../../../../tools/acpi-method-canary/pinned_returns.omg)
+the Rust pin accepts a numeric BufferField and returns zero. ACPICA reports
+`AE_AML_OPERAND_TYPE`. Cathedral returns `UnsupportedValue` with no result at
+offsets 35 (direct), 36 (local after Store) and 34 (saved to Local0).
+Supplying `RefOf(BF00)` instead gives zero in both interpreters. Changing
+the source byte from `0xaa` to `0xab` then gives one.
+
+Both [IndexField methods](../../../../tools/acpi-method-canary/indirect_field_traces.omg)
+return zero. In the mixed-width method, ACPICA and Cathedral use 16-bit
+transactions for the declared WordAcc register. The Rust handler supplies
+8-bit data, so only its first selector matches. In the misaligned method,
+ACPICA and Cathedral repeat the selection between each Preserve read and
+write. The Rust sequence matches the first two commands and then omits the
+next selector. Both mismatches leave the method at `UnresolvedRegion`.
+The full simulated sequences complete in 12 and 20 operations respectively.
+The tests exercise the hosted handler without accessing hardware.
 
 ### Five inline AML object tests
 

@@ -415,6 +415,11 @@ before module loading. The device walk records initialized paths, so a
 profile can report a missing required device without retrying initialization.
 No interface groups or live providers are enabled.
 
+ACPI-005 now tests [five differences from the Rust pin](source/platform/libraries/acpi/PORT.md#five-tests-with-different-reference-results)
+at both AML widths. The method suite checks changed BufferField values
+through explicit references and the first unmatched transaction in each
+of two original IndexField handler sequences.
+
 Pending normal, banked and indexed Field stores retain the evaluated String
 or Buffer before its declaring method retires. The runner reports the source
 and target registers at both AML widths. [Execution and fixtures](source/platform/libraries/acpi/interpreter/execution/PORT.md)
