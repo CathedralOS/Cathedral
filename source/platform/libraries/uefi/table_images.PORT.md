@@ -16,11 +16,33 @@ slot, and two inert mock identifiers at offsets 240 and 248. The header includes
 a fixed-image CRC32. The byte oracle comes from the historical independent reconstruction with
 Python `struct` and `zlib`, using the pinned table vectors for geometry.
 
-The Omega consumer checks the fixed header and decodes bounded slot indices.
-`mock_header_matches` compares this fixture's header fields; it is not a general
-CRC validator or firmware admission routine. The full-image test supplies the
-separate check that all body bytes match. Slot numbers are bounded by a contract.
-Raw integer tokens never become pointers or authority.
+The Omega producer [calculates the CRC](checksums.omg) after writing the
+body. The consumer checks the fixed header and decodes bounded slot indices.
+`mock_header_matches` compares the fixture's header fields. The mock Stall
+consumer additionally recomputes the checksum over the declared extent
+before accepting a slot. Slot numbers are bounded by a contract.
+The independent golden fixture still checks every byte. Raw integer tokens
+never become pointers or authority.
+
+### Checksum implementation
+
+The hosted CalculateCrc32 implementation uses the polynomial in the
+[raw table contract](../../../contracts/uefi/raw/tables.omg) with reflected
+input and output. UEFI 2.11 §4.2 defines EFI_TABLE_HEADER and §7.5 defines
+the miscellaneous Boot Services. Empty service input returns
+EFI_INVALID_PARAMETER. For tables, HeaderSize must be at least 24 bytes
+and fit the input. Bytes 16 through 19 count as zero during calculation.
+Sealing writes only those four bytes. A checksum tests integrity against
+accidental corruption. It grants no trust in a producer or its slots.
+
+Omega 51901d1fca68 and 7c4e09cba19 passed the native table-image suite.
+The check value for `123456789` is 0xcbf43926. The 376-byte image CRC is
+472562399. Changing its last byte leaves the header comparison true and
+makes the consumer reject the body. Recomputing the changed CRC, restoring
+the byte and recomputing again recovers the full golden image. A separate
+32-byte extent test checks the last included and first excluded byte,
+checksum corruption and unchanged storage after invalid sizes.
+This is the hosted algorithm only. Service slot 40 has no live binding.
 
 `mock_stall` returns success through one million microseconds and invalid
 parameter above that artificial limit. `consume_mock_stall` requires the

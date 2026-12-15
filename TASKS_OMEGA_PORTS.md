@@ -1493,6 +1493,10 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
     while preserving the original descriptors and their extensions.
 - [ ] Build an Omega-authored UEFI implementation against the same raw contracts
   and producer fixtures used by the Cathedral consumer.
+  - [x] [CalculateCrc32 and table checksums](source/platform/libraries/uefi/table_images.PORT.md#checksum-implementation)
+    use the raw polynomial. The hosted producer seals the complete table,
+    and the consumer checks its body before accepting a mock operation.
+    Firmware entry and service binding remain open.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
   the Omega-authored UEFI implementation.
 - [ ] Integrate PCI discovery, ACPI topology, VirtIO, and real device access only
