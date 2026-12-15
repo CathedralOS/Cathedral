@@ -1,4 +1,4 @@
-// Keep CLI names stable while resolving the checked project independently.
+// Compiler checks and hosted assertions.
 
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -6,93 +6,34 @@ use {omega}/language/core/process/program_launch.omg as launch_auth;
 use projects/tools.omg as reg;
 use util.omg as u;
 
-public const CANARY_COUNT: u64 = 18;
-
-public machine canary_name_by_index(
-    idx: u64
+// Only registered names may select a project or a build output directory.
+machine project(
+    name: @[u8]
 ) -> @[u8]
     reaches none
 {
-    match idx {
-        0 -> "extent-root-canary",
-        1 -> "fatal-exception-work-canary",
-        2 -> "legacy-timer-root-canary",
-        3 -> "local-apic-register-map-canary",
-        4 -> "owned-machine-handoff-contract-canary",
-        5 -> "pic-8259-initialization-contract-canary",
-        6 -> "pit-8254-programming-contract-canary",
-        7 -> "timer-root-work-canary",
-        8 -> "uart-16550-facts-canary",
-        9 -> "uefi-calling-policy-canary",
-        10 -> "x2apic-provider-contract-canary",
-        11 -> "x86-empty-page-table-canary",
-        12 -> "x86-exception-vectors-canary",
-        13 -> "x86-idt-gate-layout-canary",
-        14 -> "x86-interrupt-profile-canary",
-        15 -> "x86-legacy-bootstrap-composition-canary",
-        16 -> "x86-page-table-layout-canary",
-        17 -> "x86-stack-class-set-canary",
-        _ -> ""
-    }
-}
-
-public machine find_canary_index(
-    name: @[u8]
-) -> u64
-    ensures result <= CANARY_COUNT
-    reaches none
-{
-    scan(name, 0, CANARY_COUNT)
-    machine scan(
-        name: @[u8],
-        i: u64,
-        fuel: u64
-    ) -> u64
-        requires i <= CANARY_COUNT
-        ensures result <= CANARY_COUNT
-        terminates by fuel
-    {
-        transition fuel > 0 && i < CANARY_COUNT {
-            true ->
-                match |u|::bytes_eq(canary_name_by_index(i), name) {
-                    true -> i,
-                    false -> scan(name, i + 1, fuel - 1)
-                },
-            false -> CANARY_COUNT
-        }
-    }
-}
-
-machine project(
-    idx: u64
-) -> @[u8] {
-    match idx {
-        0 -> "tools/checks/memory/extent-root",
-        1 -> "tools/checks/x86/fatal-exception-work",
-        2 -> "tools/checks/timers/legacy-timer-root",
-        3 -> "tools/checks/timers/local-apic-register-map",
-        4 -> "source/kernel/boot/uefi",
-        5 -> "tools/checks/timers/pic-8259-initialization-contract",
-        6 -> "tools/checks/timers/pit-8254-programming-contract",
-        7 -> "tools/checks/timers/timer-root-work",
-        8 -> "tools/checks/devices/uart-16550-facts",
-        9 -> "tools/checks/uefi/calling-policy",
-        10 -> "tools/checks/timers/x2apic-provider-contract",
-        11 -> "tools/checks/x86/empty-page-table",
-        12 -> "tools/checks/x86/exception-vectors",
-        13 -> "tools/checks/x86/idt-gate-layout",
-        14 -> "tools/checks/x86/interrupt-profile",
-        15 -> "tools/checks/x86/legacy-bootstrap-composition",
-        16 -> "tools/checks/x86/page-table-layout",
-        17 -> "tools/checks/x86/stack-class-set",
+    match {
+        |u|::bytes_eq(name, "kernel-arch") -> "source/kernel/arch",
+        |u|::bytes_eq(name, "hardware-facts") -> "source/platform/drivers/facts",
+        |u|::bytes_eq(name, "extent-root-canary") -> "tools/checks/memory/extent-root",
+        |u|::bytes_eq(name, "legacy-timer-root-canary") -> "tools/checks/timers/legacy-timer-root",
+        |u|::bytes_eq(name, "local-apic-register-map-canary") -> "tools/checks/timers/local-apic-register-map",
+        |u|::bytes_eq(name, "owned-machine-handoff-contract-canary") -> "source/kernel/boot/uefi",
+        |u|::bytes_eq(name, "timer-root-work-canary") -> "tools/checks/timers/timer-root-work",
+        |u|::bytes_eq(name, "uart-16550-facts-canary") -> "tools/checks/devices/uart-16550-facts",
+        |u|::bytes_eq(name, "uefi-calling-policy-canary") -> "tools/checks/uefi/calling-policy",
+        |u|::bytes_eq(name, "x86-exception-vectors-canary") -> "tools/checks/x86/exception-vectors",
+        |u|::bytes_eq(name, "x86-page-table-layout-canary") -> "tools/checks/x86/page-table-layout",
         _ -> ""
     }
 }
 
 machine runnable(
-    idx: u64
-) -> bool {
-    idx == 7 || idx == 9 || idx == 16
+    name: @[u8]
+) -> bool
+    reaches none
+{
+    |u|::bytes_eq(name, "timer-root-work-canary") || |u|::bytes_eq(name, "uefi-calling-policy-canary") || |u|::bytes_eq(name, "x86-page-table-layout-canary")
 }
 
 public machine cmd_canary_check(
@@ -105,14 +46,21 @@ public machine cmd_canary_check(
     terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
 {
-    let idx: u64 = find_canary_index(name);
-    transition idx < CANARY_COUNT {
+    let dir: @[u8] = project(name);
+    transition dir.length > 0 {
         true -> {
             mutable build_omg: |u|::PathBuf;
             mutable lib_env: |u|::PathBuf;
-            let ok_p: bool = |u|::p_join3(repo, project(idx), "build.omg", @mutable build_omg) && |u|::build_lib_env(repo, lib_root, @mutable lib_env);
+            let ok_p: bool = |u|::p_join3(repo, dir, "build.omg", @mutable build_omg) && |u|::build_lib_env(repo, lib_root, @mutable lib_env);
             transition ok_p {
-                true -> blocks? run_check(repo, compiler, idx == 4, |u|::pslice(@build_omg), |u|::pslice(@lib_env)),
+                true ->
+                    blocks? run_check(
+                        repo,
+                        compiler,
+                        |u|::bytes_eq(name, "owned-machine-handoff-contract-canary"),
+                        |u|::pslice(@build_omg),
+                        |u|::pslice(@lib_env)
+                    ),
                 false -> |u|::fail("canary-check: path too long")
             }
         },
@@ -154,20 +102,15 @@ public machine cmd_canary_run(
     terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
-    let idx: u64 = find_canary_index(name);
-    transition runnable(idx) {
+    let dir: @[u8] = project(name);
+    transition dir.length > 0 && runnable(name) {
         true -> {
             mutable build_omg: |u|::PathBuf;
             mutable out_dir: |u|::PathBuf;
             mutable bin_path: |u|::PathBuf;
             mutable lib_env: |u|::PathBuf;
-            let cname: @[u8] = canary_name_by_index(idx);
-            let ok_p: bool = |u|::p_join3(repo, project(idx), "build.omg", @mutable build_omg) && |u|::p_join3(
-                repo,
-                "build/host/canary",
-                cname,
-                @mutable out_dir
-            ) && |u|::p_join(|u|::pslice(@out_dir), |reg|::binary_name_for_target(target), @mutable bin_path) && |u|::build_lib_env(
+            let ok_p: bool = |u|::p_join3(repo, dir, "build.omg", @mutable build_omg) && |u|::p_join3(repo, "build/host/canary", name, @mutable out_dir)
+                && |u|::p_join(|u|::pslice(@out_dir), |reg|::binary_name_for_target(target), @mutable bin_path) && |u|::build_lib_env(
                 repo,
                 lib_root,
                 @mutable lib_env
@@ -216,6 +159,9 @@ public machine self_test(
 ) -> bool
     reaches none
 {
-    find_canary_index("extent-root-canary") == 0 && find_canary_index("uefi-calling-policy-canary") == 9 && find_canary_index("x86-stack-class-set-canary") == 17
-        && !runnable(4) && runnable(16) && !runnable(CANARY_COUNT) && |u|::bytes_eq(project(4), "source/kernel/boot/uefi") && find_canary_index("unknown-canary") == CANARY_COUNT
+    |u|::bytes_eq(project("kernel-arch"), "source/kernel/arch") && |u|::bytes_eq(project("hardware-facts"), "source/platform/drivers/facts") && !runnable("kernel-arch")
+        && runnable("timer-root-work-canary") && runnable("uefi-calling-policy-canary") && |u|::bytes_eq(
+        project("owned-machine-handoff-contract-canary"),
+        "source/kernel/boot/uefi"
+    ) && project("../unknown").length == 0 && !runnable("../unknown")
 }

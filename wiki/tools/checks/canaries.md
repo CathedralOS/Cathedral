@@ -11,8 +11,8 @@ name below links to the build plan the harness selects.
 "$h" --canary-run "$PWD" "$OMEGA_BIN" linux_x86_64 timer-root-work-canary "${OMEGA_LIB:--}"
 ```
 
-`--canary-check` asks the compiler to check the project. Some projects
-only import a provider to check that it compiles. Use `--canary-run` for
+`--canary-check` asks the compiler to check the project. For provider changes, use
+`kernel-arch` or `hardware-facts` to check the entire owning package. Use `--canary-run` for
 the timer wake and UEFI calling policy assertions. The packed page-table
 fixture is registered but [blocked at compile time](#packed-page-table-fields).
 A successful compile alone cannot establish port traffic, firmware
@@ -20,24 +20,17 @@ behavior or interrupt delivery.
 
 | Name | Subject | Mode |
 | --- | --- | --- |
+| [`kernel-arch`](../../../source/kernel/arch/build.omg) | PIC, PIT, APIC, interrupt and paging providers | Check |
+| [`hardware-facts`](../../../source/platform/drivers/facts/build.omg) | Hardware data and layout policies | Check |
 | [`uart-16550-facts-canary`](../../../tools/checks/devices/uart-16550-facts/build.omg) | COM1, register offsets, DLAB aliases and control bits | Check |
 | [`extent-root-canary`](../../../tools/checks/memory/extent-root/build.omg) | Admission of one linear memory grant through the extent provider | Check |
 | [`legacy-timer-root-canary`](../../../tools/checks/timers/legacy-timer-root/build.omg) | Transfer of the pending acknowledgement to the interrupt entry | Check |
 | [`local-apic-register-map-canary`](../../../tools/checks/timers/local-apic-register-map/build.omg) | Nine pairs of xAPIC offsets and x2APIC MSR identifiers | Check |
-| [`pic-8259-initialization-contract-canary`](../../../tools/checks/timers/pic-8259-initialization-contract/build.omg) | Masked remap of both controllers and separate timer unmasking | Check |
-| [`pit-8254-programming-contract-canary`](../../../tools/checks/timers/pit-8254-programming-contract/build.omg) | Channel zero control word and low then high divisor bytes | Check |
 | [`timer-root-work-canary`](../../../tools/checks/timers/timer-root-work/build.omg) | Publish, coalesce, take once and publish again | Check or run |
-| [`x2apic-provider-contract-canary`](../../../tools/checks/timers/x2apic-provider-contract/build.omg) | The provider interface and its machine control requirements | Check |
 | [`uefi-calling-policy-canary`](../../../tools/checks/uefi/calling-policy/build.omg) | Indirect arguments, stack copies, receiver and dispatch policy | Check or run |
 | [`owned-machine-handoff-contract-canary`](../../../source/kernel/boot/uefi/build.omg) | The selected UEFI provider and the actual startup transaction | Check |
-| [`x86-empty-page-table-canary`](../../../tools/checks/x86/empty-page-table/build.omg) | Detached frame, walk and page validators | Check |
 | [`x86-exception-vectors-canary`](../../../tools/checks/x86/exception-vectors/build.omg) | Exception assignments and delivery shape before timer startup | Check |
-| [`fatal-exception-work-canary`](../../../tools/checks/x86/fatal-exception-work/build.omg) | Fixed diagnostic writes and terminal abort | Check |
-| [`x86-idt-gate-layout-canary`](../../../tools/checks/x86/idt-gate-layout/build.omg) | Gate schema and static layout policy | Check |
-| [`x86-interrupt-profile-canary`](../../../tools/checks/x86/interrupt-profile/build.omg) | Prepublication policy over all 32 exception vectors | Check |
-| [`x86-legacy-bootstrap-composition-canary`](../../../tools/checks/x86/legacy-bootstrap-composition/build.omg) | PIC, PIT, vector and stack assignments in one bootstrap plan | Check |
 | [`x86-page-table-layout-canary`](../../../tools/checks/x86/page-table-layout/build.omg) | The canonical entry schema and its field projections | [Blocked](#packed-page-table-fields) |
-| [`x86-stack-class-set-canary`](../../../tools/checks/x86/stack-class-set/build.omg) | Complete double fault, NMI, machine check and IRQ stack assignments | Check |
 
 ## Memory and firmware
 
@@ -84,8 +77,6 @@ This harness verifies Cathedral's bootstrap page-table policy for the 4-level, 4
 - **Physical frame & detached PTE:** accepts only 4-KiB-aligned bases inside 52-bit physical space, extracts the 40-bit PFN, and builds a 64-bit PTE from caller-supplied fields without interpreting `page_size_or_pat` or choosing link/leaf roles; a companion validator rechecks alignment, range, and PFN while ignoring all thirteen other fields.
 - **4-level walk, role & endpoint validators:** records the canonical split plus four steps (`pml4`, `pdpt`, `pd`, `pt`), each holding aligned table address, index, 8-byte entry address, and entry. The walk validator replays all indexes, entry addresses, PFNs, and three upper-to-lower links without reading `present`, `page_size_or_pat`, or permissions. The role validator then requires present non-large PML4/PDPT/PD links and a present PT leaf (leaving PT bit 7 as caller PAT data). The endpoint validator checks that the requested virtual base equals the canonical address with zero offset and the physical base equals the PT target.
 - **Zero-page & single-entry image validators:** each 512-entry page is checked with a decreasing-fuel loop. The empty-page scan requires all fourteen fields of every slot to be zero; the single-entry scan pairs a page with a walk step (entered via explicit parenthesized call syntax), replays step geometry, requires a present entry matching all fourteen fields at its index, and requires exact zero in the other 511 slots—rejecting the entire image on any mismatch.
-
-The harness also compiles the imported x86 page-table core through a minimal macOS ARM64 root and executes that smoke binary to test native lowering separately.
 
 ## Packed page-table fields
 
