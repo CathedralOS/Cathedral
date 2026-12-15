@@ -10,6 +10,7 @@ use {aml}/names.omg;
 use execution_model.omg;
 use generic_values.omg;
 use operands.omg;
+use package_transfer.omg;
 use operator_specs.omg;
 use field_operands.omg;
 use runtime_model.omg;
@@ -349,8 +350,7 @@ public machine admission_result(
         true -> {
             result.host_request = runtime.frames[0].host_request;
         },
-        false -> {
-        }
+        false -> {}
     };
     result
 }
@@ -564,6 +564,7 @@ machine execution_turn(
         requires index < 4
     {
         let pc: u64 = runtime.frames[index].pc;
+        runtime.frames[index].private_package = |package_transfer|::begin_term(input, @runtime.frames[index]);
         transition runtime.frames[index].operation_count == 0 && pc < 1024 && input[pc] == 0x14 {
             true -> |method_execution|::declare(input, space, definitions, runtime, index),
             false -> |decode_execution|::decode_stored_term(input, space, runtime.unit, @mutable runtime.frames[index])
@@ -611,8 +612,7 @@ machine execution_turn(
                     true -> {
                         runtime.table_request = |runtime_model|::TableRequest::Catalog { query: query };
                     },
-                    false -> {
-                    }
+                    false -> {}
                 };
                 status
             },
@@ -749,7 +749,17 @@ machine complete_frame(
         _ -> {
             let caller: u64 = index - 1;
             transition {
-                present -> |field_operands|::contribute(input, space, @mutable runtime.frames[caller], value),
+                present -> {
+                    let owned: bool = |package_transfer|::owns (@runtime.frames[index], value);
+                    let status: |execution_model|::ExecutionOutcome = |field_operands|::contribute(input, space, @mutable runtime.frames[caller], value);
+                    match owned && status == |execution_model|::ExecutionOutcome::Success {
+                        true -> {
+                            runtime.frames[caller].private_package = |package_transfer|::offer(@runtime.frames[caller], value);
+                        },
+                        false -> {}
+                    };
+                    status
+                },
                 runtime.frames[caller].operation_count == 0 -> |execution_model|::ExecutionOutcome::Success,
                 _ -> |execution_model|::ExecutionOutcome::Uninitialized
             }
@@ -854,8 +864,7 @@ public machine run_module_term(
                 true -> {
                     $locals = runtime.frames[0].locals;
                 },
-                false -> {
-                }
+                false -> {}
             };
             result
         }

@@ -21,7 +21,7 @@ public machine retire(
 ) -> |exec|::ExecutionOutcome {
     let found: |exec|::ValueResult = |values|::read_value(store, source);
     transition found.outcome == |exec|::ExecutionOutcome::Success && found.value in |model|::Value::Package {
-        true -> package(input, store, frame, target, source, found.object),
+        true -> package(input, store, frame, target, source, found.object, source),
         false -> {
             let wrote: |exec|::ExecutionOutcome = |writer|::write_generic_target(input, store, frame, target, source, true);
             transition wrote == |exec|::ExecutionOutcome::Success {
@@ -32,13 +32,38 @@ public machine retire(
     }
 }
 
+// Store only replaces the type of a private cell or an indexed element.
+// Named primitive destinations keep their own conversion rules.
+machine accepts_package_store(
+    store: @|model|::ObjectStore,
+    target: |exec|::Target
+) -> bool {
+    transition target {
+        |exec|::Target::Local { local_index } -> true,
+        |exec|::Target::Argument { argument_index } -> true,
+        |exec|::Target::Indexed { reference, byte_field } -> !byte_field,
+        |exec|::Target::Named { object_id } -> {
+            transition object_id < store.space.object_count && object_id < 64 {
+                true ->
+                    match store.space.objects[object_id].value {
+                        |model|::Value::Package { first, count } -> true,
+                        |model|::Value::Uninitialized -> true,
+                        _ -> false
+                    },
+                false -> false
+            }
+        },
+        _ -> false
+    }
+}
 machine package(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |exec|::Frame,
     target: |exec|::Target,
     source: |exec|::Operand,
-    root: u64
+    root: u64,
+    contribution: |exec|::Operand
 ) -> |exec|::ExecutionOutcome {
     mutable staged: |model|::ObjectStore = $store;
     mutable next: |exec|::Frame = $frame;
@@ -52,7 +77,7 @@ machine package(
             };
             let detached: |exec|::ExecutionOutcome = detach(input, store, @mutable staged, frame, root, destination);
             let result: |exec|::ExecutionOutcome = match detached == |exec|::ExecutionOutcome::Success {
-                true -> |operands|::contribute_operand(@mutable next, source),
+                true -> |operands|::contribute_operand(@mutable next, contribution),
                 false -> detached
             };
             transition result == |exec|::ExecutionOutcome::Success {
