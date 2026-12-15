@@ -1429,6 +1429,10 @@ ACPI-005 now shares [operand roles and RefOf destination rules](source/platform/
 between decoding and execution. Both Divide destinations can be explicit
 references. RefOf in a value position still returns a reference.
 
+ACPI-005 now exercises the [Global Lock](source/platform/libraries/acpi/PORT.md#global-lock-test-origin)
+with and without a simulated FACS. The two ownership modes remain distinct
+until final release. The provider still controls the mutex and any hardware access.
+
 A method can now load an explicitly supplied OEM definition block by signature, OEM ID and table ID. [Catalog, namespace root and parameter handling](source/platform/libraries/acpi/pipeline/PORT.md#loading-an-oem-definition-block-by-name)
 
 DataTableRegion binds checked SDT identities to their supplied physical ranges during module and method execution. [Memory-map requirements and reference comparisons](source/platform/libraries/acpi/aml/operation-regions.PORT.md#supplying-an-sdt-location)

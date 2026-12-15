@@ -125,6 +125,13 @@ waiting for firmware or retrying a compare. A matching acquire that found
 Owned set has only requested a firmware release. Wait for that release and
 retry before recording local ownership.
 
+If the platform provider has established that the platform has no FACS,
+`acquire_without_facs` and `release_without_facs` model only its local
+reentrant mutex. The provider still serializes callers. An unavailable
+mapping, an unreadable word or a failed exchange leaves the firmware path
+unresolved. None establishes absence. Local-only and firmware-backed
+ownership cannot be interchanged during a hold.
+
 An acquisition by the current owner increases the local depth up to 64.
 Releasing an inner acquisition also stays local. A different caller gets
 `Timeout` on a poll or `WaitForOwner` with its supplied timeout. It cannot

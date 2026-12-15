@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 881
-translated, 49 omitted and 651 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 889
+translated, 76 omitted and 616 pending source anchors. The fixture inventory
 records 63 native translations, one Rust-only omission and two pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
@@ -834,9 +834,20 @@ executes the original Rust fixture with both serialization flags intact.
 The harness admits MAIN at level 0 and each of four CHEK calls at level
 15. Each Acquire stops with timeout 65535 and contributes zero after the
 simulated acquisition. The harness verifies depths 1 through 4 and 3
-through 0, two simulated FACS exchanges, preservation of the reserved
-bits and an empty method lock stack at return. The whole run shares a
+through 0, preservation of the reserved bits and an empty method lock stack.
+The simulated FACS path makes two exchanges. The separate
+[no-FACS path](ADAPTER.md#facs-global-lock-exchange) from the pinned
+[acquisition and release helpers](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L389)
+makes zero. The operator tests reject switching paths during a hold and
+check a second caller's poll, timed wait and wrong-owner release.
+Each run shares a
 256-turn budget. No firmware, scheduler or shared host mutex participates.
+
+The hosted test uses one slot in place of the Rust test's single constant
+mutex handle. The [inventory](inventory.json) maps its initialization,
+acquire and release operations. It omits the unused mapping, memory,
+port, PCI and timing callbacks that the Rust handler leaves unimplemented
+or empty. The threaded run still uses a simulated FACS word.
 
 The original returns zero. Changing only CHEK's success result at
 TermList offset 58 from zero to two yields eight. ACPIExec 20250404
