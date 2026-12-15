@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) The uefi-rs contributors
+// Modified Omega translation from rust-osdev/uefi-rs
+// c0facddf9ba42b74906a37fca2869e6cdbc8da6a. uefi/src/data_types/{chars,strs}.rs tests.
+use {uefi}/characters.omg as chars;
+use {uefi}/strings.omg as strings;
+
+public machine entry() crashes? Trap {
+    transition characters() && narrow() && wide() && packed() {
+        true -> {},
+        false -> { crash Trap; }
+    }
+}
+
+machine characters() -> bool {
+    |chars|::NUL_8.raw == 0 && |chars|::NUL_16.raw == 0
+        && |chars|::latin1(0xa2c3) in |chars|::Latin1::Invalid
+        && |chars|::ucs2(0x1f600) in |chars|::Ucs2::Invalid
+        && |chars|::ucs2(0x10000) in |chars|::Ucs2::Invalid
+        && |chars|::ucs2(0xffffffff) in |chars|::Ucs2::Invalid && page(0)
+}
+machine page(high: u32) -> bool
+    requires high <= 256
+    terminates by 256 - high
+{
+    transition high < 256 {
+        true -> match cell(high, 0) { true -> page(high + 1), false -> false },
+        false -> true
+    }
+}
+machine cell(high: u32, low: u32) -> bool
+    requires high < 256 && low <= 256
+    terminates by 256 - low
+{
+    transition low < 256 {
+        true -> {
+            let scalar: u32 = (high << 8) | low;
+            let latin: bool = match |chars|::latin1(scalar) {
+                |chars|::Latin1::Character { value } -> high == 0 && (value.raw as u32) == scalar,
+                _ -> high != 0
+            };
+            let valid: bool = high < 0xd8 || high >= 0xe0;
+            let ucs: bool = match |chars|::ucs2(scalar) {
+                |chars|::Ucs2::Character { value } -> valid && (value.raw as u32) == scalar && |chars|::is_ascii(value) == (scalar < 128),
+                _ -> !valid
+            };
+            transition latin && ucs { true -> cell(high, low + 1), false -> false }
+        },
+        false -> true
+    }
+}
+
+machine text(result: |strings|::Inspection, length: u64, size: u64, basic: bool) -> bool {
+    transition result {
+        |strings|::Inspection::Text { characters, bytes, ascii } -> characters == length && bytes == size && ascii == basic,
+        _ -> false
+    }
+}
+machine interior(result: |strings|::Inspection) -> bool {
+    transition result {
+        |strings|::Inspection::InteriorNul { index } -> index == 1,
+        _ -> false
+    }
+}
+machine invalid(result: |strings|::Inspection) -> bool {
+    transition result {
+        |strings|::Inspection::InvalidChar { index } -> index == 1,
+        _ -> false
+    }
+}
+machine narrow() -> bool {
+    let data: [u8; 4] = [97, 0, 0xff, 0];
+    text(|strings|::cstr8(@data[0..2]), 1, 2, true) && text(|strings|::cstr8(@data[2..4]), 1, 2, false)
+        && text(|strings|::cstr8(@data[1..2]), 0, 1, true) && interior(|strings|::cstr8(@data[..]))
+        && |strings|::cstr8(@data[0..0]) in |strings|::Inspection::MissingNul
+        && |strings|::cstr8(@data[0..1]) in |strings|::Inspection::MissingNul
+}
+
+machine wide() -> bool {
+    let abc: [u16; 4] = [65, 66, 67, 0];
+    let ab: [u16; 4] = [97, 0, 98, 0];
+    let bad: [u16; 4] = [65, 0xde01, 0, 0xd800];
+    let special: [u16; 3] = [0xa2c3, 0, 0xdfff];
+    let exact: |strings|::Termination = |strings|::Termination::Exact;
+    let first: |strings|::Termination = |strings|::Termination::FirstNul;
+    text(|strings|::cstr16(@abc[..], exact), 3, 8, true)
+        && text(|strings|::cstr16(@ab[..], first), 1, 4, true)
+        && interior(|strings|::cstr16(@ab[..], exact))
+        && text(|strings|::cstr16(@special[..], first), 1, 4, false)
+        && text(|strings|::cstr16(@special[1..2], exact), 0, 2, true)
+        && invalid(|strings|::cstr16(@bad[..], first)) && invalid(|strings|::cstr16(@bad[..], exact))
+        && |strings|::cstr16(@abc[0..0], first) in |strings|::Inspection::MissingNul
+        && |strings|::cstr16(@abc[0..2], exact) in |strings|::Inspection::MissingNul
+}
+
+machine packed() -> bool {
+    let test: [u8; 11] = [0xff, 116, 0, 101, 0, 115, 0, 116, 0, 0, 0];
+    mutable scratch: [u16; 6] = [9, 9, 9, 9, 9, 9];
+    let short: |strings|::Inspection = |strings|::unpack_cstr16(@test[1..11], @mutable scratch[0..4]);
+    let intact: bool = scratch[0] == 9 && short in |strings|::Inspection::Capacity;
+    let full: |strings|::Inspection = |strings|::unpack_cstr16(@test[1..11], @mutable scratch[..]);
+    let copied: bool = text(full, 4, 10, true) && scratch[0] == 116 && scratch[1] == 101 && scratch[2] == 115
+        && scratch[3] == 116 && scratch[4] == 0 && scratch[5] == 9;
+    let bytes: [u8; 8] = [65, 0, 0, 0, 66, 0, 0, 0];
+    let other: [u8; 6] = [65, 0, 0xc3, 0xa2, 0, 0];
+    let bad: [u8; 6] = [65, 0, 1, 0xde, 0, 0];
+    intact && copied && interior(|strings|::unpack_cstr16(@bytes[..], @mutable scratch[..]))
+        && |strings|::unpack_cstr16(@bytes[0..3], @mutable scratch[..]) in |strings|::Inspection::MissingNul
+        && |strings|::unpack_cstr16(@other[0..4], @mutable scratch[..]) in |strings|::Inspection::MissingNul
+        && invalid(|strings|::unpack_cstr16(@bad[..], @mutable scratch[..]))
+        && text(|strings|::unpack_cstr16(@other[..], @mutable scratch[..]), 2, 6, false) && scratch[1] == 0xa2c3
+}
