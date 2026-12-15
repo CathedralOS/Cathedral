@@ -1,8 +1,7 @@
 // Transactional dual-superblock Copy-on-Write B+tree key-value engine.
-// Replaces redb with an allocation-free, BLAKE3-verified pure-Omega engine:
-// every committed page stays immutable during an active write transaction,
-// abort/crash discards uncommitted pages with zero recovery replay, and commit
-// publishes a single sealed superblock in alternating slot `generation & 1`.
+// Each page is checked with BLAKE3. During a write transaction,
+// committed pages stay immutable until the new superblock is published.
+// Commit alternates slots by generation. Abort discards uncommitted pages.
 use {omega}/language/core/math/nat.omg;
 use {eng}/error.omg;
 use {eng}/page.omg;
@@ -10,8 +9,8 @@ use {eng}/superblock.omg;
 use {eng}/overflow.omg;
 use {eng}/branch.omg;
 use {eng}/leaf.omg;
-use {omega}/language/core/authority/filesystem_authority.omg as authority;
-use disk/file_vol.omg as volume;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use disk/volume.omg;
 
 public const MAX_TREE_DEPTH: u64 = 4u64;
 
@@ -90,11 +89,11 @@ public machine active_root(
 
 public machine engine_open_into(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     expected_volume_id: @[u8; 16],
     pages: u64
 ) -> TxOutcome
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -104,12 +103,12 @@ public machine engine_open_into(
     }
     machine check_backing(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         vid: @[u8; 16],
         pages: u64
     ) -> TxOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -120,12 +119,12 @@ public machine engine_open_into(
     }
     machine read_supers(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         vid: @[u8; 16],
         pages: u64
     ) -> TxOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -140,14 +139,14 @@ public machine engine_open_into(
     }
     machine check_sel(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         s0: @[u8; 4096],
         s1: @[u8; 4096],
         vid: @[u8; 16],
         pages: u64
     ) -> TxOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -160,11 +159,11 @@ public machine engine_open_into(
     }
     machine verify_root(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64
     ) -> TxOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -175,11 +174,11 @@ public machine engine_open_into(
     }
     machine check_root_page(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64
     ) -> TxOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -190,14 +189,14 @@ public machine engine_open_into(
     }
     machine check_root_checksum(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64
     ) -> TxOutcome
         requires pages >= |superblock|::MIN_PAGES
             && pages <= |superblock|::MAX_PAGES
             && engine.committed.root_page >= 2u64
             && engine.committed.root_page < pages
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -268,7 +267,7 @@ public machine engine_begin_write(
 
 public machine engine_abort(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume
+    vol: @mutable |volume|::HostVolume
 ) -> TxOutcome
     reaches none
 {
@@ -279,7 +278,7 @@ public machine engine_abort(
     }
     machine drop_tx(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume
+        vol: @mutable |volume|::HostVolume
     ) -> TxOutcome
         reaches none
     {
@@ -292,9 +291,9 @@ public machine engine_abort(
 
 public machine engine_commit(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume
+    vol: @mutable |volume|::HostVolume
 ) -> TxOutcome
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -308,11 +307,11 @@ public machine engine_commit(
     }
     machine check_and_write(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64
     ) -> TxOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && engine.committed.generation < 0xfffffffffffffffeu64
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -323,14 +322,14 @@ public machine engine_commit(
     }
     machine publish(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume
+        vol: @mutable |volume|::HostVolume
     ) -> TxOutcome
         requires engine.committed.generation < 0xfffffffffffffffeu64
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        let d1: u64 = |volume|::vol_flush_dirty(vol);
+        let d1: u64 = blocks? |volume|::vol_flush_dirty(vol);
         let f1: u64 = blocks? |volume|::vol_flush(vol);
         transition d1 != 0u64 || f1 != 0u64 || vol.fault != 0u64 {
             true -> poison(engine),
@@ -339,10 +338,10 @@ public machine engine_commit(
     }
     machine write_super(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume
+        vol: @mutable |volume|::HostVolume
     ) -> TxOutcome
         requires engine.committed.generation < 0xfffffffffffffffeu64
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -381,7 +380,7 @@ public machine engine_commit(
 // Descend from `root` to the leaf for `key`, validating every visited branch and leaf page.
 // Leaves the validated leaf bytes in `leaf_buf`.
 machine descend_to_leaf(
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     pages: u64,
     root: u64,
     key: @[u8],
@@ -389,7 +388,7 @@ machine descend_to_leaf(
     path: @mutable TreePath
 ) -> DescendOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && root >= 2u64 && root < pages && key.length <= |page|::MAX_KEY_BYTES
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -398,7 +397,7 @@ machine descend_to_leaf(
     blocks? step(vol, pages, root, key, leaf_buf, path, 0u64)
 
     machine step(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         cur: u64,
         key: @[u8],
@@ -412,7 +411,7 @@ machine descend_to_leaf(
             && cur < pages
             && key.length <= |page|::MAX_KEY_BYTES
             && depth <= MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -455,7 +454,7 @@ machine descend_to_leaf(
         DescendOutcome::Leaf { entry_count: ec, used_bytes: ub }
     }
     machine follow_branch(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         cur: u64,
         key: @[u8],
@@ -470,7 +469,7 @@ machine descend_to_leaf(
             && cur < pages
             && key.length <= |page|::MAX_KEY_BYTES
             && depth < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -481,7 +480,7 @@ machine descend_to_leaf(
         }
     }
     machine take_child(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         cur: u64,
         key: @[u8],
@@ -491,7 +490,7 @@ machine descend_to_leaf(
         key_count: u64
     ) -> DescendOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES && depth < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -501,7 +500,7 @@ machine descend_to_leaf(
         }
     }
     machine advance(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         cur: u64,
         key: @[u8],
@@ -516,7 +515,7 @@ machine descend_to_leaf(
             && depth < MAX_TREE_DEPTH
             && key_count >= 1u64
             && key_count <= |branch|::MAX_BRANCH_KEYS
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -532,14 +531,14 @@ machine descend_to_leaf(
 
 // Read the full value (inline or overflow chain) for a validated LeafEntry into `out_val`.
 machine read_entry_value(
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     pages: u64,
     leaf_buf: @[u8; 4096],
     e: |leaf|::LeafEntry,
     out_val: @mutable [u8]
 ) -> GetOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -548,14 +547,14 @@ machine read_entry_value(
         _ -> blocks? check_out(vol, pages, leaf_buf, e, out_val)
     }
     machine check_out(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         leaf_buf: @[u8; 4096],
         e: |leaf|::LeafEntry,
         out_val: @mutable [u8]
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && e.val_len <= |page|::MAX_VALUE_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -565,14 +564,14 @@ machine read_entry_value(
         }
     }
     machine dispatch_read(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         leaf_buf: @[u8; 4096],
         e: |leaf|::LeafEntry,
         out_val: @mutable [u8]
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && e.val_len <= |page|::MAX_VALUE_BYTES && out_val.length >= e.val_len
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -608,14 +607,14 @@ machine read_entry_value(
         GetOutcome::Found { len: vlen }
     }
     machine read_overflow_chain(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         first_page: u64,
         total_len: u64,
         out_val: @mutable [u8]
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && total_len <= |page|::MAX_VALUE_BYTES && out_val.length >= total_len
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -623,7 +622,7 @@ machine read_entry_value(
         blocks? walk_ov(vol, pages, first_page, 0u64, total_len, 0u64, @mutable ov_buf, out_val)
     }
     machine walk_ov(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         cur: u64,
         written: u64,
@@ -638,7 +637,7 @@ machine read_entry_value(
             && written <= total_len
             && out_val.length >= total_len
             && hops <= |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -659,7 +658,7 @@ machine read_entry_value(
         }
     }
     machine step_ov(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         cur: u64,
         written: u64,
@@ -674,7 +673,7 @@ machine read_entry_value(
             && written <= total_len
             && out_val.length >= total_len
             && hops <= |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -684,7 +683,7 @@ machine read_entry_value(
         }
     }
     machine load_ov(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         cur: u64,
         written: u64,
@@ -701,7 +700,7 @@ machine read_entry_value(
             && written <= total_len
             && out_val.length >= total_len
             && hops < |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -714,7 +713,7 @@ machine read_entry_value(
         }
     }
     machine copy_ov(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         next_page: u64,
         chunk_len: u64,
@@ -730,7 +729,7 @@ machine read_entry_value(
             && written <= total_len
             && out_val.length >= total_len
             && hops < |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -743,7 +742,7 @@ machine read_entry_value(
         }
     }
     machine copy_and_next(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         next_page: u64,
         chunk_len: u64,
@@ -764,7 +763,7 @@ machine read_entry_value(
             && written <= out_val.length
             && chunk_len <= out_val.length - written
             && hops < |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -775,11 +774,11 @@ machine read_entry_value(
 
 public machine engine_get(
     engine: @Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     key: @[u8],
     out_val: @mutable [u8]
 ) -> GetOutcome
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -789,10 +788,10 @@ public machine engine_get(
 // Look up `key` and return its stored value length without reading overflow pages.
 public machine engine_get_len(
     engine: @Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     key: @[u8]
 ) -> GetOutcome
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -802,12 +801,12 @@ public machine engine_get_len(
 
 machine engine_get_impl(
     engine: @Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     key: @[u8],
     read_val: bool,
     out_val: @mutable [u8]
 ) -> GetOutcome
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -821,7 +820,7 @@ machine engine_get_impl(
         _ -> blocks? check_and_get(vol, pages, root, key, read_val, out_val)
     }
     machine check_and_get(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         root: u64,
         key: @[u8],
@@ -829,7 +828,7 @@ machine engine_get_impl(
         out_val: @mutable [u8]
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -839,7 +838,7 @@ machine engine_get_impl(
         }
     }
     machine do_get(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         root: u64,
         key: @[u8],
@@ -847,7 +846,7 @@ machine engine_get_impl(
         out_val: @mutable [u8]
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && root >= 2u64 && root < pages && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -860,7 +859,7 @@ machine engine_get_impl(
         }
     }
     machine lookup_in_leaf(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         leaf_buf: @[u8; 4096],
         ec: u64,
@@ -870,7 +869,7 @@ machine engine_get_impl(
         out_val: @mutable [u8]
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -880,7 +879,7 @@ machine engine_get_impl(
         }
     }
     machine do_lookup(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         leaf_buf: @[u8; 4096],
         ec: u64,
@@ -895,7 +894,7 @@ machine engine_get_impl(
             && ub >= |leaf|::LEAF_HEADER_BYTES
             && ub <= |page|::PAGE_USABLE
             && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -906,7 +905,7 @@ machine engine_get_impl(
         }
     }
     machine finish_found(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         leaf_buf: @[u8; 4096],
         entry: |leaf|::LeafEntry,
@@ -914,7 +913,7 @@ machine engine_get_impl(
         out_val: @mutable [u8]
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -929,11 +928,11 @@ machine engine_get_impl(
 // `out_key` and returning its stored value length via GetOutcome.
 public machine engine_next_key_gte(
     engine: @Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     start_key: @[u8],
     out_key: @mutable |page|::KeyBuf
 ) -> GetOutcome
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -947,14 +946,14 @@ public machine engine_next_key_gte(
         _ -> blocks? check_and_scan(vol, pages, root, start_key, out_key)
     }
     machine check_and_scan(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         root: u64,
         start_key: @[u8],
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && start_key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -964,7 +963,7 @@ public machine engine_next_key_gte(
         }
     }
     machine do_scan(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         root: u64,
         start_key: @[u8],
@@ -975,7 +974,7 @@ public machine engine_next_key_gte(
             && root >= 2u64
             && root < pages
             && start_key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -989,7 +988,7 @@ public machine engine_next_key_gte(
         }
     }
     machine scan_leaf(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         leaf_buf: @mutable [u8; 4096],
@@ -999,7 +998,7 @@ public machine engine_next_key_gte(
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && start_key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1009,7 +1008,7 @@ public machine engine_next_key_gte(
         }
     }
     machine check_leaf(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         leaf_buf: @mutable [u8; 4096],
@@ -1024,7 +1023,7 @@ public machine engine_next_key_gte(
             && ub >= |leaf|::LEAF_HEADER_BYTES
             && ub <= |page|::PAGE_USABLE
             && start_key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1046,14 +1045,14 @@ public machine engine_next_key_gte(
         GetOutcome::Found { len: val_len }
     }
     machine find_right_sibling(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         buf: @mutable [u8; 4096],
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1063,7 +1062,7 @@ public machine engine_next_key_gte(
         }
     }
     machine climb(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         rem: u64,
@@ -1071,7 +1070,7 @@ public machine engine_next_key_gte(
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && rem <= MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1081,7 +1080,7 @@ public machine engine_next_key_gte(
         }
     }
     machine check_parent(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
@@ -1089,7 +1088,7 @@ public machine engine_next_key_gte(
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1101,7 +1100,7 @@ public machine engine_next_key_gte(
         }
     }
     machine inspect_parent(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
@@ -1111,7 +1110,7 @@ public machine engine_next_key_gte(
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && bp >= 2u64 && bp < pages && lvl < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1124,7 +1123,7 @@ public machine engine_next_key_gte(
         }
     }
     machine check_right(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
@@ -1134,7 +1133,7 @@ public machine engine_next_key_gte(
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1144,14 +1143,14 @@ public machine engine_next_key_gte(
         }
     }
     machine step_right(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         next_slot: u64,
         buf: @mutable [u8; 4096],
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && next_slot <= |branch|::MAX_BRANCH_KEYS
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1159,14 +1158,14 @@ public machine engine_next_key_gte(
         blocks? descend_leftmost(vol, pages, next_child, buf, out_key)
     }
     machine descend_leftmost(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         start_page: u64,
         buf: @mutable [u8; 4096],
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1177,7 +1176,7 @@ public machine engine_next_key_gte(
         }
     }
     machine run_leftmost(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         start_page: u64,
         empty: @[u8],
@@ -1189,7 +1188,7 @@ public machine engine_next_key_gte(
             && start_page >= 2u64
             && start_page < pages
             && empty.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1275,16 +1274,16 @@ machine is_committed_page(
     }
 }
 
-// Stage an unsealed tree page (leaf or branch) into the write-back cache, reusing `old_page`
-// in place when allowed and `old_page` was allocated in the current uncommitted transaction.
+// Reuse the old page only if this transaction allocated it and the caller permits it.
+// The volume seals each leaf or branch before writing it to disk.
 machine write_cow_tree_page(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     old_page: u64,
     allow_reuse: bool,
     buf: @[u8; 4096]
 ) -> |superblock|::AllocOutcome
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -1294,10 +1293,10 @@ machine write_cow_tree_page(
     }
     machine alloc_and_write(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         buf: @[u8; 4096]
     ) -> |superblock|::AllocOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1308,11 +1307,11 @@ machine write_cow_tree_page(
         }
     }
     machine check_and_write(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         page_index: u64,
         buf: @[u8; 4096]
     ) -> |superblock|::AllocOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1322,12 +1321,12 @@ machine write_cow_tree_page(
         }
     }
     machine write_at(
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         page_index: u64,
         buf: @[u8; 4096]
     ) -> |superblock|::AllocOutcome
         requires page_index >= 2u64 && page_index < |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1366,7 +1365,7 @@ machine record_freed(
 
 machine flush_freed(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     step: @UpStep
 )
     reaches none
@@ -1410,10 +1409,10 @@ machine flush_freed(
 
 machine maybe_free_ov(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     old_ov: u64
 )
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -1430,10 +1429,10 @@ machine maybe_free_ov(
 // Free every page in an old overflow chain in `staged.bitmap` (leaving committed.bitmap intact!).
 machine free_overflow_chain(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     first_page: u64
 )
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -1444,12 +1443,12 @@ machine free_overflow_chain(
     }
     machine start_free(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         first_page: u64
     )
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1458,14 +1457,14 @@ machine free_overflow_chain(
     }
     machine walk_free(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         cur: u64,
         hops: u64,
         buf: @mutable [u8; 4096]
     )
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && hops <= |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1476,14 +1475,14 @@ machine free_overflow_chain(
     }
     machine step_free(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         cur: u64,
         hops: u64,
         buf: @mutable [u8; 4096]
     )
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && cur >= 2u64 && cur < pages && hops < |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1504,11 +1503,11 @@ machine free_overflow_chain(
 // Write a large value (> INLINE_VALUE_LIMIT) into linked CoW overflow pages tail-to-head.
 machine write_overflow_chain(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     val: @[u8]
 ) -> WriteOvOutcome
     requires val.length > |page|::INLINE_VALUE_LIMIT && val.length <= |page|::MAX_VALUE_BYTES
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -1518,12 +1517,12 @@ machine write_overflow_chain(
     blocks? start_write(engine, vol, val, num_pages)
     machine start_write(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         val: @[u8],
         num_pages: u64
     ) -> WriteOvOutcome
         requires val.length <= |page|::MAX_VALUE_BYTES && num_pages >= 1u64 && num_pages <= |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1532,14 +1531,14 @@ machine write_overflow_chain(
     }
     machine loop_write(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         val: @[u8],
         rem: u64,
         next_page: u64,
         buf: @mutable [u8; 4096]
     ) -> WriteOvOutcome
         requires val.length <= |page|::MAX_VALUE_BYTES && rem <= |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1550,14 +1549,14 @@ machine write_overflow_chain(
     }
     machine write_chunk(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         val: @[u8],
         chunk_idx: u64,
         next_page: u64,
         buf: @mutable [u8; 4096]
     ) -> WriteOvOutcome
         requires val.length <= |page|::MAX_VALUE_BYTES && chunk_idx < |page|::MAX_OVERFLOW_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1569,7 +1568,7 @@ machine write_overflow_chain(
     }
     machine alloc_and_store(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         val: @[u8],
         chunk_idx: u64,
         base: u64,
@@ -1577,7 +1576,7 @@ machine write_overflow_chain(
         buf: @mutable [u8; 4096]
     ) -> WriteOvOutcome
         requires val.length <= |page|::MAX_VALUE_BYTES && chunk_idx < |page|::MAX_OVERFLOW_PAGES && base < val.length
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1589,7 +1588,7 @@ machine write_overflow_chain(
     }
     machine do_alloc(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         val: @[u8],
         chunk_idx: u64,
         base: u64,
@@ -1603,7 +1602,7 @@ machine write_overflow_chain(
             && len >= 1u64
             && len <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
             && len <= val.length - base
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1615,7 +1614,7 @@ machine write_overflow_chain(
     }
     machine store_one(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         val: @[u8],
         chunk_idx: u64,
         base: u64,
@@ -1630,7 +1629,7 @@ machine write_overflow_chain(
             && len >= 1u64
             && len <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
             && len <= val.length - base
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1641,7 +1640,7 @@ machine write_overflow_chain(
     }
     machine do_store(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         val: @[u8],
         chunk_idx: u64,
         base: u64,
@@ -1657,7 +1656,7 @@ machine write_overflow_chain(
             && len <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
             && len <= val.length - base
             && page_index < |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1670,14 +1669,14 @@ machine write_overflow_chain(
 // Perform one CoW parent-branch update (replace, insert separator, or split) in place on `step`.
 machine step_one_level(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     pages: u64,
     bp: u64,
     slot: u64,
     step: @mutable UpStep
 ) -> TxOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -1688,14 +1687,14 @@ machine step_one_level(
 
     machine load_parent(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         bp: u64,
         slot: u64,
         step: @mutable UpStep
     ) -> TxOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && bp >= 2u64 && bp < pages
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1711,14 +1710,14 @@ machine step_one_level(
 
     machine apply_to_parent(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         bp: u64,
         slot: u64,
         kc: u64,
         old_b: @[u8; 4096],
         step: @mutable UpStep
     ) -> TxOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1730,7 +1729,7 @@ machine step_one_level(
 
     machine dispatch_parent(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         bp: u64,
         slot: u64,
         kc: u64,
@@ -1738,7 +1737,7 @@ machine step_one_level(
         step: @mutable UpStep
     ) -> TxOutcome
         requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1750,7 +1749,7 @@ machine step_one_level(
 
     machine replace_only(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         bp: u64,
         slot: u64,
         kc: u64,
@@ -1758,7 +1757,7 @@ machine step_one_level(
         step: @mutable UpStep
     ) -> TxOutcome
         requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1769,7 +1768,7 @@ machine step_one_level(
 
     machine insert_or_split(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         bp: u64,
         slot: u64,
         kc: u64,
@@ -1777,7 +1776,7 @@ machine step_one_level(
         step: @mutable UpStep
     ) -> TxOutcome
         requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1789,7 +1788,7 @@ machine step_one_level(
 
     machine try_insert_sep(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         bp: u64,
         slot: u64,
         kc: u64,
@@ -1797,7 +1796,7 @@ machine step_one_level(
         step: @mutable UpStep
     ) -> TxOutcome
         requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc && step.sep_key.len <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1811,12 +1810,12 @@ machine step_one_level(
 
     machine commit_single_branch(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         bp: u64,
         nb: @[u8; 4096],
         step: @mutable UpStep
     ) -> TxOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1863,14 +1862,14 @@ machine step_one_level(
 
     machine do_split_branch(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         bp: u64,
         slot: u64,
         old_b: @[u8; 4096],
         step: @mutable UpStep
     ) -> TxOutcome
         requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1894,14 +1893,14 @@ machine step_one_level(
 
     machine write_right_branch(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         bp: u64,
         rb: @[u8; 4096],
         step: @mutable UpStep,
         left_p: u64,
         sp: |branch|::BranchSplitOutcome
     ) -> TxOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1945,14 +1944,14 @@ machine step_one_level(
 // Propagate a CoW child replacement or split upward along `path` from `start_depth` back to root.
 machine propagate_up(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     pages: u64,
     path: @TreePath,
     start_depth: u64,
     step: @mutable UpStep
 ) -> PropagateOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -1963,7 +1962,7 @@ machine propagate_up(
 
     machine climb(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         orig_depth: u64,
@@ -1971,7 +1970,7 @@ machine propagate_up(
         step: @mutable UpStep
     ) -> PropagateOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && rem <= MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -1983,7 +1982,7 @@ machine propagate_up(
 
     machine advance_level(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         orig_depth: u64,
@@ -1991,7 +1990,7 @@ machine propagate_up(
         step: @mutable UpStep
     ) -> PropagateOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2006,7 +2005,7 @@ machine propagate_up(
 
     machine after_level(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         orig_depth: u64,
@@ -2014,7 +2013,7 @@ machine propagate_up(
         step: @mutable UpStep
     ) -> PropagateOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2026,11 +2025,11 @@ machine propagate_up(
 
     machine finish_root(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         orig_depth: u64,
         step: @UpStep
     ) -> PropagateOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2042,11 +2041,11 @@ machine propagate_up(
 
     machine alloc_new_root(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         orig_depth: u64,
         step: @UpStep
     ) -> PropagateOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2058,11 +2057,11 @@ machine propagate_up(
 
     machine do_new_root(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         step: @UpStep
     ) -> PropagateOutcome
         requires step.sep_key.len <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2079,7 +2078,7 @@ machine propagate_up(
 // Propagate a CoW step to root, then free superseded pages and any old overflow chain.
 machine finish_tree_update(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     pages: u64,
     path: @TreePath,
     start_depth: u64,
@@ -2087,7 +2086,7 @@ machine finish_tree_update(
     old_ov: u64
 ) -> TxOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -2098,12 +2097,12 @@ machine finish_tree_update(
     }
     machine commit_state(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         step: @UpStep,
         new_root: u64,
         old_ov: u64
     ) -> TxOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2116,11 +2115,11 @@ machine finish_tree_update(
 
 public machine engine_put(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     key: @[u8],
     val: @[u8]
 ) -> PutOutcome
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -2135,7 +2134,7 @@ public machine engine_put(
 
     machine check_backing(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         key: @[u8],
         val: @[u8]
@@ -2144,7 +2143,7 @@ public machine engine_put(
             && pages <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
             && val.length <= |page|::MAX_VALUE_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2156,7 +2155,7 @@ public machine engine_put(
 
     machine with_snapshot(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         key: @[u8],
         val: @[u8]
@@ -2165,7 +2164,7 @@ public machine engine_put(
             && pages <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
             && val.length <= |page|::MAX_VALUE_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2180,7 +2179,7 @@ public machine engine_put(
 
     machine rollback_put(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         saved: @|superblock|::Superblock,
         error: |error|::EngineError
     ) -> PutOutcome
@@ -2193,7 +2192,7 @@ public machine engine_put(
 
     machine run_put(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         key: @[u8],
         val: @[u8]
@@ -2202,7 +2201,7 @@ public machine engine_put(
             && pages <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
             && val.length <= |page|::MAX_VALUE_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2214,7 +2213,7 @@ public machine engine_put(
 
     machine put_overflow(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         key: @[u8],
         val: @[u8]
@@ -2224,7 +2223,7 @@ public machine engine_put(
             && key.length <= |page|::MAX_KEY_BYTES
             && val.length > |page|::INLINE_VALUE_LIMIT
             && val.length <= |page|::MAX_VALUE_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2238,7 +2237,7 @@ public machine engine_put(
 
     machine put_with_desc(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         key: @[u8],
         val: @[u8],
@@ -2249,7 +2248,7 @@ public machine engine_put(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2262,7 +2261,7 @@ public machine engine_put(
 
     machine create_first_leaf(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         key: @[u8],
         val: @[u8],
         desc: |leaf|::ValueDesc
@@ -2270,7 +2269,7 @@ public machine engine_put(
         requires key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2296,7 +2295,7 @@ public machine engine_put(
 
     machine check_root_and_descend(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         root: u64,
         key: @[u8],
@@ -2308,7 +2307,7 @@ public machine engine_put(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2320,7 +2319,7 @@ public machine engine_put(
 
     machine descend_and_upsert(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         root: u64,
         key: @[u8],
@@ -2334,7 +2333,7 @@ public machine engine_put(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2350,7 +2349,7 @@ public machine engine_put(
 
     machine try_leaf_upsert(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         old_leaf: @[u8; 4096],
@@ -2365,7 +2364,7 @@ public machine engine_put(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2377,7 +2376,7 @@ public machine engine_put(
 
     machine do_leaf_upsert(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         old_leaf: @[u8; 4096],
@@ -2396,7 +2395,7 @@ public machine engine_put(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2411,7 +2410,7 @@ public machine engine_put(
 
     machine commit_single_leaf(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         new_leaf: @[u8; 4096],
@@ -2419,7 +2418,7 @@ public machine engine_put(
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2431,7 +2430,7 @@ public machine engine_put(
 
     machine write_single_leaf(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         new_leaf: @[u8; 4096],
@@ -2439,7 +2438,7 @@ public machine engine_put(
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2452,7 +2451,7 @@ public machine engine_put(
 
     machine after_single_leaf(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         new_p: u64,
@@ -2460,7 +2459,7 @@ public machine engine_put(
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2470,11 +2469,11 @@ public machine engine_put(
         }
         machine finish_in_place(
             engine: @mutable Engine,
-            vol: @mutable |volume|::FileVolume,
+            vol: @mutable |volume|::HostVolume,
             replaced: bool,
             old_ov: u64
         ) -> PutOutcome
-            reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+            reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
@@ -2483,7 +2482,7 @@ public machine engine_put(
         }
         machine finish_cow(
             engine: @mutable Engine,
-            vol: @mutable |volume|::FileVolume,
+            vol: @mutable |volume|::HostVolume,
             pages: u64,
             path: @TreePath,
             new_p: u64,
@@ -2491,7 +2490,7 @@ public machine engine_put(
             old_ov: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-            reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+            reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
@@ -2509,7 +2508,7 @@ public machine engine_put(
 
     machine do_split_leaf(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         old_leaf: @[u8; 4096],
@@ -2528,7 +2527,7 @@ public machine engine_put(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2543,7 +2542,7 @@ public machine engine_put(
 
     machine alloc_left_leaf(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         ll: @[u8; 4096],
@@ -2553,7 +2552,7 @@ public machine engine_put(
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2563,7 +2562,7 @@ public machine engine_put(
         }
         machine write_pair(
             engine: @mutable Engine,
-            vol: @mutable |volume|::FileVolume,
+            vol: @mutable |volume|::HostVolume,
             pages: u64,
             path: @TreePath,
             ll: @[u8; 4096],
@@ -2573,7 +2572,7 @@ public machine engine_put(
             old_ov: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-            reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+            reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
@@ -2585,7 +2584,7 @@ public machine engine_put(
         }
         machine write_right(
             engine: @mutable Engine,
-            vol: @mutable |volume|::FileVolume,
+            vol: @mutable |volume|::HostVolume,
             pages: u64,
             path: @TreePath,
             rl: @[u8; 4096],
@@ -2595,7 +2594,7 @@ public machine engine_put(
             old_ov: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-            reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+            reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
@@ -2607,7 +2606,7 @@ public machine engine_put(
         }
         machine prop_split(
             engine: @mutable Engine,
-            vol: @mutable |volume|::FileVolume,
+            vol: @mutable |volume|::HostVolume,
             pages: u64,
             path: @TreePath,
             left_p: u64,
@@ -2617,7 +2616,7 @@ public machine engine_put(
             old_ov: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-            reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+            reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
@@ -2672,10 +2671,10 @@ public machine engine_put(
 
 public machine engine_remove(
     engine: @mutable Engine,
-    vol: @mutable |volume|::FileVolume,
+    vol: @mutable |volume|::HostVolume,
     key: @[u8]
 ) -> RemoveOutcome
-    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
@@ -2692,12 +2691,12 @@ public machine engine_remove(
 
     machine check_backing(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         key: @[u8]
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2709,12 +2708,12 @@ public machine engine_remove(
 
     machine with_snapshot(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         key: @[u8]
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2729,7 +2728,7 @@ public machine engine_remove(
 
     machine rollback_rm(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         saved: @|superblock|::Superblock,
         error: |error|::EngineError
     ) -> RemoveOutcome
@@ -2742,12 +2741,12 @@ public machine engine_remove(
 
     machine run_remove(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         key: @[u8]
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2760,13 +2759,13 @@ public machine engine_remove(
 
     machine descend_and_rm(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         root: u64,
         key: @[u8]
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && root >= 2u64 && root < pages && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2781,7 +2780,7 @@ public machine engine_remove(
 
     machine check_leaf_rm(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         old_leaf: @[u8; 4096],
@@ -2790,7 +2789,7 @@ public machine engine_remove(
         key: @[u8]
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2802,7 +2801,7 @@ public machine engine_remove(
 
     machine do_leaf_rm(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         old_leaf: @[u8; 4096],
@@ -2817,7 +2816,7 @@ public machine engine_remove(
             && ub >= |leaf|::LEAF_HEADER_BYTES
             && ub <= |page|::PAGE_USABLE
             && key.length <= |page|::MAX_KEY_BYTES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2832,7 +2831,7 @@ public machine engine_remove(
 
     machine handle_removed(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         new_leaf: @[u8; 4096],
@@ -2840,7 +2839,7 @@ public machine engine_remove(
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2852,14 +2851,14 @@ public machine engine_remove(
 
     machine replace_nonempty_leaf(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         new_leaf: @[u8; 4096],
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2872,14 +2871,14 @@ public machine engine_remove(
 
     machine after_rm_leaf(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         new_p: u64,
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2889,10 +2888,10 @@ public machine engine_remove(
         }
         machine finish_in_place(
             engine: @mutable Engine,
-            vol: @mutable |volume|::FileVolume,
+            vol: @mutable |volume|::HostVolume,
             old_ov: u64
         ) -> RemoveOutcome
-            reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+            reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
@@ -2901,14 +2900,14 @@ public machine engine_remove(
         }
         machine propagate_rm_leaf(
             engine: @mutable Engine,
-            vol: @mutable |volume|::FileVolume,
+            vol: @mutable |volume|::HostVolume,
             pages: u64,
             path: @TreePath,
             new_p: u64,
             old_ov: u64
         ) -> RemoveOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-            reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+            reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
@@ -2926,13 +2925,13 @@ public machine engine_remove(
 
     machine prune_empty_leaf(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2945,11 +2944,11 @@ public machine engine_remove(
 
     machine clear_tree(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         leaf_page: u64,
         old_ov: u64
     ) -> RemoveOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2963,14 +2962,14 @@ public machine engine_remove(
 
     machine prune_parent(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -2984,7 +2983,7 @@ public machine engine_remove(
 
     machine load_prune_parent(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
@@ -2993,7 +2992,7 @@ public machine engine_remove(
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && bp >= 2u64 && bp < pages && lvl < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -3009,7 +3008,7 @@ public machine engine_remove(
 
     machine do_prune(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
@@ -3020,7 +3019,7 @@ public machine engine_remove(
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -3032,7 +3031,7 @@ public machine engine_remove(
 
     machine run_branch_rm(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
@@ -3048,7 +3047,7 @@ public machine engine_remove(
             && kc >= 1u64
             && kc <= |branch|::MAX_BRANCH_KEYS
             && slot <= kc
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -3062,7 +3061,7 @@ public machine engine_remove(
 
     machine commit_pruned_branch(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
@@ -3071,7 +3070,7 @@ public machine engine_remove(
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -3084,7 +3083,7 @@ public machine engine_remove(
 
     machine after_pruned_branch(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
@@ -3093,7 +3092,7 @@ public machine engine_remove(
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -3105,11 +3104,11 @@ public machine engine_remove(
 
     machine finish_in_place_prune(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         leaf_page: u64,
         old_ov: u64
     ) -> RemoveOutcome
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
@@ -3121,7 +3120,7 @@ public machine engine_remove(
 
     machine propagate_pruned(
         engine: @mutable Engine,
-        vol: @mutable |volume|::FileVolume,
+        vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
@@ -3130,7 +3129,7 @@ public machine engine_remove(
         old_ov: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {

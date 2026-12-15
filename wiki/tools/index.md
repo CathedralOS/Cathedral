@@ -41,7 +41,7 @@ hardware, firmware or a complete guest.
 | Check a package or hardware contract | [Source layout](checks/source-layout.md) · [Compiler and hosted checks](checks/canaries.md) · [QEMU EDU](checks/devices/edu-register.md) |
 | Exercise ACPI | [Methods](checks/acpi/method.md) · [Upstream corpus](checks/acpi/method-upstream.md) · [Resource templates](checks/acpi/resource.md) |
 | Build an executable | [Process builder](packaging/programs.md) · [Components](packaging/components.md) · [ELF trimming](packaging/elf-trim.md) |
-| Prepare or inspect a disk | [Storage lab](storage/lab.md) · [Volume CLI](storage/volume.md) |
+| Prepare or inspect a disk | [Volume CLI](storage/volume.md) · [Installation and upgrades](storage/volume.md#installation-and-upgrades) |
 | Run a network scenario | [Network lab](network/lab.md) · [Chat across hosts](network/nodes.md) |
 
 ## Before committing

@@ -1,0 +1,357 @@
+// One argument budget for volume commands and installer response files.
+use io.omg;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/arguments.omg as sys_args;
+use {system}/filesystem.omg as fs;
+
+// Desktop installation shares the argument budget between initial
+// program pairs and realm triples. Keep the byte budget independent.
+public const MAX_ARGS: u64 = 192u64;
+public const ARG_BUF_CAP: u64 = 32768u64;
+
+public data ArgList {
+    buf: [u8; 32768];
+    starts: [u64; MAX_ARGS];
+    lens: [u64; MAX_ARGS];
+    count: u64;
+}
+
+public machine load_args(
+    out: @mutable ArgList
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    out.count = 0u64;
+    transition read_os_args(out, 0u64, 0u64) {
+        true -> blocks? maybe_expand_argfile(out),
+        _ -> (false)
+    }
+
+    machine read_os_args(
+        out: @mutable ArgList,
+        idx: u64,
+        pos: u64
+    ) -> bool
+        requires idx <= MAX_ARGS && pos <= ARG_BUF_CAP
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
+        // Read through End so a full list cannot hide trailing arguments.
+        let rd: |sys_args|::ArgumentRead = |sys_args|::ProcessArgumentReader::read_argument(idx + 1u64, @mutable out.buf[pos..ARG_BUF_CAP]);
+        transition rd {
+            |sys_args|::ArgumentRead::Ok { length } -> {
+                transition idx < MAX_ARGS && length <= ARG_BUF_CAP - pos {
+                    true -> {
+                        out.starts[idx] = pos;
+                        out.lens[idx] = length;
+                        read_os_args(out, idx + 1, pos + length)
+                    },
+                    false -> false
+                }
+            },
+            |sys_args|::ArgumentRead::End -> {
+                out.count = idx;
+                true
+            },
+            _ -> false
+        }
+    }
+
+    // If the final argument starts with `@` (e.g. `install @args.txt`
+    // or `@args.txt`), read newline-delimited arguments from that response file
+    // and replace that `@...` token with the file's lines.
+    machine maybe_expand_argfile(
+        out: @mutable ArgList
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let cnt: u64 = out.count;
+        transition cnt >= 1u64 && cnt <= MAX_ARGS {
+            true -> blocks? check_last(out, cnt - 1u64),
+            _ -> (true)
+        }
+    }
+    machine check_last(
+        out: @mutable ArgList,
+        last: u64
+    ) -> bool
+        requires last < MAX_ARGS && out.count == last + 1u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let st: u64 = out.starts[last];
+        let ln: u64 = out.lens[last];
+        transition ln >= 2u64 && st <= ARG_BUF_CAP - 2u64 && ln <= ARG_BUF_CAP && st + ln <= ARG_BUF_CAP {
+            true -> blocks? check_at(out, last, st, ln),
+            _ -> (true)
+        }
+    }
+    machine check_at(
+        out: @mutable ArgList,
+        last: u64,
+        st: u64,
+        ln: u64
+    ) -> bool
+        requires last < MAX_ARGS && out.count == last + 1u64 && ln >= 2u64 && st <= ARG_BUF_CAP - 2u64 && ln <= ARG_BUF_CAP && st + ln <= ARG_BUF_CAP
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition out.buf[st] == 64u8 {
+            true -> blocks? expand_file(out, last, st + 1u64, ln - 1u64),
+            _ -> (true)
+        }
+    }
+    machine expand_file(
+        out: @mutable ArgList,
+        last: u64,
+        pst: u64,
+        plen: u64
+    ) -> bool
+        requires last < MAX_ARGS && out.count == last + 1u64 && plen >= 1u64 && pst <= ARG_BUF_CAP && plen <= ARG_BUF_CAP && pst + plen <= ARG_BUF_CAP
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable pb: |io|::PathBuf;
+        pb.len = 0u64;
+        let ok_p: bool = |io|::append_path(@mutable pb, @out.buf[pst..(pst + plen)]);
+        transition ok_p && pb.len <= |io|::PATH_CAP {
+            true -> blocks? open_argfile(out, last, @pb),
+            _ -> (false)
+        }
+    }
+    machine open_argfile(
+        out: @mutable ArgList,
+        last: u64,
+        pb: @|io|::PathBuf
+    ) -> bool
+        requires last < MAX_ARGS && out.count == last + 1u64 && pb.len <= |io|::PATH_CAP
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let opened: |fs|::OpenResult = blocks? |io|::open_ro(@pb.bytes[0..pb.len]);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_argfile(out, last, file),
+            _ -> (false)
+        }
+    }
+    machine read_argfile(
+        out: @mutable ArgList,
+        last: u64,
+        f: |fs|::File
+    ) -> bool
+        requires last < MAX_ARGS && out.count == last + 1u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        let st_off: u64 = out.starts[last];
+        out.count = last;
+        transition st_off <= ARG_BUF_CAP {
+            true -> blocks? read_into(out, f, st_off),
+            _ -> blocks? close_fail(f)
+        }
+    }
+    machine close_fail(
+        f: |fs|::File
+    ) -> bool
+        blocks?
+        reaches none
+    {
+        _ = blocks? |fs|::Filesystem::close(f);
+        false
+    }
+    machine read_into(
+        out: @mutable ArgList,
+        f: |fs|::File,
+        base: u64
+    ) -> bool
+        requires base <= ARG_BUF_CAP
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        let cap: u64 = ARG_BUF_CAP - base;
+        let rd: |fs|::IoResult = blocks? read_loop(f, @mutable out.buf[base..ARG_BUF_CAP], 0u64, cap);
+        // A full buffer is valid only when it ends at EOF.
+        mutable extra: [u8; 1];
+        let eof: bool = match blocks? |fs|::Filesystem::read(f, @mutable extra[..], 1) {
+            |fs|::IoResult::Ok { count } -> count == 0,
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(f);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> eof && check_parse(out, base, cap, count),
+            _ -> (false)
+        }
+    }
+    machine check_parse(
+        out: @mutable ArgList,
+        base: u64,
+        cap: u64,
+        count: u64
+    ) -> bool
+        requires base <= ARG_BUF_CAP && cap == ARG_BUF_CAP - base
+        terminates?
+        reaches none
+    {
+        transition count <= cap {
+            true -> parse_lines(out, base, base + count),
+            _ -> (false)
+        }
+    }
+    machine read_loop(
+        f: |fs|::File,
+        dst: @mutable [u8],
+        pos: u64,
+        cap: u64
+    ) -> |fs|::IoResult
+        requires pos <= cap && cap == dst.length
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        transition pos < cap {
+            true -> blocks? step_rl(f, dst, pos, cap),
+            _ -> (|fs|::IoResult::Ok { count: pos })
+        }
+    }
+    machine step_rl(
+        f: |fs|::File,
+        dst: @mutable [u8],
+        pos: u64,
+        cap: u64
+    ) -> |fs|::IoResult
+        requires pos < cap && cap == dst.length
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        let rem: u64 = cap - pos;
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(f, @mutable dst[pos..cap], rem);
+        transition r {
+            |fs|::IoResult::Ok { count as got } -> blocks? adv_rl(f, dst, pos, cap, got),
+            |fs|::IoResult::Error { kind } -> (|fs|::IoResult::Error { kind: kind })
+        }
+    }
+    machine adv_rl(
+        f: |fs|::File,
+        dst: @mutable [u8],
+        pos: u64,
+        cap: u64,
+        got: u64
+    ) -> |fs|::IoResult
+        requires pos < cap && cap == dst.length
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        transition {
+            got == 0u64 -> (|fs|::IoResult::Ok { count: pos }),
+            got <= cap - pos -> blocks? read_loop(f, dst, pos + got, cap),
+            _ -> (|fs|::IoResult::Error { kind: |fs|::ErrorKind::Other })
+        }
+    }
+    machine parse_lines(
+        out: @mutable ArgList,
+        pos: u64,
+        end: u64
+    ) -> bool
+        requires pos <= end && end <= ARG_BUF_CAP
+        terminates?
+        reaches none
+    {
+        transition pos < end {
+            true -> find_nl(out, pos, pos, end),
+            _ -> (true)
+        }
+    }
+    machine find_nl(
+        out: @mutable ArgList,
+        start: u64,
+        cur: u64,
+        end: u64
+    ) -> bool
+        requires start <= cur && cur <= end && end <= ARG_BUF_CAP
+        terminates?
+        reaches none
+    {
+        transition cur < end {
+            true -> chk_nl(out, start, cur, end),
+            _ -> push_line(out, start, cur, end, end)
+        }
+    }
+    machine chk_nl(
+        out: @mutable ArgList,
+        start: u64,
+        cur: u64,
+        end: u64
+    ) -> bool
+        requires start <= cur && cur < end && end <= ARG_BUF_CAP
+        terminates?
+        reaches none
+    {
+        transition out.buf[cur] == 10u8 {
+            true -> push_line(out, start, cur, cur + 1u64, end),
+            _ -> find_nl(out, start, cur + 1u64, end)
+        }
+    }
+    machine push_line(
+        out: @mutable ArgList,
+        start: u64,
+        line_end: u64,
+        next_pos: u64,
+        end: u64
+    ) -> bool
+        requires start <= line_end && line_end <= next_pos && next_pos <= end && end <= ARG_BUF_CAP
+        terminates?
+        reaches none
+    {
+        let trimmed: u64 = strip_cr(out, start, line_end);
+        let idx: u64 = out.count;
+        transition {
+            trimmed == start && next_pos == end -> (true),
+            idx < MAX_ARGS -> store_line(out, start, trimmed, next_pos, end, idx),
+            _ -> (false)
+        }
+    }
+    machine strip_cr(
+        out: @ArgList,
+        start: u64,
+        line_end: u64
+    ) -> u64
+        requires start <= line_end && line_end <= ARG_BUF_CAP
+        ensures result >= start && result <= line_end
+        reaches none
+    {
+        transition line_end > start && out.buf[line_end - 1u64] == 13u8 {
+            true -> (line_end - 1u64),
+            _ -> (line_end)
+        }
+    }
+    machine store_line(
+        out: @mutable ArgList,
+        start: u64,
+        trimmed: u64,
+        next_pos: u64,
+        end: u64,
+        idx: u64
+    ) -> bool
+        requires start <= trimmed && trimmed <= next_pos && next_pos <= end && end <= ARG_BUF_CAP && idx < MAX_ARGS
+        terminates?
+        reaches none
+    {
+        out.starts[idx] = start;
+        out.lens[idx] = trimmed - start;
+        out.count = idx + 1u64;
+        parse_lines(out, next_pos, end)
+    }
+}

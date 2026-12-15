@@ -96,7 +96,6 @@ public machine dispatch_desktop<'a>(
 {
     mutable dr_bin: |u|::PathBuf;
     mutable aux_bin: |u|::PathBuf;
-    mutable slab_bin: |u|::PathBuf;
     mutable vcli_bin: |u|::PathBuf;
     mutable font_hex: |u|::PathBuf;
     let ok_dr: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, "desktop-runner", @mutable dr_bin)) && |u|::p_join(
@@ -112,15 +111,11 @@ public machine dispatch_desktop<'a>(
                 false -> |u|::p_set(@mutable aux_bin, "-")
             }
     };
-    let ok_sl: bool = match staged.has_verify {
-        true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, "storage-lab", @mutable slab_bin),
-        false -> true
-    };
-    let ok_vc: bool = match |u|::bytes_eq(mode, "desktop-storage-capacity") {
+    let ok_vc: bool = match staged.has_verify || |u|::bytes_eq(mode, "desktop-storage-capacity") {
         true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, "volume-cli", @mutable vcli_bin),
         false -> true
     };
-    transition ok_dr && ok_aux && ok_sl && ok_vc {
+    transition ok_dr && ok_aux && ok_vc {
         true ->
             match |u|::bytes_eq(mode, "desktop-storage-capacity") {
                 true ->
@@ -142,7 +137,7 @@ public machine dispatch_desktop<'a>(
                         repo,
                         |u|::pslice(@dr_bin),
                         |u|::pslice(@aux_bin),
-                        |u|::pslice(@slab_bin),
+                        |u|::pslice(@vcli_bin),
                         mode,
                         out_dir,
                         timeout_ms,
@@ -258,7 +253,7 @@ machine run_desktop_boots<'a>(
     repo: @[u8],
     dr_bin: @[u8],
     aux_bin: @'a[u8],
-    slab_bin: @[u8],
+    vcli_bin: @[u8],
     mode: @'a[u8],
     out_dir: @'a[u8],
     timeout_ms: @'a[u8],
@@ -287,7 +282,7 @@ machine run_desktop_boots<'a>(
             let pre2: [@'a[u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp2];
             let rc2: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre2[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
             transition rc2 == 0 && staged.has_verify {
-                true -> blocks? run_verify_desktop(repo, slab_bin, |u|::pslice(@staged.verify_args_path)),
+                true -> blocks? run_verify_desktop(repo, vcli_bin, |u|::pslice(@staged.verify_args_path)),
                 false -> rc2
             }
         }
@@ -296,7 +291,7 @@ machine run_desktop_boots<'a>(
 
 machine run_verify_desktop(
     repo: @[u8],
-    slab_bin: @[u8],
+    vcli_bin: @[u8],
     args_path: @[u8]
 ) -> i32
     blocks?
@@ -306,12 +301,12 @@ machine run_verify_desktop(
     mutable at_arg: |u|::PathBuf;
     let ok: bool = |u|::p_set(@mutable at_arg, "@") && |u|::p_append(@mutable at_arg, args_path);
     transition ok {
-        true -> blocks? launch_v(repo, slab_bin, |u|::pslice(@at_arg)),
+        true -> blocks? launch_v(repo, vcli_bin, |u|::pslice(@at_arg)),
         false -> |u|::fail("boot: failed building verify-desktop arg path")
     }
     machine launch_v<'b>(
         repo: @[u8],
-        slab_bin: @[u8],
+        vcli_bin: @[u8],
         at_arg: @'b[u8]
     ) -> i32
         blocks?
@@ -319,7 +314,7 @@ machine run_verify_desktop(
         reaches |launch_auth|::ProgramLaunch
     {
         let env: [@'b[u8]; 0] = [];
-        let av: [@'b[u8]; 4] = ["engines", "volume", "verify-desktop", at_arg];
-        blocks? |u|::spawn_inherit(slab_bin, @av[..], repo, @env[..])
+        let av: [@'b[u8]; 2] = ["verify-desktop", at_arg];
+        blocks? |u|::spawn_inherit(vcli_bin, @av[..], repo, @env[..])
     }
 }

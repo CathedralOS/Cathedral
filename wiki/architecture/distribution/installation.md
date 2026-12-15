@@ -8,7 +8,7 @@
 
 The stock [profile](../../../source/distribution/profile.json) explicitly selects `label_migration`.
 The harness installs the current template, then calls the host storage lab's
-[label upgrade](../../../tools/storage/lab/install/labels.omg). F5 and the
+[label upgrade](../../../tools/storage/installer/labels.omg). F5 and the
 desktop test use this same path. This is a bounded distribution compatibility
 step, not a generic package updater or a new filesystem naming model.
 
@@ -51,7 +51,7 @@ executables so old users can implement the new startup request. Exact retained
 template history or explicitly verified legacy digests are required; custom
 matrix programs are never identified merely by their location or title.
 
-After program upgrades, [hierarchy migration](../../../tools/storage/lab/install/hierarchy.omg)
+After program upgrades, [hierarchy migration](../../../tools/storage/installer/hierarchy.omg)
 adds names/type indexes and a `Matrix` configuration to the stock template and
 recognized users. It preserves object numbers, saved Notes/Colors, existing
 nonempty metadata and existing configurations. Changes commit in one transaction
@@ -66,7 +66,7 @@ The lab uses an 8 MiB volume and a 2 MiB retained-record quota. F5 backs up
 and grows legacy 4 MiB images offline before installation. Physical extent and
 logical quota exhaustion remain separate refusals; neither reformats the image.
 
-See the [storage lab](../../tools/storage/lab.md) and the
+See the [volume commands](../../tools/storage/volume.md) and the
 [desktop suite](../../tools/boot/harness.md#desktop-and-recovery-suites) for current checks.
 
 Host tests check exact stock matching, a custom launcher with a misleading
@@ -98,7 +98,7 @@ Users folder whose Matrix manifest matches retained template history. Missing
 programs receive new object numbers. Existing siblings keep their numbers and
 chooser order. Named additions skip users with a private Matrix manifest.
 
-The `storage-lab install` command accepts a previous manifest for each named
+The `volume-cli install` command accepts a previous manifest for each named
 program. It accepts already-current content and replaces older bytes only when
 they match that manifest. A conflicting program in the template blocks
 that path and its descendants. A conflicting copy in an individual user stays
@@ -120,13 +120,13 @@ name collisions and idempotence.
 
 ### Complete F5 installation
 
-F5 now calls [Installer](../../../tools/storage/lab/install/commands.omg)
+F5 now calls [Installer](../../../tools/storage/installer/commands.omg)
 with all programs and migration inputs together. It keeps the saved disk locked,
 saves a content-named `.before-compact-<digest>.raw` backup, and runs the stages
 above on a private host scratch image. Their individual backups are scratch-only;
 the durable recovery point is the full original disk beside the saved image.
 
-[Compaction](../../../tools/storage/lab/install/compact.omg) rebuilds and
+[Compaction](../../../tools/storage/installer/compact.omg) rebuilds and
 cold-compares every prepared record, refusing a result that exceeds the original
 extent. Only then is it published and verified again. Compaction itself does
 not resize; the explicit legacy growth step precedes it.

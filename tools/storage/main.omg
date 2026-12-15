@@ -1,0 +1,172 @@
+// Common command reader. Installation and volume maintenance share the same disk format.
+use arguments.omg as argv;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as pexit;
+use io.omg;
+use installer/commands.omg as inst;
+use installer/verify.omg as ver;
+use volume/commands.omg as volume;
+
+public machine entry_start()
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments + |pexit|::ProcessExit + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable args: |argv|::ArgList;
+    let loaded: bool = blocks? |argv|::load_args(@mutable args);
+    let ok: bool = match loaded && args.count >= 1 && args.count <= |argv|::MAX_ARGS {
+        true -> blocks? dispatch(@args),
+        false -> {
+            |io|::err_line("usage: volume-cli <command> [arguments ...] (see --help)");
+            false
+        }
+    };
+    transition ok {
+        true -> |pexit|::ProcessExit::exit_process(0i32),
+        false -> |pexit|::ProcessExit::exit_process(1i32)
+    }
+}
+
+machine dispatch(
+    args: @|argv|::ArgList
+) -> bool
+    requires args.count >= 1 && args.count <= |argv|::MAX_ARGS
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let cs: u64 = args.starts[0];
+    let cl: u64 = args.lens[0];
+    transition cs <= |argv|::ARG_BUF_CAP && cl <= |argv|::ARG_BUF_CAP && cs + cl <= |argv|::ARG_BUF_CAP {
+        true -> blocks? by_name(args, 1u64, @args.buf[cs..cs + cl]),
+        _ -> fail("invalid command slice")
+    }
+    machine fail(
+        msg: @[u8]
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+    machine parse_arg_u64(
+        args: @|argv|::ArgList,
+        idx: u64
+    ) -> |io|::ParseU64Outcome
+        requires args.count <= |argv|::MAX_ARGS && idx < args.count
+        reaches none
+    {
+        let s: u64 = args.starts[idx];
+        let l: u64 = args.lens[idx];
+        transition s <= |argv|::ARG_BUF_CAP && l <= |argv|::ARG_BUF_CAP && s + l <= |argv|::ARG_BUF_CAP {
+            true -> |io|::parse_u64(@args.buf[s..s + l]),
+            _ -> (|io|::ParseU64Outcome::Err)
+        }
+    }
+    machine by_name(
+        args: @|argv|::ArgList,
+        base: u64,
+        cmd: @[u8]
+    ) -> bool
+        requires args.count <= |argv|::MAX_ARGS && base == 1 && base <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let n: u64 = args.count - base;
+        transition {
+            |io|::bytes_eq(cmd, "--help") && n == 0 -> {
+                |io|::out_line("volume-cli <command> [arguments ...]");
+                |io|::out_line("  Volume      format-cow  format-guarded  format-lab  open  inspect  compact  grow");
+                |io|::out_line("  Install     seed  install  upgrade-hierarchy  inspect-hierarchy");
+                |io|::out_line("  Fixtures    capacity-fixture  configure-fixture  failure-fixture  startup-path-fixture  patch-lab");
+                |io|::out_line("  Compare     compare-exact  verify-unchanged  verify-guards  verify-erasure");
+                |io|::out_line("  Guest       verify-guest  verify-objects  verify-retention  verify-lab-serial");
+                |io|::out_line("  Desktop     verify-notes  verify-colors  verify-stored-notes  verify-stored-colors  verify-desktop");
+                |io|::out_line("Use a final @file for one argument per line. Run --self-test to check the tool.");
+                |io|::out_line("See wiki/tools/storage/volume.md for command arguments.");
+                true
+            },
+            |io|::bytes_eq(cmd, "install") -> blocks? |inst|::cmd_install(args, base),
+            |io|::bytes_eq(cmd, "upgrade-hierarchy") -> blocks? |inst|::cmd_upgrade_hierarchy(args, base),
+            |io|::bytes_eq(cmd, "inspect-hierarchy") && n == 3u64 -> blocks? run_insp_h(args, base),
+            |io|::bytes_eq(cmd, "verify-desktop") && n >= 15u64 -> blocks? |ver|::cmd_verify_desktop(args, base),
+            |io|::bytes_eq(cmd, "verify-stored-notes") && n == 4u64 -> blocks? verify_stored(args, base, true),
+            |io|::bytes_eq(cmd, "verify-stored-colors") && n == 4u64 -> blocks? verify_stored(args, base, false),
+            _ -> (blocks? |volume|::run(args, cmd)) == 0
+        }
+    }
+    machine p_ok(
+        p: |io|::ParseU64Outcome
+    ) -> bool
+        reaches none
+    {
+        match p {
+            |io|::ParseU64Outcome::Ok { value } -> true,
+            _ -> false
+        }
+    }
+    machine p_val(
+        p: |io|::ParseU64Outcome
+    ) -> u64
+        reaches none
+    {
+        match p {
+            |io|::ParseU64Outcome::Ok { value } -> value,
+            _ -> 0u64
+        }
+    }
+    machine run_insp_h(
+        args: @|argv|::ArgList,
+        base: u64
+    ) -> bool
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 3u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let s0: u64 = args.starts[base];
+        let l0: u64 = args.lens[base];
+        let p1: |io|::ParseU64Outcome = parse_arg_u64(args, base + 1u64);
+        let p2: |io|::ParseU64Outcome = parse_arg_u64(args, base + 2u64);
+        transition p_ok(p1) && p_ok(p2) && s0 <= |argv|::ARG_BUF_CAP && l0 <= |argv|::ARG_BUF_CAP && s0 + l0 <= |argv|::ARG_BUF_CAP {
+            true -> blocks? |inst|::cmd_inspect_hierarchy(@args.buf[s0..s0 + l0], p_val(p1), p_val(p2)),
+            _ -> fail("inspect-hierarchy: invalid arguments")
+        }
+    }
+    machine verify_stored(
+        args: @|argv|::ArgList,
+        base: u64,
+        notes: bool
+    ) -> bool
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 4u64 <= args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let s0: u64 = args.starts[base];
+        let l0: u64 = args.lens[base];
+        let s1: u64 = args.starts[base + 1u64];
+        let l1: u64 = args.lens[base + 1u64];
+        let p2: |io|::ParseU64Outcome = parse_arg_u64(args, base + 2u64);
+        let p3: |io|::ParseU64Outcome = parse_arg_u64(args, base + 3u64);
+        transition p_ok(p2) && p_ok(p3) && s0 <= |argv|::ARG_BUF_CAP && l0 <= |argv|::ARG_BUF_CAP && s0 + l0 <= |argv|::ARG_BUF_CAP && s1 <= |argv|::ARG_BUF_CAP
+                && l1 <= |argv|::ARG_BUF_CAP && s1 + l1 <= |argv|::ARG_BUF_CAP && l0 > 0u64 {
+            true ->
+                blocks? |ver|::cmd_verify_colors_or_notes(
+                    @args.buf[s1..s1 + l1],
+                    p_val(p2),
+                    p_val(p3),
+                    match notes {
+                        true -> 4u64,
+                        false -> 2u64
+                    },
+                    2u64,
+                    notes,
+                    @args.buf[s0..s0 + l0]
+                ),
+            _ -> fail("verify: invalid image paths or geometry")
+        }
+    }
+}

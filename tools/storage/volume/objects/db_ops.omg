@@ -1,4 +1,4 @@
-// Reusable host DatabaseObjects operations over `cow_rw::Engine` + `file_vol::FileVolume`.
+// Database object operations over the shared host CoW engine.
 // Streams payloads up to `MAX_BYTES` (2 MiB) directly from files or generators in
 // 4032-byte chunks with zero heap allocation and exact per-root quota accounting.
 
@@ -8,13 +8,12 @@ use {system}/filesystem.omg as fs;
 use {vol}/header.omg as vol_hdr;
 use {eng}/error.omg as eng_err;
 use {eng}/page.omg;
-use {eng}/superblock.omg;
 use {layout}/layout.omg;
 use {db_fmt}/records.omg as db_rec;
 use {storage_c}/metadata.omg as meta;
-use disk/cow_rw.omg as cow;
-use disk/file_vol.omg as fvol;
-use disk/io.omg;
+use disk/engine.omg as cow;
+use disk/volume.omg as fvol;
+use volume/disk/io.omg;
 
 public const VALID_KEY_MASK: u64 = 0x000fffffffffff7fu64;
 public const MATRIX_CONFIG_SIZE: u64 = 104u64;
@@ -282,7 +281,7 @@ public machine open_rw(
     offset: u64,
     region_bytes: u64,
     out_hdr: @mutable |vol_hdr|::Header,
-    out_vol: @mutable |fvol|::FileVolume,
+    out_vol: @mutable |fvol|::HostVolume,
     out_eng: @mutable |cow|::Engine
 ) -> bool
     blocks?
@@ -315,7 +314,7 @@ public machine open_rw(
         offset: u64,
         region_bytes: u64,
         out_hdr: @mutable |vol_hdr|::Header,
-        out_vol: @mutable |fvol|::FileVolume,
+        out_vol: @mutable |fvol|::HostVolume,
         out_eng: @mutable |cow|::Engine
     ) -> bool
         requires region_bytes >= |vol_hdr|::DATA_START && offset <= 0x3fffffffffffffffu64 - |vol_hdr|::DATA_START
@@ -342,7 +341,7 @@ public machine open_rw(
         o0: |vol_hdr|::OptionalHeader,
         o1: |vol_hdr|::OptionalHeader,
         out_hdr: @mutable |vol_hdr|::Header,
-        out_vol: @mutable |fvol|::FileVolume,
+        out_vol: @mutable |fvol|::HostVolume,
         out_eng: @mutable |cow|::Engine
     ) -> bool
         requires region_bytes >= |vol_hdr|::DATA_START && offset <= 0x3fffffffffffffffu64 - |vol_hdr|::DATA_START
@@ -362,7 +361,7 @@ public machine open_rw(
         region_bytes: u64,
         hdr: |vol_hdr|::Header,
         out_hdr: @mutable |vol_hdr|::Header,
-        out_vol: @mutable |fvol|::FileVolume,
+        out_vol: @mutable |fvol|::HostVolume,
         out_eng: @mutable |cow|::Engine
     ) -> bool
         requires region_bytes >= |vol_hdr|::DATA_START && offset <= 0x3fffffffffffffffu64 - |vol_hdr|::DATA_START
@@ -370,31 +369,18 @@ public machine open_rw(
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     {
-        let cap: u64 = region_bytes - |vol_hdr|::DATA_START;
-        let pages: u64 = cap >> 12u64;
         $out_hdr = hdr;
-        transition hdr.ready && hdr.length > 0u64 && hdr.region_bytes == region_bytes && pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES {
-            true -> blocks? do_open_eng(file, offset + |vol_hdr|::DATA_START, pages, @hdr.id, out_vol, out_eng),
-            _ -> false
-        }
-    }
-
-    machine do_open_eng(
-        file: |fs|::File,
-        data_offset: u64,
-        pages: u64,
-        vid: @[u8; 16],
-        out_vol: @mutable |fvol|::FileVolume,
-        out_eng: @mutable |cow|::Engine
-    ) -> bool
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
-        blocks?
-        terminates?
-        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
-    {
-        $out_vol = |fvol|::file_volume_new(file, data_offset, pages);
-        transition blocks? |cow|::engine_open_into(out_eng, out_vol, vid, pages) {
-            |cow|::TxOutcome::Ok -> true,
+        transition |fvol|::attach(file, offset, region_bytes, hdr, out_vol) {
+            |fvol|::VolumeOpenOutcome::Ready -> {
+                // Fixtures preserve the exact disk image, including pages later freed
+                // in the same transaction. Write every page directly to disk.
+                out_vol.write_through = true;
+                let pages: u64 = out_vol.engine_pages;
+                match blocks? |cow|::engine_open_into(out_eng, out_vol, @hdr.id, pages) {
+                    |cow|::TxOutcome::Ok -> true,
+                    _ -> false
+                }
+            },
             _ -> false
         }
     }
@@ -402,7 +388,7 @@ public machine open_rw(
 
 public machine get_u64_le_key(
     eng: @|cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     key: @[u8]
 ) -> OptU64
     blocks?
@@ -426,7 +412,7 @@ public machine get_u64_le_key(
 
 public machine put_u64_le_key(
     eng: @mutable |cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     key: @[u8],
     val: u64
 ) -> bool
@@ -449,7 +435,7 @@ public machine put_u64_le_key(
 // If already present with different bytes, return false.
 public machine retain_kv(
     eng: @mutable |cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     key: @[u8],
     val: @[u8],
     charged: @mutable u64
@@ -467,7 +453,7 @@ public machine retain_kv(
 
     machine insert_new(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         key: @[u8],
         val: @[u8],
         charged: @mutable u64
@@ -490,7 +476,7 @@ public machine retain_kv(
 
     machine check_existing(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         key: @[u8],
         val: @[u8],
         existing_len: u64
@@ -507,7 +493,7 @@ public machine retain_kv(
 
     machine read_and_cmp(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         key: @[u8],
         val: @[u8],
         elen: u64
@@ -530,7 +516,7 @@ public machine retain_kv(
 // Insert or replace (key, val), adjusting `charged` by net byte delta.
 public machine put_kv_charged(
     eng: @mutable |cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     key: @[u8],
     val: @[u8],
     charged: @mutable u64
@@ -568,7 +554,7 @@ public machine put_kv_charged(
 // Lookup `[root, 'd', parent_be, field(name)]` -> object id.
 public machine lookup_named(
     eng: @|cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     root: u8,
     parent: u64,
     name: @[u8]
@@ -584,7 +570,7 @@ public machine lookup_named(
 
     machine do_lookup(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         parent: u64,
         fname: @[u8; 32]
@@ -617,7 +603,7 @@ public machine lookup_named(
 // Resolve a `/`-separated relative path starting at `base`.
 public machine resolve_path(
     eng: @|cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     root: u8,
     base: u64,
     rel: @[u8]
@@ -661,7 +647,7 @@ public machine resolve_path(
 
     machine walk(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         cur: u64,
         rel: @[u8],
@@ -681,7 +667,7 @@ public machine resolve_path(
 
     machine step(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         cur: u64,
         rel: @[u8],
@@ -706,7 +692,7 @@ public machine resolve_path(
 // Store inline content (<= 128 bytes) into root and write its manifest digest into `out_digest`.
 public machine put_inline_content(
     eng: @mutable |cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     root: u8,
     data: @[u8],
     charged: @mutable u64,
@@ -726,7 +712,7 @@ public machine put_inline_content(
 
     machine write_m(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         mbuf: @[u8; 256],
         mlen: u64,
@@ -752,7 +738,7 @@ public machine put_inline_content(
 // into chunk + index + manifest records in `root`.
 public machine put_content_file(
     eng: @mutable |cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     root: u8,
     src_file: |fs|::File,
     total_len: u64,
@@ -771,7 +757,7 @@ public machine put_content_file(
 
     machine store_inline_from_file(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         src_file: |fs|::File,
         total_len: u64,
@@ -794,7 +780,7 @@ public machine put_content_file(
 
     machine store_chunked_from_file(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         src_file: |fs|::File,
         total_len: u64,
@@ -823,7 +809,7 @@ public machine put_content_file(
 
     machine pump_chunks(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         src_file: |fs|::File,
         total_len: u64,
@@ -847,7 +833,7 @@ public machine put_content_file(
 
     machine one_chunk(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         src_file: |fs|::File,
         total_len: u64,
@@ -896,7 +882,7 @@ public machine put_content_file(
 
     machine write_chunk_manifest(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         total_len: u64,
         count: u64,
@@ -923,7 +909,7 @@ public machine put_content_file(
 
         machine commit_m(
             eng: @mutable |cow|::Engine,
-            vol: @mutable |fvol|::FileVolume,
+            vol: @mutable |fvol|::HostVolume,
             root: u8,
             mbuf: @[u8; 16689],
             mlen: u64,
@@ -949,7 +935,7 @@ public machine put_content_file(
 // Stream deterministic xorshift64 bytes (`capacity-fixture`) directly into chunks/manifest.
 public machine put_content_xorshift(
     eng: @mutable |cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     root: u8,
     total_len: u64,
     rng: @mutable u64,
@@ -1021,7 +1007,7 @@ public machine put_content_xorshift(
 
     machine gen_inline(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         total_len: u64,
         rng: @mutable u64,
@@ -1040,7 +1026,7 @@ public machine put_content_xorshift(
 
     machine gen_chunked(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         total_len: u64,
         rng: @mutable u64,
@@ -1069,7 +1055,7 @@ public machine put_content_xorshift(
 
     machine pump_gen(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         total_len: u64,
         count: u64,
@@ -1093,7 +1079,7 @@ public machine put_content_xorshift(
 
     machine one_gen(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         total_len: u64,
         count: u64,
@@ -1139,7 +1125,7 @@ public machine put_content_xorshift(
 
     machine write_gm(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         total_len: u64,
         count: u64,
@@ -1166,7 +1152,7 @@ public machine put_content_xorshift(
 
         machine put_gm(
             eng: @mutable |cow|::Engine,
-            vol: @mutable |fvol|::FileVolume,
+            vol: @mutable |fvol|::HostVolume,
             root: u8,
             mbuf: @[u8; 640],
             mlen: u64,
@@ -1192,7 +1178,7 @@ public machine put_content_xorshift(
 // Attach hierarchy metadata (`t`, `d`, `y`) to an existing undescribed object (`hierarchy::describe`).
 public machine describe_object(
     eng: @mutable |cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     root: u8,
     id: u64,
     name: @[u8],
@@ -1226,7 +1212,7 @@ public machine describe_object(
 
     machine check_edge(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         id: u64,
         parent: u64,
@@ -1258,7 +1244,7 @@ public machine describe_object(
 
     machine write_meta(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         id: u64,
         parent: u64,
@@ -1280,7 +1266,7 @@ public machine describe_object(
 
     machine apply_meta(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         id: u64,
         parent: u64,
@@ -1309,7 +1295,7 @@ public machine describe_object(
 
     machine write_d(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         id: u64,
         parent: u64,
@@ -1340,7 +1326,7 @@ public machine describe_object(
 
     machine write_y(
         eng: @mutable |cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         id: u64,
         parent: u64,
@@ -1419,7 +1405,7 @@ machine program_prefix(
 }
 public machine is_program(
     eng: @|cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     root: u8,
     manifest_digest: @[u8; 32]
 ) -> bool
@@ -1441,7 +1427,7 @@ public machine is_program(
 
     machine check_m(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         mbuf: @[u8; 16689],
         mlen: u64
@@ -1459,7 +1445,7 @@ public machine is_program(
 
     machine check_first_chunk(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         mbuf: @[u8; 16689]
     ) -> bool
@@ -1602,7 +1588,7 @@ public machine key_successor(
 // Exact total byte charge for all records under `root` (including the 10-byte `'q'` record).
 public machine recompute_root_quota(
     eng: @|cow|::Engine,
-    vol: @mutable |fvol|::FileVolume,
+    vol: @mutable |fvol|::HostVolume,
     root: u8
 ) -> OptU64
     blocks?
@@ -1617,7 +1603,7 @@ public machine recompute_root_quota(
 
     machine scan(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         start: @mutable |page|::KeyBuf,
         cur_k: @mutable |page|::KeyBuf,
@@ -1641,7 +1627,7 @@ public machine recompute_root_quota(
 
     machine check_key(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         start: @mutable |page|::KeyBuf,
         cur_k: @mutable |page|::KeyBuf,
@@ -1660,7 +1646,7 @@ public machine recompute_root_quota(
 
     machine step_add(
         eng: @|cow|::Engine,
-        vol: @mutable |fvol|::FileVolume,
+        vol: @mutable |fvol|::HostVolume,
         root: u8,
         start: @mutable |page|::KeyBuf,
         cur_k: @mutable |page|::KeyBuf,
