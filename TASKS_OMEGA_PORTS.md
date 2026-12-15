@@ -1550,6 +1550,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   The [provider trust decision](OWNER_QUESTIONS.md#where-does-the-first-omega-authored-uefi-provider-obtain-its-authority)
   affects the board entry and initial grants. Hosted service tests remain
   separate from the two physical boots.
+  - [x] [Paired smoke check](tools/boot-harness/README.md#comparing-firmware-runs)
+    compares the complete staged EFI files and checks both logs. Two OVMF
+    control boots passed. The second firmware is still required.
 - [ ] Integrate PCI discovery, ACPI topology, VirtIO, and real device access only
   through separately reviewed Cathedral grants and lifecycle policy.
 
