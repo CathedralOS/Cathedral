@@ -810,7 +810,8 @@ With Omega `51901d1fca68`, the following check passed 200 consecutive
 runs. The process trace confirmed one worker thread. Changing A's release
 to use B's owner tag trapped as expected. Omega `7c4e09cba19` refused
 synchronization admission at machine 0, tag 152, including on a reduced
-worker-pool example with no ACPI calls.
+worker-pool example with no ACPI calls. Omega `f60505df4a11` also
+refused the threaded handoff at machine 0, tag 152.
 
 ```sh
 omega build --target linux_x86_64 --build-dir "$PWD/build/native-lock" tools/acpi-lock-canary/build.omg
