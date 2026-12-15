@@ -1,4 +1,7 @@
 use {net}/control.omg;
+use {net}/channel.omg;
+use page.omg;
+use {runtime}/time.omg;
 use {runtime}/kernel.omg;
 use {broker}/binding.omg;
 use {broker}/service.omg;
@@ -20,25 +23,92 @@ public machine call(
         _ -> |control|::decode(@reply, op, flow)
     }
 }
-public machine handle(
+// A dedicated worker can wait to a deadline. A multiplexing owner can
+// instead supply the current tick and return to its own pump on Idle.
+// A typed attachment remains queued when the plain receive reports
+// TOO_SMALL. Only this worker holds the receive right.
+public data Event [copy] {
+    case Failed;
+    case Idle;
+    case Control(op: u64, accepted: bool);
+    case Dropped;
+    case Message(flow: u64);
+}
+public machine step(
     g: @|kernel|::Gate,
     rx: u64,
     tx: u64,
     b: @mutable |service|::Broker,
-    link: @mutable |binding|::Binding
-) -> |control|::Result
+    link: @mutable |binding|::Binding,
+    clock: u64,
+    deadline: u64,
+    m: @mutable |channel|::Message
+) -> Event
     blocks?
 {
+    let blank: |channel|::Message;
+    m.bytes = blank.bytes;
+    m.size = 0;
     mutable request: [u64; 8];
+    let status: u64 = blocks? |kernel|::Kernel::ipc_receive_until(g, rx, @mutable request, deadline);
     transition {
-        (blocks? |kernel|::Kernel::receive(g, rx, @mutable request)) != 64 -> |control|::Result::Invalid,
+        status == |kernel|::TIMED_OUT -> Event::Idle,
+        status == |kernel|::TOO_SMALL -> {
+            let h: u64 = link.flow;
+            transition {
+                !(blocks? |page|::take(g, rx, h, m)) -> Event::Dropped,
+                _ ->
+                    match |time|::stamp(g, clock) {
+                        |time|::Stamp::Read { ticks, micros, cpu } -> ingest(b, link, m, micros / 1000000),
+                        _ -> Event::Failed
+                    }
+            }
+        },
+        status != 64 || !|control|::valid(@request) -> Event::Failed,
         _ -> {
             let reply: [u64; 8] = |binding|::dispatch(b, link, @request);
             transition {
-                !(blocks? send(g, tx, @reply, 64)) -> |control|::Result::Invalid,
-                _ -> |control|::decode(@reply, request[1], request[2])
+                !(blocks? send(g, tx, @reply, 64)) -> Event::Failed,
+                _ -> Event::Control { op: request[1], accepted: reply[3] == |channel|::OK }
             }
         }
+    }
+}
+machine ingest(
+    b: @mutable |service|::Broker,
+    link: @|binding|::Binding,
+    m: @mutable |channel|::Message,
+    now: u64
+) -> Event {
+    transition {
+        !|binding|::active(b, link) || |service|::send(b, link.caller, link.flow, m, now) != |channel|::OK -> {
+            let blank: |channel|::Message;
+            m.size = 0;
+            m.bytes = blank.bytes;
+            Event::Dropped
+        },
+        |service|::receive(b, link.listener, link.flow, m) != |channel|::OK -> Event::Failed,
+        _ -> Event::Message { flow: link.flow }
+    }
+}
+// Keep the handle from acceptance through any asynchronous backend work.
+// A replacement binding must never receive an earlier flow's completion.
+public machine respond(
+    g: @|kernel|::Gate,
+    tx: u64,
+    b: @mutable |service|::Broker,
+    link: @|binding|::Binding,
+    expected: u64,
+    clock: u64,
+    m: @mutable |channel|::Message
+) -> bool
+    blocks?
+{
+    match |time|::stamp(g, clock) {
+        |time|::Stamp::Read { ticks, micros, cpu } ->
+            expected == link.flow && |binding|::active(b, link) && |service|::send(b, link.listener, link.flow, m, micros / 1000000) == |channel|::OK
+                && |service|::receive(b, link.caller, link.flow, m) == |channel|::OK && (blocks? |page|::publish(g, tx, link.flow, m)),
+        _ -> false
     }
 }
 machine send(

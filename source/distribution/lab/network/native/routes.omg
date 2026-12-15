@@ -1,0 +1,154 @@
+// One Matrix's policy. The platform handles requests and data, and
+// supplies only accepted payloads. The demo changes the route after the
+// first exchange and requires a fresh connection on the same channel.
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {ipc_lab}/common.omg as log;
+use {packets}/conversation.omg as rpc;
+use {packets}/page.omg;
+use {net}/channel.omg;
+use {net}/control.omg;
+use {broker}/service.omg;
+use {broker}/grants.omg;
+use {broker}/binding.omg;
+use {chat}/chat.omg;
+
+const LIMIT: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 1200, bytes_per_second: 2400 };
+data Routes {
+    broker: |service|::Broker;
+    link: |binding|::Binding;
+    root: u64;
+    old: u64;
+    remote: bool;
+    refused: bool;
+    local: bool;
+    discarded: bool;
+    answered: bool;
+}
+public machine run(
+    g: @|kernel|::Gate,
+    rx: u64,
+    tx: u64
+) -> bool
+    blocks?
+{
+    mutable r: Routes;
+    r.root = |grants|::issue(@mutable r.broker.grants, 1, 1, 7, 5, LIMIT);
+    let leaf: u64 = |grants|::delegate(@mutable r.broker.grants, 1, r.root, 2, 1, LIMIT);
+    let listener: u64 = |grants|::issue(@mutable r.broker.grants, 3, 1, 7, 2, LIMIT);
+    r.link = |binding|::Binding {
+        caller: 2,
+        reach: leaf,
+        listener: 3,
+        serve: listener,
+        flow: 0
+    };
+    let clock: u64 = |kernel|::Kernel::clock(g);
+    let ok: bool = match |time|::read(g, clock) {
+        |time|::Tick::Read { value } -> blocks? drive(g, rx, tx, @mutable r, clock, |time|::after(value, 10000), 32),
+        _ -> false
+    };
+    |service|::disconnect(@mutable r.broker, 2);
+    ok
+}
+machine drive(
+    g: @|kernel|::Gate,
+    rx: u64,
+    tx: u64,
+    r: @mutable Routes,
+    clock: u64,
+    end: u64,
+    fuel: u64
+) -> bool
+    blocks?
+    terminates by fuel
+{
+    mutable m: |channel|::Message;
+    transition {
+        fuel == 0 -> false,
+        _ ->
+            match blocks? |rpc|::step(g, rx, tx, @mutable r.broker, @mutable r.link, clock, end, @mutable m) {
+                |rpc|::Event::Message { flow } -> {
+                    transition {
+                        !(blocks? deliver(g, r, tx, flow, clock, @mutable m)) -> false,
+                        _ -> blocks? drive(g, rx, tx, r, clock, end, fuel - 1)
+                    }
+                },
+                |rpc|::Event::Control { op, accepted } -> {
+                    transition {
+                        op == |control|::CLOSE && accepted -> r.answered && r.discarded && (blocks? finish(g, rx, end)),
+                        _ -> {
+                            policy(g, r, op, accepted);
+                            blocks? drive(g, rx, tx, r, clock, end, fuel - 1)
+                        }
+                    }
+                },
+                |rpc|::Event::Dropped -> {
+                    r.discarded = r.local && r.link.flow != 0 && m.size == 0 && m.bytes[0] == 0;
+                    blocks? drive(g, rx, tx, r, clock, end, fuel - 1)
+                },
+                _ -> false
+            }
+    }
+}
+machine finish(
+    g: @|kernel|::Gate,
+    rx: u64,
+    end: u64
+) -> bool
+    blocks?
+{
+    mutable ack: [u64; 8];
+    (blocks? |kernel|::Kernel::ipc_receive_until(g, rx, @mutable ack, end)) == 64 && ack[0] == 1
+}
+machine policy(
+    g: @|kernel|::Gate,
+    r: @mutable Routes,
+    op: u64,
+    accepted: bool
+) {
+    transition {
+        !r.remote || r.local || accepted -> {},
+        op == |control|::CHECK -> {
+            r.refused = true;
+        },
+        op == |control|::OPEN && r.refused -> {
+            _ = |log|::write_line(g, "Nested host route withdrawn, retry denied\n");
+            let local: u64 = |grants|::issue(@mutable r.broker.grants, 2, 2, 7, 1, LIMIT);
+            let peer: u64 = |grants|::issue(@mutable r.broker.grants, 4, 2, 7, 2, LIMIT);
+            r.link = |binding|::Binding { caller: 2, reach: local, listener: 4, serve: peer, flow: 0 };
+            r.local = true;
+        },
+        _ -> {}
+    }
+}
+machine deliver(
+    g: @|kernel|::Gate,
+    r: @mutable Routes,
+    tx: u64,
+    flow: u64,
+    clock: u64,
+    m: @mutable |channel|::Message
+) -> bool
+    blocks?
+{
+    transition {
+        r.local -> {
+            r.answered = flow != r.old && !(blocks? |rpc|::respond(g, tx, @mutable r.broker, @r.link, r.old, clock, m)) && |chat|::respond(m)
+                && (blocks? |rpc|::respond(g, tx, @mutable r.broker, @r.link, flow, clock, m));
+            r.answered
+        },
+        r.remote -> false,
+        _ -> {
+            r.old = r.link.flow;
+            let leaf: u64 = r.link.reach;
+            r.remote = (blocks? |page|::publish(g, |kernel|::Kernel::bootstrap(g, 1), 0, m)) && (blocks? |page|::take(
+                g,
+                |kernel|::Kernel::bootstrap(g, 0),
+                0,
+                m
+            )) && (blocks? |rpc|::respond(g, tx, @mutable r.broker, @r.link, flow, clock, m)) && |service|::revoke(@mutable r.broker, 1, r.root, leaf);
+            r.remote
+        }
+    }
+}

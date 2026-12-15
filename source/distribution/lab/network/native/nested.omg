@@ -6,11 +6,9 @@ use {ipc_lab}/common.omg as log;
 use {packets}/page.omg;
 use {net}/channel.omg;
 use {chat}/chat.omg;
-use {broker}/service.omg;
+use routes.omg;
 use {net}/control.omg;
-use {broker}/binding.omg;
 use {packets}/conversation.omg as rpc;
-use {broker}/grants.omg;
 
 public machine start(
     g: @|kernel|::Gate,
@@ -85,7 +83,7 @@ public machine matrix(
         _ -> {
             let ok: bool = match |task|::control(g, launch) {
                 |task|::Control::Ready { channel } -> {
-                    let pass: bool = blocks? route(g, channel.receiver, channel.sender);
+                    let pass: bool = blocks? |routes|::run(g, channel.receiver, channel.sender);
                     _ = |kernel|::Kernel::close(g, channel.receiver);
                     _ = |kernel|::Kernel::close(g, channel.sender);
                     pass
@@ -99,70 +97,6 @@ public machine matrix(
             }
         }
     }
-}
-const LIMIT: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 1200, bytes_per_second: 2400 };
-machine route(
-    g: @|kernel|::Gate,
-    rx: u64,
-    tx: u64
-) -> bool
-    blocks?
-{
-    mutable b: |service|::Broker;
-    let root: u64 = |grants|::issue(@mutable b.grants, 1, 1, 7, 5, LIMIT);
-    let leaf: u64 = |grants|::delegate(@mutable b.grants, 1, root, 2, 1, LIMIT);
-    let listener: u64 = |grants|::issue(@mutable b.grants, 3, 1, 7, 2, LIMIT);
-    mutable link: |binding|::Binding = |binding|::Binding {
-        caller: 2,
-        reach: leaf,
-        listener: 3,
-        serve: listener,
-        flow: 0
-    };
-    let opened: |control|::Result = blocks? |rpc|::handle(g, rx, tx, @mutable b, @mutable link);
-    let h: u64 = link.flow;
-    mutable m: |channel|::Message;
-    transition {
-        !(opened in |control|::Result::Ready) || h == 0 || !(blocks? |page|::take(g, rx, h, @mutable m)) || !relay(@mutable b, h, 2, 3, @mutable m) -> false,
-        !(blocks? |page|::publish(g, |kernel|::Kernel::bootstrap(g, 1), 0, @m)) || !(blocks? |page|::take(g, |kernel|::Kernel::bootstrap(g, 0), 0, @mutable m)) ->
-            false,
-        !relay(@mutable b, h, 3, 2, @mutable m) || !|service|::revoke(@mutable b, 1, root, leaf) -> false,
-        !(blocks? |page|::publish(g, tx, h, @m)) -> false,
-        !((blocks? |rpc|::handle(g, rx, tx, @mutable b, @mutable link)) in |control|::Result::Denied) -> false,
-        !((blocks? |rpc|::handle(g, rx, tx, @mutable b, @mutable link)) in |control|::Result::Denied) -> false,
-        |service|::send(@mutable b, 2, h, @m, 2) != |channel|::DENIED || |service|::connect(@mutable b, 2, leaf, 3, listener) != 0 -> false,
-        _ -> {
-            _ = |log|::write_line(g, "Nested host route withdrawn, retry denied\n");
-            let local: u64 = |grants|::issue(@mutable b.grants, 2, 2, 7, 1, LIMIT);
-            let simulated: u64 = |grants|::issue(@mutable b.grants, 4, 2, 7, 2, LIMIT);
-            link = |binding|::Binding {
-                caller: 2,
-                reach: local,
-                listener: 4,
-                serve: simulated,
-                flow: 0
-            };
-            let replaced: |control|::Result = blocks? |rpc|::handle(g, rx, tx, @mutable b, @mutable link);
-            let fresh: u64 = link.flow;
-            replaced in |control|::Result::Ready && fresh != 0 && fresh != h && !(blocks? |page|::take(g, rx, fresh, @mutable m)) && m.size == 0
-                && m.bytes[0] == 0 && (blocks? |page|::take(g, rx, fresh, @mutable m)) && |service|::connect(@mutable b, 2, local, 3, listener) == 0
-                && relay(@mutable b, fresh, 2, 4, @mutable m) && |chat|::respond(@mutable m) && relay(@mutable b, fresh, 4, 2, @mutable m) && (blocks? |page|::publish(
-                g,
-                tx,
-                fresh,
-                @m
-            )) && ((blocks? |rpc|::handle(g, rx, tx, @mutable b, @mutable link)) in |control|::Result::Ready) && link.flow == 0 && (blocks? done(g, rx))
-        }
-    }
-}
-machine relay(
-    b: @mutable |service|::Broker,
-    h: u64,
-    from: u64,
-    to: u64,
-    m: @mutable |channel|::Message
-) -> bool {
-    |service|::send(b, from, h, m, 1) == |channel|::OK && |service|::receive(b, to, h, m) == |channel|::OK
 }
 public machine leaf(
     g: @|kernel|::Gate

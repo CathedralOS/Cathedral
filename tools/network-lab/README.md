@@ -40,7 +40,7 @@ The [sample](../../source/distribution/lab/network/chat/chat.omg) exchanges fixe
 2. The provider checks both grants and returns a link-local flow handle. Chat exchanges a page tagged with that handle. A tag only correlates data with an active conversation. The broker checks the authenticated endpoint and charges its budget on every send.
 3. After withdrawal, the child observes `CHECK` and `OPEN` refusals over [guest IPC](../../source/platform/services/network/ipc/conversation.omg). The Matrix supplies a different binding. Chat opens it, sends a deliberately stale page, then sends the shorter greeting. The stale page must be rejected before the greeting can pass. Chat then sends `CLOSE`. The [CINE control check](control.omg) uses the same messages and dispatch on a scheduled pair.
 
-The sample runs one serial conversation per dedicated channel. Its process roles follow a fixed test sequence. An interactive provider still needs a request loop, cancellation and a binding to desktop permission changes.
+The [Matrix policy](../../source/distribution/lab/network/native/routes.omg) drives one serial conversation per dedicated channel. Each platform step accepts a control frame or a data page and can wait until a deadline. A reply must match the flow captured at intake, even if the provider has rebound the channel since then. The test tries a late completion from the previous flow as well as a stale inbound page. The Matrix loop bounds the number of steps and charges the provider clock. Its upstream exchange and the leaf's synchronous calls still need cancellation before use in a desktop event loop.
 
 ## Verify the device without a peer
 

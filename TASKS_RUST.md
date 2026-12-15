@@ -41,6 +41,11 @@ Chat now observes the refusals via OPEN/CHECK/CLOSE control IPC. The
 new route rejects a stale tagged page before delivering its own message.
 The paired run, nine Windows checks, isolated network-test, smoke,
 check-boundary, source layout (917 edges) and format-check passed.
+The Matrix now drives the platform's deadline-based provider step with
+a trusted clock. The paired run also rejects a late reply from the old
+flow after replacement. Before wiring a desktop permission, add
+cancellation to synchronous client and upstream work. The normal
+desktop has no ambient network access.
 The optional OpenSSL 3 memory-pair test passed TLS 1.3 delivery, empty
 trust store rejection and hostname rejection on Windows x64.
 IPv6 UDP and direct DNS A/AAAA codec checks pass on local fixtures.
