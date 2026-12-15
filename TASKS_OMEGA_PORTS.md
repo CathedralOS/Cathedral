@@ -1100,8 +1100,8 @@ partial-effect handling remain future interpreter work; ACPI-005 stays open.
 [Direct object comparisons](source/platform/libraries/acpi/aml/object-comparison.PORT.md)
 add primary right-hand conversion selected by the left object's type, with 278
 checked pairs and three constant pairs. Complete validation precedes unsigned
-Integer or lexical byte ordering. Reference/field evaluation, logical truth
-operators and opcode retirement remain pending; aggregate anchors stay open.
+Integer or lexical byte ordering. Native controls also check the pinned
+same-type comparison with length-first Buffer ordering and full-width Integers.
 
 [Field source sequencing](source/platform/libraries/acpi/field_sources/PORT.md) prepares one normalized Integer payload,
 ordered Buffer pieces, or individual String characters for a normal Field.

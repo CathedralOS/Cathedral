@@ -1,7 +1,24 @@
 # Direct canonical AML comparisons
 
-Status: all 278 actual checked behavior/control pairs and three
-constant-expression pairs pass from final repository paths.
+## Pinned Object comparison
+
+`compare_pinned` implements the direct Rust `Object::aml_cmp` rule. Both
+IDs must select the same raw type before any payload conversion. Integers
+retain their full unsigned 64 bits, Strings compare lexically and Buffers
+compare by length with byte ordering for ties. Unsupported pairs return
+UnsupportedValue. Reference targets and fields are never read.
+
+The [native operator checks](../../../../../tools/acpi-operator-canary/pinned_comparison.omg)
+compare the one-byte Buffer `5a` with `41 42`. The pinned method orders
+the shorter Buffer first. The primary AML rule gives precedence to the
+first differing byte, so it orders `41 42` first. Other controls cover
+equal lengths, reverse ordering, identical inputs, mixed kinds, width
+normalization, malformed payloads and invalid object IDs.
+
+## Primary AML comparison
+
+The original verification passed 278 checked behavior/control pairs and
+three constant-expression pairs.
 
 `object_comparison::compare(input, length, unit, store, left, right, size)` compares
 direct canonical Integer, String or Buffer object IDs. `ObjectComparison` has
@@ -48,7 +65,7 @@ MIT OR Apache-2.0, copyright 2018 Isaac Woods. Exact notices remain in
 length before bytes and admits a different set of mismatched operand conversions.
 This helper composes primary policies; pinned logical evaluation is not used as
 its oracle. The existing byte/conversion components retain their actual public
-Rust observations. No new Rust or native Omega execution is claimed here.
+Rust observations.
 
 The 278 original cases cover every direct source-type pairing in both integer
 widths, Source/Owned backing, asymmetric conversion, full unsigned values, unequal
@@ -59,21 +76,7 @@ constant-expression pairs are separate from actual checked body interpretation.
 Expectations use independent Python numeric/byte operations, including width masks,
 hexadecimal parsing/formatting and lexicographic sequence comparison.
 
-Both aggregate source anchors remain pending: generic logical execution includes
-reference/field evaluation, truth conversion, Boolean result construction and
-context effects beyond this helper.
-
-Reproduction after publication:
-
-```sh
-python3 tools/ports/acpi/aml/object-comparison/inventory.py --check
-python3 tools/ports/acpi/aml/object-comparison/check.py
-python3 tools/ports/acpi/aml/object-comparison/check.py --verify-record
-```
-
-The final driver uses three independent checked-runner processes, each with its
-own generated source/build directory. Receipts preserve deterministic case order,
-individual generated-body hashes and exact output counts, and separately record
-wall time and summed batch durations. The exact 18-file used source/build closure,
-fixture/driver inputs, build recipe and execution root, and runner/compiler hashes
-are bound. No shared runner binary is rebuilt by this tool.
+These historical counts refer to the retired checked-runner tools. The
+current direct comparison checks run in the native operator suite. Field
+evaluation, truth conversion and Boolean result construction are separate
+from the direct ordering API.
