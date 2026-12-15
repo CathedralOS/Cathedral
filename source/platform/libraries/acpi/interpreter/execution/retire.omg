@@ -27,6 +27,7 @@ use package_size_terms.omg;
 use byte_literals.omg;
 use indexed_store.omg;
 use copy_object.omg;
+use package_transfer.omg;
 use relation_execution.omg;
 use match_execution.omg;
 use event_operations.omg;
@@ -81,17 +82,7 @@ public machine retire_operation(
         0xa2 -> branch(input, space, frame, operation.opcode, operation.body_end, operation.parent_end, operation.predicate, operation.operands[0]),
         0x71 -> |reference_of|::retire(input, space, frame, operation),
         0x5b12 -> |reference_of|::retire(input, space, frame, operation),
-        0x70 ->
-            match operation.first_target {
-                |execution_model|::Target::Indexed { reference, byte_field } ->
-                    |indexed_store|::retire(input, space, frame, reference, byte_field, operation.operands[0]),
-                |execution_model|::Target::Named { object_id } ->
-                    match |named_field_store|::is_field(space, object_id) {
-                        true -> |named_field_store|::retire(input, space, frame, object_id, operation.operands[0]),
-                        false -> store_value(input, space, frame, operation.first_target, operation.operands[0])
-                    },
-                _ -> store_value(input, space, frame, operation.first_target, operation.operands[0])
-            },
+        0x70 -> store(input, space, frame, operation.first_target, operation.operands[0]),
         0x93 -> |relation_execution|::retire(input, space, frame, operation, |integers|::Logical::Equal),
         0x94 -> |relation_execution|::retire(input, space, frame, operation, |integers|::Logical::Greater),
         0x95 -> |relation_execution|::retire(input, space, frame, operation, |integers|::Logical::Less),
@@ -302,6 +293,52 @@ public machine retire_operation(
     ) -> |execution_model|::ExecutionOutcome {
         let result: |execution_model|::ExecutionOutcome = retire_branch(input, frame, opcode, body_end, parent_end, predicate, number);
         result
+    }
+    machine store(
+        input: @[u8; 1024],
+        space: @mutable |model|::ObjectStore,
+        frame: @mutable |execution_model|::Frame,
+        target: |execution_model|::Target,
+        operand: |execution_model|::Operand
+    ) -> |execution_model|::ExecutionOutcome {
+        transition {
+            |package_transfer|::accepts(frame, target, operand) -> {
+                let result: |execution_model|::ExecutionOutcome = ordinary_store(input, space, frame, target, operand);
+                frame.private_package = |package_transfer|::finish(frame, target, result);
+                result
+            },
+            operand in |execution_model|::Operand::Object && |copy_object|::accepts_package_store(space, target) -> {
+                let found: |execution_model|::ValueResult = |generic_values|::read_value(space, operand);
+                transition found.outcome == |execution_model|::ExecutionOutcome::Success && found.value in |model|::Value::Package {
+                    true -> {
+                        let contribution: |execution_model|::Operand = match target {
+                            |execution_model|::Target::Named { object_id } -> |execution_model|::Operand::Object { object_id: object_id },
+                            _ -> operand
+                        };
+                        |copy_object|::package(input, space, frame, target, operand, found.object, contribution)
+                    },
+                    false -> ordinary_store(input, space, frame, target, operand)
+                }
+            },
+            _ -> ordinary_store(input, space, frame, target, operand)
+        }
+    }
+    machine ordinary_store(
+        input: @[u8; 1024],
+        space: @mutable |model|::ObjectStore,
+        frame: @mutable |execution_model|::Frame,
+        target: |execution_model|::Target,
+        operand: |execution_model|::Operand
+    ) -> |execution_model|::ExecutionOutcome {
+        transition target {
+            |execution_model|::Target::Indexed { reference, byte_field } -> |indexed_store|::retire(input, space, frame, reference, byte_field, operand),
+            |execution_model|::Target::Named { object_id } ->
+                match |named_field_store|::is_field(space, object_id) {
+                    true -> |named_field_store|::retire(input, space, frame, object_id, operand),
+                    false -> store_value(input, space, frame, target, operand)
+                },
+            _ -> store_value(input, space, frame, target, operand)
+        }
     }
     machine store_value(
         input: @[u8; 1024],

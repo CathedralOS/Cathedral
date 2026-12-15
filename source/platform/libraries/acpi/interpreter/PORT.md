@@ -351,8 +351,13 @@ At checkpoint `c4a8b03`, canonical replay passed 55 generic, 79 unchanged intege
 pairs, plus 103 boundary pairs and one constant-evaluator pair.
 [CopyObject now detaches nested Package data](execution/generic.PORT.md#package-copies)
 before publishing the target. The native suite matches ACPIExec for writes to
-named, Local and reference-argument copies at both AML widths. Ordinary
-transport retains the existing child identities. ACPI-005 remains in progress.
+named, Local and reference-argument copies at both AML widths.
+[Package Store](execution/generic.PORT.md#store-into-a-package)
+also detaches observable members, including indexed destinations. A new
+Local can take ownership of a private literal or immediate method result
+within the existing 64 slots. The named Store expression result follows
+the documented destination rule and differs from ACPIExec. ACPI-005 remains
+in progress.
 
 [Scalar named Store](../aml/named-value-store-scalar.PORT.md) adds current-store destination admission and an inline Integer entry without
 a temporary object allocation. All 504 checked pairs and six constant pairs pass,

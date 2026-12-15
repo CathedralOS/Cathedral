@@ -64,8 +64,8 @@ observations remain untouched; this component cannot make a copied method
 executable.
 
 String and Buffer copies have independent byte storage. The generic value
-transport retains Package child IDs for calls, Return and Store. The CopyObject
-opcode also copies the package contents before publishing the target.
+transport retains Package child IDs for calls and Return. Store and CopyObject
+detach observable package contents before publishing the target.
 
 RefOf/DerefOf/Index bytecode, dynamic String/Buffer/Package literals, method-local
 Name declarations, general operand conversion, conversion opcodes, services,
@@ -214,6 +214,81 @@ DefinitionBlock ("", "DSDT", 2, "CTHDRL", "PKGCOPY", 1)
    Return (DerefOf (Index (SRC0, Zero)))
  }
  Method (ARGS, 0) { Return (FUNC (RefOf (DST0))) }
+}
+```
+
+### Store into a Package
+
+For a Package source, Store uses the same staged member walk for a named
+Package or uninitialized slot, a Local, an Arg or a selected package element.
+The normal destination checks still apply. Named scalar and byte targets,
+byte indices, fields and Debug keep their previous dispatch. The
+[controls](../../../../../../tools/acpi-method-canary/package_copy.omg)
+check a rejected Integer target, read-only protection, capacity exhaustion
+and a first assignment into an uninitialized slot.
+
+The second fixture replaces every `CopyObject` in the listing above with
+`Store` and declares `Name (DST0, Package (1) { Zero })`. iASL 20250404
+with `-oa` emits a 246-byte TermList. The same seven calls match the
+table above at both widths. A fresh Program includes the additional
+declarations below, giving a 349-byte TermList. The first 246 bytes are
+identical. Splitting the runs keeps temporary allocations within 64 slots.
+
+```asl
+ Name (SLOT, Package (2) { Zero, One })
+ Method (INDX, 0) {
+   Store (SRC0, Index (SLOT, Zero))
+   Store (0x78, Index (DerefOf (Index (SLOT, Zero)), Zero))
+   Return (DerefOf (Index (SRC0, Zero)))
+ }
+ Method (ELEM, 0) {
+   Return (DerefOf (Index (DerefOf (Index (SLOT, Zero)), Zero)))
+ }
+ Method (EXPR, 0) {
+   Store (0x79, Index (Store (SRC0, DST0), Zero))
+   Return (DerefOf (Index (SRC0, Zero)))
+ }
+```
+
+INDX and ELEM return 0x11 and 0x78 respectively, matching ACPIExec.
+EXPR writes through the result of a named Store. The
+[named Store rule](named-store.PORT.md#composition) returns the stored
+destination. Cathedral therefore leaves SRC0 at 0x11 and READ returns
+0x79. ACPIExec 20250404 returned 0x79 from EXPR and 0x11 from READ,
+consistent with indexing the original source.
+
+The [transfer check](package_transfer.omg) tracks a literal contributed
+directly to a standalone Store or Return. A Store to a previously unbound
+Local can take the private members with it. Only an immediate return of
+that same cell can pass ownership to the caller. Starting any other term
+discards this information, including a term that could expose an Index.
+This keeps the pinned `complex_package` GPKG and MAIN inside the 64 slots
+without attempting a shallow write when an ordinary copy runs out of space.
+
+In this separate 87-byte TermList, GIVE exposes a reference to the original
+element. The caller's write must leave that element unchanged. PAIR checks
+two live locals. ACPIExec 20250404 and the native runner at both widths
+return 0x11 and 0x22 from MAIN and PAIR respectively.
+
+```asl
+DefinitionBlock ("", "DSDT", 2, "CTHDRL", "ESCAPE", 1) {
+    Name (HOLD, Zero)
+    Method (GIVE, 0) {
+        Store (Package (1) { 0x11 }, Local0)
+        CopyObject (Index (Local0, Zero), HOLD)
+        Return (Local0)
+    }
+    Method (MAIN, 0) {
+        Store (GIVE (), Local0)
+        Store (0x55, Index (Local0, Zero))
+        Return (DerefOf (HOLD))
+    }
+    Method (PAIR, 0) {
+        Store (Package (1) { 0x22 }, Local0)
+        Store (Local0, Local1)
+        Store (0x66, Index (Local1, Zero))
+        Return (DerefOf (Index (Local0, Zero)))
+    }
 }
 ```
 

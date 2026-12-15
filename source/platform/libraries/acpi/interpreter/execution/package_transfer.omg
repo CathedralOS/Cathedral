@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A fresh Package has no observable second root. A standalone Store to an
+// unused Local can keep its members. Only an immediate Return of that cell
+// can pass this guarantee back through a method call.
+use execution_model.omg as exec;
+use generic_values.omg;
+
+machine offer(
+    frame: @|exec|::Frame,
+    value: |exec|::Operand
+) -> |exec|::Operand {
+    transition frame.operation_count == 1 && frame.operations[0].count == 1 && (frame.operations[0].opcode == 0x70 || frame.operations[0].opcode == 0xa4) {
+        true -> value,
+        false -> |exec|::Operand::Uninitialized
+    }
+}
+
+machine begin_term(
+    input: @[u8; 1024],
+    frame: @|exec|::Frame
+) -> |exec|::Operand {
+    let pc: u64 = frame.pc;
+    let returning: bool = pc < 1024 && ((frame.operation_count == 0 && input[pc] == 0xa4) || (frame.operation_count == 1 && frame.operations[0].opcode == 0xa4
+        && input[pc] >= 0x60 && input[pc] <= 0x67));
+    transition returning {
+        true -> frame.private_package,
+        false -> |exec|::Operand::Uninitialized
+    }
+}
+
+machine owns(
+    frame: @|exec|::Frame,
+    value: |exec|::Operand
+) -> bool {
+    transition value {
+        |exec|::Operand::Object { object_id } -> same(frame.private_package, object_id),
+        _ -> false
+    }
+}
+
+machine same(
+    value: |exec|::Operand,
+    root: u64
+) -> bool {
+    transition value {
+        |exec|::Operand::Object { object_id } -> root == object_id,
+        _ -> false
+    }
+}
+
+machine accepts(
+    frame: @|exec|::Frame,
+    target: |exec|::Target,
+    value: |exec|::Operand
+) -> bool {
+    transition target {
+        |exec|::Target::Local { local_index } ->
+            frame.operation_count == 0 && local_index < 8 && frame.locals[local_index] in |exec|::Binding::Uninitialized && owns (frame, value),
+        _ -> false
+    }
+}
+
+machine finish(
+    frame: @|exec|::Frame,
+    target: |exec|::Target,
+    result: |exec|::ExecutionOutcome
+) -> |exec|::Operand {
+    transition target {
+        |exec|::Target::Local { local_index } -> {
+            transition result == |exec|::ExecutionOutcome::Success && local_index < 8 {
+                true -> |generic_values|::binding_operand(frame.locals[local_index]),
+                false -> frame.private_package
+            }
+        },
+        _ -> frame.private_package
+    }
+}

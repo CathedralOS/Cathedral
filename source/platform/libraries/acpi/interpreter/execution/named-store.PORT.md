@@ -64,9 +64,10 @@ The [named Store rules](../../../../../../wiki/spec/boot/firmware_compatibility.
 cover unequal Buffer lengths and empty Strings. The
 [method tests](../../../../../../tools/acpi-method-canary/named_buffer_store.omg)
 exercise these cases through the interpreter.
-Other source conversions, dynamic literals, Field/BufferField target dispatch,
-RefOf/DerefOf/Index bytecodes and complete package cloning remain ordinary
-implementation work. The bounded Program resource profile is recorded separately
+[Package Store](generic.PORT.md#store-into-a-package) now copies contained
+data into independent slots. A named Package destination keeps its object
+identity and contributes that destination to an enclosing expression.
+The bounded Program resource profile is recorded separately
 in [ACPI-006 evidence](../../pipeline/resource-limits.PORT.md). No aggregate source anchor or task checkbox
 is promoted to complete by this integration.
 
