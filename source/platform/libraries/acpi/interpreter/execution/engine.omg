@@ -36,6 +36,7 @@ public data ExecutionResult [copy] {
     operand: |execution_model|::Operand;
     steps: u64;
     fault_offset: u64;
+    fault_operation: |execution_model|::OperationSite;
 }
 use external_arguments.omg;
 use connection_buffer.omg;
@@ -455,6 +456,7 @@ machine finish(
         operand: runtime.result,
         steps: runtime.steps,
         fault_offset: runtime.fault_offset,
+        fault_operation: runtime.fault_operation,
         host_request: pending_host(runtime),
         field_request: fault.request,
         connection: fault.connection
@@ -499,6 +501,7 @@ machine execution_run_turn(
         requires runtime.steps < 1024
     {
         runtime.steps = runtime.steps + 1;
+        runtime.fault_operation = |execution_model|::OperationSite::None;
         let result: |execution_model|::ExecutionOutcome = execution_turn(input, space, definitions, runtime);
         runtime.outcome = result;
         result
@@ -613,7 +616,20 @@ machine execution_turn(
         let popped: |execution_model|::ExecutionOutcome = |operands|::pop_operation(@mutable runtime.frames[index]);
         transition operation.opcode == 0x10000 {
             true -> invoke_frame(runtime, definitions, index, operation, space),
-            _ -> ordinary(input, space, definitions, runtime, index, operation)
+            _ -> {
+                let outcome: |execution_model|::ExecutionOutcome = ordinary(input, space, definitions, runtime, index, operation);
+                match outcome != |execution_model|::ExecutionOutcome::Success && operation.opcode <= 0xffff {
+                    true -> {
+                        runtime.fault_operation = |execution_model|::OperationSite::Aml {
+                            opcode: operation.opcode,
+                            offset: operation.start,
+                            unit: runtime.unit
+                        };
+                    },
+                    false -> {}
+                };
+                outcome
+            }
         }
     }
     machine ordinary(
