@@ -11,12 +11,14 @@ name below links to the build plan the harness selects.
 "$h" --canary-run "$PWD" "$OMEGA_BIN" linux_x86_64 timer-root-work-canary "${OMEGA_LIB:--}"
 ```
 
-`--canary-check` asks the compiler to check the project. Only the three
-projects marked **Check or run** have a hosted executable for
-`--canary-run`. A successful compile alone cannot establish port traffic,
-firmware behavior or interrupt delivery.
+`--canary-check` asks the compiler to check the project. Some projects
+only import a provider to check that it compiles. Use `--canary-run` for
+the timer wake and UEFI calling policy assertions. The packed page-table
+fixture is registered but [blocked at compile time](#packed-page-table-fields).
+A successful compile alone cannot establish port traffic, firmware
+behavior or interrupt delivery.
 
-| Name | Contract exercised | Mode |
+| Name | Subject | Mode |
 | --- | --- | --- |
 | [`uart-16550-facts-canary`](../../../tools/checks/devices/uart-16550-facts/build.omg) | COM1, register offsets, DLAB aliases and control bits | Check |
 | [`extent-root-canary`](../../../tools/checks/memory/extent-root/build.omg) | Admission of one linear memory grant through the extent provider | Check |
@@ -34,7 +36,7 @@ firmware behavior or interrupt delivery.
 | [`x86-idt-gate-layout-canary`](../../../tools/checks/x86/idt-gate-layout/build.omg) | Gate schema and static layout policy | Check |
 | [`x86-interrupt-profile-canary`](../../../tools/checks/x86/interrupt-profile/build.omg) | Prepublication policy over all 32 exception vectors | Check |
 | [`x86-legacy-bootstrap-composition-canary`](../../../tools/checks/x86/legacy-bootstrap-composition/build.omg) | PIC, PIT, vector and stack assignments in one bootstrap plan | Check |
-| [`x86-page-table-layout-canary`](../../../tools/checks/x86/page-table-layout/build.omg) | The canonical entry schema and its field projections | Check or run |
+| [`x86-page-table-layout-canary`](../../../tools/checks/x86/page-table-layout/build.omg) | The canonical entry schema and its field projections | [Blocked](#packed-page-table-fields) |
 | [`x86-stack-class-set-canary`](../../../tools/checks/x86/stack-class-set/build.omg) | Complete double fault, NMI, machine check and IRQ stack assignments | Check |
 
 ## Memory and firmware
@@ -84,6 +86,15 @@ This harness verifies Cathedral's bootstrap page-table policy for the 4-level, 4
 - **Zero-page & single-entry image validators:** each 512-entry page is checked with a decreasing-fuel loop. The empty-page scan requires all fourteen fields of every slot to be zero; the single-entry scan pairs a page with a walk step (entered via explicit parenthesized call syntax), replays step geometry, requires a present entry matching all fourteen fields at its index, and requires exact zero in the other 511 slots—rejecting the entire image on any mismatch.
 
 The harness also compiles the imported x86 page-table core through a minimal macOS ARM64 root and executes that smoke binary to test native lowering separately.
+
+## Packed page-table fields
+
+The [projection fixture](../../../tools/checks/x86/page-table-layout/main.omg)
+reads and writes all fourteen fields through the production layout.
+Omega alpha.5 and the development compiler reject the layout at field key
+10 before the executable can run. The compiler reports that the fragment
+source ranges do not cover the declared representation. Keep this check
+separate from the two checks below. Neither exercises packed field access.
 
 The [schema audit](../../../tools/checks/x86/page-table-layout/check-schema/build.omg)
 covers the fourteen fields, all 64 requested bit positions and the eight-byte

@@ -4,6 +4,13 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The refactored dispatcher passed QEMU smoke and both matrix-desktop-test
+boots. The split installer produced the same disk bytes as its predecessor
+on the two-program desktop fixture. The [timer wake and page-entry codec](wiki/tools/checks/canaries.md)
+now allow normal return on success. Both passed in Psi and native code.
+The packed projection fixture remains blocked on layout field key 10 with
+alpha.5 and the development compiler. The independent schema audit passed.
+
 [Boot dispatch](tools/boot/harness/boot.omg) now routes to individual
 [workloads](tools/boot/harness/workloads/). Follow [profile planning](tools/boot/image/budgets/main.omg)
 by command and [storage installation](tools/storage/lab/main.omg) by operation.
