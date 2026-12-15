@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // ACPI 6.6 DerefOf resolves one String name or explicit object reference.
 use {aml}/model.omg;
+use {aml}/namespace.omg;
 use {aml}/string_lookup.omg;
 use {aml}/byte_storage.omg;
 use {aml}/object_references.omg;
@@ -83,7 +84,9 @@ machine read(
         resolved.object >= 64 -> |execution|::ExecutionOutcome::InvalidState,
         _ -> {
             let value: |execution|::Operand = |execution|::Operand::Object { object_id: resolved.object };
+            let parent: |execution|::Operation = |operands|::current_operation(frame);
             transition {
+                parent.opcode == 0x70 && parent.count == 1 -> store_location(store, frame, resolved.object),
                 preserve_field && |field_operands|::identity(store, value) -> |field_operands|::contribute(input, store, frame, value),
                 |named_field_store|::is_field(store, resolved.object) -> |field_operands|::read(input, store, frame, resolved.object),
                 |field_operands|::region_field(store, resolved.object) -> |field_operands|::pending_read(frame, resolved.object),
@@ -101,6 +104,39 @@ machine read(
         }
     }
 }
+// A single DerefOf in Store's destination position must itself yield a
+// reference. Do not promote a scalar object ID into a writable location.
+machine store_location(
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    reference: u64
+) -> |execution|::ExecutionOutcome
+    requires reference < 64
+{
+    transition store.space.objects[reference].value {
+        |model|::Value::Reference { kind, object_id } -> {
+            transition {
+                store.space.object_count > 64 || store.space.count > 32 || object_id >= store.space.object_count || object_id >= 64 ->
+                    |execution|::ExecutionOutcome::InvalidState,
+                kind == |model|::ReferenceKind::Index -> {
+                    let byte: bool = store.space.objects[object_id].value in |model|::Value::BufferField;
+                    |operands|::contribute_target(frame, |execution|::Target::Indexed { reference: reference, byte_field: byte })
+                },
+                kind == |model|::ReferenceKind::RefOf -> {
+                    let name: |model|::Lookup = |namespace|::primary_name(@store.space, object_id, 0);
+                    let target: |execution|::Target = match name.outcome == |model|::Outcome::Success {
+                        true -> |execution|::Target::Named { object_id: object_id },
+                        false -> |execution|::Target::Indexed { reference: reference, byte_field: false }
+                    };
+                    |operands|::contribute_target(frame, target)
+                },
+                _ -> |execution|::ExecutionOutcome::InvalidTarget
+            }
+        },
+        _ -> |execution|::ExecutionOutcome::InvalidTarget
+    }
+}
+
 machine failed_lookup(
     failure: |string_lookup|::LookupFailure
 ) -> |execution|::ExecutionOutcome {
