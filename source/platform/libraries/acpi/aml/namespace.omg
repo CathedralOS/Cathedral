@@ -40,11 +40,13 @@ public machine empty(
     updated_namespace.count = 1;
     updated_namespace
 }
+// A slot belongs to this snapshot only after allocation. Unused backing
+// may contain initialized data and is not an entry or an object.
 public machine entry_at(
     space: |model|::Namespace,
     index: u64
 ) -> |model|::Entry {
-    transition index < 32 {
+    transition index < 32 && index < space.count && space.count <= 32 {
         true -> (space.entries[index]),
         _ ->
             (|model|::Entry {
@@ -66,7 +68,7 @@ public machine object_at(
     space: |model|::Namespace,
     index: u64
 ) -> |model|::Object {
-    transition index < 64 {
+    transition index < 64 && index < space.object_count && space.object_count <= 64 {
         true -> (space.objects[index]),
         _ -> (|model|::Object { value: |model|::Value::Uninitialized, has_next: false, next: 0 })
     }
@@ -97,7 +99,7 @@ public machine object_set(
     index: u64,
     object: |model|::Object
 ) -> |model|::Namespace {
-    transition index < 64 && index >= space.read_only_count {
+    transition index < 64 && index < space.object_count && space.object_count <= 64 && index >= space.read_only_count {
         true -> set(space, index, object),
         _ -> (space)
     }
@@ -704,8 +706,14 @@ public machine allocate_mut(
 ) -> |model|::Read {
     let entries: u64 = space.count;
     let objects: u64 = space.object_count;
-    transition entries <= 32 && objects < 64 {
-        true -> append(space, value),
+    transition {
+        space.read_only_count > objects -> |model|::Read {
+                outcome: |model|::Outcome::InvalidState,
+                value: 0,
+                next: 0,
+                offset: 0
+            },
+        entries <= 32 && objects < 64 -> append(space, value),
         _ -> (|model|::Read { outcome: |model|::Outcome::Capacity, value: 0, next: 0, offset: 0 })
     }
     machine append(

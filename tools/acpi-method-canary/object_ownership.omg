@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// iASL -oa, OWNERS. BUF0 and VIEW alias the same four-byte Buffer. BYTE
+// selects its second byte. SCAN reaches VIEW through the second Package member.
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {integers}/integers.omg;
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/program.omg;
+use method_regions.omg as methods;
+use pci_addresses.omg as fixture;
+
+const OWNERS: [u8; 112] = [
+    0x08, 0x42, 0x55, 0x46, 0x30, 0x11, 0x07, 0x0a, 0x04, 0x11, 0x22, 0x33,
+    0x44, 0x06, 0x42, 0x55, 0x46, 0x30, 0x56, 0x49, 0x45, 0x57, 0x8c, 0x56,
+    0x49, 0x45, 0x57, 0x0a, 0x01, 0x42, 0x59, 0x54, 0x45, 0x08, 0x50, 0x4b,
+    0x47, 0x30, 0x12, 0x0a, 0x02, 0x42, 0x55, 0x46, 0x30, 0x56, 0x49, 0x45,
+    0x57, 0x14, 0x17, 0x57, 0x52, 0x49, 0x54, 0x00, 0x70, 0x0a, 0x5a, 0x42,
+    0x59, 0x54, 0x45, 0xa4, 0x83, 0x88, 0x42, 0x55, 0x46, 0x30, 0x0a, 0x01,
+    0x00, 0x14, 0x10, 0x52, 0x45, 0x41, 0x44, 0x00, 0xa4, 0x83, 0x88, 0x56,
+    0x49, 0x45, 0x57, 0x0a, 0x01, 0x00, 0x14, 0x15, 0x53, 0x43, 0x41, 0x4e,
+    0x00, 0xa4, 0x83, 0x88, 0x83, 0x88, 0x50, 0x4b, 0x47, 0x30, 0x0a, 0x01,
+    0x00, 0x0a, 0x01, 0x00
+];
+
+machine check() -> bool {
+    boundaries() && copies(|integers|::IntegerSize::FourBytes) && copies(|integers|::IntegerSize::EightBytes)
+}
+
+machine copies(size: |integers|::IntegerSize) -> bool {
+    mutable ready: |init|::Initialized = |fixture|::load(@OWNERS[..], size);
+    let state: @mutable |program|::Program = @mutable ready.program;
+    let original: |model|::Lookup = |namespace|::get(state.store.space, |methods|::path(0x30465542));
+    let alias: |model|::Lookup = |namespace|::get(state.store.space, |methods|::path(0x57454956));
+    mutable prior: |program|::Program = $state;
+    original.outcome == |model|::Outcome::Success && alias.outcome == |model|::Outcome::Success
+        && original.index != alias.index && original.object == alias.object
+        && |methods|::number(|methods|::call(state, size, 0x44414552), 0x22)
+        && |methods|::number(|methods|::call(state, size, 0x54495257), 0x5a)
+        && |methods|::number(|methods|::call(state, size, 0x44414552), 0x5a)
+        && |methods|::number(|methods|::call(state, size, 0x4e414353), 0x5a)
+        && |methods|::number(|methods|::call(@mutable prior, size, 0x44414552), 0x22)
+        && |methods|::number(|methods|::call(@mutable prior, size, 0x4e414353), 0x22)
+}
+
+machine boundaries() -> bool {
+    mutable space: |model|::Namespace = |namespace|::empty();
+    // Seed the inactive tail independently of the allocation count.
+    space.entries[31] = space.entries[0];
+    space.objects[63].value = |model|::Value::Integer { number: 7 };
+    let replacement: |model|::Object = |model|::Object {
+        value: |model|::Value::Integer { number: 9 }, has_next: false, next: 0
+    };
+    let rejected: |model|::Namespace = |namespace|::object_set(space, 63, replacement);
+    let hidden: bool = !|namespace|::entry_at(space, 31).has_level
+        && |namespace|::object_at(space, 63).value in |model|::Value::Uninitialized
+        && match rejected.objects[63].value {
+            |model|::Value::Integer { number } -> number == 7,
+            _ -> false
+        };
+    space.count = 32;
+    space.object_count = 63;
+    space.read_only_count = 64;
+    let invalid: |model|::Read = |namespace|::allocate_mut(@mutable space, replacement.value);
+    let unchanged: bool = invalid.outcome == |model|::Outcome::InvalidState && space.object_count == 63;
+    space.read_only_count = 63;
+    let last: |model|::Read = |namespace|::allocate_mut(@mutable space, replacement.value);
+    let written: |model|::Namespace = |namespace|::object_set(space, 63, |model|::Object {
+        value: |model|::Value::Integer { number: 11 }, has_next: false, next: 0
+    });
+    let reserved: |model|::Namespace = |namespace|::object_set(space, 62, replacement);
+    let full: |model|::Read = |namespace|::allocate_mut(@mutable space, replacement.value);
+    let active: bool = |namespace|::entry_at(space, 31).has_level
+        && |namespace|::object_at(reserved, 62).value in |model|::Value::Uninitialized
+        && match |namespace|::object_at(written, 63).value {
+            |model|::Value::Integer { number } -> number == 11,
+            _ -> false
+        };
+    space.count = 33;
+    space.object_count = 65;
+    hidden && unchanged && active && last.outcome == |model|::Outcome::Success && last.value == 63
+        && full.outcome == |model|::Outcome::Capacity && !|namespace|::entry_at(space, 31).has_level
+        && |namespace|::object_at(space, 63).value in |model|::Value::Uninitialized
+}
