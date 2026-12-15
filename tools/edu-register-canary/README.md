@@ -911,6 +911,38 @@ partial acknowledgement and retirement/relaunch through the checked gate.
 [Exact direct-field candidate](https://github.com/CathedralOS/Cathedral/tree/c6edc84fffcaef54d2a6ff199f8aaddfd04e6cdb) ·
 [Stock kernel control](https://github.com/CathedralOS/Cathedral/commit/2c40896f18e460beb1e632e0f74681d15b77ecea)
 
+### EDU compiler comparison on Omega 7c4e09cba19
+
+On Linux x86-64, the release build of [Omega 7c4e09cba19](https://github.com/CathedralOS/Omega/commit/7c4e09cba19342a2669127454f8bb2636b6c51ec)
+used its own standard library. Cathedral [305c921f](https://github.com/CathedralOS/Cathedral/tree/305c921f)
+passed the native register canary and the [borrowed](borrowed-work/main.omg)
+and [owned](owned-work/main.omg) callback controls. The same compiler
+stopped at `install_bootstrap_interrupts` on the
+[direct-field candidate](https://github.com/CathedralOS/Cathedral/tree/c6edc84fffcaef54d2a6ff199f8aaddfd04e6cdb).
+Running `omega --emit-psi kernel.psi --target uefi_x86_64 source/kernel/boot/uefi/build.omg`
+there exited 3 with unresolved helper memory accesses at
+`source/kernel/boot/uefi/lab/memory/install.omg:19`.
+
+| UEFI build | Omega 51901d1fca68 | Omega 7c4e09cba19 |
+| --- | --- | --- |
+| [Mode probe](apic-mode/main.omg), selector 0x1b | Missing architectural footprint | Synchronization admission refused, machine 1, tag 141 |
+| Same probe with selector 0x277 | EFI published | Synchronization admission refused, machine 1, tag 141 |
+
+The PAT substitution is a compile-only comparison. With 7c4e09cba19
+both selectors stop at the same stage, so this result cannot establish
+support for 0x1b. The [firmware canary](firmware/build.omg) stops with
+tag 141 at machine 64. The stock kernel stops with tag 152 at machine
+0 during `--emit-psi`. Neither build reached guest execution on that
+compiler. The ring-3 lease and interrupt lifecycle still require a
+successful build and the live checks above.
+
+For a stock control, Omega 51901d1fca68 built the same 305c921f kernel
+sources through the Cathedral kernel builder. The EFI SHA-256 was
+`9dfe9d4662f1ec27b4ef31089f1b43e1a81b81924f075780d1bde8a37845988f`.
+On QEMU 10.0.13 with Debian OVMF 2025.02, the q35 smoke guest passed
+`qemu-runner --verify-smoke` with W^X active, eight timer wakes, the
+ring-3 syscall and fault containment. This profile has no EDU bundle.
+
 ### EDU register liveness after ExitBootServices
 
 In the dedicated EDU profile, the kernel checks the active supervisor page
