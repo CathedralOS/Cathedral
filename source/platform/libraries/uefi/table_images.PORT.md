@@ -51,6 +51,25 @@ unsupported otherwise. The pure monotonic mock returns the next integer or
 out-of-resources at u64 maximum. These are explicit test policies, not claims
 about firmware timing, counter persistence or the full UEFI service semantics.
 
+### Publishing x64 tables
+
+The independently authored [producer](firmware_tables.omg) writes the UEFI
+2.11 chapter 4 header over a caller-initialized x64 System Table, Boot
+Services or Runtime Services body. It accepts the exact 120, 376 and 136
+byte layouts from the raw contract, checks the reserved boot slot, and
+uses the UEFI 2.0 minimum shared with Cathedral. The fixed boot image uses
+the same writer and still matches the independent golden bytes.
+
+For the successful exit path (§7.4.6), the producer checks the System
+Table before clearing all six console fields and BootServices and sealing
+the new CRC. The [hosted check](../../../../tools/uefi-table-image-canary/published.omg)
+compares every body byte before and after exit. It also exercises wrong
+sizes, signatures, reserved fields, revisions, corruption and repeated
+exit. The bundled UEFI target's `integrity::validate_table`, used by
+`validate_system_table` on physical entry, independently accepted the
+published bytes on Omega `51901d1fca68` and `7c4e09cba19`. The test supplies
+ordinary bytes. No address is resolved or service invoked by this check.
+
 ## Native x86-64 check
 
 The [hosted fixture](../../../../tools/uefi-table-image-canary/main.omg)

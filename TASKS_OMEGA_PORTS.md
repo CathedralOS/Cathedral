@@ -1496,6 +1496,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [CalculateCrc32 and table checksums](source/platform/libraries/uefi/table_images.PORT.md#checksum-implementation)
     use the raw polynomial. The hosted producer seals the complete table,
     and the consumer checks its body before accepting a mock operation.
+  - [x] [Publish x64 headers and detach boot services](source/platform/libraries/uefi/table_images.PORT.md#publishing-x64-tables)
+    on caller-initialized tables. The boot target's byte validator checks
+    all three images and the post-exit System Table.
     Firmware entry and service binding remain open.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
   the Omega-authored UEFI implementation.
