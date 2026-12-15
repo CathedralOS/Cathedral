@@ -385,6 +385,27 @@ and the errors for byte destinations and out-of-range package slots. The
 pinned Rust evaluator reports StoreToInvalidReferenceType for both stores.
 [Reference target fixture](../../../../../../tools/acpi-method-canary/indexed_references.omg)
 
+### Saved Index references
+
+The bounded [Index executor](index_execution.omg) adapts `do_index` from
+`src/aml/mod.rs` at rust-osdev/acpi `257aa561`. Position conversion uses the
+DSDT Integer width. The executor stages the reference, destination write
+and result before publishing any of them. It retains a distinct Index kind
+for package targets, where the Rust pin also uses RefOf.
+
+A 186-byte TermList saves the result in Local0 before updating the source.
+At both DSDT revisions, ACPICA 20250404 and the native Linux x86-64 suite
+on Omega `51901d1fca68` gave the following results in order.
+
+| Method | Observation | Result |
+| --- | --- | --- |
+| BUFF | Read the saved byte after replacing a three-byte Buffer | `0x55` |
+| STRG | Read the saved character after changing `abc` to `xyz` | `0x79` |
+| PACK | Read the saved member after writing through a second Index | `0x77` |
+| FROM | Overwrite Local0 and read the original Buffer's last byte | `0x66` |
+| LAST | Read String position 2 | `0x7a` |
+| PAST | Read String position 3 | Cathedral `Bounds` with no result, ACPICA `AE_AML_STRING_LIMIT` |
+
 ## Normal Field requests at the region boundary
 
 When AML presents an Integer, String or Buffer to a named Field, the pending

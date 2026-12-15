@@ -210,8 +210,8 @@ evaluation and opcode retirement remain pending; aggregate counts are unchanged.
 [Package Index construction](package-index.PORT.md) validates the advertised member chain and
 allocates one fresh RefOf wrapper preserving the selected element's identity.
 All 65 complete-store checked pairs, three bounded constant pairs and 19 public
-Index observations pass. Source evaluation, target Store and opcode retirement
-remain pending; aggregate counts are unchanged.
+Index observations pass. The [executor](../interpreter/execution/PORT.md#saved-index-references)
+also evaluates the source and stages the target Store and opcode result together.
 
 [Direct BufferField source writes](buffer-field-store.PORT.md) compose Integer/Buffer/String
 admission with atomic backing updates. All 226 complete-store checked pairs,
@@ -223,8 +223,8 @@ policy and opcode retirement remain pending; aggregate counts are unchanged.
 [Expanded canonical byte Index validation](byte-index.PORT.md) checks the existing byte_storage constructor without adding a second implementation.
 All 117 complete-store checked pairs, three bounded constant pairs and 44 actual
 public Index observations pass, covering two-slot allocation, failure preservation,
-transparent references and fresh field/reference identities. Source evaluation,
-target Store and opcode retirement remain pending; source counts are unchanged.
+transparent references and fresh field/reference identities. The [method suite](../interpreter/execution/PORT.md#saved-index-references)
+checks the selected byte after replacing the backing Buffer or String.
 
 [Description-aware Concatenate](object-concat-described.PORT.md) composes the eleven represented nonbasic labels with canonical basic-data conversion.
 The original 472 checked pairs, three constant pairs and 52 pinned opcode observations

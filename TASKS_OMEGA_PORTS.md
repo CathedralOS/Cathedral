@@ -437,6 +437,10 @@ The [hosted adapter path test](tools/acpi-method-canary/adapter_path.omg)
 covers the Rust adapter's filename replacement and byte limits. It does
 not run the external uACPI suite.
 
+ACPI-005 now verifies [saved Index references](source/platform/libraries/acpi/interpreter/execution/PORT.md#saved-index-references)
+after changes to a Buffer, String or Package member. It also checks that
+replacing the local itself leaves the selected byte intact.
+
 Pending normal, banked and indexed Field stores retain the evaluated String
 or Buffer before its declaring method retires. The runner reports the source
 and target registers at both AML widths. [Execution and fixtures](source/platform/libraries/acpi/interpreter/execution/PORT.md)
