@@ -419,6 +419,11 @@ The [raw opcode fixture](source/platform/libraries/acpi/PORT.md#raw-opcode-tests
 constructs MAIN around the original stray One test at both AML widths.
 Its PkgLength encoder covers all four widths and rejects overflow.
 
+The [three ignored Rust tests](source/platform/libraries/acpi/PORT.md#test-partitions-and-evidence-limits)
+were run explicitly. The indexed region case passed at the pin. The two
+reference cases failed there. The native suite checks the original SSDT,
+the selected byte, field binding and an invalid index at both widths.
+
 ACPI-005 now tests [five differences from the Rust pin](source/platform/libraries/acpi/PORT.md#five-tests-with-different-reference-results)
 at both AML widths. The method suite checks changed BufferField values
 through explicit references and the first unmatched transaction in each
