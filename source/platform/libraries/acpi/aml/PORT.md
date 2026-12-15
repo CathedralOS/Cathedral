@@ -179,8 +179,8 @@ resolution, target writes and opcode retirement remain pending; counts are uncha
 [Direct String-name lookup](string-lookup.PORT.md) joins canonical String admission, textual
 ASL name parsing and scoped namespace search, returning an object ID and path.
 All 97 checked pairs and three constant pairs pass, including scope validation,
-error precedence and all initialized path segments. Target evaluation, reference
-policy and full DerefOf execution remain pending; aggregate counts are unchanged.
+error precedence and all initialized path segments. The [method tests](../PORT.md#package-names-and-string-lookup)
+also check one-step String lookup during execution.
 
 [Positive-extent Buffer preparation](buffer-target-values.PORT.md) originally prepared Integer/nonempty String bytes for a caller-supplied
 Buffer extent, preserving that extent through truncation and zero padding. All
