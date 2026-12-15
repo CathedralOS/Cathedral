@@ -2,6 +2,13 @@
 
 ## Omega networking
 
+[Legacy queue compatibility](tools/network-lab/README.md#queue-compatibility)
+now covers 256 and 1,024 entries per direction. The 51901d1fca68 kernel
+passed the same Chat bundle on QEMU 7.2.22 and 10.0.13 with a Linux CINE
+loopback peer. It also passed isolated DHCP, ARP and ICMP on 10.0.13.
+The lab still grants only the network provider the byte aperture. The
+additional eight reserved kernel frames cost 32 KiB per staged guest.
+
 Windows F5 **Network test · QEMU ↔ Windows (headless, no install)** uses
 the harness's `network-pair` mode. It launches the CINE peer after staging,
 waits for its bind acknowledgement and checks both exits. One initial

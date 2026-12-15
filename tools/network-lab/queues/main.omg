@@ -1,0 +1,46 @@
+// Check the board's fixed memory budget against the independent VirtIO port.
+use {facts}/legacy_net.omg as ring;
+use {virtio}/split.omg;
+
+public machine entry() crashes? Trap {
+    transition layout(256) && layout(1024) && all(65536) {
+        true -> {},
+        false -> { crash Trap; }
+    }
+}
+
+machine layout(n: u16) -> bool {
+    let spec: |split|::SplitLayout = |split|::split_layout(n, false);
+    let avail: u64 = spec.desc_bytes as u64;
+    let used: u64 = ((avail + (spec.avail_bytes as u64) + 4095) / 4096) * 4096;
+    |ring|::supported(n) && |split|::split_queue_size_valid(n)
+        && avail == |ring|::available(n) && used == |ring|::used(n)
+        && used + (spec.used_allocation_bytes as u64) <= |ring|::BUFFER
+        && |ring|::BUFFER + |ring|::BUFFER_BYTES <= |ring|::COUNT
+        && |ring|::COUNT + 2 <= |ring|::QUEUE_BYTES && |ring|::QUEUE_BYTES == 8 * 4096
+}
+
+machine all(left: u64) -> bool
+    requires left <= 65536
+    terminates by left
+{
+    transition left > 0 {
+        false -> true,
+        true -> {
+            let i: u16 = (left - 1) as u16;
+            let expected: bool = i == 256 || i == 1024;
+            transition |ring|::supported(i) == expected && slot(256, i) && slot(1024, i) {
+                true -> all(left - 1),
+                false -> false
+            }
+        }
+    }
+}
+
+machine slot(n: u16, old: u16) -> bool {
+    let next: u16 = |split|::index_add(old, 1);
+    let expected: |split|::RingSlot = |split|::used_slot(n, old);
+    let index: u64 = |ring|::previous(n, next);
+    expected.ok && index == (expected.index as u64) && index <= 1023
+        && 4 + index * 8 == (expected.byte_offset as u64)
+}
