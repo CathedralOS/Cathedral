@@ -1,6 +1,8 @@
 # Inert ACPI topology extraction
 
-Current stage: tested by Omega semantic evaluation. All 77 original scenarios and all three body-mutating negative controls pass, and the complete fixture source checks. Native execution and hardware integration have not run.
+The original semantic evaluation passed 77 scenarios and three negative
+controls. The [APIC model](#apic-model) also runs natively. Both checks
+operate on copied data without hardware integration.
 
 ## Pin, license and scope
 
@@ -13,6 +15,36 @@ ACPI-003's CPU, interrupt-controller, timer and PCI-region descriptions are cove
 [topology-inventory.json](topology-inventory.json) separately classifies all symbols in `src/platform/{mod,interrupt,pci}.rs`. `topology.omg` transforms a validated MADT entry into an inert typed fact. `timers.omg` describes a PM timer. `pci_regions.omg` decodes MCFG regions and performs checked numeric ECAM queries. The HPET description is the already translated `hpet.omg::hpet_info`; its fields and comparator-count correction are tested in the fixed-table suite.
 
 Mapped `AcpiTables` constructors, live handlers, shared register objects, allocator-owned aggregate types, ACPI mode switching, event initialization and AP wakeup effects are explicitly omitted as whole APIs. Their presence in the pinned source is not a reason to fabricate authority. The pure record transformation is implemented; unported effects are not success stubs.
+
+## APIC model
+
+[apic_model.omg](tables/apic_model.omg) translates InterruptModel selection
+and the counting and address resolution in `src/platform/interrupt.rs`
+from [rust-osdev/acpi](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/platform/interrupt.rs).
+The existing ordered stream retains the individual records. A single
+bounded pass collects processor and enabled counts, IOAPICs, overrides
+and both NMI counts. It preserves the legacy PIC flag and resolves a
+single 64-bit local APIC address override (ACPI 6.6 §5.2.12).
+
+Unknown extension records are skipped. A global NMI alone does not select
+the APIC model. Mixed controller models, duplicate address overrides,
+ambiguous observed boot identity, malformed entries and APIC records
+without a CPU return Invalid. The upstream unwrap on missing CPU and
+first-processor inference are omitted. Unobserved, Missing and Found
+distinguish absence of an observation, an unmatched ID and a unique match.
+The result cannot authorize CPU startup or interrupt delivery.
+
+The pin has no unit tests in this file. [Native synthetic cases](../../../../tools/acpi-apic-canary/main.omg)
+passed with Omega 51901d1fca68 and 7c4e09cba19. They include a later
+x2APIC boot CPU, a disabled first CPU, a 64-bit override, checksum and
+structural failures, and a full 4096-byte table with 2022 extension records.
+Changing the final record length to zero and resealing the checksum
+invalidates the whole result.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/apic-model tools/acpi-apic-canary/build.omg
+build/apic-model/omega-program
+```
 
 ## Ordered bounded descriptions
 

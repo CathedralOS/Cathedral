@@ -1492,7 +1492,7 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
 
 ## Phase 5 — only after the corpus above is healthy
 
-- [ ] Port selected pure pieces and tests from APIC, xHCI, USB, PS/2, VGA, and
+- [x] Port selected pure pieces and tests from APIC, xHCI, USB, PS/2, VGA, and
   comparable rust-osdev projects, one independently reviewable package at a
   time.
   - [x] [PS/2 mouse packets](source/platform/drivers/ps2-mouse/PORT.md)
@@ -1507,6 +1507,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [USB setup and receive data](source/platform/libraries/uefi/usb.PORT.md)
     use the dual-licensed uefi-rs pin. Both upstream cases and native
     control, bulk, interrupt and language-table checks passed.
+  - [x] [APIC model](source/platform/libraries/acpi/topology.PORT.md#apic-model)
+    uses the licensed ACPI pin to summarize copied MADT records and
+    match an observed boot CPU. Both native builds passed.
 - [ ] Port higher-level `uefi` conveniences only where they survive Omega's
   ownership and authority model.  Do not preserve Rust ergonomics as an API
   requirement.

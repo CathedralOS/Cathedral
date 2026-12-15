@@ -1,0 +1,160 @@
+// Synthetic MADT fixtures for the copied-table interrupt model.
+use {tables}/apic_model.omg as model;
+use {tables}/topology.omg as t;
+use {tables}/bytes.omg;
+
+public machine entry() crashes? Trap {
+    transition aggregate() && selection() && maximum() {
+        true -> {},
+        false -> { crash Trap; }
+    }
+}
+
+machine header(b: @mutable [u8; 4096]) {
+    b[0] = 65;
+    b[1] = 80;
+    b[2] = 73;
+    b[3] = 67;
+    b[8] = 5;
+    b[38] = 0xe0;
+    b[39] = 0xfe;
+    b[40] = 1;
+}
+machine seal(b: @mutable [u8; 4096], end: u8) {
+    b[4] = end;
+    b[9] = 0;
+    b[9] = 0 -% |bytes|::checksum(b, end as u64).sum;
+}
+
+machine aggregate() -> bool {
+    mutable b: [u8; 4096];
+    header(@mutable b);
+    // Disabled but online-capable xAPIC and an enabled x2APIC.
+    b[45] = 8;
+    b[46] = 3;
+    b[47] = 5;
+    b[48] = 2;
+    b[52] = 9;
+    b[53] = 16;
+    b[56] = 8;
+    b[57] = 1;
+    b[60] = 1;
+    b[64] = 7;
+    // IOAPIC, ISA override, global NMI and local NMI.
+    b[68] = 1;
+    b[69] = 12;
+    b[74] = 0xc0;
+    b[75] = 0xfe;
+    b[80] = 2;
+    b[81] = 10;
+    b[84] = 2;
+    b[90] = 3;
+    b[91] = 8;
+    b[94] = 6;
+    b[98] = 4;
+    b[99] = 6;
+    b[100] = 255;
+    b[103] = 1;
+    // A 64-bit override and unknown extension at the end.
+    b[104] = 5;
+    b[105] = 12;
+    b[110] = 0xe0;
+    b[111] = 0xfe;
+    b[112] = 1;
+    b[116] = 255;
+    b[117] = 2;
+    seal(@mutable b, 118);
+    let observed: |t|::ObservedBootApic = |t|::ObservedBootApic { known: true, id: 264 };
+    let full: bool = match |model|::inspect(@b, 4096, observed) {
+        |model|::Model::Apic { summary } -> {
+            let found: bool = match summary.boot {
+                |model|::Boot::Found { processor } -> processor.processor_uid == 7 && processor.enabled
+                    && processor.x2apic && processor.local_apic_id == 264,
+                _ -> false
+            };
+            found && summary.overridden && summary.local_address == 0x1fee00000
+                && summary.processors == 2 && summary.enabled == 1 && summary.legacy_pics
+                && summary.controllers == 1 && summary.overrides == 1 && summary.local_nmis == 1 && summary.global_nmis == 1
+        },
+        _ -> false
+    };
+    b[117] = 3;
+    let crc: bool = |model|::inspect(@b, 118, observed) in |model|::Model::Invalid;
+    seal(@mutable b, 118);
+    let late: bool = |model|::inspect(@b, 118, observed) in |model|::Model::Invalid;
+    b[116] = 5;
+    b[117] = 12;
+    seal(@mutable b, 128);
+    let duplicate: bool = |model|::inspect(@b, 128, observed) in |model|::Model::Invalid;
+    b[116] = 12;
+    b[117] = 24;
+    seal(@mutable b, 140);
+    let mixed: bool = |model|::inspect(@b, 140, observed) in |model|::Model::Invalid;
+    b[116] = 9;
+    b[117] = 16;
+    b[120] = 8;
+    b[121] = 1;
+    seal(@mutable b, 132);
+    full && crc && late && duplicate && mixed
+        && |model|::inspect(@b, 132, observed) in |model|::Model::Invalid
+}
+
+machine selection() -> bool {
+    mutable b: [u8; 4096];
+    header(@mutable b);
+    let boot: |t|::ObservedBootApic = |t|::ObservedBootApic { known: false, id: 0 };
+    seal(@mutable b, 44);
+    let empty: bool = |model|::inspect(@b, 44, boot) in |model|::Model::Unknown;
+    b[44] = 3;
+    b[45] = 8;
+    seal(@mutable b, 52);
+    let nmi: bool = |model|::inspect(@b, 52, boot) in |model|::Model::Unknown;
+    b[44] = 1;
+    b[45] = 12;
+    seal(@mutable b, 56);
+    let absent: bool = |model|::inspect(@b, 56, boot) in |model|::Model::Invalid;
+    b[44] = 0;
+    b[45] = 8;
+    b[48] = 1;
+    seal(@mutable b, 52);
+    let plain: bool = match |model|::inspect(@b, 52, boot) {
+        |model|::Model::Apic { summary } -> summary.boot in |model|::Boot::Unobserved
+            && !summary.overridden && summary.local_address == 0xfee00000,
+        _ -> false
+    };
+    let missing: bool = match |model|::inspect(@b, 52, |t|::ObservedBootApic { known: true, id: 1 }) {
+        |model|::Model::Apic { summary } -> summary.boot in |model|::Boot::Missing,
+        _ -> false
+    };
+    empty && nmi && absent && plain && missing && |model|::inspect(@b, 51, boot) in |model|::Model::Invalid
+}
+
+machine maximum() -> bool {
+    mutable b: [u8; 4096];
+    header(@mutable b);
+    b[5] = 16;
+    b[45] = 8;
+    b[48] = 1;
+    extensions(@mutable b, 52);
+    b[9] = 0 -% |bytes|::checksum(@b, 4096).sum;
+    let boot: |t|::ObservedBootApic = |t|::ObservedBootApic { known: true, id: 0 };
+    let valid: bool = |model|::inspect(@b, 4096, boot) in |model|::Model::Apic;
+    b[4095] = 0;
+    b[9] = 0;
+    b[9] = 0 -% |bytes|::checksum(@b, 4096).sum;
+    valid && |model|::inspect(@b, 4096, boot) in |model|::Model::Invalid
+}
+
+machine extensions(b: @mutable [u8; 4096], at: u64)
+    requires at <= 4096
+    terminates by 4096 - at
+{
+    transition at <= 4094 {
+        true -> {
+            b[at] = 255;
+            b[at + 1] = 2;
+            extensions(b, at + 2)
+        },
+        false -> {}
+    }
+}
