@@ -60,9 +60,44 @@ The initial profile is **1024 initialized input bytes, 16 path segments or paren
 
 `Capacity`, `Depth`, `WorkLimit`, `Truncated`, `BadEncoding`, `UnsupportedSyntax` and namespace errors are semantic outcomes. `load` restores the input namespace on any failure. Lower-level `parse_value` exposes a partial candidate arena with its error; callers must not install it as a successful result. Replacement allocates a fresh object ID; existing aliases retain the old ID. IDs are not reclaimed in this profile, so repeated replacement can exhaust the arena.
 
-All records are ordinary initialized data, not validated authority types. Namespace inputs should come from `empty`, explicit seeding, or previous successful namespace operations. The public indexed `entry_at`/`object_at` kernels use physical-capacity guards and return defaults outside those capacities; consumers must use checked lookup and require an object ID below `object_count` before interpreting a slot. They are not namespace-validation certificates. `Span { unit, start, end }` retains byte offsets, never an address or live borrow. The caller must retain the matching immutable input and assign distinct unit IDs when combining definition blocks. A span, region space code or namespace ID grants no right to access hardware or invoke a handler. No layout policy or native ABI claim applies to these semantic cases.
+Namespace inputs should come from `empty`, explicit seeding or previous
+successful namespace operations. The indexed accessors return defaults
+outside the allocated extent. Consumers still need a successful lookup
+before interpreting a slot. `Span { unit, start, end }` retains byte offsets, never an address or live borrow. The caller must retain the matching immutable input and assign distinct unit IDs when combining definition blocks. A span, region space code or namespace ID grants no right to access hardware or invoke a handler. No layout policy or native ABI claim applies to these semantic cases.
 
 `namespace::empty` creates only root. `predefined_scopes` also creates `_GPE`, `_SB_`, `_SI_`, `_PR_`, `_TZ_`. `firmware_namespace` additionally installs the predefined Integer `_REV` with value 2 and the predefined Mutex `_GL`. Global Lock ownership requires a synchronization provider. The [native profile](../pipeline/PORT.md#native-identity) installs `_OS` and `_OSI` before loading any firmware and reserves the initial object IDs against writes.
+
+## Object ownership
+
+[Object and WrappedObject in the pin](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/object.rs)
+use reference-counted shared storage. The Rust token excludes concurrent
+mutators. The caller still has to prevent overlapping references to the
+same payload and keep the allocation alive during access.
+
+In Omega a [Program](../pipeline/program.omg) owns its namespace, source
+and byte arena. The evaluator takes an exclusive borrow. Entries, aliases,
+Package members and field descriptors refer to slots in that Program.
+[Indexed reads](namespace.omg) return values. A write updates a checked
+slot under the exclusive borrow or publishes a staged namespace.
+`object_set` ignores unallocated and reserved slots. Allocation fails if the
+reserved prefix exceeds the object count. Slot numbers only have meaning
+within their owning snapshot. Copying a Program copies its data.
+
+The bounded [value model](model.omg) represents the Rust data variants
+with source spans, owned blocks, links and descriptors. Debug is a target.
+RawDataBuffer has a [type code](object_types.omg) and
+[description](object_descriptions.omg). The opt-in native identity uses
+a normal Method in place of a host closure. Rust formatting, thread traits,
+reference counts, mutation tokens and arbitrary host callbacks are omitted.
+The [source inventory](../inventory.json) maps the five module exports
+and distinguishes the three string matches from actual declarations.
+
+The [OWNERS test](../../../../../tools/acpi-method-canary/object_ownership.omg)
+uses iASL 20250404 without optimizations. At both DSDT revisions ACPICA and
+Omega read 0x22 through VIEW, write 0x5a through a BufferField, then read
+0x5a through the original, alias and Package. A separate Omega snapshot
+retains 0x22. Direct checks cover inactive backing, the last slot, reserved
+writes, exhaustion and inconsistent counts.
 
 ## Interpreter handoff
 
