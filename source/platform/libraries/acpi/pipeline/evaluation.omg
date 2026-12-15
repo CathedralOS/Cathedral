@@ -3,6 +3,7 @@
 use program.omg;
 use package_field_initializers.omg as field_members;
 use {aml}/model.omg;
+use {aml}/table_locations.omg as tables;
 use {aml}/namespace.omg;
 use {execution}/engine.omg;
 use {integer_helpers}/integers.omg;
@@ -39,6 +40,22 @@ public machine evaluate_if_present(
     size: |integers|::IntegerSize,
     budget: u64
 ) -> Evaluation {
+    let empty: [u8; 1];
+    let range: |tables|::MemoryRange;
+    evaluate_selected(state, path, arguments, count, size, budget, @empty[0..0], range)
+}
+
+// A nonempty snapshot is validated by the calling walk before it starts.
+machine evaluate_selected(
+    state: @mutable |program|::Program,
+    path: |model|::Path,
+    arguments: @[|model|::Value; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    budget: u64,
+    snapshot: @[u8],
+    range: |tables|::MemoryRange
+) -> Evaluation {
     transition {
         !state.loaded || (state.initialized_for_width && state.initial_size != size) ->
             Evaluation::LookupFailure { reason: |model|::Outcome::InvalidState, path: path },
@@ -46,7 +63,7 @@ public machine evaluate_if_present(
         _ -> {
             let parent: |namespace|::ContainingLevel = |namespace|::containing_level(@state.store.space, path);
             transition parent.outcome {
-                |model|::Outcome::Success -> resolve_object(state, path, arguments, count, size, budget),
+                |model|::Outcome::Success -> resolve_object(state, path, arguments, count, size, budget, snapshot, range),
                 _ -> Evaluation::LookupFailure { reason: parent.outcome, path: parent.path }
             }
         }
@@ -58,7 +75,9 @@ machine resolve_object(
     arguments: @[|model|::Value; 7],
     count: u64,
     size: |integers|::IntegerSize,
-    budget: u64
+    budget: u64,
+    snapshot: @[u8],
+    range: |tables|::MemoryRange
 ) -> Evaluation {
     let found: |model|::Lookup = |namespace|::locate_in(@state.store.space, path);
     let id: u64 = found.object;
@@ -72,7 +91,7 @@ machine resolve_object(
             let value: |model|::Value = state.store.space.objects[id].value;
             transition value {
                 |model|::Value::Method { flags, body } -> {
-                    let executed: |engine|::ExecutionResult = |program|::run_program(state, path, arguments, count, size, budget);
+                    let executed: |engine|::ExecutionResult = |program|::run_selected(state, path, arguments, count, size, budget, 64, 16384, snapshot, range);
                     Evaluation::Method { result: executed }
                 },
                 _ -> {

@@ -656,6 +656,16 @@ normal result. SystemIO, locked fields and writes remain pending. Choose
 `--table-field` to inspect the first read at the point where execution stops.
 [Copied-SDT method evaluation](../../../source/platform/libraries/acpi/aml/operation-regions.PORT.md#continuing-a-named-field-read-from-a-supplied-sdt)
 
+Combine the option with `--initialize-devices` to supply the same copy to
+the root and system bus initializers and the device walk before the query.
+
+```sh
+cat initcopy.aml oem1.aml | upstream-method --region-reserved 0x1000 64 --initialize-devices '\MAIN' --evaluate-table-fields
+```
+
+The [initialization fixture](../device_table_reads.omg) returns 240. Without
+`--evaluate-table-fields`, initialization stops at the first read in `\_INI`.
+
 For a field reached through DerefOf, `--field-request` shows a Read when a
 consumer needs the value. ObjectType can inspect the descriptor without a
 read. A descriptor returned directly to the command line reports

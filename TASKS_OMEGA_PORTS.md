@@ -1416,6 +1416,10 @@ ACPI-005 checks [conversion and byte result destinations](source/platform/librar
 against BufferField readbacks and scripted region writes at both AML widths.
 The result object is allocated only after the final acknowledgement.
 
+ACPI-004 and ACPI-005 support [initializers reading a copied SDT](source/platform/libraries/acpi/pipeline/PORT.md#initializers-reading-a-copied-sdt).
+The opt-in walk shares one budget across all methods. The normal entry still
+reports its first unresolved region request.
+
 A method can now load an explicitly supplied OEM definition block by signature, OEM ID and table ID. [Catalog, namespace root and parameter handling](source/platform/libraries/acpi/pipeline/PORT.md#loading-an-oem-definition-block-by-name)
 
 DataTableRegion binds checked SDT identities to their supplied physical ranges during module and method execution. [Memory-map requirements and reference comparisons](source/platform/libraries/acpi/aml/operation-regions.PORT.md#supplying-an-sdt-location)

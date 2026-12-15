@@ -319,10 +319,7 @@ machine execute(
         false -> |execution|::ExecutionOutcome::Success,
         true -> {
             locations = |located_tables|::empty();
-            let kind: |table_locations|::MemoryKind = match query.mode == InputMode::Nvs {
-                true -> |table_locations|::MemoryKind::AddressRangeNVS, false -> |table_locations|::MemoryKind::AddressRangeReserved
-            };
-            let range: |table_locations|::MemoryRange = |table_locations|::MemoryRange { base: query.physical_base, length: remaining_tables.length, kind: kind };
+            let range: |table_locations|::MemoryRange = extent(query, remaining_tables.length);
             |located_tables|::add(@mutable locations, remaining_tables, query.physical_base, range)
         }
     };
@@ -407,13 +404,23 @@ machine append_tables(
         }
     }
 }
+machine extent(query: Query, length: u64) -> |table_locations|::MemoryRange {
+    let kind: |table_locations|::MemoryKind = match query.mode == InputMode::Nvs {
+        true -> |table_locations|::MemoryKind::AddressRangeNVS,
+        false -> |table_locations|::MemoryKind::AddressRangeReserved
+    };
+    |table_locations|::MemoryRange { base: query.physical_base, length: length, kind: kind }
+}
 machine evaluate(
     state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize, snapshot: @[u8]
 ) -> i32 reaches |proc_auth|::StandardOutput {
     transition query.initialize_devices {
         false -> query_object(state, query, size, snapshot),
         true -> {
-            let result: |devices|::Progress = |devices|::initialize(state, size, 1024);
+            let result: |devices|::Progress = match query.field_query == FieldQuery::TableMethod {
+                true -> |devices|::initialize_with_table(state, size, 1024, snapshot, extent(query, snapshot.length)),
+                false -> |devices|::initialize(state, size, 1024)
+            };
             match result.outcome {
                 |devices|::Outcome::Complete -> match query.named {
                     true -> query_object(state, query, size, snapshot),
@@ -591,10 +598,7 @@ machine method(
     mutable args: [|model|::Value; 7];
     let result: |engine|::ExecutionResult = match query.field_query == FieldQuery::TableMethod {
         true -> {
-            let kind:|table_locations|::MemoryKind=match query.mode==InputMode::Nvs {
-                true -> |table_locations|::MemoryKind::AddressRangeNVS, false -> |table_locations|::MemoryKind::AddressRangeReserved
-            };
-            let range:|table_locations|::MemoryRange=|table_locations|::MemoryRange {base:query.physical_base,length:snapshot.length,kind:kind};
+            let range: |table_locations|::MemoryRange = extent(query, snapshot.length);
             |program|::run_program_with_table(state,query.path,@args,0,size,1024,snapshot,range)
         }, false -> |program|::run_program(state,query.path,@args,0,size,1024)
     };
