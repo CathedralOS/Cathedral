@@ -1,0 +1,1682 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {db}/records.omg;
+use io.omg;
+use host_volume.omg as hvol;
+use host_engine.omg as heng;
+use host_store.omg as hst;
+use install/roots.omg;
+
+// Reserve the three command words and six volume fields. The parsed
+// program pair count further reduces what can fit in each invocation.
+const MAX_REALM_TRIPLES: u64 = (|io|::MAX_ARGS - 9u64) / 3u64;
+
+data RealmSnap [copy] {
+    count: u64;
+    existed: [bool; MAX_REALM_TRIPLES];
+    digests: [[u8; 32]; MAX_REALM_TRIPLES];
+}
+
+public machine do_realm_programs(
+    eng: @mutable |heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    args: @|io|::ArgList,
+    add_start: u64
+) -> bool
+    requires args.count <= |io|::MAX_ARGS && add_start <= args.count
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let rem: u64 = args.count - add_start;
+    let triples: u64 = rem / 3u64;
+    transition {
+        rem == 0u64 -> (true),
+        (rem % 3u64) != 0u64 -> fail("realm entries are PATH SOURCE PREVIOUS_MANIFEST triples"),
+        triples <= MAX_REALM_TRIPLES && add_start + triples * 3u64 == args.count -> blocks? start_realm(eng, vol, args, add_start, triples),
+        _ -> fail("too many realm entries")
+    }
+    machine fail(
+        msg: @[u8]
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+    machine start_realm(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        triples: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && add_start <= |io|::MAX_ARGS && triples <= MAX_REALM_TRIPLES && add_start + triples * 3u64 == args.count
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable roots: |roots|::U64List;
+        let ok: bool = blocks? |roots|::collect_stock_roots(eng, vol, @mutable roots);
+        mutable snap: RealmSnap;
+        snap.count = triples;
+        let ok_s: bool = match ok {
+            true -> blocks? snapshot_paths(eng, vol, args, add_start, 0u64, triples, @mutable snap),
+            false -> false
+        };
+        mutable blocked: |roots|::U64List;
+        blocked.count = 0u64;
+        transition ok_s && roots.count <= |roots|::MAX_USERS {
+            true -> blocks? loop_triples(eng, vol, args, add_start, 0u64, triples, @roots, @snap, @mutable blocked),
+            _ -> fail("realm: failed snapshotting paths")
+        }
+    }
+    machine snapshot_paths(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        snap: @mutable RealmSnap
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx <= triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition idx < triples {
+            true -> blocks? step_snap(eng, vol, args, add_start, idx, triples, snap),
+            _ -> (true)
+        }
+    }
+    machine step_snap(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        snap: @mutable RealmSnap
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let ok: bool = blocks? snap_one(eng, vol, args, add_start, idx, triples, snap);
+        transition ok {
+            true -> blocks? snapshot_paths(eng, vol, args, add_start, idx + 1u64, triples, snap),
+            _ -> (false)
+        }
+    }
+    machine snap_one(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        snap: @mutable RealmSnap
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let ai: u64 = add_start + idx * 3u64;
+        transition ai < |io|::MAX_ARGS {
+            true -> blocks? snap_one_idx(eng, vol, args, add_start, idx, triples, snap, ai),
+            _ -> (false)
+        }
+    }
+    machine snap_one_idx(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        snap: @mutable RealmSnap,
+        ai: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && ai < |io|::MAX_ARGS
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let ps: u64 = args.starts[ai];
+        let pl: u64 = args.lens[ai];
+        transition ps <= |io|::ARG_BUF_CAP && pl <= |io|::ARG_BUF_CAP && ps + pl <= |io|::ARG_BUF_CAP {
+            true -> blocks? resolve_snap(eng, vol, args, add_start, idx, triples, snap, @args.buf[ps..ps + pl]),
+            _ -> (false)
+        }
+    }
+    machine resolve_snap(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        snap: @mutable RealmSnap,
+        path: @[u8]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let r: |hst|::OptU64 = blocks? |hst|::store_resolve(eng, vol, 0u8, 3u64, path);
+        transition r {
+            |hst|::OptU64::Some { value as id } -> blocks? read_snap_h(eng, vol, args, add_start, idx, triples, snap, id),
+            |hst|::OptU64::None -> blocks? mark_absent(eng, vol, args, add_start, idx, triples, snap),
+            _ -> (false)
+        }
+    }
+    machine mark_absent(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        snap: @mutable RealmSnap
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        snap.existed[idx] = false;
+        true
+    }
+    machine read_snap_h(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        snap: @mutable RealmSnap,
+        id: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, id);
+        transition hr {
+            |records|::HeadOutcome::Valid { head } -> blocks? save_snap(eng, vol, args, add_start, idx, triples, snap, @head.manifest),
+            _ -> (false)
+        }
+    }
+    machine save_snap(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        snap: @mutable RealmSnap,
+        dig: @[u8; 32]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        snap.existed[idx] = true;
+        snap.digests[idx] = $dig;
+        true
+    }
+    machine path_is_blocked(
+        args: @|io|::ArgList,
+        blocked: @|roots|::U64List,
+        path: @[u8],
+        idx: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && idx <= blocked.count && blocked.count <= |roots|::MAX_USERS
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(blocked.count)
+    {
+        transition idx < blocked.count {
+            true -> chk_blk(args, blocked, path, idx),
+            _ -> (false)
+        }
+    }
+    machine chk_blk(
+        args: @|io|::ArgList,
+        blocked: @|roots|::U64List,
+        path: @[u8],
+        idx: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && idx < blocked.count && blocked.count <= |roots|::MAX_USERS
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(blocked.count)
+    {
+        let ai: u64 = blocked.items[idx];
+        transition ai < args.count {
+            true -> cmp_blk(args, blocked, path, idx, ai),
+            _ -> path_is_blocked(args, blocked, path, idx + 1u64)
+        }
+    }
+    machine cmp_blk(
+        args: @|io|::ArgList,
+        blocked: @|roots|::U64List,
+        path: @[u8],
+        idx: u64,
+        ai: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS && idx < blocked.count && blocked.count <= |roots|::MAX_USERS && ai < args.count
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(blocked.count)
+    {
+        let bs: u64 = args.starts[ai];
+        let bl: u64 = args.lens[ai];
+        let hit: bool = match bs <= |io|::ARG_BUF_CAP && bl <= |io|::ARG_BUF_CAP && bs + bl <= |io|::ARG_BUF_CAP {
+            true -> path_eq_or_under(path, @args.buf[bs..bs + bl]),
+            false -> false
+        };
+        transition hit {
+            true -> (true),
+            _ -> path_is_blocked(args, blocked, path, idx + 1u64)
+        }
+    }
+    machine path_eq_or_under(
+        path: @[u8],
+        pfx: @[u8]
+    ) -> bool
+        reaches none
+    {
+        transition {
+            path.length == pfx.length -> (|io|::bytes_eq(path, pfx)),
+            path.length > pfx.length -> (|io|::bytes_eq(@path[0..pfx.length], pfx) && path[pfx.length] == 47u8),
+            _ -> (false)
+        }
+    }
+    machine last_slash(
+        path: @[u8],
+        idx: u64,
+        found: u64,
+        any: bool
+    ) -> u64
+        requires idx <= path.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(path.length)
+    {
+        transition idx < path.length {
+            true -> step_sl(path, idx, found, any),
+            _ ->
+                match any {
+                    true -> found,
+                    false -> path.length
+                }
+        }
+    }
+    machine step_sl(
+        path: @[u8],
+        idx: u64,
+        found: u64,
+        any: bool
+    ) -> u64
+        requires idx < path.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(path.length)
+    {
+        transition path[idx] == 47u8 {
+            true -> last_slash(path, idx + 1u64, idx, true),
+            _ -> last_slash(path, idx + 1u64, found, any)
+        }
+    }
+    machine loop_triples(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx <= triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition idx < triples {
+            true -> blocks? step_triple(eng, vol, args, add_start, idx, triples, roots, snap, blocked),
+            _ -> blocks? upgrade_matrix_budgets(eng, vol, roots, 0u64)
+        }
+    }
+    machine step_triple(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ok: bool = blocks? handle_triple(eng, vol, args, add_start, idx, triples, roots, snap, blocked);
+        transition ok {
+            true -> blocks? loop_triples(eng, vol, args, add_start, idx + 1u64, triples, roots, snap, blocked),
+            _ -> (false)
+        }
+    }
+    machine handle_triple(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ai: u64 = add_start + idx * 3u64;
+        transition ai < |io|::MAX_ARGS && ai + 2u64 < |io|::MAX_ARGS {
+            true -> blocks? handle_triple_idx(eng, vol, args, add_start, idx, triples, roots, snap, blocked, ai),
+            _ -> fail("realm: arg index out of bounds")
+        }
+    }
+    machine handle_triple_idx(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        ai: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+            && ai < |io|::MAX_ARGS
+            && ai + 2u64 < |io|::MAX_ARGS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ps: u64 = args.starts[ai];
+        let pl: u64 = args.lens[ai];
+        let ss: u64 = args.starts[ai + 1u64];
+        let sl: u64 = args.lens[ai + 1u64];
+        let vs: u64 = args.starts[ai + 2u64];
+        let vl: u64 = args.lens[ai + 2u64];
+        transition ps <= |io|::ARG_BUF_CAP && pl <= |io|::ARG_BUF_CAP && ps + pl <= |io|::ARG_BUF_CAP && ss <= |io|::ARG_BUF_CAP && sl <= |io|::ARG_BUF_CAP
+                && ss + sl <= |io|::ARG_BUF_CAP && vs <= |io|::ARG_BUF_CAP && vl <= |io|::ARG_BUF_CAP && vs + vl <= |io|::ARG_BUF_CAP {
+            true ->
+                blocks? parse_triple(
+                    eng,
+                    vol,
+                    args,
+                    add_start,
+                    idx,
+                    triples,
+                    roots,
+                    snap,
+                    blocked,
+                    ai,
+                    @args.buf[ps..ps + pl],
+                    @args.buf[ss..ss + sl],
+                    @args.buf[vs..vs + vl]
+                ),
+            _ -> fail("realm: invalid arg slice")
+        }
+    }
+    // kind: 0 = Program, 1 = Folder, 2 = MatrixConfig, 3 = Copy
+    machine parse_triple(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path_ai: u64,
+        path: @[u8],
+        src: @[u8],
+        prev_str: @[u8]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let has_prev: bool = match |io|::bytes_eq(prev_str, "-") {
+            true -> false,
+            false -> true
+        };
+        let parsed: |io|::ParseDigestOutcome = |io|::parse_hex_32(prev_str);
+        let prev_ok: bool = match has_prev {
+            false -> true,
+            true ->
+                match parsed {
+                    |io|::ParseDigestOutcome::Ok { digest } -> true,
+                    _ -> false
+                }
+        };
+        let prev_dig: [u8; 32] = match parsed {
+            |io|::ParseDigestOutcome::Ok { digest } -> digest,
+            _ -> zero_32()
+        };
+        transition prev_ok {
+            true -> blocks? classify_src(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path_ai, path, src, has_prev, @prev_dig),
+            _ -> fail("realm: invalid previous manifest")
+        }
+    }
+    machine zero_32(
+    ) -> [u8; 32]
+        reaches none
+    {
+        mutable z: [u8; 32];
+        z
+    }
+    machine classify_src(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path_ai: u64,
+        path: @[u8],
+        src: @[u8],
+        has_prev: bool,
+        prev_dig: @[u8; 32]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let is_folder: bool = |io|::bytes_eq(src, "@folder");
+        let is_mcfg: bool = |io|::bytes_eq(src, "@matrix-config");
+        let is_copy: bool = src.length > 6u64 && |io|::bytes_eq(@src[0..6], "@copy=");
+        let is_bad_dir: bool = !is_folder && !is_mcfg && !is_copy && src.length > 0u64 && src[0] == 64u8;
+        transition {
+            is_bad_dir -> fail("realm: unknown directive"),
+            is_folder -> blocks? apply_non_prog(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, 1u64),
+            is_mcfg -> blocks? apply_non_prog(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, 2u64),
+            is_copy -> blocks? apply_non_prog(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, 3u64),
+            _ -> blocks? dry_prog(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path_ai, path, src, has_prev, prev_dig)
+        }
+    }
+    machine apply_non_prog(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path: @[u8],
+        src: @[u8],
+        kind: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        |io|::out_str("REALM_PROGRAM ");
+        |io|::out_str(path);
+        |io|::out_line(" -");
+        let is_blk: bool = blocked.count <= |roots|::MAX_USERS && path_is_blocked(args, blocked, path, 0u64);
+        mutable dummy: [u8; 32];
+        transition is_blk {
+            true -> (true),
+            _ -> blocks? apply_for_roots(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, kind, @dummy, false, @dummy, 0u64)
+        }
+    }
+    machine dry_prog(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path_ai: u64,
+        path: @[u8],
+        src: @[u8],
+        has_prev: bool,
+        prev_dig: @[u8; 32]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let dry: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, src, true, true);
+        transition dry {
+            |hst|::PutContentOutcome::Ok { manifest, len } ->
+                blocks? check_prog_block(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path_ai, path, src, @manifest, has_prev, prev_dig),
+            _ -> fail("realm: addition is not a recognized program")
+        }
+    }
+    machine check_prog_block(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path_ai: u64,
+        path: @[u8],
+        src: @[u8],
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        |io|::out_str("REALM_PROGRAM ");
+        |io|::out_str(path);
+        |io|::out_str(" ");
+        |io|::out_hex(@cur_dig[..]);
+        |io|::out_nl();
+        let is_blk: bool = blocked.count <= |roots|::MAX_USERS && path_is_blocked(args, blocked, path, 0u64);
+        let customized: bool = snap.existed[idx] && !|io|::bytes_eq(@snap.digests[idx][..], @cur_dig[..]) && (!has_prev || !|io|::bytes_eq(
+            @snap.digests[idx][..],
+            @prev_dig[..]
+        ));
+        transition {
+            is_blk -> (true),
+            customized -> blocks? push_blocked(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path_ai),
+            _ -> blocks? apply_for_roots(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, 0u64, cur_dig, has_prev, prev_dig, 0u64)
+        }
+    }
+    machine push_blocked(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path_ai: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let bc: u64 = blocked.count;
+        transition bc < |roots|::MAX_USERS {
+            true -> blocks? do_pb(eng, vol, args, add_start, idx, triples, roots, snap, blocked, bc, path_ai),
+            _ -> (true)
+        }
+    }
+    machine do_pb(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        bc: u64,
+        path_ai: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && roots.count <= |roots|::MAX_USERS
+            && bc < |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        blocked.items[bc] = path_ai;
+        blocked.count = bc + 1u64;
+        true
+    }
+    machine apply_for_roots(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path: @[u8],
+        src: @[u8],
+        kind: u64,
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32],
+        ri: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && ri <= roots.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition ri < roots.count {
+            true -> blocks? step_root(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, kind, cur_dig, has_prev, prev_dig, ri),
+            _ -> (true)
+        }
+    }
+    machine step_root(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path: @[u8],
+        src: @[u8],
+        kind: u64,
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32],
+        ri: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && ri < roots.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ok: bool = blocks? apply_one_root(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, kind, cur_dig, has_prev, prev_dig, ri);
+        transition ok {
+            true ->
+                blocks? apply_for_roots(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, kind, cur_dig, has_prev, prev_dig, ri + 1u64),
+            _ -> (false)
+        }
+    }
+    machine apply_one_root(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path: @[u8],
+        src: @[u8],
+        kind: u64,
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32],
+        ri: u64
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && ri < roots.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let root: u64 = roots.items[ri];
+        let sl: u64 = last_slash(path, 0u64, 0u64, false);
+        transition sl < path.length {
+            true ->
+                blocks? resolve_parent(
+                    eng,
+                    vol,
+                    args,
+                    add_start,
+                    idx,
+                    triples,
+                    roots,
+                    snap,
+                    blocked,
+                    path,
+                    src,
+                    kind,
+                    cur_dig,
+                    has_prev,
+                    prev_dig,
+                    ri,
+                    root,
+                    @path[0..sl],
+                    @path[sl + 1u64..path.length]
+                ),
+            _ ->
+                blocks? apply_in_parent(
+                    eng,
+                    vol,
+                    args,
+                    add_start,
+                    idx,
+                    triples,
+                    roots,
+                    snap,
+                    blocked,
+                    path,
+                    src,
+                    kind,
+                    cur_dig,
+                    has_prev,
+                    prev_dig,
+                    ri,
+                    root,
+                    root,
+                    path
+                )
+        }
+    }
+    machine resolve_parent(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path: @[u8],
+        src: @[u8],
+        kind: u64,
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32],
+        ri: u64,
+        root: u64,
+        pfx: @[u8],
+        name: @[u8]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && ri < roots.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let pr: |hst|::OptU64 = blocks? |hst|::store_resolve(eng, vol, 0u8, root, pfx);
+        let tr: |hst|::OptU64 = blocks? |hst|::store_resolve(eng, vol, 0u8, 3u64, pfx);
+        transition pr {
+            |hst|::OptU64::Some { value as parent } ->
+                blocks? check_parent_stock(
+                    eng,
+                    vol,
+                    args,
+                    add_start,
+                    idx,
+                    triples,
+                    roots,
+                    snap,
+                    blocked,
+                    path,
+                    src,
+                    kind,
+                    cur_dig,
+                    has_prev,
+                    prev_dig,
+                    ri,
+                    root,
+                    parent,
+                    tr,
+                    name
+                ),
+            _ -> (true)
+        }
+    }
+    machine check_parent_stock(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path: @[u8],
+        src: @[u8],
+        kind: u64,
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32],
+        ri: u64,
+        root: u64,
+        parent: u64,
+        tr: |hst|::OptU64,
+        name: @[u8]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && ri < roots.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition tr {
+            |hst|::OptU64::Some { value as tpl_parent } ->
+                blocks? cmp_parent_heads(
+                    eng,
+                    vol,
+                    args,
+                    add_start,
+                    idx,
+                    triples,
+                    roots,
+                    snap,
+                    blocked,
+                    path,
+                    src,
+                    kind,
+                    cur_dig,
+                    has_prev,
+                    prev_dig,
+                    ri,
+                    root,
+                    parent,
+                    tpl_parent,
+                    name
+                ),
+            _ -> fail("realm: missing template parent")
+        }
+    }
+    machine cmp_parent_heads(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path: @[u8],
+        src: @[u8],
+        kind: u64,
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32],
+        ri: u64,
+        root: u64,
+        parent: u64,
+        tpl_parent: u64,
+        name: @[u8]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && ri < roots.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let hp: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, parent);
+        let ht: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, tpl_parent);
+        let same: bool = match hp {
+            |records|::HeadOutcome::Valid { head as h1 } ->
+                match ht {
+                    |records|::HeadOutcome::Valid { head as h2 } -> |io|::bytes_eq(@h1.manifest[..], @h2.manifest[..]),
+                    _ -> false
+                },
+            _ -> false
+        };
+        transition same {
+            true ->
+                blocks? apply_in_parent(
+                    eng,
+                    vol,
+                    args,
+                    add_start,
+                    idx,
+                    triples,
+                    roots,
+                    snap,
+                    blocked,
+                    path,
+                    src,
+                    kind,
+                    cur_dig,
+                    has_prev,
+                    prev_dig,
+                    ri,
+                    root,
+                    parent,
+                    name
+                ),
+            _ -> (true)
+        }
+    }
+    machine apply_in_parent(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        args: @|io|::ArgList,
+        add_start: u64,
+        idx: u64,
+        triples: u64,
+        roots: @|roots|::U64List,
+        snap: @RealmSnap,
+        blocked: @mutable |roots|::U64List,
+        path: @[u8],
+        src: @[u8],
+        kind: u64,
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32],
+        ri: u64,
+        root: u64,
+        parent: u64,
+        name: @[u8]
+    ) -> bool
+        requires args.count <= |io|::MAX_ARGS
+            && add_start <= |io|::MAX_ARGS
+            && idx < triples
+            && triples <= MAX_REALM_TRIPLES
+            && add_start + triples * 3u64 == args.count
+            && ri < roots.count
+            && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ex: |hst|::OptU64 = blocks? |hst|::store_named(eng, vol, 0u8, parent, name);
+        let ok: bool = match {
+            kind == 0u64 -> blocks? do_prog_entry(eng, vol, parent, name, src, cur_dig, has_prev, prev_dig, ex),
+            kind == 1u64 -> blocks? do_folder_entry(eng, vol, parent, name, ex),
+            kind == 2u64 -> blocks? do_mcfg_entry(eng, vol, parent, name, ex),
+            _ -> blocks? do_copy_entry(eng, vol, root, parent, name, src, ex)
+        };
+        transition ok {
+            true -> (true),
+            _ -> fail("realm: failed installing entry")
+        }
+    }
+    machine do_prog_entry(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        parent: u64,
+        name: @[u8],
+        src: @[u8],
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32],
+        ex: |hst|::OptU64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition ex {
+            |hst|::OptU64::Some { value as id } -> blocks? maybe_update_prog(eng, vol, id, parent, name, src, cur_dig, has_prev, prev_dig),
+            |hst|::OptU64::None -> blocks? alloc_and_put_prog(eng, vol, parent, name, src),
+            _ -> (false)
+        }
+    }
+    machine maybe_update_prog(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        name: @[u8],
+        src: @[u8],
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, id);
+        transition hr {
+            |records|::HeadOutcome::Valid { head } -> blocks? check_upd(eng, vol, id, parent, name, src, @head, cur_dig, has_prev, prev_dig),
+            _ -> (false)
+        }
+    }
+    machine check_upd(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        name: @[u8],
+        src: @[u8],
+        head: @|records|::Head,
+        cur_dig: @[u8; 32],
+        has_prev: bool,
+        prev_dig: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let eq_cur: bool = |io|::bytes_eq(@head.manifest[..], @cur_dig[..]);
+        let eq_prev: bool = has_prev && |io|::bytes_eq(@head.manifest[..], @prev_dig[..]);
+        transition {
+            eq_cur -> blocks? |hst|::store_describe(eng, vol, 0u8, id, name, "application/x-executable"),
+            eq_prev && head.revision < 0xffffffffffffffffu64 -> blocks? put_prog_at(eng, vol, id, parent, head.revision + 1u64, false, name, src),
+            _ -> (true)
+        }
+    }
+    machine alloc_and_put_prog(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        parent: u64,
+        name: @[u8],
+        src: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? put_prog_at(eng, vol, id, parent, 1u64, true, name, src),
+            _ -> (false)
+        }
+    }
+    machine put_prog_at(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        rev: u64,
+        is_new: bool,
+        name: @[u8],
+        src: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let pr: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, src, true, false);
+        transition pr {
+            |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? wr_p_head(eng, vol, id, parent, rev, is_new, name, @manifest, len),
+            _ -> (false)
+        }
+    }
+    machine wr_p_head(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        rev: u64,
+        is_new: bool,
+        name: @[u8],
+        manifest: @[u8; 32],
+        len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let h: |records|::Head = |records|::Head { revision: rev, manifest: $manifest, len: len, parent: parent };
+        let enc: [u8; 56] = |records|::encode_head(@h);
+        let hk: [u8; 10] = |records|::head_key(0u8, id);
+        let ek: [u8; 18] = |records|::event_key(0u8, id, rev);
+        let o1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @enc[..]);
+        let o2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @ek[..], @enc[..]);
+        let ok1: bool = match o1 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        let ok2: bool = match o2 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        let ok3: bool = match is_new {
+            true -> blocks? put_empty_edge(eng, vol, parent, id),
+            false -> true
+        };
+        transition ok1 && ok2 && ok3 {
+            true -> blocks? |hst|::store_describe(eng, vol, 0u8, id, name, "application/x-executable"),
+            _ -> (false)
+        }
+    }
+    machine put_empty_edge(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        parent: u64,
+        id: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let tk: [u8; 18] = |records|::edge_key(0u8, parent, id);
+        let empty: [u8; 0] = "";
+        let o: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @tk[..], @empty[..]);
+        match o {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        }
+    }
+    machine do_folder_entry(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        parent: u64,
+        name: @[u8],
+        ex: |hst|::OptU64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition ex {
+            |hst|::OptU64::Some { value } -> (true),
+            |hst|::OptU64::None -> blocks? mk_folder(eng, vol, parent, name),
+            _ -> (false)
+        }
+    }
+    machine mk_folder(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        parent: u64,
+        name: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? put_f(eng, vol, id, parent, name),
+            _ -> (false)
+        }
+    }
+    machine put_f(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        name: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let empty: [u8; 0] = "";
+        let p: bool = blocks? |roots|::put_object_bytes(eng, vol, id, parent, @empty[..]);
+        match p {
+            true -> blocks? |hst|::store_describe(eng, vol, 0u8, id, name, ""),
+            false -> false
+        }
+    }
+    machine do_mcfg_entry(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        parent: u64,
+        name: @[u8],
+        ex: |hst|::OptU64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition ex {
+            |hst|::OptU64::Some { value } -> (true),
+            |hst|::OptU64::None -> blocks? mk_mcfg(eng, vol, parent, name),
+            _ -> (false)
+        }
+    }
+    machine mk_mcfg(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        parent: u64,
+        name: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? put_m(eng, vol, id, parent, name),
+            _ -> (false)
+        }
+    }
+    machine put_m(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        name: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let cfg: |hst|::MatrixConfig = |hst|::matrix_config_default();
+        let enc: [u8; 104] = |hst|::matrix_config_encode(@cfg);
+        let p: bool = blocks? |roots|::put_object_bytes(eng, vol, id, parent, @enc[..]);
+        match p {
+            true -> blocks? |hst|::store_describe(eng, vol, 0u8, id, name, "application/x-matrix-config"),
+            false -> false
+        }
+    }
+    machine do_copy_entry(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u64,
+        parent: u64,
+        name: @[u8],
+        src: @[u8],
+        ex: |hst|::OptU64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition ex {
+            |hst|::OptU64::Some { value } -> (true),
+            |hst|::OptU64::None -> blocks? resolve_copy(eng, vol, root, parent, name, src),
+            _ -> (false)
+        }
+    }
+    machine resolve_copy(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u64,
+        parent: u64,
+        name: @[u8],
+        src: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition src.length > 6u64 {
+            true -> blocks? do_res_copy(eng, vol, root, parent, name, @src[6..src.length]),
+            _ -> (false)
+        }
+    }
+    machine do_res_copy(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u64,
+        parent: u64,
+        name: @[u8],
+        from: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let orig: |hst|::OptU64 = blocks? |hst|::store_resolve(eng, vol, 0u8, root, from);
+        transition orig {
+            |hst|::OptU64::Some { value as sid } -> blocks? do_cp(eng, vol, sid, parent, name),
+            _ -> (false)
+        }
+    }
+    machine do_cp(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        sid: u64,
+        parent: u64,
+        name: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let r: |hst|::OptU64 = blocks? |hst|::store_copy_subtree(eng, vol, 0u8, sid, parent, name);
+        match r {
+            |hst|::OptU64::Some { value } -> true,
+            _ -> false
+        }
+    }
+    machine upgrade_matrix_budgets(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        roots: @|roots|::U64List,
+        ri: u64
+    ) -> bool
+        requires ri <= roots.count && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition ri < roots.count {
+            true -> blocks? step_budget(eng, vol, roots, ri),
+            _ -> blocks? recompute_end(eng, vol)
+        }
+    }
+    machine step_budget(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        roots: @|roots|::U64List,
+        ri: u64
+    ) -> bool
+        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let ok: bool = blocks? upgrade_one_matrix(eng, vol, roots, ri);
+        transition ok {
+            true -> blocks? upgrade_matrix_budgets(eng, vol, roots, ri + 1u64),
+            _ -> (false)
+        }
+    }
+    machine recompute_end(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let qr: |hst|::OptU64 = blocks? |hst|::store_recompute_quota(eng, vol, 0u8);
+        match qr {
+            |hst|::OptU64::Some { value } -> true,
+            _ -> fail("realm: failed recomputing quota")
+        }
+    }
+    machine upgrade_one_matrix(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        roots: @|roots|::U64List,
+        ri: u64
+    ) -> bool
+        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let root: u64 = roots.items[ri];
+        let mid: |hst|::OptU64 = blocks? |hst|::store_named(eng, vol, 0u8, root, "Matrix");
+        transition mid {
+            |hst|::OptU64::Some { value as id } -> blocks? check_budget(eng, vol, roots, ri, root, id),
+            _ -> (true)
+        }
+    }
+    machine check_budget(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        roots: @|roots|::U64List,
+        ri: u64,
+        root: u64,
+        id: u64
+    ) -> bool
+        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, id);
+        transition hr {
+            |records|::HeadOutcome::Valid { head } -> blocks? read_mcfg(eng, vol, roots, ri, root, id, @head.manifest),
+            _ -> (true)
+        }
+    }
+    machine read_mcfg(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        roots: @|roots|::U64List,
+        ri: u64,
+        root: u64,
+        id: u64,
+        manifest: @[u8; 32]
+    ) -> bool
+        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let mk: [u8; 34] = |records|::digest_key(0u8, |records|::KIND_MANIFEST, manifest);
+        mutable mbuf: [u8; 256];
+        let mg: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @mk[..], @mutable mbuf[..]);
+        transition mg {
+            |heng|::GetOutcome::Found { len } -> blocks? maybe_upgrade_cfg(eng, vol, roots, ri, root, id, @mbuf, len),
+            _ -> fail("realm: missing Matrix config manifest")
+        }
+    }
+    machine maybe_upgrade_cfg(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        roots: @|roots|::U64List,
+        ri: u64,
+        root: u64,
+        id: u64,
+        mbuf: @[u8; 256],
+        mlen: u64
+    ) -> bool
+        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition mlen == 121u64 && mbuf[0] == 0u8 {
+            true -> blocks? decode_and_bump(eng, vol, roots, ri, root, id, @mbuf[17..121]),
+            _ -> (true)
+        }
+    }
+    machine decode_and_bump(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        roots: @|roots|::U64List,
+        ri: u64,
+        root: u64,
+        id: u64,
+        raw: @[u8]
+    ) -> bool
+        requires ri < roots.count && roots.count <= |roots|::MAX_USERS && raw.length == 104u64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let dec: |hst|::MatrixConfigOutcome = |hst|::matrix_config_decode(raw);
+        transition dec {
+            |hst|::MatrixConfigOutcome::Ok { cfg } -> blocks? apply_bump(eng, vol, roots, ri, root, id, cfg),
+            _ -> (true)
+        }
+    }
+    machine apply_bump(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        roots: @|roots|::U64List,
+        ri: u64,
+        root: u64,
+        id: u64,
+        orig: |hst|::MatrixConfig
+    ) -> bool
+        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        mutable cfg: |hst|::MatrixConfig = orig;
+        let bump_lp: bool = cfg.launcher_pages == 48u64 || cfg.launcher_pages == 64u64;
+        let bump_app: bool = (cfg.app_pages == 32u64 && cfg.app_readers == 4u64 && cfg.app_surfaces == 6u64) || (cfg.app_pages == 80u64 && cfg.app_readers == 64u64
+            && cfg.app_surfaces == 9u64) || (cfg.app_pages == 128u64 && cfg.app_readers == 128u64 && cfg.app_surfaces == 10u64) || (cfg.app_pages == 384u64
+            && cfg.app_readers == 768u64 && cfg.app_surfaces == 32u64);
+        transition bump_lp || bump_app {
+            true -> blocks? write_bumped(eng, vol, roots, ri, root, id, orig, bump_lp, bump_app),
+            _ -> (true)
+        }
+    }
+    machine write_bumped(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        roots: @|roots|::U64List,
+        ri: u64,
+        root: u64,
+        id: u64,
+        orig: |hst|::MatrixConfig,
+        bump_lp: bool,
+        bump_app: bool
+    ) -> bool
+        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        mutable cfg: |hst|::MatrixConfig = orig;
+        cfg.launcher_pages = match bump_lp {
+            true -> 96u64,
+            false -> cfg.launcher_pages
+        };
+        cfg.app_pages = match bump_app {
+            true -> 384u64,
+            false -> cfg.app_pages
+        };
+        cfg.app_readers = match bump_app {
+            true -> 768u64,
+            false -> cfg.app_readers
+        };
+        cfg.app_surfaces = match bump_app {
+            true -> 64u64,
+            false -> cfg.app_surfaces
+        };
+        let enc: [u8; 104] = |hst|::matrix_config_encode(@cfg);
+        let ok: bool = blocks? |roots|::put_object_bytes(eng, vol, id, root, @enc[..]);
+        transition ok {
+            true -> (true),
+            _ -> fail("realm: failed updating Matrix config budget")
+        }
+    }
+}

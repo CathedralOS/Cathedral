@@ -1,0 +1,1502 @@
+// Prepare backups, rebuild into a staged volume and verify the published image on a cold open.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/filesystem.omg as fs;
+use {vol}/header.omg as vol_hdr;
+use {eng}/page.omg as eng_page;
+use io.omg;
+use host_volume.omg as hvol;
+use host_engine.omg as heng;
+use host_store.omg as hst;
+
+public data CopyCountOutcome [copy] {
+    case Ok(count: u64);
+    case Err;
+}
+
+// Count total records in an open Engine.
+machine engine_count_all(
+    eng: @|heng|::Engine,
+    vol: @mutable |hvol|::HostVolume
+) -> CopyCountOutcome
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    mutable cur: |eng_page|::KeyBuf;
+    cur.len = 0u64;
+    mutable found: |eng_page|::KeyBuf;
+    blocks? loop_c(eng, vol, @mutable cur, @mutable found, 0u64)
+
+    machine loop_c(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        acc: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let s: |heng|::GetOutcome = blocks? |hst|::engine_next_gte_keybuf(eng, vol, cur, found);
+        transition s {
+            |heng|::GetOutcome::NotFound -> (CopyCountOutcome::Ok { count: acc }),
+            |heng|::GetOutcome::Found { len } ->
+                match acc < 0xffffffffffffffffu64 {
+                    true -> blocks? adv(eng, vol, cur, found, acc + 1u64),
+                    false -> (CopyCountOutcome::Err)
+                },
+            _ -> (CopyCountOutcome::Err)
+        }
+    }
+    machine adv(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        acc: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let nxt: |hst|::NextKeyOutcome = |hst|::next_key_after(found);
+        transition nxt {
+            |hst|::NextKeyOutcome::Ok { key } -> blocks? cont(eng, vol, cur, found, key, acc),
+            _ -> (CopyCountOutcome::Ok { count: acc })
+        }
+    }
+    machine cont(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        key: |eng_page|::KeyBuf,
+        acc: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        $cur = key;
+        blocks? loop_c(eng, vol, cur, found, acc)
+    }
+}
+
+// Create a content-named backup if absent, or verify an existing backup matches
+// exact size and BLAKE3 digest.
+public machine create_or_verify_backup(
+    src: |fs|::File,
+    orig_len: u64,
+    orig_hash: @[u8; 32],
+    backup_path: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let created: |fs|::OpenResult = blocks? |io|::create_new_rw(backup_path);
+    transition created {
+        |fs|::OpenResult::Ok { file } -> blocks? write_new(src, orig_len, file, backup_path),
+        _ -> blocks? verify_existing(orig_len, orig_hash, backup_path)
+    }
+    machine write_new(
+        src: |fs|::File,
+        orig_len: u64,
+        bf: |fs|::File,
+        backup_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let cp: bool = blocks? |io|::copy_file_range(src, 0u64, bf, 0u64, orig_len);
+        let sy: |fs|::UnitResult = blocks? |fs|::Filesystem::sync_data(bf);
+        let sy_ok: bool = match sy {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(bf);
+        transition cp && sy_ok {
+            true -> (true),
+            _ -> blocks? cleanup(backup_path)
+        }
+    }
+    machine cleanup(
+        backup_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemNamespaceMutation
+    {
+        _ = blocks? |io|::remove_path(backup_path);
+        false
+    }
+    machine verify_existing(
+        orig_len: u64,
+        orig_hash: @[u8; 32],
+        backup_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let opened: |fs|::OpenResult = blocks? |io|::open_ro(backup_path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? check_bf(file, orig_len, orig_hash),
+            _ -> (false)
+        }
+    }
+    machine check_bf(
+        bf: |fs|::File,
+        orig_len: u64,
+        orig_hash: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemMetadataQuery
+    {
+        let fl: |io|::FileLenOutcome = blocks? |io|::file_len(bf);
+        let ok: bool = blocks? cmp_len_hash(bf, fl, orig_len, orig_hash);
+        _ = blocks? |fs|::Filesystem::close(bf);
+        ok
+    }
+    machine cmp_len_hash(
+        bf: |fs|::File,
+        fl: |io|::FileLenOutcome,
+        orig_len: u64,
+        orig_hash: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        transition fl {
+            |io|::FileLenOutcome::Ok { len } -> blocks? chk_len(bf, len, orig_len, orig_hash),
+            _ -> (false)
+        }
+    }
+    machine chk_len(
+        bf: |fs|::File,
+        len: u64,
+        orig_len: u64,
+        orig_hash: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        transition len == orig_len {
+            true -> blocks? chk_hash(bf, orig_len, orig_hash),
+            _ -> (false)
+        }
+    }
+    machine chk_hash(
+        bf: |fs|::File,
+        orig_len: u64,
+        orig_hash: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        let hr: |io|::HashOutcome = blocks? |io|::hash_file_blake3(bf, orig_len);
+        transition hr {
+            |io|::HashOutcome::Ok { digest, total_len } -> (|io|::bytes_eq(@digest[..], @orig_hash[..])),
+            _ -> (false)
+        }
+    }
+}
+
+// Create a backup if absent, or verify existing backup has exact length.
+public machine create_length_backup(
+    src: |fs|::File,
+    orig_len: u64,
+    backup_path: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let created: |fs|::OpenResult = blocks? |io|::create_new_rw(backup_path);
+    transition created {
+        |fs|::OpenResult::Ok { file } -> blocks? write_new(src, orig_len, file, backup_path),
+        _ -> blocks? check_existing(orig_len, backup_path)
+    }
+    machine write_new(
+        src: |fs|::File,
+        orig_len: u64,
+        bf: |fs|::File,
+        backup_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let cp: bool = blocks? |io|::copy_file_range(src, 0u64, bf, 0u64, orig_len);
+        let sy: |fs|::UnitResult = blocks? |fs|::Filesystem::sync_data(bf);
+        let sy_ok: bool = match sy {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(bf);
+        transition cp && sy_ok {
+            true -> (true),
+            _ -> blocks? rm(backup_path)
+        }
+    }
+    machine rm(
+        backup_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemNamespaceMutation
+    {
+        _ = blocks? |io|::remove_path(backup_path);
+        false
+    }
+    machine check_existing(
+        orig_len: u64,
+        backup_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let opened: |fs|::OpenResult = blocks? |io|::open_ro(backup_path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? check_len(file, orig_len),
+            _ -> (false)
+        }
+    }
+    machine check_len(
+        bf: |fs|::File,
+        orig_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemMetadataQuery
+    {
+        let fl: |io|::FileLenOutcome = blocks? |io|::file_len(bf);
+        _ = blocks? |fs|::Filesystem::close(bf);
+        match fl {
+            |io|::FileLenOutcome::Ok { len } -> len == orig_len,
+            _ -> false
+        }
+    }
+}
+
+// Build `<base>.before-compact-<64-hex>.raw` into `out`.
+public machine make_compact_backup_path(
+    base: @[u8],
+    hash: @[u8; 32],
+    out: @mutable |io|::PathBuf
+) -> bool
+    reaches none
+{
+    out.len = 0u64;
+    let a: bool = |io|::append_path(out, base);
+    let b: bool = |io|::append_path(out, ".before-compact-");
+    mutable hex: [u8; 64];
+    |io|::encode_hex_32(hash, @mutable hex);
+    let c: bool = |io|::append_path(out, @hex[..]);
+    let d: bool = |io|::append_path(out, ".raw");
+    a && b && c && d
+}
+
+// Copy every record from a source CoW volume file into a newly created compact
+// CoW volume file at `stage_path` of size `target_bytes`, with updated header
+// (`generation = old_gen + 1`). Returns record count on success.
+public machine build_compact_stage(
+    src_path: @[u8],
+    src_offset: u64,
+    src_bytes: u64,
+    stage_path: @[u8],
+    target_bytes: u64,
+    target_id: @[u8; 16],
+    target_gen: u64
+) -> CopyCountOutcome
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let os: |fs|::OpenResult = blocks? |io|::open_ro(src_path);
+    transition os {
+        |fs|::OpenResult::Ok { file } -> blocks? open_dst(file, src_offset, src_bytes, stage_path, target_bytes, target_id, target_gen),
+        _ -> (CopyCountOutcome::Err)
+    }
+    machine open_dst(
+        sf: |fs|::File,
+        src_offset: u64,
+        src_bytes: u64,
+        stage_path: @[u8],
+        target_bytes: u64,
+        target_id: @[u8; 16],
+        target_gen: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let od: |fs|::OpenResult = blocks? |io|::create_trunc_rw(stage_path);
+        transition od {
+            |fs|::OpenResult::Ok { file } -> blocks? with_both(sf, src_offset, src_bytes, file, target_bytes, target_id, target_gen),
+            _ -> blocks? close_s_err(sf)
+        }
+    }
+    machine close_s_err(
+        sf: |fs|::File
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches none
+    {
+        _ = blocks? |fs|::Filesystem::close(sf);
+        CopyCountOutcome::Err
+    }
+    machine with_both(
+        sf: |fs|::File,
+        src_offset: u64,
+        src_bytes: u64,
+        df: |fs|::File,
+        target_bytes: u64,
+        target_id: @[u8; 16],
+        target_gen: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let res: CopyCountOutcome = blocks? run_copy(sf, src_offset, src_bytes, df, target_bytes, target_id, target_gen);
+        _ = blocks? |fs|::Filesystem::sync_data(df);
+        _ = blocks? |fs|::Filesystem::close(df);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        res
+    }
+    machine run_copy(
+        sf: |fs|::File,
+        src_offset: u64,
+        src_bytes: u64,
+        df: |fs|::File,
+        target_bytes: u64,
+        target_id: @[u8; 16],
+        target_gen: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    {
+        transition target_bytes >= |vol_hdr|::DATA_START && target_bytes <= 0x3fffffffffffffffu64 {
+            true -> blocks? do_set_len(sf, src_offset, src_bytes, df, target_bytes, target_id, target_gen),
+            _ -> (CopyCountOutcome::Err)
+        }
+    }
+    machine do_set_len(
+        sf: |fs|::File,
+        src_offset: u64,
+        src_bytes: u64,
+        df: |fs|::File,
+        target_bytes: u64,
+        target_id: @[u8; 16],
+        target_gen: u64
+    ) -> CopyCountOutcome
+        requires target_bytes >= |vol_hdr|::DATA_START && target_bytes <= 0x3fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    {
+        let sr: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(df, target_bytes as i64);
+        let sr_ok: bool = match sr {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        };
+        transition sr_ok {
+            true -> blocks? open_vols(sf, src_offset, src_bytes, df, target_bytes, target_id, target_gen),
+            _ -> (CopyCountOutcome::Err)
+        }
+    }
+    machine open_vols(
+        sf: |fs|::File,
+        src_offset: u64,
+        src_bytes: u64,
+        df: |fs|::File,
+        target_bytes: u64,
+        target_id: @[u8; 16],
+        target_gen: u64
+    ) -> CopyCountOutcome
+        requires target_bytes >= |vol_hdr|::DATA_START && target_bytes <= 0x3fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    {
+        mutable svol: |hvol|::HostVolume;
+        mutable dvol: |hvol|::HostVolume;
+        let svo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(sf, src_offset, src_bytes, @mutable svol);
+        let dvo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_format_cow(df, 0u64, target_bytes, target_id, target_gen, @mutable dvol);
+        let ok1: bool = match svo {
+            |hvol|::VolumeOpenOutcome::Ready -> true,
+            _ -> false
+        };
+        let ok2: bool = match dvo {
+            |hvol|::VolumeOpenOutcome::Ready -> true,
+            _ -> false
+        };
+        transition ok1 && ok2 {
+            true -> blocks? copy_eng(@mutable svol, @mutable dvol, df, target_bytes, target_id, target_gen),
+            _ -> (CopyCountOutcome::Err)
+        }
+    }
+    machine copy_eng(
+        svol: @mutable |hvol|::HostVolume,
+        dvol: @mutable |hvol|::HostVolume,
+        df: |fs|::File,
+        target_bytes: u64,
+        target_id: @[u8; 16],
+        target_gen: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        mutable seng: |heng|::Engine;
+        mutable deng: |heng|::Engine;
+        let svid: [u8; 16] = svol.volume_id;
+        let spages: u64 = svol.engine_pages;
+        let dvid: [u8; 16] = dvol.volume_id;
+        let dpages: u64 = dvol.engine_pages;
+        let eo1: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable seng, svol, @svid, spages);
+        let eo2: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable deng, dvol, @dvid, dpages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable deng);
+        let ok1: bool = match eo1 {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        let ok2: bool = match eo2 {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        let ok3: bool = match bw {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        transition ok1 && ok2 && ok3 {
+            true -> blocks? do_cp(@seng, svol, @mutable deng, dvol, df, target_bytes, target_id, target_gen),
+            _ -> (CopyCountOutcome::Err)
+        }
+    }
+    machine do_cp(
+        seng: @|heng|::Engine,
+        svol: @mutable |hvol|::HostVolume,
+        deng: @mutable |heng|::Engine,
+        dvol: @mutable |hvol|::HostVolume,
+        df: |fs|::File,
+        target_bytes: u64,
+        target_id: @[u8; 16],
+        target_gen: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let cp: bool = blocks? |hst|::engine_copy_all(seng, svol, deng, dvol);
+        transition cp {
+            true -> blocks? commit_dst(deng, dvol, df, target_bytes, target_id, target_gen),
+            _ -> (CopyCountOutcome::Err)
+        }
+    }
+    machine commit_dst(
+        deng: @mutable |heng|::Engine,
+        dvol: @mutable |hvol|::HostVolume,
+        df: |fs|::File,
+        target_bytes: u64,
+        target_id: @[u8; 16],
+        target_gen: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let cm: |heng|::TxOutcome = blocks? |heng|::engine_commit(deng, dvol);
+        let ok: bool = match cm {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        transition ok {
+            true -> blocks? finalize_hdr(deng, dvol, df, target_bytes, target_id, target_gen),
+            _ -> (CopyCountOutcome::Err)
+        }
+    }
+    machine finalize_hdr(
+        deng: @|heng|::Engine,
+        dvol: @mutable |hvol|::HostVolume,
+        df: |fs|::File,
+        target_bytes: u64,
+        target_id: @[u8; 16],
+        target_gen: u64
+    ) -> CopyCountOutcome
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let hdr: |vol_hdr|::Header = |vol_hdr|::Header {
+            id: $target_id,
+            generation: target_gen,
+            region_bytes: target_bytes,
+            length: dvol.header_length,
+            ready: true
+        };
+        let pub_ok: bool = match target_bytes >= |vol_hdr|::DATA_START {
+            true -> blocks? |hvol|::publish_headers(df, 0u64, @hdr),
+            false -> false
+        };
+        transition pub_ok {
+            true -> blocks? engine_count_all(deng, dvol),
+            _ -> (CopyCountOutcome::Err)
+        }
+    }
+}
+
+// Cold-verify published volume at `(image_path, offset, target_bytes)` against
+// `stage_path` (at offset 0, size `target_bytes`), and verify volume id/extent
+// and trailing guard bytes if `suffix_len > 0`.
+machine cold_verify_published(
+    image_path: @[u8],
+    offset: u64,
+    target_bytes: u64,
+    expected_id: @[u8; 16],
+    stage_path: @[u8],
+    suf_path: @[u8],
+    suffix_len: u64
+) -> |hst|::OptU64
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let oa: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
+    transition oa {
+        |fs|::OpenResult::Ok { file } -> blocks? open_stage(file, offset, target_bytes, expected_id, stage_path, suf_path, suffix_len),
+        _ -> (|hst|::OptU64::Err)
+    }
+    machine open_stage(
+        af: |fs|::File,
+        offset: u64,
+        target_bytes: u64,
+        expected_id: @[u8; 16],
+        stage_path: @[u8],
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let os: |fs|::OpenResult = blocks? |io|::open_ro(stage_path);
+        transition os {
+            |fs|::OpenResult::Ok { file } -> blocks? with_both(af, offset, target_bytes, expected_id, file, suf_path, suffix_len),
+            _ -> blocks? close_a_err(af)
+        }
+    }
+    machine close_a_err(
+        af: |fs|::File
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches none
+    {
+        _ = blocks? |fs|::Filesystem::close(af);
+        |hst|::OptU64::Err
+    }
+    machine with_both(
+        af: |fs|::File,
+        offset: u64,
+        target_bytes: u64,
+        expected_id: @[u8; 16],
+        sf: |fs|::File,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let res: |hst|::OptU64 = blocks? check_all(af, offset, target_bytes, expected_id, sf, suf_path, suffix_len);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        _ = blocks? |fs|::Filesystem::close(af);
+        res
+    }
+    machine check_all(
+        af: |fs|::File,
+        offset: u64,
+        target_bytes: u64,
+        expected_id: @[u8; 16],
+        sf: |fs|::File,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let hr: |hvol|::HeaderReadOutcome = blocks? |hvol|::read_headers(af, offset, target_bytes);
+        transition hr {
+            |hvol|::HeaderReadOutcome::Ok { header } -> blocks? check_hdr(af, offset, target_bytes, expected_id, sf, @header, suf_path, suffix_len),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine check_hdr(
+        af: |fs|::File,
+        offset: u64,
+        target_bytes: u64,
+        expected_id: @[u8; 16],
+        sf: |fs|::File,
+        hdr: @|vol_hdr|::Header,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ok: bool = hdr.ready && hdr.region_bytes == target_bytes && |io|::bytes_eq(@hdr.id[..], @expected_id[..]);
+        transition ok {
+            true -> blocks? cmp_vols(af, offset, target_bytes, sf, hdr.length, suf_path, suffix_len),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine cmp_vols(
+        af: |fs|::File,
+        offset: u64,
+        target_bytes: u64,
+        sf: |fs|::File,
+        after_len: u64,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable avol: |hvol|::HostVolume;
+        mutable svol: |hvol|::HostVolume;
+        let avo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(af, offset, target_bytes, @mutable avol);
+        let svo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(sf, 0u64, target_bytes, @mutable svol);
+        let ok1: bool = match avo {
+            |hvol|::VolumeOpenOutcome::Ready -> true,
+            _ -> false
+        };
+        let ok2: bool = match svo {
+            |hvol|::VolumeOpenOutcome::Ready -> true,
+            _ -> false
+        };
+        transition ok1 && ok2 {
+            true -> blocks? cmp_eng(@mutable avol, @mutable svol, af, offset, target_bytes, after_len, suf_path, suffix_len),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine cmp_eng(
+        avol: @mutable |hvol|::HostVolume,
+        svol: @mutable |hvol|::HostVolume,
+        af: |fs|::File,
+        offset: u64,
+        target_bytes: u64,
+        after_len: u64,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable aeng: |heng|::Engine;
+        mutable seng: |heng|::Engine;
+        let avid: [u8; 16] = avol.volume_id;
+        let apages: u64 = avol.engine_pages;
+        let svid: [u8; 16] = svol.volume_id;
+        let spages: u64 = svol.engine_pages;
+        let eo1: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable aeng, avol, @avid, apages);
+        let eo2: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable seng, svol, @svid, spages);
+        let ok1: bool = match eo1 {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        let ok2: bool = match eo2 {
+            |heng|::TxOutcome::Ok -> true,
+            _ -> false
+        };
+        transition ok1 && ok2 {
+            true -> blocks? run_cmp(@aeng, avol, @seng, svol, af, offset, target_bytes, after_len, suf_path, suffix_len),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine run_cmp(
+        aeng: @|heng|::Engine,
+        avol: @mutable |hvol|::HostVolume,
+        seng: @|heng|::Engine,
+        svol: @mutable |hvol|::HostVolume,
+        af: |fs|::File,
+        offset: u64,
+        target_bytes: u64,
+        after_len: u64,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let eq: bool = blocks? |hst|::engine_compare_all(aeng, avol, seng, svol, false);
+        transition eq && offset <= 0x3fffffffffffffffu64 && target_bytes <= 0x3fffffffffffffffu64 && suffix_len <= 0x3fffffffffffffffu64 {
+            true -> blocks? chk_suffix(af, offset + target_bytes, after_len, suf_path, suffix_len),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine chk_suffix(
+        af: |fs|::File,
+        pos: u64,
+        after_len: u64,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition suffix_len == 0u64 {
+            true -> (|hst|::OptU64::Some { value: after_len }),
+            _ -> blocks? open_suf(af, pos, after_len, suf_path, suffix_len)
+        }
+    }
+    machine open_suf(
+        af: |fs|::File,
+        pos: u64,
+        after_len: u64,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let os: |fs|::OpenResult = blocks? |io|::open_ro(suf_path);
+        transition os {
+            |fs|::OpenResult::Ok { file } -> blocks? cmp_suf(af, pos, after_len, file, suffix_len),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine cmp_suf(
+        af: |fs|::File,
+        pos: u64,
+        after_len: u64,
+        suf: |fs|::File,
+        suffix_len: u64
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        mutable b1: [u8; 4096];
+        mutable b2: [u8; 4096];
+        let ok: bool = blocks? loop_suf(af, pos, suf, 0u64, suffix_len, @mutable b1, @mutable b2);
+        _ = blocks? |fs|::Filesystem::close(suf);
+        match ok {
+            true -> |hst|::OptU64::Some { value: after_len },
+            false -> |hst|::OptU64::Err
+        }
+    }
+    machine loop_suf(
+        af: |fs|::File,
+        pos: u64,
+        suf: |fs|::File,
+        done: u64,
+        total: u64,
+        b1: @mutable [u8; 4096],
+        b2: @mutable [u8; 4096]
+    ) -> bool
+        requires done <= total
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        transition done < total && pos <= 0x3fffffffffffffffu64 && total <= 0x3fffffffffffffffu64 {
+            true -> blocks? step_suf(af, pos, suf, done, total, b1, b2),
+            _ -> (done == total)
+        }
+    }
+    machine step_suf(
+        af: |fs|::File,
+        pos: u64,
+        suf: |fs|::File,
+        done: u64,
+        total: u64,
+        b1: @mutable [u8; 4096],
+        b2: @mutable [u8; 4096]
+    ) -> bool
+        requires done < total && pos <= 0x3fffffffffffffffu64 && total <= 0x3fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        let rem: u64 = total - done;
+        let n: u64 = match rem > 4096u64 {
+            true -> 4096u64,
+            false -> rem
+        };
+        let r1: bool = blocks? |io|::read_exact_at(af, @mutable b1[..], n, pos + done);
+        let r2: bool = blocks? |io|::read_exact_at(suf, @mutable b2[..], n, done);
+        let eq: bool = r1 && r2 && |io|::bytes_eq(@b1[0..n], @b2[0..n]);
+        transition eq {
+            true -> blocks? loop_suf(af, pos, suf, done + n, total, b1, b2),
+            _ -> (false)
+        }
+    }
+}
+
+// Publish `stage_path` (size `new_bytes`) into `image_path` at `offset` (replacing
+// `old_bytes`), preserving any trailing bytes after `offset + old_bytes`, then
+// cold-verify. Restores `image_path` from `backup_path` on failure.
+public machine publish_stage_and_verify(
+    image_path: @[u8],
+    offset: u64,
+    old_bytes: u64,
+    new_bytes: u64,
+    orig_len: u64,
+    old_logical_len: u64,
+    expected_id: @[u8; 16],
+    record_count: u64,
+    stage_path: @[u8],
+    backup_path: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable suf_path: |io|::PathBuf;
+    let ok_sp: bool = |io|::make_sibling_path(image_path, ".suf.tmp", @mutable suf_path);
+    transition ok_sp && suf_path.len <= |io|::PATH_CAP && new_bytes >= old_bytes && offset <= 0x1fffffffffffffffu64 && old_bytes <= 0x1fffffffffffffffu64
+            && new_bytes <= 0x1fffffffffffffffu64 && orig_len <= 0x1fffffffffffffffu64 {
+        true ->
+            blocks? calc_pub(image_path, offset, old_bytes, new_bytes, orig_len, old_logical_len, expected_id, record_count, stage_path, backup_path, @suf_path),
+        _ -> (false)
+    }
+    machine calc_pub(
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64,
+        orig_len: u64,
+        old_logical_len: u64,
+        expected_id: @[u8; 16],
+        record_count: u64,
+        stage_path: @[u8],
+        backup_path: @[u8],
+        suf_path: @|io|::PathBuf
+    ) -> bool
+        requires suf_path.len <= |io|::PATH_CAP
+            && new_bytes >= old_bytes
+            && offset <= 0x1fffffffffffffffu64
+            && old_bytes <= 0x1fffffffffffffffu64
+            && new_bytes <= 0x1fffffffffffffffu64
+            && orig_len <= 0x1fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let suffix_len: u64 = match offset + old_bytes <= orig_len {
+            true -> orig_len - (offset + old_bytes),
+            false -> 0u64
+        };
+        blocks? do_publish(
+            image_path,
+            offset,
+            old_bytes,
+            new_bytes,
+            orig_len,
+            old_logical_len,
+            expected_id,
+            record_count,
+            stage_path,
+            backup_path,
+            suf_path,
+            suffix_len
+        )
+    }
+    machine do_publish(
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64,
+        orig_len: u64,
+        old_logical_len: u64,
+        expected_id: @[u8; 16],
+        record_count: u64,
+        stage_path: @[u8],
+        backup_path: @[u8],
+        suf_path: @|io|::PathBuf,
+        suffix_len: u64
+    ) -> bool
+        requires suf_path.len <= |io|::PATH_CAP
+            && new_bytes >= old_bytes
+            && offset <= 0x1fffffffffffffffu64
+            && old_bytes <= 0x1fffffffffffffffu64
+            && new_bytes <= 0x1fffffffffffffffu64
+            && orig_len <= 0x1fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let saved: bool = match new_bytes != old_bytes && suffix_len > 0u64 {
+            true -> blocks? save_suffix(image_path, offset + old_bytes, @suf_path.bytes[0..suf_path.len], suffix_len),
+            false -> true
+        };
+        let wrote: bool = match saved {
+            true -> blocks? write_out(image_path, offset, old_bytes, new_bytes, orig_len, stage_path, @suf_path.bytes[0..suf_path.len], suffix_len),
+            false -> false
+        };
+        let verify_len: u64 = match new_bytes != old_bytes {
+            true -> suffix_len,
+            false -> 0u64
+        };
+        let vr: |hst|::OptU64 = match wrote {
+            true -> blocks? cold_verify_published(image_path, offset, new_bytes, expected_id, stage_path, @suf_path.bytes[0..suf_path.len], verify_len),
+            false -> |hst|::OptU64::Err
+        };
+        _ = blocks? |io|::remove_path(@suf_path.bytes[0..suf_path.len]);
+        transition vr {
+            |hst|::OptU64::Some { value as after_len } -> done_ok(record_count, old_logical_len, after_len),
+            _ -> blocks? restore_backup(image_path, backup_path, orig_len)
+        }
+    }
+    machine done_ok(
+        record_count: u64,
+        old_len: u64,
+        after_len: u64
+    ) -> bool
+        reaches |proc_auth|::StandardOutput
+    {
+        |io|::out_str("VERIFIED: ");
+        |io|::out_u64(record_count);
+        |io|::out_str(" prepared records; engine bytes ");
+        |io|::out_u64(old_len);
+        |io|::out_str(" -> ");
+        |io|::out_u64(after_len);
+        |io|::out_nl();
+        true
+    }
+    machine save_suffix(
+        image_path: @[u8],
+        src_off: u64,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oa: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
+        transition oa {
+            |fs|::OpenResult::Ok { file as af } -> blocks? create_suf(af, src_off, suf_path, suffix_len),
+            _ -> (false)
+        }
+    }
+    machine create_suf(
+        af: |fs|::File,
+        src_off: u64,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ob: |fs|::OpenResult = blocks? |io|::create_trunc_rw(suf_path);
+        transition ob {
+            |fs|::OpenResult::Ok { file as bf } -> blocks? cp_suf(af, src_off, bf, suffix_len),
+            _ -> blocks? close_1_false(af)
+        }
+    }
+    machine close_1_false(
+        f: |fs|::File
+    ) -> bool
+        blocks?
+        terminates?
+        reaches none
+    {
+        _ = blocks? |fs|::Filesystem::close(f);
+        false
+    }
+    machine cp_suf(
+        af: |fs|::File,
+        src_off: u64,
+        bf: |fs|::File,
+        suffix_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let ok: bool = blocks? |io|::copy_file_range(af, src_off, bf, 0u64, suffix_len);
+        _ = blocks? |fs|::Filesystem::close(bf);
+        _ = blocks? |fs|::Filesystem::close(af);
+        ok
+    }
+    machine write_out(
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64,
+        orig_len: u64,
+        stage_path: @[u8],
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> bool
+        requires new_bytes >= old_bytes
+            && offset <= 0x1fffffffffffffffu64
+            && old_bytes <= 0x1fffffffffffffffu64
+            && new_bytes <= 0x1fffffffffffffffu64
+            && orig_len <= 0x1fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oi: |fs|::OpenResult = blocks? |io|::open_rw(image_path);
+        transition oi {
+            |fs|::OpenResult::Ok { file as img } -> blocks? open_st(img, offset, old_bytes, new_bytes, orig_len, stage_path, suf_path, suffix_len),
+            _ -> (false)
+        }
+    }
+    machine open_st(
+        img: |fs|::File,
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64,
+        orig_len: u64,
+        stage_path: @[u8],
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> bool
+        requires new_bytes >= old_bytes
+            && offset <= 0x1fffffffffffffffu64
+            && old_bytes <= 0x1fffffffffffffffu64
+            && new_bytes <= 0x1fffffffffffffffu64
+            && orig_len <= 0x1fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let os: |fs|::OpenResult = blocks? |io|::open_ro(stage_path);
+        transition os {
+            |fs|::OpenResult::Ok { file as st } -> blocks? do_wr(img, offset, old_bytes, new_bytes, orig_len, st, suf_path, suffix_len),
+            _ -> blocks? close_1_false(img)
+        }
+    }
+    machine do_wr(
+        img: |fs|::File,
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64,
+        orig_len: u64,
+        st: |fs|::File,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> bool
+        requires new_bytes >= old_bytes
+            && offset <= 0x1fffffffffffffffu64
+            && old_bytes <= 0x1fffffffffffffffu64
+            && new_bytes <= 0x1fffffffffffffffu64
+            && orig_len <= 0x1fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let delta: u64 = new_bytes - old_bytes;
+        let rs_ok: bool = match delta > 0u64 {
+            true -> blocks? resize_and_write_suf(img, orig_len + delta, offset + new_bytes, suf_path, suffix_len),
+            false -> true
+        };
+        let cp_ok: bool = match rs_ok {
+            true -> blocks? |io|::copy_file_range(st, 0u64, img, offset, new_bytes),
+            false -> false
+        };
+        let sy: |fs|::UnitResult = blocks? |fs|::Filesystem::sync_data(img);
+        let sy_ok: bool = match sy {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(st);
+        _ = blocks? |fs|::Filesystem::close(img);
+        cp_ok && sy_ok
+    }
+    machine resize_and_write_suf(
+        img: |fs|::File,
+        target_len: u64,
+        dst_off: u64,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> bool
+        requires target_len <= 0x3fffffffffffffffu64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let sr: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(img, target_len as i64);
+        let ok: bool = match sr {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        };
+        transition ok && suffix_len > 0u64 {
+            true -> blocks? wr_suf(img, dst_off, suf_path, suffix_len),
+            _ -> (ok)
+        }
+    }
+    machine wr_suf(
+        img: |fs|::File,
+        dst_off: u64,
+        suf_path: @[u8],
+        suffix_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let os: |fs|::OpenResult = blocks? |io|::open_ro(suf_path);
+        transition os {
+            |fs|::OpenResult::Ok { file as sf } -> blocks? cp_close(sf, img, dst_off, suffix_len),
+            _ -> (false)
+        }
+    }
+    machine cp_close(
+        sf: |fs|::File,
+        img: |fs|::File,
+        dst_off: u64,
+        suffix_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let ok: bool = blocks? |io|::copy_file_range(sf, 0u64, img, dst_off, suffix_len);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        ok
+    }
+    machine restore_backup(
+        image_path: @[u8],
+        backup_path: @[u8],
+        orig_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oi: |fs|::OpenResult = blocks? |io|::open_rw(image_path);
+        let ob: |fs|::OpenResult = blocks? |io|::open_ro(backup_path);
+        blocks? do_restore(oi, ob, orig_len)
+    }
+    machine do_restore(
+        oi: |fs|::OpenResult,
+        ob: |fs|::OpenResult,
+        orig_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation
+    {
+        transition oi {
+            |fs|::OpenResult::Ok { file as img } -> blocks? with_img(img, ob, orig_len),
+            _ -> blocks? close_b_err(ob)
+        }
+    }
+    machine close_b_err(
+        ob: |fs|::OpenResult
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError
+    {
+        transition ob {
+            |fs|::OpenResult::Ok { file as bf } -> blocks? close_bf_err(bf),
+            _ -> fail_msg()
+        }
+    }
+    machine close_bf_err(
+        bf: |fs|::File
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError
+    {
+        _ = blocks? |fs|::Filesystem::close(bf);
+        fail_msg()
+    }
+    machine with_img(
+        img: |fs|::File,
+        ob: |fs|::OpenResult,
+        orig_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation
+    {
+        transition ob {
+            |fs|::OpenResult::Ok { file as bf } -> blocks? rest_both(img, bf, orig_len),
+            _ -> blocks? close_img_err(img)
+        }
+    }
+    machine close_img_err(
+        img: |fs|::File
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError
+    {
+        _ = blocks? |fs|::Filesystem::close(img);
+        fail_msg()
+    }
+    machine rest_both(
+        img: |fs|::File,
+        bf: |fs|::File,
+        orig_len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation
+    {
+        let sl_res: |fs|::UnitResult = match orig_len <= 0x3fffffffffffffffu64 {
+            true -> blocks? |fs|::Filesystem::set_len(img, orig_len as i64),
+            false -> |fs|::UnitResult::Ok
+        };
+        _ = blocks? |io|::copy_file_range(bf, 0u64, img, 0u64, orig_len);
+        _ = blocks? |fs|::Filesystem::sync_data(img);
+        _ = blocks? |fs|::Filesystem::close(bf);
+        _ = blocks? |fs|::Filesystem::close(img);
+        fail_msg()
+    }
+    machine fail_msg(
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line("publish/verify failed; restored original image from backup");
+        false
+    }
+}
+
+// `compact IMAGE OFFSET BYTES` and `grow IMAGE OFFSET OLD_BYTES NEW_BYTES`.
+public machine cmd_compact_or_grow(
+    image_path: @[u8],
+    offset: u64,
+    old_bytes: u64,
+    new_bytes: u64
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let g: |vol_hdr|::GeometryOutcome = |vol_hdr|::geometry(new_bytes);
+    let g_ok: bool = match g {
+        |vol_hdr|::GeometryOutcome::Ok -> true,
+        _ -> false
+    };
+    transition new_bytes >= old_bytes && g_ok {
+        true -> blocks? open_src(image_path, offset, old_bytes, new_bytes),
+        _ -> fail("compact/grow: invalid target extent")
+    }
+    machine fail(
+        msg: @[u8]
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+    machine open_src(
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oa: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> blocks? inspect_and_backup(file, image_path, offset, old_bytes, new_bytes),
+            _ -> fail("compact/grow: cannot open image")
+        }
+    }
+    machine inspect_and_backup(
+        f: |fs|::File,
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let fl: |io|::FileLenOutcome = blocks? |io|::file_len(f);
+        let hr: |hvol|::HeaderReadOutcome = blocks? |hvol|::read_headers(f, offset, old_bytes);
+        let ok: bool = blocks? run_with_hdr(f, fl, hr, image_path, offset, old_bytes, new_bytes);
+        ok
+    }
+    machine run_with_hdr(
+        f: |fs|::File,
+        fl: |io|::FileLenOutcome,
+        hr: |hvol|::HeaderReadOutcome,
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition fl {
+            |io|::FileLenOutcome::Ok { len as orig_len } -> blocks? chk_hdr(f, orig_len, hr, image_path, offset, old_bytes, new_bytes),
+            _ -> blocks? close_fail(f, "compact/grow: cannot stat image")
+        }
+    }
+    machine close_fail(
+        f: |fs|::File,
+        msg: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError
+    {
+        _ = blocks? |fs|::Filesystem::close(f);
+        fail(msg)
+    }
+    machine chk_hdr(
+        f: |fs|::File,
+        orig_len: u64,
+        hr: |hvol|::HeaderReadOutcome,
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition hr {
+            |hvol|::HeaderReadOutcome::Ok { header } -> blocks? do_backup(f, orig_len, @header, image_path, offset, old_bytes, new_bytes),
+            _ -> blocks? close_fail(f, "compact/grow: invalid volume header")
+        }
+    }
+    machine do_backup(
+        f: |fs|::File,
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ready: bool = hdr.ready && hdr.length > 0u64 && offset <= orig_len && old_bytes <= orig_len - offset;
+        transition ready {
+            true -> blocks? hash_and_bak(f, orig_len, hdr, image_path, offset, old_bytes, new_bytes),
+            _ -> blocks? close_fail(f, "compact/grow: cannot compact incomplete volume")
+        }
+    }
+    machine hash_and_bak(
+        f: |fs|::File,
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let h: |io|::HashOutcome = blocks? |io|::hash_file_blake3(f, orig_len);
+        transition h {
+            |io|::HashOutcome::Ok { digest, total_len } -> blocks? mk_bak(f, orig_len, hdr, @digest, image_path, offset, old_bytes, new_bytes),
+            _ -> blocks? close_fail(f, "compact/grow: failed hashing image")
+        }
+    }
+    machine mk_bak(
+        f: |fs|::File,
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        digest: @[u8; 32],
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable bak: |io|::PathBuf;
+        mutable stg: |io|::PathBuf;
+        let ok1: bool = make_compact_backup_path(image_path, digest, @mutable bak);
+        let ok2: bool = |io|::make_sibling_path(image_path, ".stage.tmp", @mutable stg);
+        let bak_ok: bool = match ok1 && ok2 && bak.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP {
+            true -> blocks? create_or_verify_backup(f, orig_len, digest, @bak.bytes[0..bak.len]),
+            false -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(f);
+        transition bak_ok && bak.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP {
+            true -> blocks? run_stage(orig_len, hdr, @bak, @stg, image_path, offset, old_bytes, new_bytes),
+            _ -> fail("compact/grow: backup failed or existing backup differs")
+        }
+    }
+    machine run_stage(
+        orig_len: u64,
+        hdr: @|vol_hdr|::Header,
+        bak: @|io|::PathBuf,
+        stg: @|io|::PathBuf,
+        image_path: @[u8],
+        offset: u64,
+        old_bytes: u64,
+        new_bytes: u64
+    ) -> bool
+        requires bak.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        |io|::out_str("COMPACT: backup ");
+        |io|::out_str(@bak.bytes[0..bak.len]);
+        |io|::out_nl();
+        let next_gen: u64 = match hdr.generation < 0xffffffffffffffffu64 {
+            true -> hdr.generation + 1u64,
+            false -> 1u64
+        };
+        let id: [u8; 16] = hdr.id;
+        let cr: CopyCountOutcome = blocks? build_compact_stage(image_path, offset, old_bytes, @stg.bytes[0..stg.len], new_bytes, @id, next_gen);
+        let ok: bool = match cr {
+            CopyCountOutcome::Ok { count } ->
+                blocks? publish_stage_and_verify(
+                    image_path,
+                    offset,
+                    old_bytes,
+                    new_bytes,
+                    orig_len,
+                    hdr.length,
+                    @id,
+                    count,
+                    @stg.bytes[0..stg.len],
+                    @bak.bytes[0..bak.len]
+                ),
+            CopyCountOutcome::Err -> fail("compact/grow: failed rebuilding CoW records")
+        };
+        _ = blocks? |io|::remove_path(@stg.bytes[0..stg.len]);
+        ok
+    }
+}
+
+// --- Seed helper operating directly on an open write tx in `eng` ---

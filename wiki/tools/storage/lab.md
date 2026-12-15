@@ -26,8 +26,14 @@ same source compiles natively for Windows, Linux, and macOS with zero Rust or
 - `host_store.omg`: Tree scan/copy/compare utilities, streaming chunked object
   publication, metadata/path/subtree copy, reachability collection, and
   `Matrix` configuration codec (`CTHMAT01`/`CTHMAT02`).
-- `ops_install.omg`: `compact`, `grow`, `install`, `upgrade-hierarchy`,
-  `inspect-hierarchy`, and `seed`.
+- [Install commands](../../../tools/storage/lab/install/commands.omg) coordinate
+  scratch copies, upgrades and hierarchy inspection. Follow the data through
+  [seeding](../../../tools/storage/lab/install/seed.omg),
+  [labels](../../../tools/storage/lab/install/labels.omg),
+  [hierarchy](../../../tools/storage/lab/install/hierarchy.omg) and
+  [realm programs](../../../tools/storage/lab/install/realms.omg).
+  [Compaction](../../../tools/storage/lab/install/compact.omg) handles backup,
+  resizing, publication and cold verification.
 - `ops_fixtures.omg`: `capacity-fixture`, `failure-fixture`,
   `startup-path-fixture`, and `configure-fixture`.
 - `ops_verify.omg`: `verify-guest`, `verify-objects`, `verify-retention`,

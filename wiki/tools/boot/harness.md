@@ -23,6 +23,21 @@ A warm `--boot` verifies the UEFI image against the compiler and builder executa
 
 For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
 
+## Follow a boot in code
+
+1. [main.omg](../../../tools/boot/harness/main.omg) parses the command.
+   [modes.omg](../../../tools/boot/harness/modes.omg) selects the profile,
+   expected marker, disk lifetime and window policy.
+2. [cmd_boot](../../../tools/boot/harness/boot.omg) prepares the image
+   and resolves firmware. In the same file, `dispatch_qemu` selects the
+   first matching workload. Start there when adding a mode.
+3. Each [workload](../../../tools/boot/harness/workloads/) owns its
+   own sequence of boots, inputs and checks. For example, follow
+   [matrix-desktop-test](../../../tools/boot/harness/workloads/matrix.omg)
+   through the first launch and the cold restart.
+4. [qemu.omg](../../../tools/boot/harness/qemu.omg) encodes the drive,
+   firmware and audio arguments for the [QEMU runner](../../../tools/boot/qemu/).
+
 ## VS Code launches
 
 Select **QEMU** or **Windows** in [Run and Debug](../../../.vscode/launch.json).

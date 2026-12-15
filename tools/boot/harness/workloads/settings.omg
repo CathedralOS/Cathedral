@@ -1,0 +1,405 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use image/bundle.omg as bnd;
+use projects/tools.omg as reg;
+use util.omg as u;
+use qemu.omg;
+
+public machine run_settings_boots<'a>(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    qr_bin: @[u8],
+    out_dir: @'a[u8],
+    timeout_ms: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    lib_root: @[u8],
+    oa: @'a |qemu|::OvmfArgs,
+    staged: @|bnd|::StageResult,
+    disk_arg: @'a[u8]
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable vcli: |u|::PathBuf;
+    mutable font_hex: |u|::PathBuf;
+    mutable spec1: |u|::PathBuf;
+    mutable spec2: |u|::PathBuf;
+    mutable spec3: |u|::PathBuf;
+    mutable exp_p: |u|::PathBuf;
+    let ok_p: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli)) && |u|::p_join(
+        repo,
+        "source/platform/libraries/bitmap-font/font.hex",
+        @mutable font_hex
+    ) && |u|::p_set(@mutable spec1, "0,0,0|") && |u|::p_append(@mutable spec1, |u|::pslice(@font_hex)) && |u|::p_set(@mutable spec2, "2,0,0|")
+        && |u|::p_append(@mutable spec2, |u|::pslice(@font_hex)) && |u|::p_set(@mutable spec3, "3,0,0|") && |u|::p_append(
+        @mutable spec3,
+        |u|::pslice(@font_hex)
+    ) && |u|::p_join(out_dir, "expected.raw", @mutable exp_p);
+    transition ok_p {
+        true ->
+            blocks? run_three(
+                repo,
+                qr_bin,
+                |u|::pslice(@vcli),
+                out_dir,
+                timeout_ms,
+                memory_mib,
+                qemu_exe,
+                oa,
+                staged.has_disk,
+                |u|::pslice(@staged.disk_path),
+                disk_arg,
+                |u|::pslice(@spec1),
+                |u|::pslice(@spec2),
+                |u|::pslice(@spec3),
+                |u|::pslice(@exp_p)
+            ),
+        false -> |u|::fail("boot: failed preparing desktop-settings paths or volume-cli")
+    }
+
+    machine run_three<'b>(
+        repo: @[u8],
+        qr_bin: @[u8],
+        vcli: @[u8],
+        out_dir: @'b[u8],
+        timeout_ms: @'b[u8],
+        memory_mib: @'b[u8],
+        qemu_exe: @'b[u8],
+        oa: @'b |qemu|::OvmfArgs,
+        has_disk: bool,
+        disk_p: @'b[u8],
+        disk_arg: @'b[u8],
+        spec1: @'b[u8],
+        spec2: @'b[u8],
+        spec3: @'b[u8],
+        exp_p: @'b[u8]
+    ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+    {
+        let pre1: [@'b[u8]; 4] = ["--run-settings-test", out_dir, timeout_ms, spec1];
+        let rc1: i32 = blocks? |qemu|::spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+        transition rc1 == 0 {
+            true -> {
+                let pre2: [@'b[u8]; 4] = ["--run-settings-test", out_dir, timeout_ms, spec2];
+                let rc2: i32 = blocks? |qemu|::spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                transition rc2 == 0 {
+                    true -> {
+                        let pre3: [@'b[u8]; 4] = ["--run-settings-test", out_dir, timeout_ms, spec3];
+                        let rc3: i32 = blocks? |qemu|::spawn_with_qemu(qr_bin, @pre3[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                        transition rc3 == 0 {
+                            true -> {
+                                let env: [@'b[u8]; 0] = [];
+                                let av_g: [@'b[u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "33554432"];
+                                blocks? |u|::spawn_inherit(vcli, @av_g[..], repo, @env[..])
+                            },
+                            false -> rc3
+                        }
+                    },
+                    false -> rc2
+                }
+            },
+            false -> rc1
+        }
+    }
+}
+
+public machine run_hierarchy_boots<'a>(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    qr_bin: @[u8],
+    out_dir: @'a[u8],
+    timeout_ms: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    lib_root: @[u8],
+    oa: @'a |qemu|::OvmfArgs,
+    staged: @|bnd|::StageResult,
+    disk_arg: @'a[u8]
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable dr_bin: |u|::PathBuf;
+    mutable vcli: |u|::PathBuf;
+    mutable slab_bin: |u|::PathBuf;
+    mutable font_hex: |u|::PathBuf;
+    mutable exp_p: |u|::PathBuf;
+    mutable base_p: |u|::PathBuf;
+    let ok_p: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 5, @mutable dr_bin)) && (blocks? |reg|::ensure_tool(
+        repo,
+        compiler,
+        target,
+        lib_root,
+        26,
+        @mutable vcli
+    )) && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 27, @mutable slab_bin)) && |u|::p_join(
+        repo,
+        "source/platform/libraries/bitmap-font/font.hex",
+        @mutable font_hex
+    ) && |u|::p_join(out_dir, "expected.raw", @mutable exp_p) && |u|::p_join(out_dir, "before-hierarchy.raw", @mutable base_p);
+    transition ok_p {
+        true ->
+            blocks? run_three(
+                repo,
+                |u|::pslice(@dr_bin),
+                qr_bin,
+                |u|::pslice(@vcli),
+                |u|::pslice(@slab_bin),
+                out_dir,
+                timeout_ms,
+                |u|::pslice(@font_hex),
+                memory_mib,
+                qemu_exe,
+                oa,
+                staged.has_disk,
+                |u|::pslice(@staged.disk_path),
+                disk_arg,
+                |u|::pslice(@exp_p),
+                |u|::pslice(@base_p)
+            ),
+        false -> |u|::fail("boot: failed preparing desktop-hierarchy paths or tools")
+    }
+
+    machine run_three<'b>(
+        repo: @[u8],
+        dr_bin: @[u8],
+        qr_bin: @[u8],
+        vcli: @[u8],
+        slab_bin: @[u8],
+        out_dir: @'b[u8],
+        timeout_ms: @'b[u8],
+        font_hex: @'b[u8],
+        memory_mib: @'b[u8],
+        qemu_exe: @'b[u8],
+        oa: @'b |qemu|::OvmfArgs,
+        has_disk: bool,
+        disk_p: @'b[u8],
+        disk_arg: @'b[u8],
+        exp_p: @'b[u8],
+        base_p: @'b[u8]
+    ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        // Boot 1: establish a real 1-user desktop fixture.
+        let pre0: [@'b[u8]; 7] = [
+            "--run",
+            out_dir,
+            timeout_ms,
+            font_hex,
+            "-",
+            "default",
+            "0,1,0,8,80,0,0,0||"
+        ];
+        let rc0: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre0[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+        transition rc0 == 0 {
+            true ->
+                match blocks? |u|::copy_file(disk_p, base_p) {
+                    true -> {
+                        let rc_ren: i32 = blocks? run_variant(
+                            repo,
+                            qr_bin,
+                            vcli,
+                            slab_bin,
+                            out_dir,
+                            timeout_ms,
+                            memory_mib,
+                            qemu_exe,
+                            oa,
+                            has_disk,
+                            disk_p,
+                            disk_arg,
+                            exp_p,
+                            "renamed"
+                        );
+                        transition rc_ren == 0 {
+                            true ->
+                                match blocks? |u|::copy_file(base_p, disk_p) {
+                                    true ->
+                                        blocks? run_variant(
+                                            repo,
+                                            qr_bin,
+                                            vcli,
+                                            slab_bin,
+                                            out_dir,
+                                            timeout_ms,
+                                            memory_mib,
+                                            qemu_exe,
+                                            oa,
+                                            has_disk,
+                                            disk_p,
+                                            disk_arg,
+                                            exp_p,
+                                            "missing"
+                                        ),
+                                    false -> |u|::fail("boot: failed restoring before-hierarchy.raw")
+                                },
+                            false -> rc_ren
+                        }
+                    },
+                    false -> |u|::fail("boot: failed snapshotting before-hierarchy.raw")
+                },
+            false -> rc0
+        }
+    }
+
+    machine run_variant<'c>(
+        repo: @[u8],
+        qr_bin: @[u8],
+        vcli: @[u8],
+        slab_bin: @[u8],
+        out_dir: @'c[u8],
+        timeout_ms: @'c[u8],
+        memory_mib: @'c[u8],
+        qemu_exe: @'c[u8],
+        oa: @'c |qemu|::OvmfArgs,
+        has_disk: bool,
+        disk_p: @'c[u8],
+        disk_arg: @'c[u8],
+        exp_p: @'c[u8],
+        kind: @'c[u8]
+    ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks?
+        terminates?
+        reaches |launch_auth|::ProgramLaunch
+    {
+        let env: [@'c[u8]; 0] = [];
+        let av_cfg: [@'c[u8]; 5] = ["configure-fixture", disk_p, "4096", "33554432", kind];
+        let rc_cfg: i32 = blocks? |u|::spawn_inherit(vcli, @av_cfg[..], repo, @env[..]);
+        transition rc_cfg == 0 {
+            true -> {
+                // An installer rerun must preserve the owner's edited hierarchy/configuration.
+                let av_upg: [@'c[u8]; 6] = [
+                    "engines",
+                    "volume",
+                    "upgrade-hierarchy",
+                    disk_p,
+                    "4096",
+                    "33554432"
+                ];
+                let rc_upg: i32 = blocks? |u|::spawn_inherit(slab_bin, @av_upg[..], repo, @env[..]);
+                transition rc_upg == 0 {
+                    true -> {
+                        let pre: [@'c[u8]; 4] = ["--run-hierarchy-test", out_dir, timeout_ms, kind];
+                        let rc_q: i32 = blocks? |qemu|::spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                        transition rc_q == 0 {
+                            true -> {
+                                let av_g: [@'c[u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "33554432"];
+                                blocks? |u|::spawn_inherit(vcli, @av_g[..], repo, @env[..])
+                            },
+                            false -> rc_q
+                        }
+                    },
+                    false -> rc_upg
+                }
+            },
+            false -> rc_cfg
+        }
+    }
+}
+
+public machine run_lock_boots<'a>(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    qr_bin: @[u8],
+    out_dir: @'a[u8],
+    timeout_ms: @'a[u8],
+    memory_mib: @'a[u8],
+    qemu_exe: @'a[u8],
+    lib_root: @[u8],
+    oa: @'a |qemu|::OvmfArgs,
+    staged: @|bnd|::StageResult,
+    disk_arg: @'a[u8]
+) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable vcli: |u|::PathBuf;
+    mutable font_hex: |u|::PathBuf;
+    mutable exp_p: |u|::PathBuf;
+    mutable extra0: |u|::PathBuf;
+    mutable extra1: |u|::PathBuf;
+    let ok_t: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli)) && |u|::p_join(
+        repo,
+        "source/platform/libraries/bitmap-font/font.hex",
+        @mutable font_hex
+    ) && |u|::p_join(out_dir, "expected.raw", @mutable exp_p) && |u|::p_set(@mutable extra0, "0|") && |u|::p_append(@mutable extra0, |u|::pslice(@font_hex))
+        && |u|::p_set(@mutable extra1, "1|") && |u|::p_append(@mutable extra1, |u|::pslice(@font_hex));
+    transition ok_t {
+        true ->
+            blocks? run_all(
+                repo,
+                qr_bin,
+                |u|::pslice(@vcli),
+                out_dir,
+                timeout_ms,
+                |u|::pslice(@extra0),
+                |u|::pslice(@extra1),
+                memory_mib,
+                qemu_exe,
+                oa,
+                staged.has_disk,
+                |u|::pslice(@staged.disk_path),
+                disk_arg,
+                |u|::pslice(@exp_p)
+            ),
+        false -> |u|::fail("boot: failed building volume-cli for desktop-lock")
+    }
+
+    machine run_all<'b>(
+        repo: @[u8],
+        qr_bin: @[u8],
+        vcli: @[u8],
+        out_dir: @'b[u8],
+        timeout_ms: @'b[u8],
+        extra0: @'b[u8],
+        extra1: @'b[u8],
+        memory_mib: @'b[u8],
+        qemu_exe: @'b[u8],
+        oa: @'b |qemu|::OvmfArgs,
+        has_disk: bool,
+        disk_p: @'b[u8],
+        disk_arg: @'b[u8],
+        exp_p: @'b[u8]
+    ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks?
+        terminates?
+        reaches |launch_auth|::ProgramLaunch
+    {
+        let env: [@'b[u8]; 0] = [];
+        let pre0: [@'b[u8]; 4] = ["--run-desktop-lock-test", out_dir, timeout_ms, extra0];
+        let rc0: i32 = blocks? |qemu|::spawn_with_qemu(qr_bin, @pre0[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+        transition rc0 == 0 {
+            true -> {
+                let pre1: [@'b[u8]; 4] = ["--run-desktop-lock-test", out_dir, timeout_ms, extra1];
+                let rc1: i32 = blocks? |qemu|::spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                transition rc1 == 0 {
+                    true -> {
+                        let av_g: [@'b[u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "33554432"];
+                        blocks? |u|::spawn_inherit(vcli, @av_g[..], repo, @env[..])
+                    },
+                    false -> rc1
+                }
+            },
+            false -> rc0
+        }
+    }
+}

@@ -1,0 +1,1586 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/filesystem.omg as fs;
+use {eng}/page.omg as eng_page;
+use {db}/records.omg;
+use io.omg;
+use host_volume.omg as hvol;
+use host_engine.omg as heng;
+use host_store.omg as hst;
+use install/roots.omg;
+
+const MAX_LEGACY: u64 = 64u64;
+
+public data LegacyList [copy] {
+    count: u64;
+    ids: [u64; 64];
+    digests: [[u8; 32]; 64];
+}
+
+public machine parse_legacy_file(
+    path: @[u8],
+    out: @mutable LegacyList
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    out.count = 0u64;
+    let oa: |fs|::OpenResult = blocks? |io|::open_ro(path);
+    transition oa {
+        |fs|::OpenResult::Ok { file } -> blocks? read_all(file, out),
+        _ -> (false)
+    }
+    machine read_all(
+        f: |fs|::File,
+        out: @mutable LegacyList
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemMetadataQuery
+    {
+        let fl: |io|::FileLenOutcome = blocks? |io|::file_len(f);
+        let ok: bool = blocks? do_read(f, fl, out);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine do_read(
+        f: |fs|::File,
+        fl: |io|::FileLenOutcome,
+        out: @mutable LegacyList
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        transition fl {
+            |io|::FileLenOutcome::Ok { len } -> blocks? read_buf(f, len, out),
+            _ -> (false)
+        }
+    }
+    machine read_buf(
+        f: |fs|::File,
+        len: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        transition len <= 8192u64 {
+            true -> blocks? load_and_parse(f, len, out),
+            _ -> (false)
+        }
+    }
+    machine load_and_parse(
+        f: |fs|::File,
+        len: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires len <= 8192u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        mutable buf: [u8; 8192];
+        let ok: bool = blocks? |io|::read_exact_at(f, @mutable buf[..], len, 0u64);
+        transition ok {
+            true -> parse_lines(@buf[0..len], 0u64, out),
+            _ -> (false)
+        }
+    }
+    machine parse_lines(
+        src: @[u8],
+        pos: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires pos <= src.length
+        terminates?
+        reaches none
+    {
+        transition pos < src.length {
+            true -> next_line(src, pos, pos, out),
+            _ -> (true)
+        }
+    }
+    machine next_line(
+        src: @[u8],
+        start: u64,
+        cur: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires start <= cur && cur <= src.length
+        terminates?
+        reaches none
+    {
+        transition cur < src.length {
+            true -> chk_nl(src, start, cur, out),
+            _ -> handle_line(src, start, cur, cur, out)
+        }
+    }
+    machine chk_nl(
+        src: @[u8],
+        start: u64,
+        cur: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires start <= cur && cur < src.length
+        terminates?
+        reaches none
+    {
+        transition src[cur] == 10u8 {
+            true -> handle_line(src, start, cur, cur + 1u64, out),
+            _ -> next_line(src, start, cur + 1u64, out)
+        }
+    }
+    machine is_ws(
+        b: u8
+    ) -> bool
+        reaches none
+    {
+        b == 32u8 || b == 9u8 || b == 13u8
+    }
+    machine strip_comment(
+        src: @[u8],
+        idx: u64,
+        end: u64
+    ) -> u64
+        requires idx <= end && end <= src.length
+        ensures result <= end
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(end)
+    {
+        transition idx < end {
+            true -> chk_hash(src, idx, end),
+            _ -> (end)
+        }
+    }
+    machine chk_hash(
+        src: @[u8],
+        idx: u64,
+        end: u64
+    ) -> u64
+        requires idx < end && end <= src.length
+        ensures result <= end
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(end)
+    {
+        transition src[idx] == 35u8 {
+            true -> (idx),
+            _ -> strip_comment(src, idx + 1u64, end)
+        }
+    }
+    machine skip_ws(
+        src: @[u8],
+        idx: u64,
+        end: u64
+    ) -> u64
+        requires idx <= end && end <= src.length
+        ensures result <= end
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(end)
+    {
+        transition idx < end {
+            true -> chk_ws(src, idx, end),
+            _ -> (idx)
+        }
+    }
+    machine chk_ws(
+        src: @[u8],
+        idx: u64,
+        end: u64
+    ) -> u64
+        requires idx < end && end <= src.length
+        ensures result <= end
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(end)
+    {
+        transition is_ws(src[idx]) {
+            true -> skip_ws(src, idx + 1u64, end),
+            _ -> (idx)
+        }
+    }
+    machine scan_word(
+        src: @[u8],
+        idx: u64,
+        end: u64
+    ) -> u64
+        requires idx <= end && end <= src.length
+        ensures result <= end
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(end)
+    {
+        transition idx < end {
+            true -> chk_nw(src, idx, end),
+            _ -> (idx)
+        }
+    }
+    machine chk_nw(
+        src: @[u8],
+        idx: u64,
+        end: u64
+    ) -> u64
+        requires idx < end && end <= src.length
+        ensures result <= end
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(end)
+    {
+        transition is_ws(src[idx]) {
+            true -> (idx),
+            _ -> scan_word(src, idx + 1u64, end)
+        }
+    }
+    machine handle_line(
+        src: @[u8],
+        start: u64,
+        end: u64,
+        next_pos: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires start <= end && end <= next_pos && next_pos <= src.length
+        terminates?
+        reaches none
+    {
+        let lim: u64 = strip_comment(src, start, end);
+        transition start <= lim && lim <= end {
+            true -> handle_lim(src, start, lim, next_pos, out),
+            _ -> (false)
+        }
+    }
+    machine handle_lim(
+        src: @[u8],
+        start: u64,
+        lim: u64,
+        next_pos: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires start <= lim && lim <= next_pos && next_pos <= src.length
+        terminates?
+        reaches none
+    {
+        let w1_s: u64 = skip_ws(src, start, lim);
+        transition {
+            w1_s == lim -> parse_lines(src, next_pos, out),
+            w1_s < lim -> parse_pair(src, w1_s, lim, next_pos, out),
+            _ -> (false)
+        }
+    }
+    machine parse_pair(
+        src: @[u8],
+        w1_s: u64,
+        lim: u64,
+        next_pos: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires w1_s < lim && lim <= next_pos && next_pos <= src.length
+        terminates?
+        reaches none
+    {
+        let w1_e: u64 = scan_word(src, w1_s, lim);
+        let w2_s: u64 = skip_ws(src, w1_e, lim);
+        let w2_e: u64 = scan_word(src, w2_s, lim);
+        let trail: u64 = skip_ws(src, w2_e, lim);
+        transition w1_s <= w1_e && w1_e <= w2_s && w2_s <= w2_e && w2_e <= trail && trail <= lim {
+            true -> parse_pair_ok(src, w1_s, w1_e, w2_s, w2_e, trail, lim, next_pos, out),
+            _ -> (false)
+        }
+    }
+    machine parse_pair_ok(
+        src: @[u8],
+        w1_s: u64,
+        w1_e: u64,
+        w2_s: u64,
+        w2_e: u64,
+        trail: u64,
+        lim: u64,
+        next_pos: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires w1_s <= w1_e && w1_e <= w2_s && w2_s <= w2_e && w2_e <= trail && trail <= lim && lim <= next_pos && next_pos <= src.length
+        terminates?
+        reaches none
+    {
+        let po: |io|::ParseU64Outcome = |io|::parse_u64(@src[w1_s..w1_e]);
+        transition po {
+            |io|::ParseU64Outcome::Ok { value as obj } -> add_entry(src, w2_s, w2_e, trail, lim, next_pos, obj, out),
+            _ -> (false)
+        }
+    }
+    machine add_entry(
+        src: @[u8],
+        w2_s: u64,
+        w2_e: u64,
+        trail: u64,
+        lim: u64,
+        next_pos: u64,
+        obj: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires w2_s <= w2_e && w2_e <= trail && trail <= lim && lim <= next_pos && next_pos <= src.length
+        terminates?
+        reaches none
+    {
+        let cnt: u64 = out.count;
+        transition trail == lim && w2_e - w2_s == 64u64 && obj >= 3u64 && obj <= 6u64 && cnt < MAX_LEGACY {
+            true -> decode_hex(src, w2_s, w2_e, next_pos, obj, cnt, out),
+            _ -> (false)
+        }
+    }
+    machine decode_hex(
+        src: @[u8],
+        w2_s: u64,
+        w2_e: u64,
+        next_pos: u64,
+        obj: u64,
+        cnt: u64,
+        out: @mutable LegacyList
+    ) -> bool
+        requires w2_s <= w2_e && w2_e <= next_pos && next_pos <= src.length && w2_e - w2_s == 64u64 && cnt < MAX_LEGACY
+        terminates?
+        reaches none
+    {
+        let parsed: |io|::ParseDigestOutcome = |io|::parse_hex_32(@src[w2_s..w2_e]);
+        transition parsed {
+            |io|::ParseDigestOutcome::Ok { digest } -> store_and_cont(src, next_pos, obj, cnt, digest, out),
+            _ -> (false)
+        }
+    }
+    machine store_and_cont(
+        src: @[u8],
+        next_pos: u64,
+        obj: u64,
+        cnt: u64,
+        dig: [u8; 32],
+        out: @mutable LegacyList
+    ) -> bool
+        requires next_pos <= src.length && cnt < MAX_LEGACY
+        terminates?
+        reaches none
+    {
+        out.ids[cnt] = obj;
+        out.digests[cnt] = dig;
+        out.count = cnt + 1u64;
+        parse_lines(src, next_pos, out)
+    }
+}
+
+// --- Shared history & title helpers ---
+
+machine manifest_in_legacy(
+    legacy: @LegacyList,
+    template_id: u64,
+    manifest: @[u8; 32]
+) -> bool
+    reaches none
+{
+    transition legacy.count <= MAX_LEGACY {
+        true -> scan(legacy, template_id, manifest, 0u64),
+        _ -> (false)
+    }
+    machine scan(
+        legacy: @LegacyList,
+        template_id: u64,
+        manifest: @[u8; 32],
+        idx: u64
+    ) -> bool
+        requires idx <= legacy.count && legacy.count <= MAX_LEGACY
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(legacy.count)
+    {
+        transition idx < legacy.count {
+            true -> chk(legacy, template_id, manifest, idx),
+            _ -> (false)
+        }
+    }
+    machine chk(
+        legacy: @LegacyList,
+        template_id: u64,
+        manifest: @[u8; 32],
+        idx: u64
+    ) -> bool
+        requires idx < legacy.count && legacy.count <= MAX_LEGACY
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(legacy.count)
+    {
+        transition legacy.ids[idx] == template_id && |io|::bytes_eq(@legacy.digests[idx][..], @manifest[..]) {
+            true -> (true),
+            _ -> scan(legacy, template_id, manifest, idx + 1u64)
+        }
+    }
+}
+
+machine make_title_footer(
+    label: @[u8]
+) -> [u8; 32]
+    requires label.length <= 24u64
+    reaches none
+{
+    mutable f: [u8; 32];
+    let magic: [u8; 8] = "CTHTIT01";
+    |io|::copy_bytes(@mutable f[..], 0u64, @magic[..], 0u64, 8u64);
+    |io|::copy_bytes(@mutable f[..], 8u64, label, 0u64, label.length);
+    f
+}
+
+// Stream an object's content out of `eng` into a temp file `out_path`, verifying
+// program header and exact byte length. Returns length on success.
+machine extract_object_to_file(
+    eng: @|heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    head: @|records|::Head,
+    out_path: @[u8]
+) -> |hst|::OptU64
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let mk: [u8; 34] = |records|::digest_key(0u8, |records|::KIND_MANIFEST, @head.manifest);
+    mutable mbuf: [u8; 16689];
+    let mg: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @mk[..], @mutable mbuf[..]);
+    transition mg {
+        |heng|::GetOutcome::Found { len as mlen } -> blocks? open_out(eng, vol, head, @mbuf, mlen, out_path),
+        _ -> (|hst|::OptU64::Err)
+    }
+    machine open_out(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        mlen: u64,
+        out_path: @[u8]
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oc: |fs|::OpenResult = blocks? |io|::create_trunc_rw(out_path);
+        transition oc {
+            |fs|::OpenResult::Ok { file } -> blocks? write_out(eng, vol, head, mbuf, mlen, file),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine write_out(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        mlen: u64,
+        f: |fs|::File
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let res: |hst|::OptU64 = blocks? do_extract(eng, vol, head, mbuf, mlen, f);
+        _ = blocks? |fs|::Filesystem::close(f);
+        res
+    }
+    machine do_extract(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        mlen: u64,
+        f: |fs|::File
+    ) -> |hst|::OptU64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition mlen >= 17u64 && mlen <= 16689u64 {
+            true -> blocks? by_kind(eng, vol, head, mbuf, mlen, f),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine by_kind(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        mlen: u64,
+        f: |fs|::File
+    ) -> |hst|::OptU64
+        requires mlen >= 17u64 && mlen <= 16689u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition {
+            mbuf[0] == 0u8 -> blocks? wr_inline(head, mbuf, mlen, f),
+            mbuf[0] == 1u8 && ((mlen - 17u64) % 32u64) == 0u64 -> blocks? wr_chunks(eng, vol, head, mbuf, mlen, f),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine wr_inline(
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        mlen: u64,
+        f: |fs|::File
+    ) -> |hst|::OptU64
+        requires mlen >= 17u64 && mlen <= 16689u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentWrite
+    {
+        let n: u64 = mlen - 17u64;
+        let ok: bool = n == head.len && blocks? |io|::write_exact_at(f, @mbuf[17..mlen], 0u64);
+        match ok {
+            true -> |hst|::OptU64::Some { value: n },
+            false -> |hst|::OptU64::Err
+        }
+    }
+    machine wr_chunks(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        mlen: u64,
+        f: |fs|::File
+    ) -> |hst|::OptU64
+        requires mlen >= 17u64 && mlen <= 16689u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let count: u64 = (mlen - 17u64) / 32u64;
+        mutable cbuf: [u8; 4096];
+        blocks? loop_ch(eng, vol, head, mbuf, count, 0u64, 0u64, f, @mutable cbuf)
+    }
+    machine loop_ch(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        count: u64,
+        idx: u64,
+        written: u64,
+        f: |fs|::File,
+        cbuf: @mutable [u8; 4096]
+    ) -> |hst|::OptU64
+        requires idx <= count && count <= 521u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition idx < count {
+            true -> blocks? step_ch(eng, vol, head, mbuf, count, idx, written, f, cbuf),
+            _ ->
+                match written == head.len {
+                    true -> (|hst|::OptU64::Some { value: written }),
+                    false -> (|hst|::OptU64::Err)
+                }
+        }
+    }
+    machine step_ch(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        count: u64,
+        idx: u64,
+        written: u64,
+        f: |fs|::File,
+        cbuf: @mutable [u8; 4096]
+    ) -> |hst|::OptU64
+        requires idx < count && count <= 521u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let off: u64 = 17u64 + idx * 32u64;
+        mutable dig: [u8; 32];
+        |io|::copy_bytes(@mutable dig[..], 0u64, @mbuf[..], off, 32u64);
+        let ck: [u8; 34] = |records|::digest_key(0u8, |records|::KIND_CHUNK, @dig);
+        let cg: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @ck[..], @mutable cbuf[..]);
+        transition cg {
+            |heng|::GetOutcome::Found { len } -> blocks? wr_one(eng, vol, head, mbuf, count, idx, written, f, cbuf, len),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine wr_one(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        count: u64,
+        idx: u64,
+        written: u64,
+        f: |fs|::File,
+        cbuf: @mutable [u8; 4096],
+        clen: u64
+    ) -> |hst|::OptU64
+        requires idx < count && count <= 521u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        transition clen <= 4096u64 {
+            true -> blocks? do_wr_one(eng, vol, head, mbuf, count, idx, written, f, cbuf, clen),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine do_wr_one(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        mbuf: @[u8; 16689],
+        count: u64,
+        idx: u64,
+        written: u64,
+        f: |fs|::File,
+        cbuf: @mutable [u8; 4096],
+        clen: u64
+    ) -> |hst|::OptU64
+        requires idx < count && count <= 521u64 && clen <= 4096u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let ok: bool = blocks? |io|::write_exact_at(f, @cbuf[0..clen], written);
+        transition ok && written <= 0x3fffffffffffffffu64 {
+            true -> blocks? loop_ch(eng, vol, head, mbuf, count, idx + 1u64, written + clen, f, cbuf),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+}
+
+// Check whether an object's last 32 bytes equal `title_footer`.
+machine object_ends_with_footer(
+    eng: @|heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    head: @|records|::Head,
+    footer: @[u8; 32],
+    tmp_path: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    transition head.len >= 32u64 {
+        true -> blocks? do_chk(eng, vol, head, footer, tmp_path),
+        _ -> (false)
+    }
+    machine do_chk(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        head: @|records|::Head,
+        footer: @[u8; 32],
+        tmp_path: @[u8]
+    ) -> bool
+        requires head.len >= 32u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ex: |hst|::OptU64 = blocks? extract_object_to_file(eng, vol, head, tmp_path);
+        let ok: bool = match ex {
+            |hst|::OptU64::Some { value as flen } -> blocks? read_tail(tmp_path, flen, footer),
+            _ -> false
+        };
+        _ = blocks? |io|::remove_path(tmp_path);
+        ok
+    }
+    machine read_tail(
+        tmp_path: @[u8],
+        flen: u64,
+        footer: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition flen >= 32u64 {
+            true -> blocks? rd(tmp_path, flen - 32u64, footer),
+            _ -> (false)
+        }
+    }
+    machine rd(
+        tmp_path: @[u8],
+        off: u64,
+        footer: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oa: |fs|::OpenResult = blocks? |io|::open_ro(tmp_path);
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> blocks? rd_close(file, off, footer),
+            _ -> (false)
+        }
+    }
+    machine rd_close(
+        f: |fs|::File,
+        off: u64,
+        footer: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+    {
+        mutable tail: [u8; 32];
+        let ok: bool = blocks? |io|::read_exact_at(f, @mutable tail[..], 32u64, off);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok && |io|::bytes_eq(@tail[..], @footer[..])
+    }
+}
+
+// --- Labels staging (matching labels::stage) ---
+
+public machine do_labels_stage(
+    eng: @mutable |heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    legacy: @LegacyList,
+    refresh_apps: bool,
+    tmp_path: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    let h4r: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, 4u64);
+    transition h4r {
+        |records|::HeadOutcome::Valid { head as h4 } -> blocks? verify_launcher(eng, vol, legacy, refresh_apps, tmp_path, @h4),
+        _ -> fail("labels: missing template launcher")
+    }
+    machine fail(
+        msg: @[u8]
+    ) -> bool
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        false
+    }
+    machine verify_launcher(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        h4: @|records|::Head
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let lf: [u8; 32] = make_title_footer("LAUNCHER");
+        let ok: bool = blocks? object_ends_with_footer(eng, vol, h4, @lf, tmp_path);
+        transition ok {
+            true -> blocks? collect_ids(eng, vol, legacy, refresh_apps, tmp_path),
+            _ -> fail("labels: install titled launcher before upgrading users")
+        }
+    }
+    machine collect_ids(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        mutable ids: |roots|::U64List;
+        ids.count = 0u64;
+        let hk0: [u8; 10] = |records|::head_key(0u8, 4u64);
+        mutable cur: |eng_page|::KeyBuf = |hst|::keybuf_from(@hk0[..]);
+        mutable found: |eng_page|::KeyBuf;
+        blocks? scan_ids(eng, vol, @mutable cur, @mutable found, @mutable ids, legacy, refresh_apps, tmp_path)
+    }
+    machine scan_ids(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        ids: @mutable |roots|::U64List,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let s: |heng|::GetOutcome = blocks? |hst|::engine_next_gte_keybuf(eng, vol, cur, found);
+        transition s {
+            |heng|::GetOutcome::Found { len } -> blocks? take_id(eng, vol, cur, found, ids, legacy, refresh_apps, tmp_path),
+            _ -> blocks? process_ids(eng, vol, ids, 0u64, legacy, refresh_apps, tmp_path, 0u64)
+        }
+    }
+    machine take_id(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        ids: @mutable |roots|::U64List,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let is_h: bool = found.len == 10u64 && found.bytes[0] == 0u8 && found.bytes[1] == 104u8;
+        transition is_h {
+            true -> blocks? push_and_adv(eng, vol, cur, found, ids, legacy, refresh_apps, tmp_path),
+            _ -> blocks? process_ids(eng, vol, ids, 0u64, legacy, refresh_apps, tmp_path, 0u64)
+        }
+    }
+    machine push_and_adv(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        ids: @mutable |roots|::U64List,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let id: u64 = |io|::get_u64_be(@found.bytes[..], 2u64);
+        let cnt: u64 = ids.count;
+        transition cnt < |roots|::MAX_USERS {
+            true -> blocks? do_push(eng, vol, cur, found, ids, cnt, id, legacy, refresh_apps, tmp_path),
+            _ -> blocks? adv_id(eng, vol, cur, found, ids, legacy, refresh_apps, tmp_path)
+        }
+    }
+    machine do_push(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        ids: @mutable |roots|::U64List,
+        cnt: u64,
+        id: u64,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8]
+    ) -> bool
+        requires cnt < |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        ids.items[cnt] = id;
+        ids.count = cnt + 1u64;
+        blocks? adv_id(eng, vol, cur, found, ids, legacy, refresh_apps, tmp_path)
+    }
+    machine adv_id(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        ids: @mutable |roots|::U64List,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let nxt: |hst|::NextKeyOutcome = |hst|::next_key_after(found);
+        transition nxt {
+            |hst|::NextKeyOutcome::Ok { key } -> blocks? cont_id(eng, vol, cur, found, ids, key, legacy, refresh_apps, tmp_path),
+            _ -> blocks? process_ids(eng, vol, ids, 0u64, legacy, refresh_apps, tmp_path, 0u64)
+        }
+    }
+    machine cont_id(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @mutable |eng_page|::KeyBuf,
+        found: @mutable |eng_page|::KeyBuf,
+        ids: @mutable |roots|::U64List,
+        key: |eng_page|::KeyBuf,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        $cur = key;
+        blocks? scan_ids(eng, vol, cur, found, ids, legacy, refresh_apps, tmp_path)
+    }
+    machine fail_u64(
+        msg: @[u8]
+    ) -> |hst|::OptU64
+        reaches |proc_auth|::StandardError
+    {
+        |io|::err_line(msg);
+        |hst|::OptU64::Err
+    }
+    machine process_ids(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition idx < ids.count && ids.count <= |roots|::MAX_USERS {
+            true -> blocks? step_obj(eng, vol, ids, idx, legacy, refresh_apps, tmp_path, upgraded),
+            _ -> finish_labels(upgraded)
+        }
+    }
+    machine step_obj(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> bool
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let r: |hst|::OptU64 = blocks? check_obj(eng, vol, ids, idx, legacy, refresh_apps, tmp_path, upgraded);
+        transition r {
+            |hst|::OptU64::Some { value as u2 } -> blocks? process_ids(eng, vol, ids, idx + 1u64, legacy, refresh_apps, tmp_path, u2),
+            _ -> (false)
+        }
+    }
+    machine finish_labels(
+        upgraded: u64
+    ) -> bool
+        reaches |proc_auth|::StandardOutput
+    {
+        transition upgraded == 0u64 {
+            true -> (print_none()),
+            _ -> (print_some(upgraded))
+        }
+    }
+    machine print_none(
+    ) -> bool
+        reaches |proc_auth|::StandardOutput
+    {
+        |io|::out_line("LABELS: no stock copies need upgrading");
+        true
+    }
+    machine print_some(
+        upgraded: u64
+    ) -> bool
+        reaches |proc_auth|::StandardOutput
+    {
+        |io|::out_str("LABELS: upgraded ");
+        |io|::out_u64(upgraded);
+        |io|::out_line(" stock objects; saved data and custom programs preserved");
+        true
+    }
+    machine check_obj(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let obj: u64 = ids.items[idx];
+        let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, obj);
+        transition hr {
+            |records|::HeadOutcome::Valid { head } -> blocks? classify_obj(eng, vol, ids, idx, obj, @head, legacy, refresh_apps, tmp_path, upgraded),
+            _ -> (|hst|::OptU64::Some { value: upgraded })
+        }
+    }
+    machine publish_same_content(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        obj: u64,
+        cur: @|records|::Head,
+        target: @|records|::Head
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let next_rev: u64 = match cur.revision < 0xffffffffffffffffu64 {
+            true -> cur.revision + 1u64,
+            false -> 1u64
+        };
+        let h: |records|::Head = |records|::Head {
+            revision: next_rev,
+            manifest: target.manifest,
+            len: target.len,
+            parent: cur.parent
+        };
+        let enc: [u8; 56] = |records|::encode_head(@h);
+        let hk: [u8; 10] = |records|::head_key(0u8, obj);
+        let ek: [u8; 18] = |records|::event_key(0u8, obj, h.revision);
+        let o1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @enc[..]);
+        let o2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @ek[..], @enc[..]);
+        let ok1: bool = match o1 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        let ok2: bool = match o2 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        ok1 && ok2
+    }
+    machine classify_obj(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition refresh_apps && cur.parent == 2u64 && obj > 3u64 {
+            true -> blocks? maybe_upgrade_matrix(eng, vol, ids, idx, obj, cur, legacy, refresh_apps, tmp_path, upgraded),
+            _ -> blocks? check_user_child(eng, vol, ids, idx, obj, cur, legacy, refresh_apps, tmp_path, upgraded)
+        }
+    }
+    machine maybe_upgrade_matrix(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let k1: bool = manifest_in_legacy(legacy, 3u64, @cur.manifest);
+        let k2: bool = match k1 {
+            true -> true,
+            false -> blocks? |roots|::manifest_in_template_events(eng, vol, 3u64, @cur.manifest)
+        };
+        transition k2 {
+            true -> blocks? swap_to_tpl(eng, vol, ids, idx, obj, cur, 3u64, legacy, refresh_apps, tmp_path, upgraded),
+            _ -> (|hst|::OptU64::Some { value: upgraded })
+        }
+    }
+    machine swap_to_tpl(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        tpl: u64,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let tr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, tpl);
+        transition tr {
+            |records|::HeadOutcome::Valid { head as th } -> blocks? do_swap(eng, vol, ids, idx, obj, cur, @th, legacy, refresh_apps, tmp_path, upgraded),
+            _ -> fail_u64("labels: missing template object")
+        }
+    }
+    machine do_swap(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        th: @|records|::Head,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition |io|::bytes_eq(@cur.manifest[..], @th.manifest[..]) {
+            true -> (|hst|::OptU64::Some { value: upgraded }),
+            _ -> blocks? pub_swap(eng, vol, ids, idx, obj, cur, th, legacy, refresh_apps, tmp_path, upgraded)
+        }
+    }
+    machine pub_swap(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        th: @|records|::Head,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ok: bool = blocks? publish_same_content(eng, vol, obj, cur, th);
+        transition ok && upgraded < 0xffffffffffffffffu64 {
+            true -> (|hst|::OptU64::Some { value: upgraded + 1u64 }),
+            _ -> fail_u64("labels: failed publishing replacement head")
+        }
+    }
+    machine check_user_child(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition cur.parent > 3u64 {
+            true -> blocks? check_user_parent(eng, vol, ids, idx, obj, cur, legacy, refresh_apps, tmp_path, upgraded),
+            _ -> (|hst|::OptU64::Some { value: upgraded })
+        }
+    }
+    machine check_user_parent(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let pr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, cur.parent);
+        let is_u: bool = match pr {
+            |records|::HeadOutcome::Valid { head } -> head.parent == 2u64,
+            _ -> false
+        };
+        transition is_u {
+            true -> blocks? try_tpl(eng, vol, ids, idx, obj, cur, 4u64, legacy, refresh_apps, tmp_path, upgraded),
+            _ -> (|hst|::OptU64::Some { value: upgraded })
+        }
+    }
+    machine is_known_app(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @|records|::Head,
+        tpl: u64,
+        label: @[u8],
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8]
+    ) -> bool
+        requires label.length <= 24u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let k1: bool = manifest_in_legacy(legacy, tpl, @cur.manifest);
+        let k2: bool = match k1 {
+            true -> true,
+            false -> blocks? |roots|::manifest_in_template_events(eng, vol, tpl, @cur.manifest)
+        };
+        transition k2 {
+            true -> (true),
+            _ ->
+                match refresh_apps && cur.len > 32u64 {
+                    true -> blocks? check_stripped_prefix(eng, vol, cur, tpl, label, legacy, tmp_path),
+                    false -> (false)
+                }
+        }
+    }
+    machine check_stripped_prefix(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        cur: @|records|::Head,
+        tpl: u64,
+        label: @[u8],
+        legacy: @LegacyList,
+        tmp_path: @[u8]
+    ) -> bool
+        requires label.length <= 24u64 && cur.len > 32u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let footer: [u8; 32] = make_title_footer(label);
+        let ex: |hst|::OptU64 = blocks? extract_object_to_file(eng, vol, cur, tmp_path);
+        let matched: bool = match ex {
+            |hst|::OptU64::Some { value as flen } -> blocks? check_file_strip(eng, vol, flen, tpl, @footer, legacy, tmp_path),
+            _ -> false
+        };
+        _ = blocks? |io|::remove_path(tmp_path);
+        matched
+    }
+    machine check_file_strip(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        flen: u64,
+        tpl: u64,
+        footer: @[u8; 32],
+        legacy: @LegacyList,
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition flen > 32u64 {
+            true -> blocks? check_tail_and_trunc(eng, vol, flen, tpl, footer, legacy, tmp_path),
+            _ -> (false)
+        }
+    }
+    machine check_tail_and_trunc(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        flen: u64,
+        tpl: u64,
+        footer: @[u8; 32],
+        legacy: @LegacyList,
+        tmp_path: @[u8]
+    ) -> bool
+        requires flen > 32u64
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oa: |fs|::OpenResult = blocks? |io|::open_rw(tmp_path);
+        let tail_ok: bool = match oa {
+            |fs|::OpenResult::Ok { file } -> blocks? rd_trunc(file, flen - 32u64, footer),
+            _ -> false
+        };
+        transition tail_ok {
+            true -> blocks? hash_prefix(eng, vol, tpl, legacy, tmp_path),
+            _ -> (false)
+        }
+    }
+    machine rd_trunc(
+        f: |fs|::File,
+        pfx_len: u64,
+        footer: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation
+    {
+        mutable tail: [u8; 32];
+        let r: bool = blocks? |io|::read_exact_at(f, @mutable tail[..], 32u64, pfx_len);
+        let eq: bool = r && pfx_len <= 0x3fffffffffffffffu64 && |io|::bytes_eq(@tail[..], @footer[..]);
+        let tr: bool = match eq {
+            true ->
+                match blocks? |fs|::Filesystem::set_len(f, pfx_len as i64) {
+                    |fs|::UnitResult::Ok -> true,
+                    _ -> false
+                },
+            false -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(f);
+        tr
+    }
+    machine hash_prefix(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        tpl: u64,
+        legacy: @LegacyList,
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let dry: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, tmp_path, false, true);
+        transition dry {
+            |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? check_known_dig(eng, vol, tpl, legacy, @manifest),
+            _ -> (false)
+        }
+    }
+    machine check_known_dig(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        tpl: u64,
+        legacy: @LegacyList,
+        dig: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let k1: bool = manifest_in_legacy(legacy, tpl, dig);
+        match k1 {
+            true -> true,
+            false -> blocks? |roots|::manifest_in_template_events(eng, vol, tpl, dig)
+        }
+    }
+    machine try_tpl(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        tpl: u64,
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition {
+            tpl == 4u64 -> blocks? try_one(eng, vol, ids, idx, obj, cur, 4u64, "LAUNCHER", legacy, refresh_apps, tmp_path, upgraded),
+            tpl == 5u64 -> blocks? try_one(eng, vol, ids, idx, obj, cur, 5u64, "NOTES", legacy, refresh_apps, tmp_path, upgraded),
+            tpl == 6u64 -> blocks? try_one(eng, vol, ids, idx, obj, cur, 6u64, "COLORS", legacy, refresh_apps, tmp_path, upgraded),
+            _ -> (|hst|::OptU64::Some { value: upgraded })
+        }
+    }
+    machine try_one(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        tpl: u64,
+        label: @[u8],
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS && label.length <= 24u64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let m: bool = blocks? is_known_app(eng, vol, cur, tpl, label, legacy, refresh_apps, tmp_path);
+        transition {
+            m -> blocks? apply_match(eng, vol, ids, idx, obj, cur, tpl, label, legacy, refresh_apps, tmp_path, upgraded),
+            tpl <= 6u64 -> blocks? try_tpl(eng, vol, ids, idx, obj, cur, tpl + 1u64, legacy, refresh_apps, tmp_path, upgraded),
+            _ -> (|hst|::OptU64::Some { value: upgraded })
+        }
+    }
+    machine apply_match(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        tpl: u64,
+        label: @[u8],
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS && label.length <= 24u64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition refresh_apps || tpl == 4u64 {
+            true -> blocks? swap_to_tpl(eng, vol, ids, idx, obj, cur, tpl, legacy, refresh_apps, tmp_path, upgraded),
+            _ -> blocks? append_footer_if_needed(eng, vol, ids, idx, obj, cur, label, legacy, refresh_apps, tmp_path, upgraded)
+        }
+    }
+    machine append_footer_if_needed(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        label: @[u8],
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS && label.length <= 24u64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let footer: [u8; 32] = make_title_footer(label);
+        let already: bool = blocks? object_ends_with_footer(eng, vol, cur, @footer, tmp_path);
+        transition already {
+            true -> (|hst|::OptU64::Some { value: upgraded }),
+            _ -> blocks? do_append(eng, vol, ids, idx, obj, cur, @footer, legacy, refresh_apps, tmp_path, upgraded)
+        }
+    }
+    machine do_append(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        ids: @|roots|::U64List,
+        idx: u64,
+        obj: u64,
+        cur: @|records|::Head,
+        footer: @[u8; 32],
+        legacy: @LegacyList,
+        refresh_apps: bool,
+        tmp_path: @[u8],
+        upgraded: u64
+    ) -> |hst|::OptU64
+        requires idx < ids.count && ids.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let ex: |hst|::OptU64 = blocks? extract_object_to_file(eng, vol, cur, tmp_path);
+        let ok: bool = match ex {
+            |hst|::OptU64::Some { value as flen } -> blocks? write_footer_and_put(eng, vol, obj, cur, flen, footer, tmp_path),
+            _ -> false
+        };
+        _ = blocks? |io|::remove_path(tmp_path);
+        transition ok && upgraded < 0xffffffffffffffffu64 {
+            true -> (|hst|::OptU64::Some { value: upgraded + 1u64 }),
+            _ -> fail_u64("labels: failed appending title footer")
+        }
+    }
+    machine write_footer_and_put(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        obj: u64,
+        cur: @|records|::Head,
+        flen: u64,
+        footer: @[u8; 32],
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let oa: |fs|::OpenResult = blocks? |io|::open_rw(tmp_path);
+        let wr_ok: bool = match oa {
+            |fs|::OpenResult::Ok { file } -> blocks? append_and_close(file, flen, footer),
+            _ -> false
+        };
+        transition wr_ok {
+            true -> blocks? put_titled(eng, vol, obj, cur, tmp_path),
+            _ -> (false)
+        }
+    }
+    machine append_and_close(
+        f: |fs|::File,
+        flen: u64,
+        footer: @[u8; 32]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentWrite
+    {
+        let ok: bool = blocks? |io|::write_exact_at(f, @footer[..], flen);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine put_titled(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        obj: u64,
+        cur: @|records|::Head,
+        tmp_path: @[u8]
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let pr: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, tmp_path, false, false);
+        transition pr {
+            |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? pub_new(eng, vol, obj, cur, @manifest, len),
+            _ -> (false)
+        }
+    }
+    machine pub_new(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        obj: u64,
+        cur: @|records|::Head,
+        manifest: @[u8; 32],
+        len: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let next_rev: u64 = match cur.revision < 0xffffffffffffffffu64 {
+            true -> cur.revision + 1u64,
+            false -> 1u64
+        };
+        let h: |records|::Head = |records|::Head {
+            revision: next_rev,
+            manifest: $manifest,
+            len: len,
+            parent: cur.parent
+        };
+        let enc: [u8; 56] = |records|::encode_head(@h);
+        let hk: [u8; 10] = |records|::head_key(0u8, obj);
+        let ek: [u8; 18] = |records|::event_key(0u8, obj, h.revision);
+        let o1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @enc[..]);
+        let o2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @ek[..], @enc[..]);
+        let ok1: bool = match o1 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        let ok2: bool = match o2 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        ok1 && ok2
+    }
+}
+
+// --- Hierarchy planning (matching hierarchy::plan) ---
