@@ -1425,6 +1425,10 @@ at the allocation boundary. Aliases within a Program see the same changes.
 Copied Programs keep independent byte storage. The source map now accounts
 for all entries in the pinned AML object module.
 
+ACPI-005 now shares [operand roles and RefOf destination rules](source/platform/libraries/acpi/interpreter/execution/PORT.md#operand-roles-and-refof-destinations)
+between decoding and execution. Both Divide destinations can be explicit
+references. RefOf in a value position still returns a reference.
+
 A method can now load an explicitly supplied OEM definition block by signature, OEM ID and table ID. [Catalog, namespace root and parameter handling](source/platform/libraries/acpi/pipeline/PORT.md#loading-an-oem-definition-block-by-name)
 
 DataTableRegion binds checked SDT identities to their supplied physical ranges during module and method execution. [Memory-map requirements and reference comparisons](source/platform/libraries/acpi/aml/operation-regions.PORT.md#supplying-an-sdt-location)

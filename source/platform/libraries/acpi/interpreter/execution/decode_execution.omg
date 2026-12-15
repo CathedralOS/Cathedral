@@ -22,7 +22,6 @@ use field_operands.omg;
 use package_literals.omg;
 use match_execution.omg;
 use supername_operands.omg;
-use table_requests.omg;
 use region_declarations.omg;
 use scope_execution.omg;
 use name_declarations.omg;
@@ -44,7 +43,8 @@ machine simple_target(
     frame: @mutable |execution_model|::Frame,
     operation: |execution_model|::Operation
 ) -> |execution_model|::ExecutionOutcome {
-    let conditional_source: bool = operation.opcode == 0x5b12 && operation.count == 0;
+    let role: |operator_specs|::OperandRole = |operator_specs|::role(@operation);
+    let conditional_source: bool = role == |operator_specs|::OperandRole::OptionalName;
     let parsed: |execution_model|::TargetResult = match conditional_source {
         true -> conditional_location(input, space, frame),
         false -> |execution_names|::parse_target(input, @space.space, frame)
@@ -53,10 +53,9 @@ machine simple_target(
         true -> data_target(@space.space, parsed),
         false -> parsed
     };
-    let allowed: bool = target_allowed(operation.opcode, selected.target);
+    let allowed: bool = target_allowed(operation.opcode, role, selected.target);
     transition {
         parsed.outcome != |execution_model|::ExecutionOutcome::Success -> parsed.outcome,
-        conditional_source && parsed.target in |execution_model|::Target::Null -> |execution_model|::ExecutionOutcome::InvalidTarget,
         !allowed -> (|execution_model|::ExecutionOutcome::InvalidTarget),
         parsed.next <= frame.pc || parsed.next > frame.end -> (|execution_model|::ExecutionOutcome::Truncated),
         selected.outcome != |execution_model|::ExecutionOutcome::Success -> selected.outcome,
@@ -145,11 +144,12 @@ machine conditional_location(
 }
 machine target_allowed(
     opcode: u64,
+    role: |operator_specs|::OperandRole,
     target: |execution_model|::Target
 ) -> bool {
     transition target {
-        |execution_model|::Target::Null -> (opcode != 0x71 && opcode != 0x87 && opcode != 0x70 && opcode != 0x9d && opcode != 0x75 && opcode != 0x76),
-        |execution_model|::Target::Debug -> (opcode != 0x71 && opcode != 0x9d),
+        |execution_model|::Target::Null -> role == |operator_specs|::OperandRole::Target,
+        |execution_model|::Target::Debug -> opcode != 0x71 && role != |operator_specs|::OperandRole::SimpleName,
         _ -> (true)
     }
 }
@@ -159,10 +159,13 @@ public machine decode_term(
     frame: @mutable |execution_model|::Frame
 ) -> |execution_model|::ExecutionOutcome {
     let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
+    let current: |execution_model|::Operation = |operands|::current_operation(frame);
+    let role: |operator_specs|::OperandRole = |operator_specs|::role(@current);
     transition {
-        |match_execution|::expects_code(frame) -> |match_execution|::read_code(input, frame),
-        |supername_operands|::expects_location(frame, token.value) -> |supername_operands|::location(input, space, frame, token),
-        |table_requests|::expects_name(frame) -> load_source(input, space, frame, token),
+        role == |operator_specs|::OperandRole::MatchCode -> |match_execution|::read_code(input, frame),
+        role == |operator_specs|::OperandRole::SuperName && !|operator_specs|::reference_expression(token.value) ->
+            |supername_operands|::location(input, space, frame, token),
+        role == |operator_specs|::OperandRole::LoadName -> load_source(input, space, frame, token),
         _ -> decode_read(input, space, frame, token)
     }
 }
@@ -179,11 +182,14 @@ public machine decode_stored_term(
     let synchronization: bool = token.value == 0x5b01 || token.value == 0x5b02;
     let scoped: bool = token.value == 0x10 || (token.value >= 0x5b82 && token.value <= 0x5b85);
     let declaration: bool = scoped || token.value == 0x06 || token.value == 0x08 || region || synchronization;
+    let current: |execution_model|::Operation = |operands|::current_operation(frame);
+    let role: |operator_specs|::OperandRole = |operator_specs|::role(@current);
     transition {
-        |match_execution|::expects_code(frame) -> |match_execution|::read_code(input, frame),
+        role == |operator_specs|::OperandRole::MatchCode -> |match_execution|::read_code(input, frame),
         token.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(token.outcome),
-        |supername_operands|::expects_location(frame, token.value) -> |supername_operands|::location(input, store, frame, token),
-        |table_requests|::expects_name(frame) -> load_source(input, store, frame, token),
+        role == |operator_specs|::OperandRole::SuperName && !|operator_specs|::reference_expression(token.value) ->
+            |supername_operands|::location(input, store, frame, token),
+        role == |operator_specs|::OperandRole::LoadName -> load_source(input, store, frame, token),
         declaration && unit != frame.body.unit -> |execution_model|::ExecutionOutcome::SourceUnit,
         declaration && (frame.end > frame.source_length || frame.source_length > 1024 || store.space.count > 32 || store.space.object_count > 64) ->
             |execution_model|::ExecutionOutcome::InvalidState,
@@ -418,8 +424,7 @@ machine decode_read(
     ) -> |execution_model|::ExecutionOutcome {
         let operand: |model|::Read = |bytes|::opcode(input, frame.end, token.next);
         transition {
-            operand.outcome == |model|::Outcome::Success && (operand.value == 0x71 || operand.value == 0x83 || operand.value == 0x88) ->
-                push(frame, token, 1, 0),
+            operand.outcome == |model|::Outcome::Success && |operator_specs|::reference_expression(operand.value) -> push(frame, token, 1, 0),
             token.value == 0x87 -> operation(frame, token),
             _ -> {
                 let found: |object_type_execution|::ObjectTypeResult = |object_type_execution|::inspect_object_type(input, space, frame, token.next);
