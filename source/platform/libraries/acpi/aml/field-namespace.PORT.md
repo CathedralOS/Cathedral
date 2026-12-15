@@ -117,7 +117,7 @@ boundaries. The selected protocol trio covers BankField read, IndexField write
 and IndexField selector overflow after the nominal owner move.
 
 Verification commands and exact stage receipts are owned by
-[the fixture directory](../../../../../tools/ports/acpi/aml/field-namespace/README.md).
+[the fixture directory](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/field-namespace/README.md).
 Old field-syntax receipts remain historical records of their original hashes;
 relocating the nominal metadata owner does not relabel those receipts as current
 execution evidence. No native Omega or hardware execution is claimed.
@@ -129,7 +129,7 @@ three protocol and one constant pairs as source-bound evidence. The combined
 canonical source passed a fresh replay of all 20 unchanged parser/consumer and
 FieldUnit boundary pairs; exact receipt verification passed. Named Store routing
 was retained while FieldUnit gained the explicit UnresolvedRegion arm. The
-[fixture record](../../../../../tools/ports/acpi/aml/field-namespace/README.md) lists
+[fixture record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/field-namespace/README.md) lists
 the receipt and exact input reconciliation. This does not relabel isolated
 loader/constant results as fresh canonical execution.
 

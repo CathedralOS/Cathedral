@@ -1,4 +1,13 @@
-# Omega boot frontier
+# UEFI boot
+
+Start at [efi_main](main.omg). Follow [firmware ownership](firmware/firmware.omg)
+through firmware exit and into [memory setup](lab/memory/main.omg). That
+continuation installs [interrupt handlers](lab/memory/install.omg). The
+[timer loop](interrupts/timer.omg) enters [bundle execution](interrupts/session_loop.omg)
+for a supplied initial program. [Core](../../core/README.md) owns the
+machine-independent policy.
+
+## Boot qualification history
 
 Cathedral's Omega kernel boots directly from `uefi_x86_64::PhysicalEntry`, validates firmware tables through domain-gated freestanding views, discovers and selects a 1024x768 RGB/BGR UEFI GOP framebuffer, exits UEFI Boot Services on a linear `EfiBootSession`, enters `|kernel_memory|::start(image, initial_storage)` directly, validates the framebuffer, full-UEFI-map reclaiming `FrameAllocator`, live relocated PE32+ W^X kernel sections, W^X page-table/boot-layout policy, **persistent W^X kernel page-table activation** (`W^X active`), 7-entry Ring-0/Ring-3 GDT + TSS + selectors, and live hardware `fxsave64`/`fxrstor64` round-trip (`FX ready`), passes all twenty-four ordered boot checks, and observes eight advancing timer wakes in ordinary code under QEMU/OVMF executing under the persistent W^X tables. It retains its memory roots, live 48-page W^X table pool, post-exit session and runtime-services handles, framebuffer geometry, reclaiming frame allocator, verified `KernelImage`, 7-entry GDT/TSS, and all 33 exception and timer entries. The [boot qualification](../../../../wiki/boot/omega_uefi_qualification.md) records the fresh `PhysicalEntry` image (Omega `23cc6c4c6a`, 2026-12-06 UTC), source inputs, condition records, and historical stopped-run verification.
 

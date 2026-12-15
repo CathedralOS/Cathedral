@@ -62,7 +62,7 @@ Reproduce with `python3 tools/ports/x86_64-encrypted-translation/check.py`;
 
 Compiler: clean Omega `eaa7993a23623cd8fabf45350340479c5c9c7879`, SHA-256
 `2ac9ce5859896c4689ed54ac55f79dd211050a530fe03e3d475cc543b9b523c4`.
-The [verification record](../../../../tools/ports/x86_64-encrypted-translation/verification.json)
+The [verification record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-encrypted-translation/verification.json)
 binds the tested source closure, fixture bodies and exact retained Rust results.
 `omega run --psi-work-budget 100000000 tools/ports/verify-record/build.omg -- x86_64-encrypted-translation`
 checks those current hashes without rerunning semantic tests.

@@ -34,7 +34,7 @@ Rust stays in the ignored reading room; no Rust vendor tree enters Cathedral.
 nine files; 828 translated, 131 blocked, 13 omitted, zero pending.
 Size-assertion macro invocation rows are not declarations in the lexical index;
 the target probe still checks every recorded size.
-[The schema](../../../../tools/ports/uefi-hii/schema.json) supplements the lexical
+[The schema](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/uefi-hii/schema.json) supplements the lexical
 inventory with every complete field mapping. The corpus has 185 inert carriers,
 391 named constants, and 185 authored fixed policies in
 [hii_layouts.omg](hii_layouts.omg).
@@ -100,7 +100,7 @@ configuration strings, fonts/images, language encodings or firmware state.
 ## Omega blockers and boundary seams
 
 - `omega:programmable-overlays`: Omega's
-  [layout contract](../../../../../Omega/wiki/spec/layouts/plans.md#placement-vocabulary)
+  [layout contract](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/layouts/plans.md#placement-vocabulary)
   leaves source forms for programmable unions unspecified. The four upstream
   unions are `IfrTypeValue` (22 bytes/alignment 1), `VarstoreInfo` (2/1),
   `IfrNumericData` (24/1), and `ImageOutputDest` (8/8). Every member remains in

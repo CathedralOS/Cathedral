@@ -8,7 +8,7 @@ presents through.
 selection among preallocated rights, mirroring the Rust services contract.
 These are separate imports so matrix operation names do not collide with app host
 commands. The reference encodings remain owned by the Rust
-[platform contracts](../../../../source-rs/platform/contracts/README.md).
+[platform contracts](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/README.md).
 These declarations import no provider implementations and expose no authority.
 
 Compiled Colors tests replay the encoding against those Rust contracts,

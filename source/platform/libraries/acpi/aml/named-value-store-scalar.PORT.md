@@ -29,4 +29,4 @@ For the subsequent generic integration, the reviewed plan is a distinct StoreNam
 [the generic executor](../interpreter/execution/named-store.PORT.md); the receipts
 here remain the scalar milestone evidence.
 
-The prior 305-pair/297-public-observation source closures are retained in the [historical archive](../../../../../../tools/ports/acpi/aml/named-value-store-scalar/history/README.md). Its 61-file integrity check passes; this is historical input verification, not fresh execution of those old receipts.
+The prior 305-pair/297-public-observation source closures are retained in the [historical archive](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/named-value-store-scalar/history/README.md). Its 61-file integrity check passes; this is historical input verification, not fresh execution of those old receipts.

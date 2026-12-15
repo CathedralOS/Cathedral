@@ -5,7 +5,7 @@ Current stage: **tested** for the static subset below. All 27 semantic cases and
 as 18 files. After declaration capture, all 27 original assertion bodies and
 mutations pass through the checked interpreter; load-method/load-rollback constant proofs retain their original hashes as
 historical evidence after the additive reference-model change. The verification record separates these stages.
-[Recorded verification](../../../../../tools/ports/acpi/aml/verification.json)
+[Recorded verification](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/verification.json)
 binds compiler, package and fixture hashes to those results.
 
 This is a staged ACPI-004 implementation, **not a complete AML interpreter or a completed ACPI-004 checkbox**. It is an independent `cathedral-acpi-aml` package with no production boot import. The public entry `loader::load` consumes an already checked definition block's AML TermList. It does not find, map, checksum, dispatch, or execute firmware tables.

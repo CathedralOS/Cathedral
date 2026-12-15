@@ -56,7 +56,7 @@ reads. This component remains outside production roots.
 
 ## Evidence and pin differences
 
-[Owned test tooling](../../../../../../tools/ports/acpi/interpreter/mid-execution/README.md)
+[Owned test tooling](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/mid-execution/README.md)
 records source, generated packages, exact entries, runner identity and actual
 observations. Changed-expectation controls cover complete Frame/ObjectStore
 state in retirement tests, including inactive metadata and bytes. New cases
@@ -65,7 +65,7 @@ operands, both Integer widths, references, empty/extreme bounds, allocation and
 failure preservation. Existing regression bodies remain unchanged except their
 receiver names and the already established bounded assertion controls.
 
-The retained [focused receipt](../../../../../../tools/ports/acpi/interpreter/mid-execution/focused-verification.json)
+The retained [focused receipt](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/mid-execution/focused-verification.json)
 binds 141 source/tool inputs and the exact runner binary. Its nine pairs cover
 Null, named Integer conversion, fresh Local binding, argument RefOf redirection,
 four originally invalid destination identities and full-parent failure. Complete
@@ -84,7 +84,7 @@ implementation is mirrored and no firmware or device access occurs.
 
 No new constant-evaluator, native Omega or hardware result is claimed.
 
-The [full receipt](../../../../../../tools/ports/acpi/interpreter/mid-execution/checked-verification.json)
+The [full receipt](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/mid-execution/checked-verification.json)
 passed all 315 pairs across six packages with three workers in 6,423.661 seconds
 (15,130.065 summed package time), with 141 exact input hashes and maximum evaluator
 fuel 525,289. Its 74 new bytecode and 42 complete-state retirement pairs include
@@ -95,7 +95,7 @@ native Omega execution.
 Integration preserves tested checkpoint `451e042` in ancestry. Merging the
 independent Field-write continuation adds two Omega files outside Mid's four
 dependency packages. All 141 original inputs and all 77 reachable package files
-remain byte-identical. The [integration audit](../../../../../../tools/ports/acpi/interpreter/mid-execution/integration/provenance.json)
+remain byte-identical. The [integration audit](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/mid-execution/integration/provenance.json)
 re-runs the original hash-verified receipt verifier against precisely its original
 input set and checks current dependency membership. This is provenance validation,
 not another execution run; the original broad receipt is never rewritten.

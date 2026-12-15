@@ -52,7 +52,7 @@ Omega cases reject unsupported geometries. Of the public operations, 180 are
 direct next/next_back calls retained separately from nth(0)/nth_back(0), checking
 the index-zero equivalence against actual public methods. No copied private
 body is used.
-The [harness README](../../../../tools/ports/x86_64-page-iterators/README.md) describes
+The [harness README](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-page-iterators/README.md) describes
 compact checked execution, representative constant checks, body controls and
 the source-bound records. Compiler revision is
 `eaa7993a23623cd8fabf45350340479c5c9c7879`; no native or hardware execution is claimed.
@@ -61,13 +61,13 @@ The full command `python3 tools/ports/x86_64-page-iterators/check.py` passed
 1,630 rows in 51 positive groups and 51 changed-body controls in 236.772 seconds.
 All positives returned zero, all controls returned one, and no execution error
 or filesystem attempt occurred. Maximum interpreter fuel was 34,543 of the
-10,000,000 ceiling. The [checked execution record](../../../../tools/ports/x86_64-page-iterators/checked-verification.json)
+10,000,000 ceiling. The [checked execution record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-page-iterators/checked-verification.json)
 binds 27 unchanged source/harness inputs and the generated suite.
 
 The optional six-group `check.py --const` route is not claimed as completed.
 A 32-row gap-group attempt was stopped during compiler write-frame/origin
 analysis without a source diagnostic. The separate direct
-[constant fixture](../../../../tools/ports/x86_64-page-iterators/check_const.py)
+[constant fixture](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-page-iterators/check_const.py)
 uses public Rust observation 352: a gap-crossing inclusive nth retains the
 last low canonical page before its next step fails. Its control changes that
 expected cursor value while keeping the success contract unchanged. This
@@ -78,7 +78,7 @@ run's source snapshot; the full suite was rerun after their addition.
 direct positive and the changed-cursor control in 338.905 seconds. The positive
 source check succeeded; the control computed one and failed the unchanged
 `requires value==0` contract with `1 == 0`. The
-[constant record](../../../../tools/ports/x86_64-page-iterators/constant-verification.json)
+[constant record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-page-iterators/constant-verification.json)
 binds the same 27 final input hashes.
 
 `python3 tools/ports/x86_64-page-iterators/verify_record.py` passed against both

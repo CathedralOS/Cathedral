@@ -62,4 +62,4 @@ error diagnostics remain raw. No native Omega execution, provider authority,
 namespace mutation, allocation or installed AML result is claimed.
 
 Reproduction and retained-receipt validation are in
-[the tool README](../../../../../../tools/ports/acpi/aml/object-to-string/README.md).
+[the tool README](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/object-to-string/README.md).

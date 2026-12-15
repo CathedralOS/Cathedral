@@ -1,21 +1,15 @@
-# Omega kernel frontier
+# Kernel
 
-Start at [UEFI main](boot/uefi/main.omg). It discovers the firmware image and
-descends into machine ownership and memory handoff. The [boot notes](boot/uefi/README.md)
-record the implemented sequence and [fresh QEMU evidence](../../wiki/boot/omega_uefi_qualification.md).
+Start at [efi_main](boot/uefi/main.omg) for a cold boot. It checks the firmware
+tables before passing the live session to [firmware discovery](boot/uefi/firmware/firmware.omg).
+The [UEFI handoff](boot/uefi/README.md) explains which state survives firmware exit.
 
-The owners now follow the Rust kernel:
+| If you came from | Follow |
+| --- | --- |
+| A task making a call | [ABI](contracts/README.md) → [trap entry](boot/uefi/interrupts/traps.omg) → [session loop](boot/uefi/interrupts/session_loop.omg) |
+| A process launch | [Image admission](core/user_tasks/program.omg) → [task policy](core/user_tasks/README.md) |
+| An authority or scheduling question | [Core](core/README.md) separates shared policy from CPU state |
+| A CPU or board operation | [Architecture](arch/README.md) selects the machine mechanisms |
 
-- [boot/uefi](boot/uefi/main.omg) owns firmware discovery, exit and the retained
-  handoff. Firmware, copied handoff and the post-handoff memory lab now have
-  separate entrances; the lab still needs a smaller coordinator.
-- [core](core/CHARTER.md) owns shared extent geometry, the root adapter and
-  coalescing wake state. It has no hardware package dependency.
-- [arch](arch/README.md) owns concrete CPU and board mechanisms. Descend into
-  x86-64 memory or interrupts, or the PC timer transaction.
-
-This is a partial port. The normal F5 desktop still runs the Rust kernel. The
-Omega memory lab has passed all fifteen ordered boot checks. The qualification
-record identifies the tested compiler, controls and remaining limits.
-There is no claim here of the Rust kernel's process, IPC, scheduler or device
-isolation facilities being implemented in Omega.
+The kernel can run a supplied bundle without knowing which program implements
+a desktop. Follow the [stock composition](../distribution/README.md) for that choice.

@@ -76,14 +76,14 @@ rolled back by a later failure.
 
 ## Evidence
 
-[Owned tooling](../../../../../tools/ports/acpi/field-write-transfer/README.md)
+[Owned tooling](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/field-write-transfer/README.md)
 generates independent full request traces for native widths, update rules, both
 Integer sizes, aligned/partial shapes, 2048-bit capacity, admission and all
 failure positions. Rejection cases compare the complete continuation, including
 Field metadata, all 257 geometry slots and the 256-byte payload. Controls alter
 the expected payload tail and must fail the complete-state comparison.
 
-The [focused receipt](../../../../../tools/ports/acpi/field-write-transfer/focused-verification.json)
+The [focused receipt](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/field-write-transfer/focused-verification.json)
 passed five pairs in 119.344 seconds with 69 exact source/tool hashes and maximum
 fuel 920,301. It includes the 2048-bit capacity, partial Preserve, wrong response
 variant, late provider failure and default initialization, with complete state

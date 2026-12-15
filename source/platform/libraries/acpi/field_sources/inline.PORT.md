@@ -38,7 +38,7 @@ helper. ACPI-005 and all whole-source interpreter anchors remain open.
 
 ## Evidence boundary
 
-The [separate corpus](../../../../../tools/ports/acpi/field-source-inline/README.md)
+The [separate corpus](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/field-source-inline/README.md)
 contains 168 new scalar positive/control pairs plus all 315 unchanged original
 object-source pairs. Independent integer arithmetic covers zero/high-bit/MAX
 numbers, both Integer sizes, bit/byte/word boundaries through 2048 bits, full

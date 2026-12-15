@@ -84,5 +84,5 @@ empty packages and out-of-bounds indexes. No ObjectToken is fabricated, no priva
 body is mirrored and no hardware is accessed. Fixed-arena failures are Omega-only
 policy tests, not claimed public Rust equivalences.
 
-[Tool instructions](../../../../../../tools/ports/acpi/aml/package-index/README.md)
+[Tool instructions](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/package-index/README.md)
 include exact commands and source-bound retained receipt validation.

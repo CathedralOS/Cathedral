@@ -62,24 +62,24 @@ measurement. No bit-width-dependent aggregate ABI is claimed.
 ## Translated tests and fixtures
 
 Upstream has no tests in its tracked Rust source. Locally authored Omega
-[tests](../../../../tools/ports/pic8259/main.omg) execute all pure helper bodies
+[tests](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/pic8259/main.omg) execute all pure helper bodies
 through compile-time semantic evaluation: first/last/outside vectors, top block
 248–255, malformed offsets, overlapping/unaligned ranges, contiguous upper
 bound, both mask extremes, distinct saved masks, exact ten initialization writes
 and eight delay requirements, master/slave/unrelated EOI routing and order.
-The [negative fixture](../../../../tools/ports/pic8259/negative.omg) changes the
+The [negative fixture](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/pic8259/negative.omg) changes the
 expected first initialization command from 0x11 to 0x12 inside the test while
 keeping the final assertion unchanged. It evaluates failure 1 and rejects
 `require_success` with `1 == 0`; positive tests evaluate success 0.
 
-[check_upstream.py](../../../../tools/ports/pic8259/check_upstream.py) compiles the
+[check_upstream.py](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/pic8259/check_upstream.py) compiles the
 exact pinned controller implementation after changing crate framing and
 substituting recording Port methods. It verifies mask reads occur before init,
 all writes/delays/restores, read/write/disable and 1024 membership/EOI routes
 across four offset pairs. It executes upstream Rust only, without privileged
 instructions; this evidence is separate from the translated Omega tests.
 
-[check_existing.py](../../../../tools/ports/pic8259/check_existing.py) source-checks
+[check_existing.py](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/pic8259/check_existing.py) source-checks
 the existing core PIC file byte for byte with real facts and modern isolated
 package metadata. A separate source regression check pins ordered port writes,
 explicit PortIo reach, Pending input and completion after EOI. This is not

@@ -1,4 +1,7 @@
-# Rust reference OS: tasks and handoff
+# Cathedral OS tasks and handoff
+
+For current code paths start with the [Omega source map](source/README.md).
+Earlier Rust and migration results below are historical.
 
 ## Omega networking
 

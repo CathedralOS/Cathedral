@@ -4,7 +4,7 @@ This package installs the 32 exception handlers and the bootstrap timer, then
 wakes ordinary kernel code on eight advancing ticks. It runs after the memory
 and segment checks in the [kernel continuation](../lab/memory/main.omg).
 
-[Installation](install.omg) masks interrupts, initializes the table and shared
+[Installation](../lab/memory/install.omg) masks interrupts, initializes the table and shared
 context, and passes the exact handlers to the [registrar](registrar.omg). The
 registrar checks all 33 entries before publishing the table. Its selected
 calling policy matches each handler to the destination that requested it.
@@ -12,7 +12,8 @@ calling policy matches each handler to the destination that requested it.
 The [timer handler and event loop](timer.omg) have separate jobs. The handler
 records a tick, publishes pending work and acknowledges the controller. The
 ordinary loop claims that work and checks that time advanced before printing
-each dot. After eight dots it prints `Timer wakes 8` and continues waiting.
+each dot. After eight dots it prints `Timer wakes 8`. Follow [the session loop](session_loop.omg)
+for a supplied bundle.
 Interrupt masking around the claim and `sti; hlt` closes the lost-wake window.
 
 [Exception handlers](entries/fatal.omg) record their vector and stop. They

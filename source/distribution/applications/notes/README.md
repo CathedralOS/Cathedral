@@ -70,8 +70,7 @@ installed authority, runs the editor, and releases local custody. Descend into:
 The installed process uses the native x86-64 adapter, the common Omega
 runtime and a launch-established Matrix connector.
 
-The [component bridge](bridge/component/main.omg) remains as an explicit hosted
-comparison fixture. Disposable fault, admission, producer, control-delay,
+Disposable fault, admission, producer, control-delay,
 receiver, management, and render-gate probes live under `probes/` as thin
 pure-Omega wrappers over [process/main.omg](process/main.omg); harness fixture
 setup selects them explicitly via `probe_programs.notes`.

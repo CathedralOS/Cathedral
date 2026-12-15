@@ -28,7 +28,7 @@ existing object ID. Redeclaration allocates a fresh ID; original-name rebinding
 does not erase the old observation. Objects are not reclaimed in this bounded
 namespace profile.
 
-Five supplementary [public Rust pipeline observations](../../../../../tools/ports/acpi/aml-public-execution/README.md#declaration-and-alias-witnesses)
+Five supplementary [public Rust pipeline observations](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml-public-execution/README.md#declaration-and-alias-witnesses)
 exercise these encoded declarations through the pinned loader and evaluator.
 Addition, nested calls and method redeclaration agree. Both cross-scope alias
 cases return 22 in the pin, while this component's declaration-scope observation
@@ -77,7 +77,7 @@ are not rolled back on method failure; only static load is transactional.
 
 **Current generic replay:** the unchanged 22 pipeline scenario/control pairs pass
 against the current ObjectStore execution bridge. See the source-bound
-[generic manifest](../../../../../tools/ports/acpi/interpreter/generic-execution/manifest.json).
+[generic manifest](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/generic-execution/manifest.json).
 
 **Historical declaration milestone:** all 22 pipeline cases and 22 body controls pass on the final source
 (380.560 seconds, maximum 75,688 evaluator units, zero filesystem attempts).
@@ -103,7 +103,7 @@ fixtures additionally use constant evaluation and checked requirements.
 
 Exact outcomes, source hashes, compiler revision and harness hash are retained
 in the companion verification records. Commands and remaining evidence are in
-[the test README](../../../../../tools/ports/acpi/pipeline/README.md).
+[the test README](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/pipeline/README.md).
 
 [Returned object graph quotas](../aml/result-graph.PORT.md) apply one shared object/byte budget at the public Program boundary. Nested byte
 backing and Package member chains are validated without evaluating references,

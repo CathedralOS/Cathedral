@@ -65,11 +65,11 @@ records decisions that a flat declaration index cannot express.
 | enable_memory_encryption global atomics | Explicit profile/configuration input plus mapping transition policy; no hidden global redefinition of address semantics. |
 
 The relevant Omega contracts are
-[checked assembly](../../../../../Omega/wiki/spec/language/assembly.md),
-[authority](../../../../../Omega/wiki/spec/resources/authority.md),
-[placed access](../../../../../Omega/wiki/spec/resources/placed_access.md),
-[device custody](../../../../../Omega/wiki/spec/resources/device_access.md), and
-[layout plans](../../../../../Omega/wiki/spec/layouts/plans.md). Their specified
+[checked assembly](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/language/assembly.md),
+[authority](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/resources/authority.md),
+[placed access](https://github.com/CathedralOS/Omega/blob/692a94b5d0922df484a433d81832357753b19a7d/wiki/spec/resources/placed_access.md),
+[device custody](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/resources/device_access.md), and
+[layout plans](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/layouts/plans.md). Their specified
 contracts do not themselves prove every current compiler/native consumer exists.
 
 ## Bounded implementation order

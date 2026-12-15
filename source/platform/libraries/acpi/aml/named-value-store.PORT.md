@@ -160,4 +160,4 @@ identities before/after execution. No native Omega or ABI execution is claimed.
 Public Rust named Store observations are a separate parent-owned probe and receipt;
 they distinguish the pin's raw-byte conversion/resizing behavior from these primary
 rules. This component does not equate a detached Stored receipt with the pin's AML
-Store expression result. See [tool instructions](../../../../../../tools/ports/acpi/aml/named-value-store/README.md).
+Store expression result. See [tool instructions](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/named-value-store/README.md).

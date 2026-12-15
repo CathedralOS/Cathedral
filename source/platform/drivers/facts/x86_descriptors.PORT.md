@@ -80,7 +80,7 @@ not used to hide the packed-array layout failure.
 
 ## Translated tests and fixtures
 
-[Tooling](../../../../tools/ports/x86_64-descriptors/README.md) reproduces source,
+[Tooling](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-descriptors/README.md) reproduces source,
 schema, plans, codec bodies, inventory and fixtures. Four Rust tests execute
 actual upstream pure APIs and extracted pinned TSS encoder/bitmap-validation
 bodies. Extraction replaces pointer/last-byte observation with explicit numeric

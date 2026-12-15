@@ -4,7 +4,7 @@ Status: **tested at the preserved `24aed04` owner-migration checkpoint**.
 All 18 original syntax bodies and mutations pass through the forwarding entry
 points, alongside a shared-type field read/write pair
 and a FieldUnit execution-boundary pair. The
-[owner-migration record](../../../../../../tools/ports/acpi/aml/fields/migration-verification.json)
+[owner-migration record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/fields/migration-verification.json)
 binds that parent, child and affected consumer/execution source closure.
 The later [Bank/Index namespace extension](../field-indirect.PORT.md) changes the
 shared object model, so this full receipt remains historical. The four parser
@@ -12,8 +12,8 @@ and metadata bodies retain their exact relocation hashes.
 
 The original 18 constant-evaluator cases and 18 controls, with a 19-file source
 check, retain their original hashes in the
-[historical verification record](../../../../../../tools/ports/acpi/aml/fields/verification.json).
-The later [method-capture closure record](../../../../../../tools/ports/acpi/aml/fields/checked-verification.json)
+[historical verification record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/fields/verification.json).
+The later [method-capture closure record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/fields/checked-verification.json)
 also predates this ownership move. Neither historical record is relabeled as
 current-source execution.
 

@@ -60,7 +60,7 @@ invalid roots return InvalidState; remaining reachable work returns WorkLimit;
 an insufficient byte quota returns Capacity. Source errors retain canonical
 Bounds, Encoding and other ConversionFailure distinctions.
 
-The original [fixtures](../../../../../tools/ports/acpi/aml/result-graph/README.md)
+The original [fixtures](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/result-graph/README.md)
 exercise nested and shared graphs, inert lexical references and padding, complete
 package chains, malformed child storage, high-bit/MAX metadata, exact limits and
 full 64-slot graphs. Controls change expected visited sets or failure kinds.
@@ -86,7 +86,7 @@ Capacity, WorkLimit and UnsupportedValue map directly; other structural/source
 failures map to InvalidState. The direct GraphResult API preserves their finer
 failure distinctions.
 
-The separate [Program fixtures](../../../../../tools/ports/acpi/pipeline/result-graph/README.md)
+The separate [Program fixtures](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/pipeline/result-graph/README.md)
 exercise these boundary semantics. All 27 behavior/control pairs pass through
 the actual loader and engine, with source and runner hashes unchanged. The
 receipts retain the exact isolated execution root; they are not relabeled as

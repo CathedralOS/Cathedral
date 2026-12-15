@@ -4,7 +4,7 @@ Status: **tested bounded pin-supported resource families, including GPIO/I2C**.
 All 210 checked-interpreter positives and 210 changed-body controls pass; four
 representative constant-evaluation pairs also pass. The actual public Rust probe
 records 187 observations (132 accepted, 34 errors, 21 panics), including 64
-normalized supported-descriptor agreements. The [verification record](../../../../../tools/ports/acpi/resources/verification.json)
+normalized supported-descriptor agreements. The [verification record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/resources/verification.json)
 binds the final source and fixture evidence. Historical first-slice records under
 `history/first-slice-4b95485/` describe their original commit only.
 

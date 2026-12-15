@@ -101,12 +101,12 @@ The complete checked-interpreter run source-checks the selected package, then
 executes 424 cursor/branch bodies and all six additional validation bodies. Every
 positive returns 0; all nine changed-body controls return 1. No interpreter errors
 or filesystem attempts occur. Maximum measured fuel is 1,218 under a 10,000,000
-ceiling. The [verification record](../../../../tools/ports/x86_64-encrypted-cleanup/checked-verification.json)
+ceiling. The [verification record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-encrypted-cleanup/checked-verification.json)
 binds 464 selected source/harness/runner files, unchanged before and after the
 601.569-second run. The controls change expected results inside actual authored
 bodies while retaining their success requirement.
 
-The [harness README](../../../../tools/ports/x86_64-encrypted-cleanup/README.md) records
+The [harness README](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-encrypted-cleanup/README.md) records
 reproduction commands, the precise public/mirrored reference distinction and
 body-control mechanics. Compiler revision is
 `eaa7993a23623cd8fabf45350340479c5c9c7879`; native Omega execution, ABI/layout

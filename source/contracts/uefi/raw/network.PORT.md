@@ -150,7 +150,7 @@ unsafe casts.
   These declarations preserve storage, not typed union construction/projection.
   Semantic alternatives use ordinary case-bearing data (`IpOctets::V4`/`V6`).
   Replacing a raw carrier with cases alone would not specify its foreign overlay
-  or establish which member is active. Omega's [layout specification](../../../../../Omega/wiki/spec/layouts/plans.md)
+  or establish which member is active. Omega's [layout specification](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/layouts/plans.md)
   leaves programmable union placement unspecified; conventional sums use their
   own tagged representation. A future typed boundary must supply the protocol
   context that selects a case and an explicit checked representation mapping.
@@ -193,4 +193,4 @@ Run from Cathedral root with the exact pin/artifact above:
 | `../Omega/target/release/omega --check tools/ports/uefi-network/layout_union_view.omg` | Expected blocked result:public packet raw storage becomes private on synthesized policy value. |
 
 Reproduction/generator details are in
-[tools/ports/uefi-network/README.md](../../../../tools/ports/uefi-network/README.md).
+[tools/ports/uefi-network/README.md](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/uefi-network/README.md).
