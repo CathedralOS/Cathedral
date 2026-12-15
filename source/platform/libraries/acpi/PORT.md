@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 834
-translated, 34 omitted and 713 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 835
+translated, 34 omitted and 712 pending source anchors. The fixture inventory
 records 61 native translations, one Rust-only omission and four pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
@@ -469,8 +469,9 @@ Store retirement remain pending.
 [Direct object comparisons](aml/object-comparison.PORT.md) compose primary
 right-hand conversion with unsigned Integer and lexical String/Buffer ordering.
 The 278 checked pairs and three constant pairs verify all type combinations and
-complete source admission. Reference/field evaluation, logical truth operations
-and runtime integration remain pending; aggregate source counts are unchanged.
+complete source admission. Native tests now cover the pinned same-type
+comparison, including length-first Buffer ordering. Field evaluation and
+logical opcode retirement have separate coverage.
 
 [Field source sequencing](field_sources/PORT.md) prepares one normalized Integer payload,
 ordered Buffer pieces, or individual String characters for a normal Field.
