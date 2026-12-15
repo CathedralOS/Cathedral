@@ -2,12 +2,29 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 769
-translated, 21 omitted and 791 pending source anchors. The fixture inventory
-records a native translation for 52 of 66 Rust tests and compiled AML from
+The pinned corpus contains 52 Rust files. Its current source map records 774
+translated, 21 omitted and 786 pending source anchors. The fixture inventory
+records a native translation for 53 of 66 Rust tests and compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
+
+### Package names and String lookup
+
+All four [package name tests at the Rust pin](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/package_name_references.rs)
+now have native fixtures. The [method suite](../../../../tools/acpi-method-canary/pinned_package_reference.omg)
+reads the Rhino device's `LED0[1][3][1][0]` and verifies both the stored
+scope and the resolved target of `^LEDS`. The forward reference resolves
+to a different device under the same bus. The [EDU suite](../../../../tools/edu-register-canary/pinned_link_objects.omg)
+covers routed link objects.
+
+At both AML widths the original `GET0` method returns the eight bytes
+of `\_SB.FOO`. In a control, FOO names BAR and BAR names the Integer BAZ.
+One `DerefOf` returns BAR's String `\_SB.BAZ`. ACPICA 20250404 and the
+Linux x86-64 method suite on Omega `51901d1fca68` agree on both results.
+The bounded [executor](interpreter/execution/dereference.omg) also handles
+explicit RefOf and Index operands. [Region fields](interpreter/execution/PORT.md#region-fields-reached-by-derefof)
+require an explicit read completion when consumed as values.
 
 ### Five tests with different reference results
 
@@ -449,8 +466,8 @@ resolution, target writes and opcode retirement remain pending; counts are uncha
 [Direct String-name lookup](aml/string-lookup.PORT.md) joins canonical String admission, textual
 ASL name parsing and scoped namespace search, returning an object ID and path.
 All 97 checked pairs and three constant pairs pass, including scope validation,
-error precedence and all initialized path segments. Target evaluation, reference
-policy and full DerefOf execution remain pending; aggregate counts are unchanged.
+error precedence and all initialized path segments. The [method tests](#package-names-and-string-lookup)
+also check one-step String lookup during execution.
 
 [Positive-extent Buffer preparation](aml/buffer-target-values.PORT.md) originally prepared Integer/nonempty String bytes for a caller-supplied
 Buffer extent, preserving that extent through truncation and zero padding. All
