@@ -136,5 +136,4 @@ and asynchronous owner/child **LOSS** checks before close.
   `tools/source-layout/build.omg`).
 - `native/`: ordinary F5 Split executable (`43` channel/notification allowances,
   `4` descendant slots).
-- `probes/render-demand/`: disposable render-demand observer variant used by
-  `tools/boot-harness-rs/desktop_test.py --render-demand` and `--capture`.
+- `probes/render-demand/`: [disposable observer](../../../../source/distribution/applications/split/probes/render-demand/) for render demand and capture experiments.

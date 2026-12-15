@@ -130,7 +130,7 @@ has an MIT-only grant. Use separately licensed APIC and USB sources.
   way to compare those vectors with Omega inspection output once supported.
   Landing vectors before their Omega consumer is acceptable; label that state.
 
-Phase 0 evidence: [port tooling and commands](tools/ports/README.md),
+Phase 0 evidence: [port tooling and commands](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/README.md),
 [retained licenses](THIRD_PARTY_NOTICES.md), and the checked header source/vector
 fixtures. Host inventory and comparator tests pass; expected-vector validation
 is not Omega ABI comparison. The current Omega observation adapter remains
@@ -965,7 +965,7 @@ distinct checked-interpreter stage. Definition observations preserve original
 scope across aliases/rebinding. Generic values, fields,
 packages, dynamic declarations and multi-unit source management remain pending.
 Unresolved region/synchronization/service results grant no live access.
-An additional [public Rust interpreter probe](tools/ports/acpi/aml-public-execution/README.md)
+An additional [public Rust interpreter probe](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml-public-execution/README.md)
 records 49 finite loader/evaluator cases, including 24 successful value/state
 agreements. Other errors/differences and thirty explicit exclusions remain
 recorded; no device/time/synchronization callback occurs.
@@ -1105,7 +1105,7 @@ FixedMemory32, address, ExtendedIRQ, GPIO and I²C descriptors. Aggregate dispat
 covers every pin-supported family; other defined families retain explicit
 unsupported spans. Numeric connection facts grant no hardware or namespace
 authority. Runtime resource integration remains pending; ACPI-004/006 stay open.
-The [public PCI routing probe](tools/ports/acpi/pci-routing/README.md) adds 101
+The [public PCI routing probe](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/pci-routing/README.md) adds 101
 original AML/resource fixtures using the pinned public loader and routing APIs.
 It records 74 successful decodes and 69 successful routes, with errors/panics
 separated and zero forbidden callbacks.
@@ -1427,7 +1427,7 @@ interpreter agrees with ACPICA on byte-field and package-element types,
 destination publication and an out-of-bounds index.
 [Reference-expression fixture](tools/acpi-method-canary/README.md#objecttype-of-reference-expressions)
 
-The [canonical interaction suite](tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
+The [canonical interaction suite](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
 normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,
 Owned Local sources and seeded RefOf/Index argument redirection. Component

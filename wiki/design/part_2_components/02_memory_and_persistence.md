@@ -4,7 +4,7 @@
 
 ## Design status
 
-The single-level store is a candidate programming model; schemas/codecs, a transaction engine, and a recovery protocol still mediate RAM and durable storage. The [storage foundation proposal](../../proposals/0002_dbfs_storage_foundation.md) tracks the active experiment, while persistent authority and cross-kernel transactions remain [owner choices](../../../OWNER_QUESTIONS.md#kernel-mechanisms-versus-platform-orchestration).
+The single-level store is a candidate programming model; schemas/codecs, a transaction engine, and a recovery protocol still mediate RAM and durable storage. The [storage foundation proposal](../../proposals/0002_dbfs_storage_foundation.md) tracks the active experiment, while persistent authority and cross-kernel transactions fall outside the [realms and objects contract](../../spec/storage/realms_and_objects.md).
 
 ## The Legacy Model
 

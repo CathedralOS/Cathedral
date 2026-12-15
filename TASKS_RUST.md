@@ -1,5 +1,9 @@
 # Cathedral OS tasks and handoff
 
+The [wiki](wiki/README.md) separates accepted contracts, current implementation
+guides and historical records. Follow relative links for active code. Earlier
+verification entries link retired evidence to its last available Git revision.
+
 [Kernel task policy](wiki/architecture/kernel/core.md#follow-a-task) now separates
 admission, capacity, device I/O, scheduling and page-object policy. With
 alpha.5, hosted session replay passed in Psi and native code. The native
@@ -3474,7 +3478,7 @@ The F5 variants followed in the step recorded below.
 The nested-machine migration (#3) was qualified with Omega `6310a4b16e2`. Every
 Omega package in the desktop now builds with that one producer:
 `build/omega-user/compiler/omega.exe` is `6310a4b16e2df3070548e6882f21f8667b93daa2`
-with [the capacity patch](tools/omega-user/producer.patch) rebased onto it,
+with [the capacity patch](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/omega-user/producer.patch) rebased onto it,
 SHA-256 `70978409eb15df628a603adb5043e3a6a35287215905d798eae2f0d701c105f4`,
 and the component and UI builders select it by default, as the standalone
 builder already did. The previous producer stays locally at
@@ -3845,7 +3849,7 @@ synchronous work; this is not a claim that all lifecycle operations are nonblock
 
 The `interaction-delay` Rust parent can use F6 during an F5 image hold or F3 commit
 hold to ask LOSS and then STOP through the child's actual owner-control IPC.
-Its [cancellation probe](source-rs/distribution/matrix/service/cancellation_probe.rs)
+Its [cancellation probe](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/cancellation_probe.rs)
 requires LOSS to answer BUSY before release, and forbids a successful STOP reply
 before release. It is compiled only into the fixture. The Omega child is the
 unchanged installed stock executable, with no fixture feature or probe protocol.
@@ -7132,7 +7136,7 @@ Session configuration retains the exact owner request until the outstanding
 input WAIT completes. Provider death between poll and mixed wait retires only
 the data connection; owner control remains available to reconnect the surviving
 app. Replacement releases old mailbox/notification custody before admitting the
-new connection. The named lab [transport owner](source-rs/distribution/lab/compositor/transport.rs)
+new connection. The named lab [transport owner](https://github.com/CathedralOS/Cathedral/blob/c688bf947bbd3c5f85f8664a2388f838f2acaf06/source-rs/distribution/lab/compositor/transport.rs)
 keeps exchange/deadline handling out of `main.rs`.
 
 Pressure exposed stale fixture funding: its old 16-page grant no longer matched
@@ -7162,9 +7166,9 @@ startup probes pass. The ordinary F5 desktop test passes through multiple Notes
 instances, Colors, save/close controls and cold reboot; its host oracle verifies
 all 1,631 durable records. Logs are `build/omega-component/compositor-*.log`; failed
 development pressure serial logs are retained beside them. See the updated
-[lab guide](source-rs/distribution/lab/compositor/README.md),
-[session guide](source-rs/distribution/lab/compositor/SESSION.md) and
-[pressure guide](source-rs/distribution/lab/compositor/PRESSURE.md).
+[lab guide](https://github.com/CathedralOS/Cathedral/blob/c688bf947bbd3c5f85f8664a2388f838f2acaf06/source-rs/distribution/lab/compositor/README.md),
+[session guide](https://github.com/CathedralOS/Cathedral/blob/c688bf947bbd3c5f85f8664a2388f838f2acaf06/source-rs/distribution/lab/compositor/SESSION.md) and
+[pressure guide](https://github.com/CathedralOS/Cathedral/blob/c688bf947bbd3c5f85f8664a2388f838f2acaf06/source-rs/distribution/lab/compositor/PRESSURE.md).
 
 **Previous next (pressure failure resolved above):** resolve the development pressure input failure above, then audit runtime
 wake/upstream adapters and remaining copied service consumers before retiring
@@ -7195,7 +7199,7 @@ The runner requires shared-watchdog and clockless-probe completion markers.
 Host tests, supervision/smoke Clippy, layout/format checks and release/development
 smoke pass, including 66/99 display admission failure boundaries respectively.
 Logs are `build/omega-component/supervision-watchdog-*.log`.
-See the [supervision proof guide](source-rs/distribution/lab/supervision/README.md).
+See the [supervision proof guide](https://github.com/CathedralOS/Cathedral/blob/913b38740b3594c51385c351cae05d69ddd5c735/source-rs/distribution/lab/supervision/README.md).
 The remaining raw sends/receives in this lab are intentional stale-authority and
 failed-admission endpoint-custody probes. No runtime/kernel mechanism or normal
 F5/ARM64 composition changed.
@@ -7229,7 +7233,7 @@ remain checked. The runner requires both shared migration completion markers.
 Host tests, supervision/smoke Clippy, layout/format checks and release/development
 smoke pass, including 66/99 display admission failure boundaries respectively.
 Logs are in `build/omega-component/supervision-graph-*.log`.
-See the updated [supervision proof guide](source-rs/distribution/lab/supervision/README.md).
+See the updated [supervision proof guide](https://github.com/CathedralOS/Cathedral/blob/913b38740b3594c51385c351cae05d69ddd5c735/source-rs/distribution/lab/supervision/README.md).
 No runtime/kernel mechanism or normal F5/ARM64 composition changed.
 
 **Previous next (watchdog portion completed above):** migrate the watchdog recovery exchange while preserving absent-clock
@@ -7261,7 +7265,7 @@ parent-death cancellation and exact heap/frame reclamation assertions remain.
 The failed-admission endpoint self-loop remains an intentional custody probe,
 not an ordinary application transport consumer.
 
-Follow the [supervision proof guide](source-rs/distribution/lab/supervision/README.md)
+Follow the [supervision proof guide](https://github.com/CathedralOS/Cathedral/blob/913b38740b3594c51385c351cae05d69ddd5c735/source-rs/distribution/lab/supervision/README.md)
 for the userspace roles and boot composition. Host tests, supervision and smoke
 Clippy, layout/format checks and release/development smoke pass, including 65/98
 display admission failure boundaries respectively. Logs are under
@@ -7283,7 +7287,7 @@ Observer completion is an explicit request/reply; display mapping probes use a
 funded shared owner/peer completion stream too. Only intentional stale raw-handle
 send/receive probes remain in this lab. The drawing library now accepts the
 existing retained connection; unused copied drawing-session helpers are removed.
-Follow the [display proof guide](source-rs/distribution/lab/display/README.md) across
+Follow the [display proof guide](https://github.com/CathedralOS/Cathedral/blob/e5d22a7eca717b2ba9d5a2574827513de0b573c5/source-rs/distribution/lab/display/README.md) across
 the executable boundaries.
 
 The first provider still faults on its ninth application request, after malformed
@@ -7375,7 +7379,7 @@ Verification (`build/omega-component/objects-shared-*.log`):
   pins/collection/bulk reader pressure passes three in each. Exact host records
   are 24/32 for publication and 34/24/24 for retention. All runs preserve neighbor
   guards, report no heap allocation failures and reclaim final owner transport.
-  The [lab guide](source-rs/distribution/lab/objects/README.md) records artifact IDs.
+  The [lab guide](https://github.com/CathedralOS/Cathedral/blob/a0722a9af1b4f84a7a3bdb64c5060e15c52aceda/source-rs/distribution/lab/objects/README.md) records artifact IDs.
 - Full x86 dev smoke passes, including 102 startup heap refusals with exact
   reclamation, every page-allocation boundary and the repaired mapping fixture.
   Full ARM64 dev portability passes, including 134 admission rollback boundaries.
@@ -8307,9 +8311,9 @@ migration or a latency improvement. No owner decision is blocking this slice.
 
 Implementation update 2026-10-25: **stock brokered lifecycle/control uses shared IPC**, over `a0adfa79`.
 
-The [stock control entrance](source-rs/distribution/matrix/service/children/control/control.rs)
+The [stock control entrance](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/control/control.rs)
 keeps owner requests, LOSS surveys, late replies and teardown sequencing above its
-[transport owner](source-rs/distribution/matrix/service/children/control/link.rs).
+[transport owner](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/control/link.rs).
 Brokered admissions open a shared control stream while continuing to serve child
 startup/acquisition. One first request can wait unpublished during opening;
 expiry drops that queued request rather than publishing it later. Published
@@ -8409,9 +8413,9 @@ errors or treating owner-link retirement as a task outcome.
 
 Root desktop control and provider supervision still use copied packets,
 as do explicitly positional fixtures. Start at
-[boot admission](source-rs/distribution/desktop/session/admission/admission.rs),
-[its root handoff](source-rs/distribution/desktop/session/admission/root.rs), and
-[storage supervision](source-rs/distribution/desktop/session/persistence/provider/provider.rs).
+[boot admission](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/admission/admission.rs),
+[its root handoff](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/admission/root.rs), and
+[storage supervision](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/persistence/provider/provider.rs).
 Migrate that owner path with exact request custody and failure tests, then inventory remaining copied payload
 consumers before retiring their syscalls. This completes brokered stock controls,
 not the entire shared-service migration. The ordinary desktop remains the proving
@@ -8434,7 +8438,7 @@ extra wait interests do not silently introduce unsupported client bits. The
 reservation probe accepts sixteen shared notification slots beside 32 endpoint
 slots, then refuses the next before taking custody.
 
-The [capacity guest](source-rs/distribution/lab/channels/connection/capacity.rs)
+The [capacity guest](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/distribution/lab/channels/connection/capacity.rs)
 keeps twenty shared streams live with sixty notification rights on each peer.
 It fills spare metadata, proves failed creation leaves the budget unchanged,
 continues exchanging messages, exercises readiness in slot 47 and rejects an
@@ -8480,14 +8484,14 @@ Implementation update 2026-10-25: **Split lifecycle links use shared control**, 
 
 The installed Split now opens separate shared control links to its two Notes
 children and to its own nested copy. Its
-[control owner](source-rs/distribution/applications/split/session/children/control.rs)
+[control owner](https://github.com/CathedralOS/Cathedral/blob/a467739f56a99050ca27f22d1d8d057115f3e096/source-rs/distribution/applications/split/session/children/control.rs)
 advances setup while the ordinary loop serves child acquisition, input and storage.
 LOSS requests use the connection's exact request identity. Timeout keeps loss
 unknown until that child exits; neither timeout nor failed setup kills a child,
 replays the question, or treats a late answer as a new observation. The stock
 matrix's link into the outer Split remains copied pending stock migration.
 
-[OwnerControl](source-rs/platform/libraries/user-runtime/server/owner.rs) opens
+[OwnerControl](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/server/owner.rs) opens
 only the process's owner port, without discovering service clients. Both the
 Omega host and Rust Notes fault fixtures use it. It retains one authenticated
 request until the app answers, rejects a second receive while pending and rejects
@@ -8549,7 +8553,7 @@ copied fixtures also remain. The broader shared-service migration is open.
 Implementation update 2026-10-25: **client connection setup yields to upstream
 work**, over `067750c8`.
 
-[Connecting](source-rs/platform/libraries/user-runtime/connection/opening.rs)
+[Connecting](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/connection/opening.rs)
 owns partial setup and advances one incoming handoff per poll. Its readiness
 interest and absolute deadline can join the caller's existing event loop.
 Completion transfers the connection once; errors immediately release local
@@ -8558,7 +8562,7 @@ its peer/queued-grant lifetime: abandoning setup cannot recall exposed memory.
 The ordinary synchronous `connect` now drives this same implementation. No wire
 version, kernel ABI, authority rule or resource ceiling changes.
 
-The [opening guest](source-rs/distribution/lab/channels/connection/opening.rs)
+The [opening guest](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/distribution/lab/channels/connection/opening.rs)
 exercises the actual owner control port: a child requests an upstream service
 before accepting control setup, then requests upstream work during eight control
 calls. The parent keeps answering while opening and polling the control link.
@@ -8598,7 +8602,7 @@ Implementation update 2026-10-25: **installed stock matrices acquire their start
 services**, over `54254685`.
 
 The ordinary user/workspace matrix now starts with the same scoped broker shape
-as its apps. [Parent initialization](source-rs/distribution/matrix/service/parent/parent.rs)
+as its apps. [Parent initialization](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/parent.rs)
 selects `ServiceBindings<2>`, acquires its notification wait right and storage pair,
 then moves the existing broker pipeline into its input/presentation dispatcher.
 No second handshake or request-ID reset occurs. The default `Services` alias keeps
@@ -8655,9 +8659,9 @@ shared-service outcome is still open; no latency improvement is claimed here.
 Implementation update 2026-10-25: **brokered input wakes use notifications**, over
 `b8a943ca`.
 
-The [admission coordinator](source-rs/platform/libraries/user-runtime/matrix/admission/admission.rs)
+The [admission coordinator](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/matrix/admission/admission.rs)
 replaces each brokered child's wake queue with one kernel notification. The matrix
-keeps signal/control rights; [Offer](source-rs/platform/libraries/user-runtime/services/offer.rs)
+keeps signal/control rights; [Offer](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/services/offer.rs)
 retains a wait right until acquisition and releases its source copy after receiver
 custody commits. The child receives only wait authority. Failed creation/spawn,
 interrupted acquisition and child collection include notification cleanup.
@@ -8665,7 +8669,7 @@ Bootstrap version 2 distinguishes this typed handoff from version 1's endpoint
 reply; individual service versions remain 1. Old bootstrap requests are refused,
 not silently interpreted as notification requests.
 
-[Wake](source-rs/platform/libraries/user-runtime/services/wake.rs) exposes mixed
+[Wake](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/services/wake.rs) exposes mixed
 readiness and consume-before-poll behavior. The notification is independent of the
 shared connection's reply bell, so unrelated RPC completion cannot consume an input
 hint. Omega hosts, Background, Split, the separate UI presenter and Rust probe
@@ -8726,7 +8730,7 @@ Implementation update 2026-10-25: **correlated notification-right replies**, ove
 
 The next input-wake migration needs a separate wait right, not reuse of the
 connection's reply notification: consuming a reply hint must not consume the
-app's only pending input hint. The [shared connection](source-rs/platform/libraries/user-runtime/connection/connection.rs)
+app's only pending input hint. The [shared connection](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/connection/connection.rs)
 now supports that handoff. Its experimental v4 frame/setup names add a notification
 attachment; all callers rebuild together, without old-format negotiation. Kernel
 grant mediation still copies only the eight-byte request ID. The new generic
@@ -8776,8 +8780,8 @@ children make upstream service calls, rather than deadlocking inside admission.
 Implementation update 2026-10-25: **shared input-producer and masked-capture connections**,
 over `8d67be75`.
 
-The installed [AUTO participant](source-rs/distribution/applications/input-demo/participant.rs)
-and [capture viewer](source-rs/distribution/applications/capture-demo/preview.rs)
+The installed [AUTO participant](https://github.com/CathedralOS/Cathedral/blob/3b97366955a614d3cd8afc373c82a4699f97d69b/source-rs/distribution/applications/input-demo/participant.rs)
+and [capture viewer](https://github.com/CathedralOS/Cathedral/blob/3b97366955a614d3cd8afc373c82a4699f97d69b/source-rs/distribution/applications/capture-demo/preview.rs)
 now select shared Services before acquiring their separate service connections.
 Each keeps one broker owner and one acquired-service Client. The producer's
 storage-acquisition attempt is denied on its production endpoint, then valid input
@@ -8785,7 +8789,7 @@ continues on that same connection. Capture retains correlated immutable reply
 custody and forwards the sealed result for presentation; its interaction endpoint
 still cannot capture, and the capture endpoint cannot acquire storage.
 
-[Split's entrance](source-rs/distribution/applications/split/session/session.rs)
+[Split's entrance](https://github.com/CathedralOS/Cathedral/blob/a467739f56a99050ca27f22d1d8d057115f3e096/source-rs/distribution/applications/split/session/session.rs)
 selects all eight child slots before admission. Its producer gets two writer and
 reader pages plus two notifications in addition to its previous private grant;
 the capture viewer gets two mailbox writers/readers and notifications beside its
@@ -8834,14 +8838,14 @@ traffic; the installed Split participant and capture viewer no longer do.
 Implementation update 2026-10-25: **shared Background and Omega UI presentation**,
 over `67b45f7e`.
 
-[Background](source-rs/distribution/applications/background/README.md) and the
-[separate UI demo](source-rs/distribution/applications/omega-ui/session.rs) now
+[Background](https://github.com/CathedralOS/Cathedral/blob/ee3c319884fd3d34f0cce48645dae729ae757ba7/source-rs/distribution/applications/background/README.md) and the
+[separate UI demo](https://github.com/CathedralOS/Cathedral/blob/9b7f800eca7c181e2aeb1fcc3732b9d080b2b93a/source-rs/distribution/applications/omega-ui/session.rs) now
 select the existing shared Services owner before acquisition. Background performs
 its denied optional-storage request after the first interaction poll, then keeps
 drawing; a refusal does not reset IDs or poison the stream. Its owner supplies
 one notification and reader page alongside its existing private grant.
 
-The [UI presenter](source-rs/distribution/libraries/omega-ui/presentation.rs) holds
+The [UI presenter](https://github.com/CathedralOS/Cathedral/blob/16596549b5c52a1a43b9586b2c7c74f7d82888be/source-rs/distribution/libraries/omega-ui/presentation.rs) holds
 surface state for one view epoch and borrows that same Services owner for every
 present/retire operation. It no longer retains raw endpoints or implements a
 second reply reader. Conditional surface removal, immutable image custody,
@@ -8891,9 +8895,9 @@ Implementation update 2026-10-25: **shared app broker and interaction**, over
 `c28fb499` (including the incoming deletion/erasure documentation).
 
 Omega Notes, Colors and chooser hosts select shared transport before entering the
-app. One [Services owner](source-rs/platform/libraries/user-runtime/services/services.rs)
+app. One [Services owner](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/services/services.rs)
 keeps acquisition and interaction on the same connection; its
-[transport adapter](source-rs/platform/libraries/user-runtime/services/transport.rs)
+[transport adapter](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/services/transport.rs)
 retains IDs across moved-endpoint acquisitions and immutable drawing requests.
 Optional service refusals leave the broker usable; ambiguous transport failures
 retire it without replay or copied fallback. Successful cached acquisitions do
@@ -8990,8 +8994,8 @@ rights. Replacing drawing calls alone would break later storage/producer/capture
 acquisition. The prerequisite now exists in the shared transport; Omega app and
 Split interaction have not switched yet.
 
-The [v3 frame](source-rs/platform/contracts/connection.rs) declares its exact
-attachment kind. The [incoming join](source-rs/platform/libraries/user-runtime/connection/incoming.rs)
+The [v3 frame](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/connection.rs) declares its exact
+attachment kind. The [incoming join](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/connection/incoming.rs)
 requires matching frame/grant IDs and kinds, retains one half of each, and expires
 incomplete custody. New `IPC_TRY_RECEIVE_CAP` exposes the existing kernel endpoint
 validation/installation path without parking. It does not add a service registry,
@@ -9006,7 +9010,7 @@ never left its source. Once handoff publishes, even a later signal/publication
 failure consumes custody; Ok means that move committed, not delivery or use.
 An already accepted right is not revoked by later connection closure. Stale
 requests cannot consume a fresh endpoint. The server never silently queues borrowed
-endpoints. See the [transport contract/evidence](source-rs/platform/libraries/user-runtime/connection/README.md#moved-endpoint-replies).
+endpoints. See the [transport contract/evidence](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/connection/README.md#moved-endpoint-replies).
 
 Verification:
 
@@ -9050,8 +9054,8 @@ Implementation update 2026-10-25: **recursive stock interaction uses shared IPC*
 over `d9d91e6c`.
 
 The normal stock matrix's separate parent interaction stream now uses
-[Pipeline<2> through its connection adapter](source-rs/distribution/matrix/service/parent/interaction/connection.rs).
-Its [reply entrance](source-rs/distribution/matrix/service/parent/interaction/interaction.rs)
+[Pipeline<2> through its connection adapter](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/interaction/connection.rs).
+Its [reply entrance](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/interaction/interaction.rs)
 keeps the existing tagged-input and visual-operation owners. Each submitted
 transport ID belongs to exactly one of those owners; its response must also match
 the expected application packet. Input can complete while presentation waits.
@@ -9130,7 +9134,7 @@ input polling alive while a presentation reply is delayed. Directly substituting
 the one-call shared Client would serialize those requests and regress that work.
 The transport prerequisite now exists; recursive interaction is not migrated yet.
 
-[Pipeline](source-rs/platform/libraries/user-runtime/connection/client.rs) supports
+[Pipeline](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/connection/client.rs) supports
 one to four independently outstanding requests and returns each transport ID on
 completion. Ordinary `Client` remains the one-call alias. A full local window
 returns BUSY; an unconsumed mailbox returns WOULD_BLOCK before offering an object
@@ -9138,7 +9142,7 @@ or consuming the request ID. Neither refusal replays or retires older work.
 Unknown, duplicated or retired reply IDs fail closed. Actual transport failure
 retires all outstanding work; cancellation cannot undo earlier service effects.
 
-The [server adapter](source-rs/platform/libraries/user-runtime/server/shared.rs)
+The [server adapter](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/server/shared.rs)
 requires explicit `enable_pipeline` selection; ordinary shared slots reject the
 pipeline setup. It bounds app-held requests plus queued plain replies to four.
 Consumption notifications let another request or queued reply progress without
@@ -9152,7 +9156,7 @@ The instrumented recovery provider crossed the existing 240-page image cap.
 Shared-runtime release builds now use size optimization, matching its existing
 dev-profile choice; publication and teardown stay explicit out-of-line boundaries.
 The provider fits at 239 pages. This remains tight. Both harness runners now check
-compiled user images with [elf_limits.py](tools/boot-harness-rs/elf_limits.py)
+compiled user images with [elf_limits.py](https://github.com/CathedralOS/Cathedral/blob/79e32ab0901df2e280d6e6aff729ed27b09f6607/tools/boot-harness-rs/elf_limits.py)
 before bundling. It reads the current kernel cap, rounds each PT_LOAD memory
 extent separately and includes BSS. It reports the image name and required pages;
 it does not replace the kernel's ELF/permission validation or raise its limits.
@@ -9194,7 +9198,7 @@ prerequisite, not ordinary recursive shared rendering or a performance claim.
 Implementation update 2026-10-25: **shared storage reaches Omega apps and Split**,
 over `47801f88`.
 
-The [Omega host](source-rs/platform/libraries/omega-app/host/host.rs) now owns its
+The [Omega host](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/platform/libraries/omega-app/host/host.rs) now owns its
 storage connection through `Scope::connect`. App storage operations keep their
 existing step ABI, scoped authority and immutable attachments. Failed exchanges
 retire the connection without replay. The chooser, Notes and Colors declare one
@@ -9202,7 +9206,7 @@ notification allowance, and both root and nested launcher/picker admission fund
 it. The first desktop check caught a missed root-picker grant; that path now
 matches the nested picker. No Omega application behavior moved into Rust.
 
-[Split's entrance](source-rs/distribution/applications/split/session/session.rs)
+[Split's entrance](https://github.com/CathedralOS/Cathedral/blob/a467739f56a99050ca27f22d1d8d057115f3e096/source-rs/distribution/applications/split/session/session.rs)
 selects shared child storage before admission. Its storage coordinator retains
 one upstream Client across setup reads, helper admission and asynchronous child
 forwarding. Local scopes borrow that client; deepening changes the child roots
@@ -9264,7 +9268,7 @@ Implementation update 2026-10-25: **recursive shared storage and transport custo
 over `fb0c1752`.
 
 Stock matrices now retain one shared Client for their separate parent-storage
-stream. [upstream.rs](source-rs/distribution/matrix/service/parent/storage/upstream.rs)
+stream. [upstream.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/storage/upstream.rs)
 selects that connection or the combined copied stream used by older headless
 fixtures. Local Scope calls borrow the persistent client; forwarded requests and
 binding refreshes yield through notification/lifetime interests and include the
@@ -9276,7 +9280,7 @@ The generic Server permits selection of an empty local dispatch slot. Removal
 releases transport custody but preserves the explicitly selected protocol for a
 replacement; old request incarnations cannot deliver late replies into it. Stock
 matrices preselect their child storage slots, and cleanup tolerates endpoints that
-shared transport already closed. [Replacement proof](source-rs/distribution/lab/channels/connection/replacement.rs)
+shared transport already closed. [Replacement proof](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/distribution/lab/channels/connection/replacement.rs)
 checks empty selection, remove/reinstall, restarted request IDs and rejected late
 object delivery.
 
@@ -9289,7 +9293,7 @@ room to accept that child's connection. Separately,
 four live connections retained all sixteen local notification handles, so starting
 input as the fifth failed. Setup now releases its redundant local signal right
 after delegation. Each live connection retains three handles, with no kernel cap
-increase. The [five-stream proof](source-rs/distribution/lab/channels/connection/capacity.rs)
+increase. The [five-stream proof](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/distribution/lab/channels/connection/capacity.rs)
 checks live round trips, bounded exhaustion and final handle/budget refunds. Its
 profile funds eight endpoint queues plus five notifications; queue exhaustion is
 still tested against the actual grant.
@@ -9343,7 +9347,7 @@ a latency claim or completion of the shared-IPC outcome.
 Implementation update 2026-10-25: **multiplexed shared connections and root storage**,
 over `0b1d3d49`.
 
-The [server](source-rs/platform/libraries/user-runtime/server/shared.rs) now borrows
+The [server](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/server/shared.rs) now borrows
 one explicit `SharedSlot` per selected control/client connection. Each has separate
 request correlation, attachment custody and setup/partial deadlines. Its bounded
 wait includes each notification and lifetime endpoint, rotating dispatch fairly.
@@ -9353,8 +9357,8 @@ state; old Request incarnations cannot reply into its replacement. Server drop
 releases shared custody. Other services pay for references, not large stack arenas.
 
 Both root/storage links now use that mechanism. Follow
-[storage.rs](source-rs/distribution/matrix/service/parent/storage/storage.rs) for
-scope decisions, [provider.rs](source-rs/distribution/matrix/service/parent/storage/provider.rs)
+[storage.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/storage/storage.rs) for
+scope decisions, [provider.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/storage/provider.rs)
 for shared connection/lifetime, and `pending.rs` for yielding publication and bulk
 read exchanges. Local `Scope` calls borrow the persistent client, preserving its
 IDs and custody across temporary wrappers. Owner regrant still controls provider
@@ -9416,7 +9420,7 @@ unimplemented. The encompassing IPC outcome stays open.
 Implementation update 2026-10-25: **yielding shared display and image connection**,
 over `8c9bc356`.
 
-The [root display adapter](source-rs/distribution/matrix/service/parent/display.rs)
+The [root display adapter](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/display.rs)
 now sends display commands and immutable image grants through the shared connection.
 Presentation and owner scene transactions submit/poll one step at a time; the
 matrix loop waits for both reply notifications and peer lifetime alongside child
@@ -9471,7 +9475,7 @@ remain explicit subsequent work; the encompassing shared IPC outcome stays open.
 Implementation update 2026-10-25: **immutable attachments on shared requests/replies**,
 over `bf83610f`.
 
-The [connection](source-rs/platform/libraries/user-runtime/connection/README.md)
+The [connection](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/connection/README.md)
 now joins one shared frame with one kernel-mediated immutable read grant. The
 endpoint transfers only an 8-byte correlation ID and typed authority; application
 bytes remain in the shared mailbox. Both halves must match before dispatch.
@@ -9512,9 +9516,9 @@ the old path today; this transport milestone does not complete their migration.
 Implementation update 2026-10-25: **first shared-payload F5 service connection**,
 over `c2b11a6c`.
 
-Start at [the connection entrance and custody guide](source-rs/platform/libraries/user-runtime/connection/README.md),
-then [server integration](source-rs/platform/libraries/user-runtime/server/shared.rs)
-and [the input consumer](source-rs/platform/services/input/matrix.rs). Ordinary F5
+Start at [the connection entrance and custody guide](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/connection/README.md),
+then [server integration](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/server/shared.rs)
+and [the input consumer](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/platform/services/input/matrix.rs). Ordinary F5
 physical input now sends pointer/key requests through two single-writer mailboxes
 and notifications. Existing endpoints mediate typed setup and observe lifetime;
 after setup they never serve as a copied-payload fallback. The owner still runs
@@ -9581,8 +9585,8 @@ boundary. Do not bypass the existing slow-response and cancellation regressions.
 Implementation update 2026-10-25: **reusable shared buffers and platform mailbox**,
 over `3748fda4`.
 
-Start at the [shared-buffer boundary](source-rs/platform/libraries/user-runtime/memory/shared/README.md),
-then [mailbox.rs](source-rs/platform/libraries/user-runtime/mailbox.rs). The kernel
+Start at the [shared-buffer boundary](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/memory/shared/README.md),
+then [mailbox.rs](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/mailbox.rs). The kernel
 extends its existing funded page-object arena with irreversible mutable sharing:
 one original RW/NX producer and transferable RO/NX views. A typed setup handoff
 cannot be received as an immutable object; frozen mapping, legacy sealing and
@@ -9600,7 +9604,7 @@ too-small receives do not acknowledge; sequence exhaustion fails. Captured bound
 remain local even if a hostile peer changes headers. Payload semantics still need
 application validation. Timeout does not acknowledge or cancel an operation.
 
-The [ordinary-process proof](source-rs/distribution/lab/channels/shared/shared.rs)
+The [ordinary-process proof](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/distribution/lab/channels/shared/shared.rs)
 exchanges 128 variable-sized payloads without per-message copied IPC, allocation
 or remapping. It includes malformed length/sequence/acknowledgement, backpressure,
 foreign handles, wrong typed receive, bad copyout, exact read-only/execute faults,
@@ -9637,8 +9641,8 @@ was needed; this exploratory Rust direction is explicitly authorized.
 Implementation update 2026-10-25: **funded kernel notifications and process proofs**,
 over `2506f024`.
 
-Start at [notifications/notifications.rs](source-rs/kernel/core/notifications/notifications.rs)
-and its [boundary guide](source-rs/kernel/core/notifications/README.md). Separate
+Start at [notifications/notifications.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/notifications/notifications.rs)
+and its [boundary guide](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/notifications/README.md). Separate
 wait, signal and control grants use caller-local monotonic names. The primitive
 remembers coalesced early signals, supports wake-one/all and combined signal/wait,
 and fixes one completion outcome before waking through the bounded wait coordinator.
@@ -9653,8 +9657,8 @@ until final release. No trap-time allocation or ambient PID wake is introduced.
 The existing copied channel mediates setup grants temporarily; notification rounds
 themselves carry no payload and allocate no per-request identifiers.
 
-The platform [runtime entrance](source-rs/platform/libraries/user-runtime/notification/notification.rs)
-exposes the mechanism. The [ordinary-process proof](source-rs/distribution/lab/channels/notifications/notifications.rs)
+The platform [runtime entrance](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/notification/notification.rs)
+exposes the mechanism. The [ordinary-process proof](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/distribution/lab/channels/notifications/notifications.rs)
 covers bad creation/send/receive pointers, wrong and foreign rights, typed escrow
 preservation, coalescing, 64 combined-call round trips, two-worker wake-one/all,
 cancellation, closure, withdrawal, death while parked and retained funding across
@@ -9690,8 +9694,8 @@ existing service transport. No new owner decision was needed.
 Implementation update 2026-10-25: **switching running apps yields through scene
 commit and restoration**, over `e32d3f71`.
 
-Start at [workspace/workspace.rs](source-rs/distribution/matrix/service/children/workspace/workspace.rs),
-then [selection.rs](source-rs/distribution/matrix/service/children/workspace/selection.rs)
+Start at [workspace/workspace.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/workspace/workspace.rs),
+then [selection.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/workspace/selection.rs)
 for retained SELECT_APP requests and completion, and `custody.rs` for exact
 caller/task checks and authenticated cancellation. The same bounded parent scene
 owner now stages both existing apps without changing their live local visibility,
@@ -9751,9 +9755,9 @@ Implementation update 2026-10-25: **ordinary launch activation yields and
 publication is local**, over `4a191eff`. Artifact directory stamps below are UTC.
 
 Start at [the launch boundary guide](wiki/history/matrix/launch.md#stored-program-launch-workflow),
-then [launch/scene.rs](source-rs/distribution/matrix/service/children/launch/scene.rs)
+then [launch/scene.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/launch/scene.rs)
 for task/ticket custody and
-[parent/scene/scene.rs](source-rs/distribution/matrix/service/parent/scene/scene.rs)
+[parent/scene/scene.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/scene/scene.rs)
 for the prepared visual transaction. Omega's existing Activate command now yields
 between begin, surface updates, commit and abort. Tagged input progresses on the
 shared interaction link; visual mutations remain serialized. Preparation changes
@@ -9814,8 +9818,8 @@ a latency bound or complete input-loss fix. No owner decision blocks this work.
 Implementation update 2026-10-24: **tagged input progresses beside asynchronous
 presentation**, over `73cb81f5`. Artifact directory stamps below are UTC.
 
-Start at [the transport guide](source-rs/distribution/matrix/transport/README.md),
-then [the sole reply reader](source-rs/distribution/matrix/service/parent/interaction/interaction.rs).
+Start at [the transport guide](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/transport/README.md),
+then [the sole reply reader](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/interaction/interaction.rs).
 The stock matrix permits one tagged poll beside one presentation request on its
 existing scoped interaction link. Poll and drawing replies have separate custody;
 unmatched tags cannot complete a presentation. Concurrent poll IDs exclude the
@@ -9881,8 +9885,8 @@ Implementation update 2026-10-24: **ordinary launch storage binding yields to
 the service loop**, over `4c884a94`. Artifact directory stamps below are UTC.
 
 Start at [the launch boundary guide](wiki/history/matrix/launch.md#stored-program-launch-workflow),
-then [launch/binding.rs](source-rs/distribution/matrix/service/children/launch/binding.rs)
-and [storage/binding.rs](source-rs/distribution/matrix/service/parent/storage/binding.rs).
+then [launch/binding.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/launch/binding.rs)
+and [storage/binding.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/storage/binding.rs).
 Omega's existing Bind command now starts a nonblocking upstream refresh. Rust
 retains its result until queued owner mutations run, rechecks task/caller/scope
 custody, and only then installs the grant and reports completion. A new private
@@ -9955,7 +9959,7 @@ and its [boundary guide](wiki/history/matrix/launch.md#stored-program-launch-wor
 for app/user-matrix launches issues read, retire-picker, admit, bind, place,
 activate, publish and finish commands through Omega. Partial failure issues task
 rollback and, when needed, picker recovery. Rust dispatches those commands from
-[launch/launch.rs](source-rs/distribution/matrix/service/children/launch/launch.rs),
+[launch/launch.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/launch/launch.rs),
 with separate caller validation, custody and mechanism leaves. `mod.rs` remains
 plumbing. Ordinary child LAUNCH and owner RUN_OBJECT use the same workflow.
 
@@ -10264,9 +10268,9 @@ The bridge remains private to the lab; no kernel or common app-host API changed.
 
 `python tools/boot-harness-rs/matrix_composition_test.py --upstream` boots a real
 Rust parent provider, the Omega matrix and three ordinary peer processes. The
-[parent fixture](source-rs/distribution/lab/matrix-composition/nested/parent.rs)
+[parent fixture](https://github.com/CathedralOS/Cathedral/blob/f715063a75b5e165d809508ae64ac8fb79a4087a/source-rs/distribution/lab/matrix-composition/nested/parent.rs)
 uses platform World/server/admission and never modifies the inner World directly.
-[Behavior checks](source-rs/distribution/lab/matrix-composition/nested/behavior.rs)
+[Behavior checks](https://github.com/CathedralOS/Cathedral/blob/f715063a75b5e165d809508ae64ac8fb79a4087a/source-rs/distribution/lab/matrix-composition/nested/behavior.rs)
 cover two coordinate translations, sibling isolation, queued press/release order,
 withheld keys, forged owner operations, resize/clipping, stale epochs and
 revoke/regrant without replay or automatic descendant revival. Existing semantics
@@ -10331,7 +10335,7 @@ The [shared distribution configuration](wiki/history/matrix/workspace.md#stock-m
 now owns the Omega CTHMAT codec and checked bottom-bar placement. The chooser
 imports it instead of owning a private copy. Stock matrix startup and authorized
 live layout execute its compiled export through
-[source-rs/distribution/matrix/policy/policy.rs](source-rs/distribution/matrix/policy/policy.rs).
+[source-rs/distribution/matrix/policy/policy.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/policy/policy.rs).
 Authority checks, admission and IPC remain with their existing owners. The Rust
 contract representation stays as the installer/tool format and test oracle.
 
@@ -10469,7 +10473,7 @@ Omega owns bounded document edits, `NTS1` validation, save/reload/copy and uncer
 write reconciliation, close/loss decisions, per-group cursor preference, retained
 surfaces and frame-demand acknowledgment. No kernel mechanism changed.
 
-The [host](source-rs/platform/libraries/omega-app/README.md) now accepts explicitly
+The [host](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/platform/libraries/omega-app/README.md) now accepts explicitly
 bounded storage BULK attachments and stages one outgoing object up to 64 KiB.
 Incoming byte counts are checked before mapping; returned padding is never copied.
 Outgoing chunks must form a complete contiguous prefix before freezing and sending;
@@ -10549,7 +10553,7 @@ its app logic now starts at
 service requests, input decisions, `MC01` persistence/reconciliation, local
 surface publication and close/loss policy. Rust retains the import record,
 executable entry and a reusable
-[platform transport host](source-rs/platform/libraries/omega-app/README.md).
+[platform transport host](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/platform/libraries/omega-app/README.md).
 The old Rust Colors library remains only for mechanism-lab probes.
 
 The native export is 17,504 bytes in a roughly 45 KiB installed ELF. Its opaque
@@ -10663,13 +10667,13 @@ restores owner policy without another motion event. Split and stock matrices
 compose preferences recursively; hiding the physical pointer does not hide AUTO,
 and AUTO can independently request suppression through its own Notes input group.
 
-Start at the platform [cursor policy](source-rs/platform/libraries/matrix/world/input/cursor/cursor.rs):
+Start at the platform [cursor policy](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/input/cursor/cursor.rs):
 current hover/drag target -> delivered child alias -> preference. The
-[receiver](source-rs/platform/libraries/matrix/world/children/cursor.rs) rejects
+[receiver](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/children/cursor.rs) rejects
 unknown/key-only aliases, stale view epochs and invalid modes. Cancellation,
 retirement and rebind clear preferences; keyboard-focus cancellation does not.
 Stored coordinates allow geometry/death recomputation without fresh motion.
-The runtime [forwarder](source-rs/platform/libraries/user-runtime/matrix/upstream/cursors.rs)
+The runtime [forwarder](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/matrix/upstream/cursors.rs)
 sends only changes, keyed by view, channel and cancellation cycle. Counter
 exhaustion stays invalid rather than reviving after another cancellation.
 Only the root adapter has the display control operation. No new syscall, device
@@ -10837,7 +10841,7 @@ it actually implements; only Split supplies capture. Positional legacy startup
 cannot falsely bind a broker-only service. Shared admission retains partial
 transfers for cleanup. No new kernel syscall or device authority was added.
 
-Start at [Split capture](source-rs/distribution/applications/split/session/capture/capture.rs):
+Start at [Split capture](https://github.com/CathedralOS/Cathedral/blob/a467739f56a99050ca27f22d1d8d057115f3e096/source-rs/distribution/applications/split/session/capture/capture.rs):
 owner-selected endpoint/view identities -> funded private destination -> source
 frame request -> acknowledged local scene -> masked raster -> sealed transfer.
 Source readers are pinned during one dispatch, temporarily mapped and then
@@ -10891,10 +10895,10 @@ proof available while developing those next interfaces.
 
 Implementation update 2026-10-24: **bounded capture policy and frame handshake**,
 over `bcc02186`. This is capture implementation groundwork, **not a working F5
-capture service**. The platform [capture entrance](source-rs/platform/libraries/matrix/capture/capture.rs)
+capture service**. The platform [capture entrance](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/capture/capture.rs)
 now owns one endpoint/view-bound lease: authenticate, request, expire, retain a
 completed result through delivery backpressure, and retire it on binding loss.
-Its [geometry/raster helpers](source-rs/platform/libraries/matrix/capture/README.md)
+Its [geometry/raster helpers](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/capture/README.md)
 validate crops/masks, render stable solid/image/cursor layers, redact before
 sampling, clear RGBX/page padding, and refuse malformed backing without partial
 publication. The concrete lab limits are eight masks, 64 layers and 32,768 output
@@ -10935,7 +10939,7 @@ Next remains **end-to-end authorized masked capture in the desktop**:
   Exercise source/recipient death and cold reopen. Recursive source readiness
   requires descendant coordination; current matrices do not implement that.
 
-[Provider obligations](source-rs/platform/libraries/matrix/capture/README.md)
+[Provider obligations](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/capture/README.md)
 record the precise sequence and remaining boundaries. Caller-supplied identities,
 plans and clocks are trusted provider inputs, not claims an IPC client may supply
 as authority. A `Lease<T>` alone does not enforce kernel custody or fund storage;
@@ -10943,7 +10947,7 @@ those are required integration work. No owner question blocks the next step.
 
 
 Implementation update 2026-10-24: **display demand without input revocation**,
-over `fa202b62`. The platform [demand owner](source-rs/platform/libraries/matrix/world/demand.rs)
+over `fa202b62`. The platform [demand owner](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/demand.rs)
 composes inherited display demand with local visibility and publishes a scoped
 `NO_FRAMES` hint in `POLL`. Demand changes wake the child without changing its
 view epoch, dimensions, input binding or surface allowance. Hiding excludes new
@@ -10997,8 +11001,8 @@ coordination acquisition remain queued.
 Implementation update 2026-10-24: **bounded channel descriptions through nesting**,
 over `e00916ce`. A producer can describe only its own granted channel ordinals,
 using a UTF-8 label of up to sixteen bytes and advisory pointer/key categories.
-The [description boundary](source-rs/platform/contracts/input/description.rs)
-validates encoding; the [router](source-rs/platform/libraries/matrix/world/input/descriptions.rs)
+The [description boundary](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/input/description.rs)
+validates encoding; the [router](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/input/descriptions.rs)
 rejects changes and late first publication after delivery, even if former
 receivers have since gone away. Identical repeats are harmless. Unknown channels
 remain supported. Labels are virtual hints, not authenticated origin or authority;
@@ -11054,9 +11058,9 @@ consumes RETIRED; replacement channels receive fresh names. View replacement
 invalidates old snapshots, and revision exhaustion fails observation closed.
 Sibling activity does not change the directory; nested names remain local.
 
-The [child entrance](source-rs/platform/libraries/matrix/world/children/children.rs)
+The [child entrance](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/children/children.rs)
 now owns a sibling directory implementation and lifetime tests; mod.rs remains
-plumbing. The [runtime reader](source-rs/platform/libraries/user-runtime/matrix/input.rs)
+plumbing. The [runtime reader](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/matrix/input.rs)
 validates bounded ordered replies and leaves retry timing to the caller. No kernel
 or default app authority changed. This is a binding directory, not the complete
 producer descriptor registry: the key field is the receiver's view-wide ceiling,
@@ -11134,13 +11138,13 @@ blocks that work.
 
 Implementation update 2026-10-24: **installed independent input participant**, over
 `24c60002`. F5 -> user -> Split -> **AUTO** now admits a separate
-[participant program](source-rs/distribution/applications/input-demo/main.rs).
+[participant program](https://github.com/CathedralOS/Cathedral/blob/3b97366955a614d3cd8afc373c82a4699f97d69b/source-rs/distribution/applications/input-demo/main.rs).
 It selects the right Notes document, types `bot`, then moves a yellow cursor.
 Physical input can select/edit the left document independently. **STOP** retires
 its grant, process and cursor; AUTO starts a fresh run. F1 saves either note.
 This uses the installed default composition, not a disposable probe variant.
 
-Split owns [admission, lifetime and endpoint dispatch](source-rs/distribution/applications/split/session/producer/producer.rs).
+Split owns [admission, lifetime and endpoint dispatch](https://github.com/CathedralOS/Cathedral/blob/a467739f56a99050ca27f22d1d8d057115f3e096/source-rs/distribution/applications/split/session/producer/producer.rs).
 It validates the sealed service declaration, negotiates inherited input capacity,
 reserves two channels and a private focus group, and allocates one cursor surface
 from its existing range. The producer has no storage, framebuffer, global input
@@ -11186,7 +11190,7 @@ queued. No new owner decision blocks this work.
 
 
 Implementation update 2026-10-24: **scoped cursor presentation**, over `1d396617`.
-The [owned-surface path](source-rs/platform/libraries/matrix/world/surface/README.md#bounded-cursor-presentation)
+The [owned-surface path](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/surface/README.md#bounded-cursor-presentation)
 now carries a fixed 7-by-12 arrow with transparent empty pixels. SURFACE_CURSOR
 uses an existing caller-local surface and its conserving allowance. Each matrix
 validates/clips/translates it normally; the root compositor retains a small
@@ -11236,7 +11240,7 @@ counted as evidence. The traced stock matrix remains 254,608 bytes (97% of the
 
 
 Implementation update 2026-10-24: **explicit producer service acquisition**, over
-`ab0d76f8`. The [service contract](source-rs/platform/contracts/services/README.md)
+`ab0d76f8`. The [service contract](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/services/README.md)
 now recognizes INPUT_PRODUCER only when the sealed manifest declares it and its
 owner explicitly offers it. Ordinary `imports::ALL` remains interaction/storage;
 SUPPORTED identifies recognized contracts without granting them. Legacy positional
@@ -11245,7 +11249,7 @@ startup cannot supply production. No default installed app gains the new service
 The stock broker preallocates a separate producer pair at admission and attempts
 its bounded grant at first acquisition: two channels, one private focus group and
 click-to-focus permission. Nested hosts negotiate inherited capacity first.
-The [receiver](source-rs/distribution/matrix/service/children/producer.rs) checks
+The [receiver](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/producer.rs) checks
 endpoint incarnation and accepts only producer operations. That child's ordinary
 interaction pair cannot substitute for it. Both halves must leave broker custody
 before production; early traffic is discarded without filling the retained reply
@@ -11298,9 +11302,9 @@ queues do not free channel identities. Limits survive view changes on the same
 connection; disconnect resets them. Delivery preflight refuses extra names before
 mutating focus, capture or held-key state.
 
-The [stock parent adapter](source-rs/distribution/matrix/service/parent/input.rs)
+The [stock parent adapter](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/input.rs)
 now negotiates an incoming ceiling before granting local producer capacity.
-[Headroom](source-rs/platform/libraries/matrix/world/input/capacity.rs) includes
+[Headroom](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/input/capacity.rs) includes
 retiring local allocations. Once those retire, the service widens upstream
 capacity automatically. This supersedes the prior blanket refusal of nested
 local producers. Reductions can still return BUSY while previously admitted
@@ -11313,7 +11317,7 @@ must keep servicing input even if a child has opted out of new bindings. This
 is not end-to-end input acknowledgement or guaranteed delivery under pressure.
 The existing retirement backpressure limitation remains.
 
-The [IPC scenario](source-rs/distribution/desktop/scenario/input_capacity.rs)
+The [IPC scenario](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/scenario/input_capacity.rs)
 admits a nested local producer alongside inherited input, refuses excess parent
 input without breaking the view, drains retirement, then verifies restored
 upstream capacity in the subsequent two-channel producer test. The first run
@@ -11343,7 +11347,7 @@ recovery/management, independent composition, GPU/remote and ARM64 evidence is
 unchanged and is not a new result for this slice.
 
 Implementation update 2026-10-23: **explicit child producer grants**, over
-`7d170864`. The [producer entrance](source-rs/platform/libraries/matrix/world/input/producer.rs)
+`7d170864`. The [producer entrance](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/input/producer.rs)
 reserves a channel quota and private focus group for an already authenticated
 child connection. Grant-local ordinals never select another producer's channels;
 per-child generations reject stale submissions without exposing sibling grant
@@ -11359,7 +11363,7 @@ manifest-based service acquisition or a separately acquired producer endpoint.
 No import was added to `imports::ALL`, and no F5 app gains production implicitly.
 
 The stock root reserves fixed keyboard/pointer channels at BIND, before dynamic
-admission. The [IPC fixture](source-rs/distribution/desktop/scenario/producers.rs)
+admission. The [IPC fixture](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/scenario/producers.rs)
 grants an ordinary sibling two producer channels, routes its pointer/key through
 another matrix, rejects wrong/excess/stale grants and verifies release and process
 death retirement. A host proof separately tests delivery without focus permission.
@@ -11393,7 +11397,7 @@ No new four-level desktop, recovery/management, GPU/remote or ARM64 result is
 implied; earlier evidence remains under its recorded baseline.
 
 Implementation update 2026-10-23: **input registration and explicit retirement**,
-over `d6af9dc8`. The [registration entrance](source-rs/platform/libraries/matrix/world/input/registration.rs)
+over `d6af9dc8`. The [registration entrance](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/input/registration.rs)
 allocates owner-controlled channels and focus groups. Local and inherited names
 have separate namespaces. Retiring a channel discards its pending events, clears
 holds and queues an explicit boundary for every recipient. Its slot is reusable
@@ -11402,7 +11406,7 @@ Groups have a separate retirement boundary: replacing the last channel preserves
 the group's remembered selection. Child aliases increase within a view binding;
 exhaustion refuses instead of wrapping. App reception frees retired pointer state.
 
-The [recursive IPC fixture](source-rs/distribution/desktop/scenario/registration.rs)
+The [recursive IPC fixture](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/scenario/registration.rs)
 churns channels and groups beyond table capacity without resetting geometry,
 checks local/inherited name collisions, and rejects stale submissions. The seven
 owner-only operations remain denied on ordinary child interaction endpoints.
@@ -11446,9 +11450,9 @@ No fresh GPU/remote, ARM64 or latency guarantee is implied; recovery/settings an
 management evidence below belongs to the preceding baseline.
 
 Implementation update 2026-10-23: **channels sharing focus groups**, over
-`418ef6ad`. The [input entrance](source-rs/platform/libraries/matrix/world/input/input.rs)
+`418ef6ad`. The [input entrance](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/input/input.rs)
 now separates bounded channel state from group selection. F5's authenticated
-[source adapter](source-rs/distribution/matrix/service/requests/source.rs) supplies
+[source adapter](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/requests/source.rs) supplies
 keyboard and pointer as separate channels in one group. Child-local aliases
 preserve association through nested matrices without exposing ancestor names.
 Events within a group remain ordered across channels; independent groups drain
@@ -11456,7 +11460,7 @@ fairly. Motion coalescing cannot cross another channel's event in that group.
 Keyboard-only cancellation preserves pointer capture, with one reserved queue
 slot so a focus change cannot discard a full queue of pointer edges.
 
-[App reception](source-rs/platform/libraries/matrix/reception.rs) tracks pointer
+[App reception](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/reception.rs) tracks pointer
 edges per channel and view binding. Chooser controls, Notes, Colors, Split and
 recovery use it. This isolates holds, not documents/dialogs: application state
 remains intentionally shared unless that application chooses otherwise. Nine
@@ -11516,7 +11520,7 @@ and subtree reclamation at
 `matrix-composition/20261024T054757404596Z`.
 
 Implementation update 2026-10-23: **independent input routing foundation**, over
-`1f4c81e5`. The [matrix input entrance](source-rs/platform/libraries/matrix/world/input/input.rs)
+`1f4c81e5`. The [matrix input entrance](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/input/input.rs)
 now owns four bounded upstream streams with separate focus, capture, held keys
 and cancellation. Each child has sixteen queued events per stream and fair drain;
 its compact names are local to that view binding. NEXT word six and POLL word
@@ -11793,7 +11797,7 @@ under `build/boot-harness-rs/before-fresh-*` and installs current seeds on a fre
 disk on every launch. Recreate users there. **Cathedral: Resume Saved Lab in QEMU**
 omits `--fresh` for explicit persistence testing. The owner explicitly does not require compatibility
 or recursive migrations for old lab users; use a fresh lab when templates change.
-The composition is [distribution/profile.json](source-rs/distribution/profile.json).
+The composition is [distribution/profile.json](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/distribution/profile.json).
 It uses x86-64 QEMU/TCG and UEFI.
 
 - The full-screen user picker shows a horizontal row of avatar tiles. **NEW
@@ -11980,19 +11984,19 @@ nested matrix. The kernel still knows no matrix, realm or store.
 
 | Area | Current implementation | Reading entrance |
 | --- | --- | --- |
-| Kernel | UEFI exit, owned mappings/stacks, frame/heap allocation, interrupts/timer, preemption, isolated user processes, capability syscalls, IPC, admission/teardown from boot templates or sealed objects, recursive resource funding and CPU ceilings; 256 private and up to 512 reader pages per task, sixteen reader rights | [Boot](source-rs/kernel/boot/uefi/main.rs), [user tasks](source-rs/kernel/core/user_tasks/user_tasks.rs), [code grants](source-rs/kernel/core/user_tasks/admission/pool/README.md) |
-| Architecture | Shared core with x86-64 and an ARM64 QEMU portability proof; ISA and board responsibilities separated | [Architecture](source-rs/kernel/arch/README.md), [ARM64 bounds](source-rs/kernel/arch/isa/aarch64/README.md) |
-| Matrix | Same service recursively owns children, local surfaces, focus, input, realm delegation with scope stamps and attachments, programs run from its realm by owner or child, standing launch policy per slot, close-after-asking, bounded budgets and deadlines; counts unanswered child requests instead of killing a slow child | [Service loop](source-rs/distribution/matrix/service/service.rs), [protocol](source-rs/platform/contracts/matrix.rs), [child launches](source-rs/distribution/matrix/service/children/children.rs), [storage forwarding](source-rs/distribution/matrix/service/parent/storage/storage.rs) |
-| Display/input | Software compositor, retained rectangles and sealed bitmap objects, scoped pointer/focus routing, physical PS/2 input | [Display](source-rs/platform/services/display/main.rs), [input](source-rs/platform/services/input/main.rs) |
-| Storage | Userspace ATA PIO, guarded redb volume, objects up to 256 KiB, shared content, subtree copies, names/types on edges, scoped relative lookup and indexed type filtering, pins and bounded collection | [Provider](source-rs/platform/services/storage/main.rs), [store](source-rs/platform/libraries/database-objects/README.md), [contract](source-rs/platform/contracts/storage.rs) |
-| Desktop | Provider admission/supervision, named login paths, chooser over users, user ceiling and startup request; each user matrix loads its own arrangement. Probe desktop under `lab/` uses the boot catalogue without the shell feature | [Main](source-rs/distribution/desktop/main.rs), [session](source-rs/distribution/desktop/session/session.rs), [shell](source-rs/distribution/desktop/session/shell/shell.rs), [lab](source-rs/distribution/desktop/lab/desktop.rs) |
-| Chooser | Lists its realm, launches an entry as its sibling, copies the first entry on NEW, asks the host to close | [Chooser guide](source-rs/distribution/applications/chooser/README.md), [session](source-rs/distribution/applications/chooser/session/session.rs) |
-| Notes | Whole-document publication in the binding's realm, bulk reads, duplicate through the store's copy, note switching, explicit reconciliation, sealed bitmap presentation, answers the close question with its draft state | [Session](source-rs/distribution/applications/notes/session/session.rs), [storage](source-rs/distribution/applications/notes/session/storage.rs) |
-| Harness | Builds, trims and installs programs and folders; formats and seeds images; host oracles over copies of guest images | [Harness guide](tools/boot-harness-rs/README.md), [seeder](tools/storage-lab/engines/volume/seed.rs) |
+| Kernel | UEFI exit, owned mappings/stacks, frame/heap allocation, interrupts/timer, preemption, isolated user processes, capability syscalls, IPC, admission/teardown from boot templates or sealed objects, recursive resource funding and CPU ceilings; 256 private and up to 512 reader pages per task, sixteen reader rights | [Boot](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/boot/uefi/main.rs), [user tasks](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/user_tasks.rs), [code grants](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/admission/pool/README.md) |
+| Architecture | Shared core with x86-64 and an ARM64 QEMU portability proof; ISA and board responsibilities separated | [Architecture](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/README.md), [ARM64 bounds](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/aarch64/README.md) |
+| Matrix | Same service recursively owns children, local surfaces, focus, input, realm delegation with scope stamps and attachments, programs run from its realm by owner or child, standing launch policy per slot, close-after-asking, bounded budgets and deadlines; counts unanswered child requests instead of killing a slow child | [Service loop](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/service.rs), [protocol](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/matrix.rs), [child launches](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/children.rs), [storage forwarding](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/storage/storage.rs) |
+| Display/input | Software compositor, retained rectangles and sealed bitmap objects, scoped pointer/focus routing, physical PS/2 input | [Display](https://github.com/CathedralOS/Cathedral/blob/b9c5cfbdb176423fcef251800edbf5165983da54/source-rs/platform/services/display/main.rs), [input](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/platform/services/input/main.rs) |
+| Storage | Userspace ATA PIO, guarded redb volume, objects up to 256 KiB, shared content, subtree copies, names/types on edges, scoped relative lookup and indexed type filtering, pins and bounded collection | [Provider](https://github.com/CathedralOS/Cathedral/blob/89e61b9a2475ffb27afd83caa3062173ab455ccb/source-rs/platform/services/storage/main.rs), [store](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/database-objects/README.md), [contract](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/storage.rs) |
+| Desktop | Provider admission/supervision, named login paths, chooser over users, user ceiling and startup request; each user matrix loads its own arrangement. Probe desktop under `lab/` uses the boot catalogue without the shell feature | [Main](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/main.rs), [session](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/session.rs), [shell](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/shell/shell.rs), [lab](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/lab/desktop.rs) |
+| Chooser | Lists its realm, launches an entry as its sibling, copies the first entry on NEW, asks the host to close | [Chooser guide](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/distribution/applications/chooser/README.md), [session](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/distribution/applications/chooser/session/session.rs) |
+| Notes | Whole-document publication in the binding's realm, bulk reads, duplicate through the store's copy, note switching, explicit reconciliation, sealed bitmap presentation, answers the close question with its draft state | [Session](https://github.com/CathedralOS/Cathedral/blob/0d3233ee392ddbfd6044cfe642f0d45be77ad43a/source-rs/distribution/applications/notes/session/session.rs), [storage](https://github.com/CathedralOS/Cathedral/blob/0d3233ee392ddbfd6044cfe642f0d45be77ad43a/source-rs/distribution/applications/notes/session/storage.rs) |
+| Harness | Builds, trims and installs programs and folders; formats and seeds images; host oracles over copies of guest images | [Harness guide](tools/boot-harness-rs/README.md), [seeder](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/volume/seed.rs) |
 
-The [distribution map](source-rs/distribution/README.md) connects executable and
-IPC seams. [STATUS.md](source-rs/STATUS.md) has broader mechanism/proof coverage;
-[the Rust guide](source-rs/README.md) has ABI/build details.
+The [distribution map](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/distribution/README.md) connects executable and
+IPC seams. [STATUS.md](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/STATUS.md) has broader mechanism/proof coverage;
+[the Rust guide](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/README.md) has ABI/build details.
 
 The kernel is still bounded: twelve task accounts, a small boot-supplied code
 catalogue for boot launches, one CPU, static device grants and finite
@@ -12008,7 +12012,7 @@ storage (3) from boot. The programs are objects 1 to 6 of the notes root: the
 chooser; the folder of users; inside it the template user, a matrix
 executable; and inside the template its chrome (the chooser again), Notes and
 Colors. Identical bytes share content. These numbers are installer locations,
-not runtime naming policy: [shell.rs](source-rs/distribution/desktop/session/shell/shell.rs)
+not runtime naming policy: [shell.rs](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/shell/shell.rs)
 resolves `Login` and `Users`; the picker resolves `Template`; each user matrix
 reads its `Matrix` configuration and resolves its launcher path. Roles come from each executable's entry: a matrix
 takes 0, the desktop executable's 2 runs Colors with argument 2, Notes and the
@@ -12544,7 +12548,7 @@ docs, and avoid leaving two conflicting descriptions of the default OS boot.
 
 ## Recursive-close handoff evidence
 
-The matrix's [loss survey](source-rs/distribution/matrix/service/children/loss.rs)
+The matrix's [loss survey](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/loss.rs)
 asks both children without blocking their upstream IPC. It replies only after
 all requested answers settle and returns only a boolean aggregate, never child
 identities or draft contents. Dirty, missing, busy and failed answers keep the
@@ -12622,7 +12626,7 @@ for this distribution-only change.
 ## Declared imports and optional persistence handoff
 
 Store programs now carry a bounded required/optional service declaration in
-their sealed ELF. Start at [the import contract](source-rs/platform/contracts/imports/README.md)
+their sealed ELF. Start at [the import contract](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/imports/README.md)
 for parsing, version selection and the admission/runtime reading path. The
 matrix resolves it against the owner's offer before reserving or spawning.
 Children may withhold offered services but cannot widen that offer. Missing or
@@ -12676,7 +12680,7 @@ editable account names. General object naming/kinds remain open.
 At this milestone existing users still retained their old launcher; the upgrade
 below corrects that omission. Missing or invalid program titles use PROGRAM 1,
 PROGRAM 2, etc.
-See the [chooser guide](source-rs/distribution/applications/chooser/README.md)
+See the [chooser guide](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/distribution/applications/chooser/README.md)
 for the bounded format and reading path.
 
 Verification: chooser target clippy with warnings denied, layout/format and
@@ -12689,7 +12693,7 @@ oracle verified all 189 retained records. Evidence:
 ## Existing-user label upgrade
 
 The first label fix only refreshed installed templates, leaving existing users
-with OBJECT rows. The [distribution migration](source-rs/distribution/migrations/README.md)
+with OBJECT rows. The [distribution migration](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/distribution/migrations/README.md)
 now identifies old stock copies by retained template manifests or the verified
 legacy allowlist. It replaces their launcher and appends labels to old app code
 in place, preserving object identities, saved data and customized programs.
@@ -13015,10 +13019,10 @@ The user matrix loads its own `Matrix` object, resolves the saved launcher path,
 and installs launcher/app placement and budgets. It no longer relies on the
 outer owner knowing internal object numbers or observing its current app.
 
-Follow [hierarchy.rs](source-rs/platform/libraries/database-objects/hierarchy.rs)
+Follow [hierarchy.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/database-objects/hierarchy.rs)
 for edge metadata, exact name and type indexes, and atomic revision-checked
-updates; [provider dispatch](source-rs/platform/services/storage/hierarchy.rs)
-and [Scope](source-rs/platform/libraries/user-runtime/storage.rs) connect those
+updates; [provider dispatch](https://github.com/CathedralOS/Cathedral/blob/89e61b9a2475ffb27afd83caa3062173ab455ccb/source-rs/platform/services/storage/hierarchy.rs)
+and [Scope](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/storage.rs) connect those
 operations across IPC. Names/types are bounded to 32 UTF-8 bytes each; relative
 lookup is bounded to 256 bytes, permits `.`, and rejects parent traversal and
 absolute paths. Named siblings are unique with exact comparison. FILTER returns
@@ -13033,10 +13037,10 @@ strings while sharing content. A misleading extension does not produce an app
 tile. Unknown legacy metadata remains representable; there is no explorer or
 metadata-editing UI yet. Name collisions refuse rather than overwrite.
 
-[Configuration](source-rs/distribution/matrix/contracts/config.rs) is the stock
+[Configuration](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/distribution/matrix/contracts/config.rs) is the stock
 matrix's bounded 104-byte `CTHMAT01` record: launcher path, page/reader budgets,
 margin, launcher width, gap, app surfaces and key mask. The
-[loader](source-rs/distribution/matrix/service/children/configuration/configuration.rs)
+[loader](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/configuration/configuration.rs)
 requires empty child slots, checks geometry/key limits and uses ordinary
 admission. Failed startup returns to the picker. No settings editor or live
 apply is implemented. Parent grants remain authoritative; saving policy never
@@ -13050,7 +13054,7 @@ revocation and child death clear remembered policy. Matching live grants are
 left alone. Failed local storage exchanges retire their stream so a late reply
 cannot be consumed as the next request's reply.
 
-[Stock migration](source-rs/distribution/migrations/README.md) first refreshes
+[Stock migration](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/distribution/migrations/README.md) first refreshes
 exactly recognized program copies, including old user matrices, then adds names,
 indexes and configuration without renumbering or rewriting saved application
 data. Existing metadata/configurations survive repeats. The exact old matrix
@@ -13105,9 +13109,9 @@ returns to app tiles. The current app keeps running in the same position.
 Restart QEMU and select the user to apply the saved layout. This is a bounded
 saved-layout editor, not live reconfiguration or a budget/launcher editor.
 
-Start at the chooser's [session](source-rs/distribution/applications/chooser/session/session.rs):
-route local input to [selection](source-rs/distribution/applications/chooser/session/selection.rs)
-or [settings](source-rs/distribution/applications/chooser/session/settings/settings.rs),
+Start at the chooser's [session](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/distribution/applications/chooser/session/session.rs):
+route local input to [selection](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/distribution/applications/chooser/session/selection.rs)
+or [settings](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/distribution/applications/chooser/session/settings/settings.rs),
 then publish the selected view. Settings owns its draft, storage decisions and
 small panel renderer. The launcher already has an explicit grant over the user
 realm; apps still receive their own subtrees. No new kernel or platform authority
@@ -13124,7 +13128,7 @@ make opening the panel say CANNOT OPEN; retry after recovery. There is no editor
 for resolving concurrent conflicting drafts yet.
 
 Initial values moved from host-tool constants to
-[distribution/matrix.conf](source-rs/distribution/matrix.conf). The host encodes
+[distribution/matrix.conf](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/distribution/matrix.conf). The host encodes
 those defaults, preserving existing template/user configurations during upgrades.
 Changing the file does not silently reset saved arrangements.
 
@@ -13133,7 +13137,7 @@ desktop run reused a kernel bundle containing the quiet fault gate. The failed
 default proof is `desktop/20261018T213314127325Z`; its log shows gate arming and
 stalling during Notes save. Cargo's package output paths were reused across
 feature sets, and cached outputs could restore older timestamps. The harness
-now [captures each built role](tools/boot-harness-rs/artifacts.py) at a path keyed
+now [captures each built role](https://github.com/CathedralOS/Cathedral/blob/852e81a83499e7f0caac90bbf5b2b8da5497b937/tools/boot-harness-rs/artifacts.py) at a path keyed
 by content digest, immediately after building it. The kernel build already
 watches those environment paths, so changing feature bytes invalidates the
 bundle independently of timestamps. Store-program trimming also uses each
@@ -13173,8 +13177,8 @@ requested 4,214,784 bytes from the 4,186,112-byte engine capacity. Reproduced on
 a copy of the actual two-user disk. Physical compaction alone allowed the
 same installation to finish, without collecting history or enlarging the volume.
 
-[database_image.py](tools/boot-harness-rs/database_image.py) now invokes offline
-[compaction](tools/storage-lab/engines/volume/compact.rs) before updating existing
+[database_image.py](https://github.com/CathedralOS/Cathedral/blob/15509b98c3120c22066e465683212dacf09a57c0/tools/boot-harness-rs/database_image.py) now invokes offline
+[compaction](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/volume/compact.rs) before updating existing
 media whose installation receipt changed. Unchanged launches never open the
 database; newly formatted media skips maintenance. The host locks the image,
 saves and syncs a full `.before-compact-<BLAKE3>.raw` backup, compacts, cold-opens
@@ -13227,9 +13231,9 @@ use it. Authority is checked before reporting busy owner operations. The new
 rectangles before changing either, preserves current key masks and allowances,
 and does not revive a revoked sibling view. Controller revocation/death or
 parent-binding replacement clears the grant. Equal geometry is idempotent.
-Start at [configuration.rs](source-rs/distribution/matrix/service/children/configuration/configuration.rs)
+Start at [configuration.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/configuration/configuration.rs)
 for the grant and standing-placement update, then
-[layout.rs](source-rs/platform/libraries/matrix/world/layout.rs) for authority and
+[layout.rs](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/layout.rs) for authority and
 geometry. The protocol is owned by platform/contracts/matrix.rs; no kernel
 change or owner-control endpoint was exposed to children.
 
@@ -13300,9 +13304,9 @@ hierarchy migration remain separate transactions; installer-wide atomicity and
 true live-capacity exhaustion remain limitations.
 
 The reusable transaction pass is `collect_records` in
-[collection.rs](source-rs/platform/libraries/database-objects/collection.rs).
+[collection.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/database-objects/collection.rs).
 Guest `Store::collect` still commits one bounded pass with identical policy.
-The host [stock refresh](tools/storage-lab/engines/volume/labels.rs) calls it
+The host [stock refresh](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/volume/labels.rs) calls it
 only after its replacement plan has been staged, preserving stock recognition
 from history. The host tool now depends on this shared library instead of
 implementing another collector; redb's unified experimental API needs explicit
@@ -13346,9 +13350,9 @@ only that requesting endpoint's latest successful launch, tied to its incarnatio
 and the exact kernel task handle. Counters are per observer. No PID, fault details,
 other caller's launch count or later occupant of a reused slot is disclosed.
 Requester teardown clears observation authority. Terminal task collection wakes
-the observer. Start at [children.rs](source-rs/distribution/matrix/service/children/children.rs)
-for admission/placement, [lifecycle.rs](source-rs/distribution/matrix/service/children/lifecycle.rs)
-for outcome/cleanup, and [launches.rs](source-rs/platform/libraries/matrix/world/launches.rs)
+the observer. Start at [children.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/children.rs)
+for admission/placement, [lifecycle.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/lifecycle.rs)
+for outcome/cleanup, and [launches.rs](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/launches.rs)
 for the bounded receipt policy. Rust mod.rs remains plumbing.
 
 Surface-allocation or placement refusal now stops and refunds the just-admitted
@@ -13433,7 +13437,7 @@ releases the old launcher before replacement. The same asynchronous HEAD/BULK
 path used by normal launches reloads its executable without blocking interaction
 on the separate parent stream or retaining an extra code reader indefinitely.
 
-Start at [recovery.rs](source-rs/distribution/matrix/service/children/recovery/recovery.rs).
+Start at [recovery.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/recovery/recovery.rs).
 It snapshots current placement, page policy and storage identity, waits for old
 deferred events/control replies/publication to retire, then admits fresh endpoints
 and issues fresh storage/layout grants. The app's task, scene, geometry epoch,
@@ -13485,7 +13489,7 @@ Verification:
 ## Independent Colors application (2026-10-18)
 
 The installed Colors program now starts at
-[applications/colors/main.rs](source-rs/distribution/applications/colors/main.rs),
+[applications/colors/main.rs](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/applications/colors/main.rs),
 then its named session entrance. Previously it was another role of the desktop
 startup executable, so every owner change also enlarged the stored app. Its
 trimmed release image is now 45,288 bytes versus 78,104 before extraction.
@@ -13521,10 +13525,10 @@ unfinished work. No ARM64 boot was rerun for this userspace extraction.
 
 F5 now shows **SIGN-IN UNAVAILABLE / TRY AGAIN** if root Login/Users lookup
 fails, the stored picker cannot be admitted, or the picker dies. Start at
-[session/session.rs](source-rs/distribution/desktop/session/session.rs), then
-[shell/login.rs](source-rs/distribution/desktop/session/shell/login.rs) for the
+[session/session.rs](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/session.rs), then
+[shell/login.rs](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/shell/login.rs) for the
 Picker/Recovery/Stopped phases. The separate
-[recovery executable](source-rs/distribution/desktop/recovery/main.rs) is bundled
+[recovery executable](https://github.com/CathedralOS/Cathedral/blob/5d266a51c08133c59a3ab997f600bf1866838eee/source-rs/distribution/desktop/recovery/main.rs) is bundled
 in the boot catalogue, so showing a failure does not require another successful
 program read from storage. Ordinary picker and app code still come from storage.
 
@@ -13579,14 +13583,14 @@ copies and separate ESPs. No kernel ABI changed. ARM64 boot was not rerun.
 
 The default owner now admits display, the root matrix and physical input before
 opening storage. The boot-bundled screen shows **STARTING...** while
-[persistence/startup.rs](source-rs/distribution/desktop/session/persistence/startup.rs)
+[persistence/startup.rs](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/persistence/startup.rs)
 polls the private readiness reply. The exact bytes must be `ready`; a matching
 length is insufficient. Process death, a malformed reply or the 3,000-tick
 readiness timeout collects that attempt and enables **TRY AGAIN**. Each click
 authorizes one attempt; initial failure does not start an automatic retry loop.
 There is still no formatting or repair fallback.
 
-[provider.rs](source-rs/distribution/desktop/session/persistence/provider/provider.rs)
+[provider.rs](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/persistence/provider/provider.rs)
 owns one task, its control endpoints and pending readiness deadline. Both startup
 and runtime replacement use it, so partial connection/readiness failure closes
 the old stream and collects the old task before reusing its launch grant. The
@@ -13645,7 +13649,7 @@ not rerun for this distribution lifecycle change.
 
 ## Bounded early bootstrap recovery (2026-10-18)
 
-[Admission](source-rs/distribution/desktop/session/admission/admission.rs) now has
+[Admission](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/admission/admission.rs) now has
 an explicit partial-attempt lifetime and named display, root/funding and input
 steps. Its F5 startup boundary permits two attempts total before storage or any stored user is admitted. A failed
 stage collects input/root/display in that order, closes endpoints still held by
@@ -13827,7 +13831,7 @@ untouched; fault tests use disposable copies and separate boot media.
 ## Live storage loss with app drafts, 2026-10-18
 
 F5 now polls replacement-provider readiness through
-[replacement.rs](source-rs/distribution/desktop/session/persistence/replacement.rs).
+[replacement.rs](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/persistence/replacement.rs).
 It no longer blocks the startup owner for the provider's 30-second recovery
 deadline. Initial login readiness and live replacement are distinct phases;
 replacement success restores grants to the current user and its remembered
@@ -13837,7 +13841,7 @@ storage offline and the existing user processes alive. The three-replacement
 session budget and six-second operation deadline are unchanged; the older lab
 desktop keeps its synchronous replacement contract.
 
-The new [live-provider fixture](tools/boot-harness-rs/provider_live_test.py) copies
+The new [live-provider fixture](https://github.com/CathedralOS/Cathedral/blob/15509b98c3120c22066e465683212dacf09a57c0/tools/boot-harness-rs/provider_live_test.py) copies
 a one-user default-layout image and uses the actual F5 composition. Opt-in owner
 probes arm the storage service's existing fault gate only after a dirty note is
 visible. No fault commands or probe features ship in the ordinary profile.
@@ -13877,15 +13881,15 @@ simultaneous provider/launcher death are not exhaustively injected here.
 
 ## Stock matrix and reusable platform boundary, 2026-10-18
 
-The stock matrix is now [a distribution executable](source-rs/distribution/matrix/main.rs),
+The stock matrix is now [a distribution executable](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/main.rs),
 `cathedral-stock-matrix`. Its launcher/app roles, two-child owner router, sibling
 launch/close requests, saved strip arrangement and configured-launcher recovery
-are optional stock policy. Their [extension contract](source-rs/distribution/matrix/contracts/matrix.rs)
+are optional stock policy. Their [extension contract](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/distribution/matrix/contracts/matrix.rs)
 and unchanged configuration codec live beside that program. The normal profile,
 focused profiles, installer and fault builds use the new package. Wire operation
 numbers and saved configuration bytes are unchanged; there is no data migration.
 
-[The platform library](source-rs/platform/libraries/matrix/README.md), `cathedral-matrix`,
+[The platform library](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/README.md), `cathedral-matrix`,
 retains reusable authority and geometry. `World<N>`, storage scopes, launch
 observations and management ledgers take independently selected child capacities.
 Layout accepts owner-supplied rectangles; no slot is intrinsically a launcher.
@@ -13956,19 +13960,19 @@ retry and protected-chrome owner question remain separate work.
 
 ## Independent matrix over real IPC, 2026-10-18
 
-The [alternative matrix](source-rs/distribution/lab/matrix-composition/matrix/main.rs)
+The [alternative matrix](https://github.com/CathedralOS/Cathedral/blob/16596549b5c52a1a43b9586b2c7c74f7d82888be/source-rs/distribution/lab/matrix-composition/matrix/main.rs)
 is a separately compiled program with three equal virtual input regions. It has
 no stock matrix, desktop contract, saved configuration, storage or device grant.
 It composes `World<3>` with the existing runtime `Server`; the latter already
 handles more than two peers and orders disconnection before reconnection.
-The [proof](source-rs/distribution/lab/matrix-composition/README.md) admits this
+The [proof](https://github.com/CathedralOS/Cathedral/blob/f715063a75b5e165d809508ae64ac8fb79a4087a/source-rs/distribution/lab/matrix-composition/README.md) admits this
 program and three isolated peer processes through explicit links. It checks
 local-only views, malformed packets, denied owner/source requests, input to the
 third region, revocation, and replacement requiring a fresh grant while siblings
 keep their state. The first bring-up used the supervisor role for the relays;
 setting their explicit profile argument corrected that fixture wiring mistake.
 
-[Local command dispatch](source-rs/platform/libraries/matrix/world/commands.rs)
+[Local command dispatch](https://github.com/CathedralOS/Cathedral/blob/6b25baebedc41d3cd70b77c64970e7095ecdfa29/source-rs/platform/libraries/matrix/world/commands.rs)
 now owns common placement/revocation and trusted-source input. Both programs use
 it; F5 also uses it on the physical input connection. Endpoint authentication,
 parent binding, stacking, configuration and launch policy stay with each program.
@@ -14001,7 +14005,7 @@ adaptation, with both actual consumers preserving their distinct policy.
 
 ## Shared child admission and independent subtree, 2026-10-18
 
-[Runtime admission](source-rs/platform/libraries/user-runtime/matrix/admission/README.md)
+[Runtime admission](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/matrix/admission/README.md)
 now owns channel construction, startup-endpoint transfer, child spawn and control
 connection acceptance. It closes all endpoints on pre-spawn failure, or cancels
 and collects the child before closing retained parent ends on control-connect
@@ -14048,7 +14052,7 @@ proved. The recorded ATA issue and live-storage retry gap remain separate work.
 
 ## Scoped application bootstrap, 2026-10-18
 
-The owner-approved [bootstrap model](source-rs/platform/contracts/services/README.md)
+The owner-approved [bootstrap model](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/services/README.md)
 separates manifest requests, launch-approved authority, and acquired connections.
 Applications enter with `Services` and request interaction/storage before their
 ordinary loops. The platform owns the protocol, client, endpoint custody and
@@ -14115,7 +14119,7 @@ remain separate work. No disk schema, kernel ABI or default desktop budget chang
 
 ## Visible alternative matrix, 2026-10-18
 
-[Split](source-rs/distribution/applications/split/README.md) is installed under the
+[Split](https://github.com/CathedralOS/Cathedral/blob/a467739f56a99050ca27f22d1d8d057115f3e096/source-rs/distribution/applications/split/README.md) is installed under the
 stock template and recognized existing users, with its Notes code beneath it.
 The normal executable-only chooser discovers it by path/metadata. No demo-specific
 launcher dispatch or boot catalogue grant is involved. It enters through Services,
@@ -14221,7 +14225,7 @@ requested 4,296,704 bytes inside the 4,186,112-byte engine extent. Rebuilding al
 was insufficient: subsequent seeding also needed temporary allocation, and adding
 Split crossed the logical quota while old unpinned history remained.
 
-The host [install entrance](tools/storage-lab/engines/volume/install.rs) now
+The host [install entrance](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/volume/install.rs) now
 stages seed, stock-copy refresh and hierarchy/named additions together on a private
 host scratch volume, with the original image locked. A content-named full backup
 is synced first. Rebuilding uses separate scratch capacity, then enforces the
@@ -14311,7 +14315,7 @@ This follow-up makes the same F5 desktop exercise persistent nested applications
 - Split's two Notes instances receive separate storage channels rooted at named
   `Left`/`Right` containers beneath Split. Saved text survives subtree teardown
   and cold reboot. Split still has no stock-matrix contract or implementation
-  dependency. Its named [storage entrance](source-rs/distribution/applications/split/session/storage/storage.rs)
+  dependency. Its named [storage entrance](https://github.com/CathedralOS/Cathedral/blob/a467739f56a99050ca27f22d1d8d057115f3e096/source-rs/distribution/applications/split/session/storage/storage.rs)
   sequences refresh, authorization and asynchronous forwarding; realm creation
   lives in its sibling `realms.rs`.
 - Platform `Scopes::prepare` now supplies connection/revision validation and
@@ -15383,7 +15387,7 @@ past the next period. Peer progress, cap enforcement and complete reclamation
 passed. This is an overload/timing baseline, not guaranteed service admission.
 Serial records are in `build/boot-harness-rs/smoke/serial.log` (`CPU_TIMING`).
 
-Read the [timing audit](source-rs/kernel/core/scheduler/timing.md) before extending
+Read the [timing audit](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/scheduler/timing.md) before extending
 this work. Trap dispatch still scans IPC/readiness/device/task waiters and
 pending work. Boot admission, whole page operations and descendant reclamation
 still run with IRQs masked; the heap and polling diagnostic/device paths also
@@ -15424,8 +15428,8 @@ interactive disk has not been modified.
 ## Event-targeted wait completion (2026-10-20)
 
 Baseline: `46cd674a`. Start at
-[waits.rs](source-rs/kernel/core/user_tasks/execution/waits/waits.rs), then its
-[routing guide](source-rs/kernel/core/user_tasks/execution/waits/README.md).
+[waits.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/execution/waits/waits.rs), then its
+[routing guide](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/execution/waits/README.md).
 Syscalls and interrupts no longer probe every task's IPC, readiness and child
 waits. IPC emits coalesced receiver hints for message delivery, revocation,
 peer/grant closure, escrow discard, receive-right movement and boot rebinding.
@@ -15468,7 +15472,7 @@ Verification:
 
 Next: index deferred admission/reclamation work, then introduce explicit
 consistent suspension points for long IRQ-masked operations. Follow the
-[timing audit](source-rs/kernel/core/scheduler/timing.md). Remaining scans,
+[timing audit](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/scheduler/timing.md). Remaining scans,
 grant lookup, heap behavior and device polling still preclude a bounded latency
 claim. The exclusive session borrow still forbids simply enabling interrupts
 inside ongoing operations. Owner decisions are not blocking these mechanics;
@@ -15477,8 +15481,8 @@ a separately admitted timing profile and its policy remain future work.
 ## Indexed deferred work and incremental allocation (2026-10-20)
 
 Baseline: `6f73a85c`. Follow the new
-[deferred-work entrance](source-rs/kernel/core/user_tasks/execution/deferred/deferred.rs)
-and its [suspension/lifetime guide](source-rs/kernel/core/user_tasks/execution/deferred/README.md).
+[deferred-work entrance](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/execution/deferred/deferred.rs)
+and its [suspension/lifetime guide](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/execution/deferred/README.md).
 Trap-side pending detection no longer scans task/launch arenas or retired-memory
 words. Accepted work populates fixed sets for admission, memory, cancellation,
 retired tasks and loan return. Admission and memory steps rotate across pending
@@ -15535,7 +15539,7 @@ Verification:
 Next: make ELF construction and physical subtree reclamation resumable, with
 private progress and cancellation state before further suspension boundaries.
 Map/seal/unmap, allocation rollback, heap behavior and large event batches also
-remain non-preemptible. The [timing audit](source-rs/kernel/core/scheduler/timing.md)
+remain non-preemptible. The [timing audit](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/scheduler/timing.md)
 tracks these limits. This work does not change application ABI, platform policy,
 distribution UI, CPU priorities or reservation semantics, and makes no measured
 desktop-speedup or real-time guarantee. No owner decision blocks the next
@@ -15545,9 +15549,9 @@ mechanical steps.
 ## Resumable executable admission (2026-10-20)
 
 Baseline: `8555aed8`. Live launch now follows
-[lifecycle/spawn.rs](source-rs/kernel/core/user_tasks/lifecycle/spawn.rs): validate
+[lifecycle/spawn.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/spawn.rs): validate
 current authority, advance a private draft, then prepare and commit its grants.
-[Image decoding](source-rs/kernel/core/user_tasks/admission/image.rs) translates
+[Image decoding](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/admission/image.rs) translates
 today's ELF/probe input into segment descriptions. The resumable page engine,
 funding, cancellation and publication do not depend on ELF as the future format.
 No new executable or application ABI is established.
@@ -15612,16 +15616,16 @@ this milestone does not weaken its assertions or change protocol deadlines.
 Next: bound subtree reclamation and mapping/rollback phases, preserving authority
 withdrawal before physical reuse and ancestor funding return. Measure remaining
 uninterrupted phases under competing work before making timing claims. Follow the
-[timing audit](source-rs/kernel/core/scheduler/timing.md). No owner decision blocks
+[timing audit](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/scheduler/timing.md). No owner decision blocks
 that mechanical work; guaranteed-service admission remains a separate design step.
 
 
 ## Incremental subtree reclamation (2026-10-20)
 
 Baseline: `1428451e`. Start at
-[lifecycle.rs](source-rs/kernel/core/user_tasks/lifecycle/lifecycle.rs), which
+[lifecycle.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/lifecycle.rs), which
 withdraws canceled authority, advances physical cleanup, then checks conservation.
-[Reclamation](source-rs/kernel/core/user_tasks/lifecycle/reclamation.rs) separates
+[Reclamation](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/reclamation.rs) separates
 stopping tasks from collecting their slots and publishing outcomes.
 
 Cancellation still stops the complete affected subtree and closes endpoints,
@@ -15687,13 +15691,13 @@ these mechanisms; no new owner decision is needed for this cleanup work.
 
 ## Kernel-phase observations and single-pass page edits (2026-10-20)
 
-Baseline: `09c1e774`. [Execution timing](source-rs/kernel/core/user_tasks/execution/timing/timing.rs)
+Baseline: `09c1e774`. [Execution timing](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/execution/timing/timing.rs)
 buffers selected uninterrupted Rust-body spans, including nested trap/deferred
 work, admission construction, reclamation and individual memory operations.
 Only `memory-lab` builds collect them; normal F5 builds have no additional sample
 storage or clock reads. Reports print after the session stops, outside measured
-work. The [timing audit](source-rs/kernel/core/scheduler/timing.md) describes the
-sampling boundaries and [report tool](tools/boot-harness-rs/timing_report.py).
+work. The [timing audit](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/scheduler/timing.md) describes the
+sampling boundaries and [report tool](https://github.com/CathedralOS/Cathedral/blob/cefdfacf450a155e7c4c6b254b459627eb7f61a1/tools/boot-harness-rs/timing_report.py).
 
 The periodic probe now has two additional competitors: repeated one-page and
 maximum-size allocations, freeze, unmap, remap and release. Both leave four owned
@@ -15703,7 +15707,7 @@ the separate address-space mapping ledger limit. That fixture was corrected;
 no production capacity was enlarged to accommodate the test.
 
 Measurements plus inspection identified repeated ledger searches during seal
-and unmap. [Region edits](source-rs/kernel/core/user_tasks/address_space/regions.rs)
+and unmap. [Region edits](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/address_space/regions.rs)
 now traverse the ledger once; unmap compacts it while removing translations.
 Both remain atomic. There is no new suspended mapping state, handle behavior,
 authority rule or scheduling policy. The real-frame fixture checks every removed
@@ -15750,10 +15754,10 @@ phase. In the baseline's 32-restart fixture, decoding totaled 1,363 us and root
 construction 214,587 us. These are QEMU elapsed observations, affected by host
 scheduling and calibration, not native cost bounds.
 
-[Construction](source-rs/kernel/core/user_tasks/admission/construction.rs) now
+[Construction](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/admission/construction.rs) now
 allocates a private root, then prepares its supervisor mappings before loading
 user pages. Core supplies a 64-leaf work allowance; the
-[x86 backend](source-rs/kernel/arch/isa/x86_64/user/memory/creation.rs) owns the
+[x86 backend](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/user/memory/creation.rs) owns the
 boot-root address, kernel image/heap/stack ranges and cursor. Each step preserves
 the original supervisor permissions. No mapper or mutable page-table borrow
 survives the return to boot. The root accessor refuses an unfinished supervisor
@@ -15820,11 +15824,11 @@ samples no longer dilute the reports. The real-frame admission fixture now
 reports a complete private construction and, on x86, receives the actual reserved
 GOP aperture. Initial boot admission remains outside these runtime samples.
 
-[Construction](source-rs/kernel/core/user_tasks/admission/construction.rs) now
+[Construction](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/admission/construction.rs) now
 advances framebuffer mapping by at most 64 device leaves per step. Core's
-[framebuffer coordinator](source-rs/kernel/core/user_tasks/address_space/framebuffer.rs)
+[framebuffer coordinator](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/address_space/framebuffer.rs)
 retains the byte offset and tracks table allocations; the
-[x86 device backend](source-rs/kernel/arch/isa/x86_64/user/memory/device.rs)
+[x86 device backend](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/user/memory/device.rs)
 validates each slice and preserves RW/NX, guards and uncached PAT policy. Device
 backing never becomes owned RAM or accessible through ordinary checked-copy
 helpers. The draft stays private and unrunnable until all mappings and the final
@@ -15839,7 +15843,7 @@ result; no display backend, ABI, deadline or capacity changed. The framebuffer
 coordinator is a named sibling of image construction and page-object mappings;
 `mod.rs` remains plumbing.
 
-A new [reference-retirement fixture](source-rs/kernel/core/user_tasks/memory/references_test.rs)
+A new [reference-retirement fixture](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/memory/references_test.rs)
 creates 70 real objects across bitmap words: 65 one-page objects and five
 128-page objects, each held by two kernel references. It drops those references
 through production settlement, verifies exact backing/funding refunds and keeps
@@ -15887,14 +15891,14 @@ a separate design decision; this milestone required no owner decision.
 
 ## ARM64 runtime-table reservation by span (2026-10-20)
 
-Baseline: `601edf25`. [ARM64 user mappings](source-rs/kernel/arch/isa/aarch64/user/mappings.rs)
+Baseline: `601edf25`. [ARM64 user mappings](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/aarch64/user/mappings.rs)
 now reserve one address per 2-MiB leaf-table span. Advancing to the next boundary
 also handles a start inside a table. For the current 52 guarded mapping slots,
 this reduces 6,708 walks to 14 while allocating the same tables and installing
 no user leaves. No new cursor, ABI, capacity or scheduling policy is needed;
 reservation remains atomic. Core retains physical custody and rollback.
 
-The shared [real-frame fixture](source-rs/kernel/core/user_tasks/memory/rollback.rs)
+The shared [real-frame fixture](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/memory/rollback.rs)
 now repeats reservation and checks that no frames were added, then maps/unmaps
 every reserved slot with a maximum-size object. Runtime mapping prohibits table
 allocation, so an omitted table fails directly. The test checks each page's
@@ -15932,7 +15936,7 @@ moved SP into the boot guard and faulted on an identified store; the baseline
 timed out without a fault report (`build/stack-before.log`,
 `build/stack-before-serial.log`). This reproduces the earlier diagnostic gap.
 
-[Entry assembly](source-rs/kernel/arch/isa/aarch64/context/entry.S) now saves
+[Entry assembly](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/aarch64/context/entry.S) now saves
 normal contexts directly into the reserved top of the permanent IRQ stack.
 A transient `TPIDR_EL1` scratch value preserves x0 while x1 and the original SP
 are saved there; the register is reserved by this backend and cleared before
@@ -15948,7 +15952,7 @@ EL0 faults still go through core's process-containment path. This remains a
 single-CPU EL1h profile with masked dispatch and no nested resumable callbacks.
 Kernel exhaustion is terminal; emergency-stack/mapping corruption is not recovered.
 
-The new [boot probes](source-rs/kernel/boot/uefi/smoke/stack.rs) require the exact
+The new [boot probes](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/boot/uefi/smoke/stack.rs) require the exact
 faulting instruction, guard address, original SP and reporting-stack range for
 both boot-stack and interrupt-stack exhaustion. A positive probe gives BRK, SVC
 and a real timer IRQ only 16 bytes of interrupted-stack headroom, checks x0/x1
@@ -15996,8 +16000,8 @@ and IPC startup-handle tables. The old debug userspace runner reserved 28,000
 bytes and preparation reserved another 38,912 bytes, before their callees and
 boot callers. The stack probe faulted before entering the oversized frame.
 
-[Preparation](source-rs/kernel/core/user_tasks/startup/startup.rs) now returns
-an owned heap session. [Arena construction](source-rs/kernel/core/user_tasks/startup/arena.rs)
+[Preparation](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/startup/startup.rs) now returns
+an owned heap session. [Arena construction](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/startup/arena.rs)
 allocates fallibly and initializes fields directly, without a whole-session
 stack temporary. All fallible work precedes raw initialization; no partially
 initialized session is published. The owner remains at a stable mapped address
@@ -16005,7 +16009,7 @@ until execution clears the switch handler and `ACTIVE`, then ordinary drop
 reclaims its storage. The admission fixture uses that same owner, removing its
 extra box/copy. This preserves the existing raw-pointer suspension obligations.
 
-[IPC startup](source-rs/kernel/core/ipc/bootstrap.rs) reserves its initial-handle
+[IPC startup](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/ipc/bootstrap.rs) reserves its initial-handle
 rows for the configured task slots, including dormant children, once on the
 heap. Rows never grow during a trap. Its allocation refusal now reaches callers
 as `OutOfHeap`, not `InvalidEndpoints`. Scheduler accounts/deadlines, waiter
@@ -16019,7 +16023,7 @@ constructors still have sizable debug frames. This is not a global stack-use
 bound. Boot/task stack capacities and guards are unchanged, and the fatal-stack
 entry/reporting mechanism from the previous milestone remains intact.
 
-The new shared [startup fixture](source-rs/kernel/boot/uefi/lab/startup.rs)
+The new shared [startup fixture](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/boot/uefi/lab/startup.rs)
 exhausts the real kernel heap and releases it in 4-KiB increments. Every refusal
 must return `OutOfHeap` with exact heap/frame recovery. Once startup fits, a zero
 physical-frame allowance must refuse image admission, again refunding everything.
@@ -16062,7 +16066,7 @@ its entire draft synchronously, including errors after image/table construction
 or final authority validation. It now retains the first refusal in the launch
 account and uses later admission turns to return at most eight private frames
 per visit, through the same frame-release engine as abandoned/dead-task cleanup.
-[Spawn](source-rs/kernel/core/user_tasks/lifecycle/spawn.rs) shows the choice
+[Spawn](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/spawn.rs) shows the choice
 between advancing construction and advancing rollback. No additional cleanup
 cursor or ABI is introduced.
 
@@ -16076,7 +16080,7 @@ to ordinary abandonment before returning launch capacity/source custody.
 Executable-object references remain pinned until the appropriate owner/loan
 cleanup settles them. No partly retired root can resume or serve checked copies.
 
-The [shared real-frame suite](source-rs/kernel/core/user_tasks/admission/rollback/rollback.rs)
+The [shared real-frame suite](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/admission/rollback/rollback.rs)
 now has a small sequencing entrance and named construction, refusal, authority
 and fixture leaves. Existing sweeps still refuse every physical-frame allowance
 and withdraw at every construction phase, including framebuffer batches on x86;
@@ -16118,8 +16122,8 @@ open. No owner question was needed for this mechanism change.
 Baseline: `2e10113a`. Runtime page-object release, allocation refusal/cancellation,
 dead-task object cleanup, deferred executable references and discarded IPC
 attachments now return at most eight physical frames per path visit. The
-[memory entrance](source-rs/kernel/core/user_tasks/memory/memory.rs) selects each
-owner; [retirement](source-rs/kernel/core/user_tasks/memory/retirement.rs) owns the
+[memory entrance](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/memory/memory.rs) selects each
+owner; [retirement](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/memory/retirement.rs) owns the
 shared physical refund operation. This extends the existing boot-loop suspension
 mechanism without a new syscall or scheduler policy.
 
@@ -16131,9 +16135,9 @@ metadata slot and whole-object logical quota until completion; physical funding
 returns to its original sponsor batch by batch. Other users can continue memory
 operations between visits, and live readers still pin shared backing.
 
-[Executable references](source-rs/kernel/core/user_tasks/memory/references.rs)
+[Executable references](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/memory/references.rs)
 rotate across pending objects, consuming surrendered reference counts once.
-[IPC escrow](source-rs/kernel/core/user_tasks/memory/escrow.rs) drains one finite
+[IPC escrow](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/memory/escrow.rs) drains one finite
 discard snapshot before taking the next. Review found a slot-reuse hazard in
 the incremental implementation: receiver teardown could release an unpublished
 reader before its pending discard bit was consumed. Teardown now preserves
@@ -16142,7 +16146,7 @@ consumed slot may safely be reused while its old object's backing finishes
 retiring. The regression deliberately kills both receivers with both batches
 pending, reuses the first slot, and checks that the new published right survives.
 
-The [real-frame suite](source-rs/kernel/core/user_tasks/memory/retirement_tests/retirement_tests.rs)
+The [real-frame suite](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/memory/retirement_tests/retirement_tests.rs)
 also checks maximum-size release, blocked caller/ready peer state, competing
 allocation, death after the first release batch and exact conservation after
 each cleanup visit. Existing allocation sweeps refuse every frame allowance and
@@ -16183,7 +16187,7 @@ No new owner decision was needed for this milestone.
 
 ## Batched wait completion (2026-10-20)
 
-Baseline: `592aacd7`. [Wait completion](source-rs/kernel/core/user_tasks/execution/waits/waits.rs)
+Baseline: `592aacd7`. [Wait completion](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/execution/waits/waits.rs)
 previously retried all affected receive, readiness and child waiters within one
 invocation. It now selects at most eight candidates per visit and retains the
 rest in the registry. A finite current wave preserves readiness-before-receive-
@@ -16202,7 +16206,7 @@ new application ABI is added.
 
 Host tests cover a full 31-slot burst, ordering across kinds, draining without new
 events, repeated low-slot hints and clearing both queues before a slot changes
-wait kind. The [real-frame burst](source-rs/kernel/core/user_tasks/execution/waits/burst.rs)
+wait kind. The [real-frame burst](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/execution/waits/burst.rs)
 parks 25 inactive roots and triggers 24 waiters. They complete over exactly three
 visits, including two through the production deferred step with no new interrupt.
 Assertions check queued data/terminal errors before expiry, readiness without
@@ -16243,9 +16247,9 @@ entry for each descendant. Each close retried waiters, multiplying completion
 batches inside the uninterrupted authority sweep. A descendant queued for later
 cancellation could also receive/copy data before the sweep reached it.
 
-[Lifecycle](source-rs/kernel/core/user_tasks/lifecycle/lifecycle.rs) now separates
-standalone close from [task authority withdrawal](source-rs/kernel/core/user_tasks/lifecycle/withdrawal.rs).
-[The cancellation sweep](source-rs/kernel/core/user_tasks/lifecycle/reclamation.rs)
+[Lifecycle](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/lifecycle.rs) now separates
+standalone close from [task authority withdrawal](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/withdrawal.rs).
+[The cancellation sweep](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/reclamation.rs)
 stops and withdraws every affected descendant, including newly discovered
 grandchildren, then runs one waiter batch for surviving observers. Slot, outcome,
 loan and physical retirement rules are unchanged. A standalone close still has
@@ -16253,7 +16257,7 @@ its own completion batch; collection and the boot step may also retry waiters.
 This reduces repeated work within the sweep without inserting a suspension point
 while descendants retain canceled authority.
 
-The shared [real-frame regression](source-rs/kernel/core/user_tasks/lifecycle/withdrawal_test.rs)
+The shared [real-frame regression](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/withdrawal_test.rs)
 uses production admission and loan commits to construct a parent with eight
 children. After the initial owner dies, it queues descendant messages and an
 unrelated receive before the authority sweep. It checks that all nine descendants
@@ -16297,7 +16301,7 @@ first selected return. The latter includes peer execution, boot work, CPU-ceilin
 gates and host descheduling. It ends before assembly restores user context; it
 does not timestamp the first user instruction or the original hardware event.
 
-The [timing entrance](source-rs/kernel/core/user_tasks/execution/timing/timing.rs)
+The [timing entrance](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/execution/timing/timing.rs)
 now lives in a named folder with separate phase definitions, wait observations
 and host tests. Rust module plumbing contains no implementation. Storage is
 reserved fallibly at session preparation; hooks allocate and print nothing.
@@ -16312,10 +16316,10 @@ contribute to selection durations; only reached deadlines contribute to lateness
 Data/terminal-before-timeout rules are unchanged, so a reached deadline does not
 necessarily mean the wait returned a timeout. No-deadline waits, immediate
 syscall results and other wake mechanisms are not silently mixed into these
-populations. The [contract and reading guide](source-rs/kernel/core/user_tasks/execution/timing/README.md)
+populations. The [contract and reading guide](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/execution/timing/README.md)
 records the full scope and units.
 
-[The report tool](tools/boot-harness-rs/timing_report.py) displays these spans
+[The report tool](https://github.com/CathedralOS/Cathedral/blob/cefdfacf450a155e7c4c6b254b459627eb7f61a1/tools/boot-harness-rs/timing_report.py) displays these spans
 separately from inclusive execution phases. `--verify-waits` checks periodic
 observations against the actual number of registered blocked waits. Normal x86
 smoke performs that check for all five periodic cases, requiring selected counts
@@ -16352,10 +16356,10 @@ these probes have not reproduced or diagnosed it. No owner decision was needed.
 
 Baseline: `d8450d09`. The page-object timing workloads exposed repeated hierarchy
 walks inside atomic freeze/unmap operations. The
-[core region coordinator](source-rs/kernel/core/user_tasks/address_space/regions.rs)
+[core region coordinator](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/address_space/regions.rs)
 now sends the contiguous range to the selected ISA before updating its backing
-ledger. [x86](source-rs/kernel/arch/isa/x86_64/user/memory/regions.rs) and
-[ARM64](source-rs/kernel/arch/isa/aarch64/user/regions.rs) walk once per leaf table,
+ledger. [x86](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/user/memory/regions.rs) and
+[ARM64](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/aarch64/user/regions.rs) walk once per leaf table,
 then edit only the requested entries. A current 128-page object needs one or two
 walks instead of 128. The backends own table geometry/encoding; core retains
 frame lifetime, capability publication and its single ledger pass.
@@ -16406,8 +16410,8 @@ No owner semantics or application ABI changed.
 ## Atomic reserved-range installation (2026-10-20)
 
 Baseline: `2771bad8`. Runtime page-object installation now enters `map_pages` in
-the [x86](source-rs/kernel/arch/isa/x86_64/user/memory/regions.rs) or
-[ARM64](source-rs/kernel/arch/isa/aarch64/user/regions.rs) backend. The first pass
+the [x86](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/user/memory/regions.rs) or
+[ARM64](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/aarch64/user/regions.rs) backend. The first pass
 validates all backing addresses, table branches and vacant destination leaves;
 the second installs ordinary RW/NX or RO/NX entries. Both passes visit each
 leaf table once, giving a maximum-size object two or four hierarchy walks rather
@@ -16435,7 +16439,7 @@ Verification:
   read-only parents, a huge-page conflict and invalid frames. Retrying after
   refusal succeeds; neighbors and table counts remain unchanged.
 - x86 release smoke and ARM64 debug/release pass. The shared
-  [real-frame proof](source-rs/kernel/core/user_tasks/address_space/regions_test.rs)
+  [real-frame proof](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/address_space/regions_test.rs)
   injects all 128 possible conflicts across two tables, checks that core adds no
   ledger entries on refusal, removes only the conflict and successfully retries.
   Invalid final backing and all-slot mapping/sealing/removal also pass, with the
@@ -16468,7 +16472,7 @@ is still separate from ceilings.
 
 Baseline: `c4351353`. Investigation of the larger `ImageBatch` samples found
 redundant writes: the loader zeroed each entire page, then overwrote its file
-prefix. [Page population](source-rs/kernel/core/user_tasks/address_space/image.rs)
+prefix. [Page population](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/address_space/image.rs)
 now copies that prefix directly and zeroes only the tail. A wholly zero BSS or
 stack page never reads source contents. Every byte is initialized before cache
 maintenance or mapping; ownership, rollback and publication order are unchanged.
@@ -16481,8 +16485,8 @@ population. Disassembly of the measured build showed word-sized `rep movsq` and
 `rep stosq` in its standard copy/fill routines. That does not diagnose the remaining
 emulator/host contribution or justify replacing those routines with custom ISA code.
 
-[Runtime construction](source-rs/kernel/core/user_tasks/admission/construction.rs)
-now gives [the loader](source-rs/kernel/core/user_tasks/address_space/creation.rs)
+[Runtime construction](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/admission/construction.rs)
+now gives [the loader](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/address_space/creation.rs)
 two independent allowances: eight initialized/mapped pages and 8 KiB of file bytes
 per turn. A page whose prefix would exceed the remaining byte allowance stays at
 the cursor until the next turn. Partial file pages spend their actual prefix size;
@@ -16498,7 +16502,7 @@ making a task runnable. Failed allocation is sampled before returning; failed
 mapping is also sampled. Counts can therefore differ. Ordinary builds omit these
 hooks and clocks, and synchronous initial construction supplies no observer.
 The report tool labels the distinct populations. See the
-[timing audit](source-rs/kernel/core/scheduler/timing.md) for scope and units.
+[timing audit](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/scheduler/timing.md) for scope and units.
 
 Verification:
 
@@ -16543,9 +16547,9 @@ timeout remains open; no owner semantics or userspace ABI changed here.
 
 Baseline: `691bc714`. IPC task closure previously scanned the entire grant arena
 even though dynamic records already occupy recipient-local reserved ranges.
-[Grants](source-rs/kernel/core/ipc/grants.rs) now provides the common range used
+[Grants](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/ipc/grants.rs) now provides the common range used
 by lookup, vacancy search, handle-budget accounting and
-[withdrawal](source-rs/kernel/core/ipc/lifecycle.rs). Installation asserts that
+[withdrawal](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/ipc/lifecycle.rs). Installation asserts that
 dynamic grants use their owner's vacant range and refer to dynamic endpoints.
 This includes invisible incoming moves: transfer vacates the source and installs
 a new recipient-local record. No ownership index or additional state was added.
@@ -16559,7 +16563,7 @@ revoker. Control-pair acceptance touches six records and finds its peer-local
 ordinal in the boot prefix. Local handle-budget queries scan only 48 dynamic
 records. Names, visibility, permissions and the application ABI are unchanged.
 
-[Capacity policy tests](source-rs/kernel/core/ipc/tests/withdrawal.rs) fill all
+[Capacity policy tests](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/ipc/tests/withdrawal.rs) fill all
 64 boot endpoints and 192 dynamic channels. One case closes the last task slot
 with all 48 visible dynamic grants, checks exact discarded-memory notifications,
 preserves every unrelated dynamic grant/queue, then restarts with fresh names.
@@ -16568,7 +16572,7 @@ memory escrow at its tail. Closing the recipient drains the chain, preserves
 the surviving sender's sponsorship charge until final close and leaves peers'
 queued messages intact. Both cases finish with no dynamic channels left.
 
-The [real-frame subtree fixture](source-rs/kernel/core/user_tasks/lifecycle/withdrawal_test.rs)
+The [real-frame subtree fixture](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/withdrawal_test.rs)
 now fills all 31 task slots: initial owner, unrelated survivor and 29 descendants
 in two delegated branches. Each spawn stays within the existing 14-loan wire
 capacity. It queues grandchild data after owner death, then proves every descendant
@@ -16608,7 +16612,7 @@ semantic was added. The intermittent clean-close LOSS timeout remains open.
 ## Reuse the cleanup backing count (2026-10-20)
 
 Baseline: `2a1f4b89`. Each cleanup step's
-[conservation check](source-rs/kernel/core/user_tasks/lifecycle/reclamation.rs)
+[conservation check](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/lifecycle/reclamation.rs)
 counted page-object backing twice against an immutable session. It now counts
 once and reuses the result in the physical-allocation and funding equations.
 Both assertions still run after every step, with the same task/draft counts,
@@ -16671,7 +16675,7 @@ is a plausible cause, not yet attributed to an exact executable/call site.
 No recursive legacy upgrade was added; the owner does not require one. Fresh
 Lab recreates users with current executables, while retaining a backup of old data.
 
-[nested_existing_test.py](tools/boot-harness-rs/nested_existing_test.py) preserves
+[nested_existing_test.py](https://github.com/CathedralOS/Cathedral/blob/a07763461a5f0c6cb0ff58b2deaadb0c5393fe4e/tools/boot-harness-rs/nested_existing_test.py) preserves
 this diagnostic path: source availability check, byte copy, current private boot
 image, no object-store installer, nested login/create, deepest edit/save,
 dirty-close refusal and clean teardown across cold boot. It expects one outer
@@ -16748,7 +16752,7 @@ order: bound collection's memory, stress one long session, and reduce nested
 entry delays. The measurements below come from the four-level latency workload
 with storage traces on disposable media; F5 media was untouched.
 
-**Collection workspace.** [collection.rs](source-rs/platform/libraries/database-objects/collection.rs)
+**Collection workspace.** [collection.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/database-objects/collection.rs)
 no longer gathers every head into a vector or every live identity into one set.
 A pass marks one record kind at a time inside one window of identities (events
 by the low byte of their object number, manifests and chunks by their first
@@ -16766,11 +16770,11 @@ Two host tests collect a crowded root with a workspace too small for one window
 per kind and reach exactly the unbounded result, and refuse whole with a
 workspace too small for one mark.
 
-**Provider heap and cache.** [main.rs](source-rs/platform/services/storage/main.rs)
+**Provider heap and cache.** [main.rs](https://github.com/CathedralOS/Cathedral/blob/89e61b9a2475ffb27afd83caa3062173ab455ccb/source-rs/platform/services/storage/main.rs)
 sizes the heap from the funded private pages: 64 pages stay outside for one
 maximal reply plus eight of headroom, and the rest is heap, clamped between the
 56 pages the engine has always run in and the 128 pages one private object may
-hold. [database.rs](source-rs/platform/services/storage/database.rs) reserves
+hold. [database.rs](https://github.com/CathedralOS/Cathedral/blob/89e61b9a2475ffb27afd83caa3062173ab455ccb/source-rs/platform/services/storage/database.rs) reserves
 256 KiB of that heap for engine state, the writer and the collection workspace
 and gives the remainder to the engine cache, never below the previous 32 KiB.
 The desktop profile now funds the provider with 200 private pages, so its heap
@@ -16788,7 +16792,7 @@ STORAGE_INFO upstream, and the parent answered that only after refreshing in
 turn, so one request from the deepest of the nine matrix hops at depth four
 cost about eighty transits before reaching the provider. The depth-four save
 spent nine ticks on the request path and none on the reply path.
-[pending.rs](source-rs/distribution/matrix/service/parent/storage/pending.rs)
+[pending.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/storage/pending.rs)
 now refreshes before the first exchange only, while `storage_epoch` is zero,
 and once more when the parent refuses a stamped revision: a child's refusal is
 answered after that refresh (its attachment already travelled), while the
@@ -16804,14 +16808,14 @@ for the same 293 provider requests; the depth-four app round trip fell from
 the matrix always mid-exchange, a leaf exiting during a forwarded control RPC
 was deferred until the kernel reported its outcome, and the asker saw
 PEER_CLOSED. Without the chatter the matrix answered BUSY before reclamation
-finished. [control.rs](source-rs/distribution/matrix/service/children/control/control.rs)
+finished. [control.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/control/control.rs)
 now keeps such a request pending, polling each tick, until the child's outcome
 arrives or `OUTCOME_GRACE_TICKS` (50) pass inside the asker's deadline, then
 answers BUSY as before. A live child that merely dropped its control link still
 gets BUSY, half a second later; the `--matrix-storage-test` probes wait 100.
 
 **Soak.** `desktop_test.py --soak CYCLES --nested-depth D` runs
-[desktop_soak.py](tools/boot-harness-rs/desktop_soak.py): each cycle enters the
+[desktop_soak.py](https://github.com/CathedralOS/Cathedral/blob/a07763461a5f0c6cb0ff58b2deaadb0c5393fe4e/tools/boot-harness-rs/desktop_soak.py): each cycle enters the
 nested desktops, checks the text the previous cycle saved, replaces it with a
 cycle token, saves, closes the app and tears the subtree down from the outer
 taskbar; a cold boot checks the last token and runs two more cycles. It records
@@ -16935,8 +16939,8 @@ space exceeds half, with a crate-private policy, and a stored layout that
 differs from the reported length sends every open through its recovery path.
 Mirroring the layout keeps every open clean.
 
-Changed: [the guest adapter](source-rs/platform/libraries/storage-volume/engine/backend.rs)
-and [the host adapter](tools/storage-lab/engines/volume/backend.rs) publish the
+Changed: [the guest adapter](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/storage-volume/engine/backend.rs)
+and [the host adapter](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/volume/backend.rs) publish the
 envelope only; the extent observer, `open_observed`, the provider's extent
 trace and the timing tools' extent phase are gone. The guest adapter's growth
 test now counts the exact device operations of a length change (one flush, two
@@ -16988,20 +16992,20 @@ does, with no special path for matrices. This entry builds that shape, then
 takes the live-collection and nested-fixture items left open by the previous
 two entries.
 
-**Realm-decided startup.** [startup.rs](source-rs/distribution/matrix/service/children/startup/startup.rs)
+**Realm-decided startup.** [startup.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/startup/startup.rs)
 replaces the launch argument, the `WORKSPACE_ARGUMENT` contract and the runtime
 template preparation (`realm.rs`, deleted). A hosted matrix reads its realm once
 its grant has a width: a `Matrix` configuration makes it a workspace that runs
 the saved CONFIGURE path itself; a `Login` picker beside a `Users` folder makes
 it a desktop that runs that picker over those users; a realm with neither, or
 no binding at all (DENIED or PEER_CLOSED from its parent), leaves it to its
-owner's commands. [service.rs](source-rs/distribution/matrix/service/service.rs)
+owner's commands. [service.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/service.rs)
 starts in `Startup::Realm` when an upstream parent exists and `Startup::Hosted`
 otherwise; the `desktop-host` feature of
-[main.rs](source-rs/distribution/matrix/main.rs) only encodes the funding a
+[main.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/main.rs) only encodes the funding a
 desktop needs when it is launched into an app slot. An owner's explicit
 CONFIGURE is satisfied by a matrix that already configured itself
-([configuration.rs](source-rs/distribution/matrix/service/children/configuration/configuration.rs)),
+([configuration.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/configuration/configuration.rs)),
 so the boot owner's order no longer races the user matrix's own startup. The
 realm selects policy, never authority: every stamp still arrives through the
 storage forwarding chain.
@@ -17009,13 +17013,13 @@ storage forwarding chain.
 **Root login ordering.** The root adapter admitted the chosen user before the
 picker retired, so the owner's SURFACE_LIMIT for the retiring picker replaced
 the user's grant epoch and its background saw NO_MEMORY on its first placement.
-[children.rs](source-rs/distribution/matrix/service/children/children.rs) now
+[children.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/children.rs) now
 recognizes an owner RUN_OBJECT of the realm's `Login` over its `Users` in slot
-zero as the picker, and [launch.rs](source-rs/distribution/matrix/service/children/launch/launch.rs)
+zero as the picker, and [launch.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/launch/launch.rs)
 retires it before admitting the user it chooses, so the user's first grant is
 final; the owner keeps that picker's recovery
-([lifetime.rs](source-rs/distribution/matrix/service/children/startup/lifetime.rs)).
-The desktop shell's [login state](source-rs/distribution/desktop/session/shell/login.rs)
+([lifetime.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/startup/lifetime.rs)).
+The desktop shell's [login state](https://github.com/CathedralOS/Cathedral/blob/7b8c1fa8c0a88febf0a86456f5580bc65e7cca67/source-rs/distribution/desktop/session/shell/login.rs)
 treats a picker PEER_CLOSED with a live user binding as entry instead of placing
 a picker that no longer exists. Surface-create refusals are sampled as
 `surface-create-refused` under tracing.
@@ -17023,11 +17027,11 @@ a picker that no longer exists. Surface-create refusals are sampled as
 **Prebuilt closure.** A realm entry in the profile is a program or one of three
 directives: `@folder`, `@matrix-config` and `@copy=PATH`, a breadth-first copy
 of an earlier entry's subtree at revision 1 that numbers siblings before
-descendants. [realm_programs.rs](tools/storage-lab/engines/volume/realm_programs/realm_programs.rs)
-applies them at install, [desktop.rs](tools/storage-lab/engines/volume/desktop.rs)
+descendants. [realm_programs.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/volume/realm_programs/realm_programs.rs)
+applies them at install, [desktop.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/volume/desktop.rs)
 models the result independently, `run.py` validates them and
 `database_image.py` fingerprints a directive by its text in the installation
-receipt. [profile.json](source-rs/distribution/profile.json) installs Nested as
+receipt. [profile.json](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/distribution/profile.json) installs Nested as
 the stock matrix, `Nested/Login`, the `Nested/Users` folder, a `Users/Template`
 holding its chrome, Notes, Colors and `Matrix` configuration, and copies of
 Nested into each template five levels deep; the fifth template holds no Nested,
@@ -17038,7 +17042,7 @@ plain desktop verifies against the oracle: six base objects, 15 realm entries,
 a 53-object user copy and 919 records.
 
 **Collection under pressure.** The store's lab `pressure` feature
-([Cargo.toml](source-rs/platform/libraries/database-objects/Cargo.toml)),
+([Cargo.toml](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/database-objects/Cargo.toml)),
 reached as `collection-pressure` on the provider and `--collection-pressure` on
 `desktop_test.py --soak`, shrinks the workspace to 2 KiB and collects before
 every mutation. The six-cycle soak under it ran the windowed collector live in
@@ -17047,7 +17051,7 @@ failure marker, the same saved text and a heap peak of 372,996 of 524,288
 bytes. Saves took 4 to 10 s per cycle there because every write collects; that
 is the feature, not a regression, and the host tests run without it.
 
-**Whole diagnostic lines.** [diagnostics.rs](source-rs/platform/libraries/user-runtime/diagnostics.rs)
+**Whole diagnostic lines.** [diagnostics.rs](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/diagnostics.rs)
 sends a message that fits one write as one call even when it straddles a page
 in its process, copying through a page-aligned buffer. The kernel prefixes each
 call, so the halves of `picker retry exhausted` read as two lines and the
@@ -17132,18 +17136,18 @@ to be, and both are fixed here.
 redb's leaf bookkeeping exceeded one 4 KiB page, so redb stored every chunk as
 a single-large-value leaf of two pages: a program read moved twice its bytes
 through the cache and the stock matrix's 257 KB read moved a megabyte.
-[lib.rs](source-rs/platform/libraries/database-objects/lib.rs) sets
+[lib.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/database-objects/lib.rs) sets
 `CHUNK_BYTES` to 4,032 so the record fits one page; the manifest bound and the
 pin marks use `div_ceil`, the host oracles in the storage lab chunk with the
 same constant, and a new store test publishes 32 chunks and checks the table's
 fragmented bytes stay under a kilobyte per chunk. The plain desktop still
 matches the oracle record for record.
 
-**The provider heap spans two private objects.** [user-heap](source-rs/platform/libraries/user-heap/lib.rs)
+**The provider heap spans two private objects.** [user-heap](https://github.com/CathedralOS/Cathedral/blob/b68abd181486fcdf075110bbceb6e2730e6a87b8/source-rs/platform/libraries/user-heap/lib.rs)
 now manages up to four extents, allocating first-fit through them in order and
 returning each free to the extent that holds it; a third host test covers
 overflow into a second extent, frees returning home, overlap and the extent
-limit. [heap.rs](source-rs/platform/libraries/user-runtime/heap.rs) installs as
+limit. [heap.rs](https://github.com/CathedralOS/Cathedral/blob/b68abd181486fcdf075110bbceb6e2730e6a87b8/source-rs/platform/libraries/user-runtime/heap.rs) installs as
 many private objects as the per-object cap requires and releases an object
 whose installation fails. The provider's heap is capped at two objects so one
 of its four slots stays free for the pages behind a bulk reply, and the desktop
@@ -17152,7 +17156,7 @@ profile funds it with 328 pages: a 1 MiB heap and a 768 KiB cache instead of
 
 **A kernel bookkeeping ceiling.** The first run with two heap objects failed its
 first bulk reply with NO_MEMORY although the provider had 72 pages and 84 frames
-to spare. [address_space.rs](source-rs/kernel/core/user_tasks/address_space/address_space.rs)
+to spare. [address_space.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/address_space/address_space.rs)
 bounded a task's mapped backing at its image, stack and two full page objects,
 so the heap's two objects left nothing for a reply mapping. The ceiling now
 covers every private slot plus two reader mappings; it bounds bookkeeping, not
@@ -17162,7 +17166,7 @@ and frame budgets, the soak treats that marker as a failure and the timing
 summary accepts it.
 
 **Per-cycle kernel accounting.** After a matrix reclaims a child subtree,
-[lifecycle.rs](source-rs/distribution/matrix/service/children/lifecycle.rs)
+[lifecycle.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/lifecycle.rs)
 samples `matrix-reclaimed` under `trace-storage`: the slot, the private and
 reader pages the kernel still charges this account, its charged frames and the
 launch slots free again. The soak records the cycle's last sample, which is the
@@ -17248,19 +17252,19 @@ eight matrices each way and costs 6 to 7 ticks, and a user entry issued about
 remove.
 
 **One request per program.** A program launch read HEAD for the revision and
-length, then BULK for the bytes. [BULK](source-rs/platform/contracts/storage.rs)
+length, then BULK for the bytes. [BULK](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/storage.rs)
 now accepts an expected revision of zero, the current one, and a length of
-zero, the whole object from the offset; [bulk.rs](source-rs/platform/services/storage/bulk.rs)
+zero, the whole object from the offset; [bulk.rs](https://github.com/CathedralOS/Cathedral/blob/89e61b9a2475ffb27afd83caa3062173ab455ccb/source-rs/platform/services/storage/bulk.rs)
 takes the length from the head inside the one request and the reply states the
-revision and length it read. The matrix's [program read](source-rs/distribution/matrix/service/parent/storage/pending.rs)
-and its [configuration and launcher reads](source-rs/distribution/matrix/service/children/configuration/configuration.rs)
+revision and length it read. The matrix's [program read](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/storage/pending.rs)
+and its [configuration and launcher reads](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/configuration/configuration.rs)
 issue that single request; the HEAD step is gone. Partial reads and BULK_PIN
 keep their explicit arguments.
 
 **One request per tile.** The chooser listed executables with FILTER, then read
 both metadata fields of each, two round trips per tile, to learn names whose
-type the filter had already proved. [storage.rs](source-rs/platform/libraries/user-runtime/storage.rs)
-gains `name`, one METADATA round trip, and the [chooser](source-rs/distribution/applications/chooser/session/realm.rs)
+type the filter had already proved. [storage.rs](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/storage.rs)
+gains `name`, one METADATA round trip, and the [chooser](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/distribution/applications/chooser/session/realm.rs)
 uses it; `metadata` still reads both fields and refuses a rename that lands
 between them.
 
@@ -17323,26 +17327,26 @@ Baseline: `9b073f4d`. The previous entry left 22 sequential requests in a
 depth-4 user entry, most of them the chooser naming its tiles one METADATA at a
 time and the matrix looking its realm up one name at a time.
 
-**ENTRIES.** [storage.rs](source-rs/platform/contracts/storage.rs) gains a
+**ENTRIES.** [storage.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/storage.rs) gains a
 nineteenth operation: `parent, 0, after, 0` answers the direct children after
 the cursor, in number order, as one sealed page of `Entry` rows (number,
 revision, Metadata; 51 per page), with the count and the last listed number in
 the packet and no page for an empty listing. It is a read like LIST and FILTER,
 so a scope admits it when it admits the parent, and the matrices forward its
-reply page as they forward a bulk read's. [objects.rs](source-rs/platform/libraries/database-objects/objects.rs)
+reply page as they forward a bulk read's. [objects.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/database-objects/objects.rs)
 gathers the rows in one transaction and a host test checks order, cursors,
-bounded output, an empty parent and a missing one; [listing.rs](source-rs/platform/services/storage/listing.rs)
+bounded output, an empty parent and a missing one; [listing.rs](https://github.com/CathedralOS/Cathedral/blob/89e61b9a2475ffb27afd83caa3062173ab455ccb/source-rs/platform/services/storage/listing.rs)
 fills the page beside the bulk reply path.
 
-**One listing per reader.** [storage.rs](source-rs/platform/libraries/user-runtime/storage.rs)
+**One listing per reader.** [storage.rs](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/storage.rs)
 reads a page of entries and resolves several names from one listing. The
-[chooser](source-rs/distribution/applications/chooser/session/realm.rs) builds
+[chooser](https://github.com/CathedralOS/Cathedral/blob/8f42ee5d2666e2859904a0f85c0e5c4e0be3895b/source-rs/distribution/applications/chooser/session/realm.rs) builds
 its tiles from the realm's executables, finds the template or the background by
 name and the launcher by the name the configuration record carries, all from
 one listing plus one READ: two requests where a six-tile launcher spent
-fourteen. The matrix's [realm shape](source-rs/distribution/matrix/service/children/startup/startup.rs)
+fourteen. The matrix's [realm shape](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/startup/startup.rs)
 is one listing instead of three LOOKUPs, and it carries the configuration it
-found into [configure](source-rs/distribution/matrix/service/children/configuration/configuration.rs)
+found into [configure](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/configuration/configuration.rs)
 instead of looking it up again.
 
 **A program must fit one object.** The first guest run of the listing panicked
@@ -17353,19 +17357,19 @@ arrays and a per-row decode loop that grew the stock matrix by 14 KB of code,
 past the 256 KiB object limit, and the installer had written the oversized head
 without complaint. The reader now decodes rows on demand from the sealed page
 (`Listing`), which puts the matrix back at 257,568 bytes, and the installer's
-[seed.rs](tools/storage-lab/engines/volume/seed.rs) refuses any program over
+[seed.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/tools/storage-lab/engines/volume/seed.rs) refuses any program over
 `MAX_BYTES` with its size in the message, covered by a lab test, so the next
 such growth fails at install rather than as a corrupt head on first read.
 
 **A chooser is lent two reader pages.** The second guest run refused the first
 listing's page at the root matrix with DENIED: pickers and launchers had always
 been funded with zero reader pages, since nothing they read came back as an
-attachment. [matrix.rs](source-rs/distribution/matrix/contracts/matrix.rs) names
+attachment. [matrix.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/distribution/matrix/contracts/matrix.rs) names
 `CHOOSER_READERS`, two pages, and the shell's root picker, the nested picker and
 the configured launcher are lent that beside their private pages.
 
 **Size headroom.** The stock matrix is now built at `opt-level = "s"`
-([Cargo.toml](source-rs/Cargo.toml)): 220,704 bytes trimmed instead of 257,568,
+([Cargo.toml](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/Cargo.toml)): 220,704 bytes trimmed instead of 257,568,
 leaving 16 percent of the object limit rather than two. The four-level latency
 run measured no change: nested service averaged 0.84 ms of CPU per request
 against 0.87 before, root service 0.96 against 0.92, typing 107 to 123 ms per
@@ -17439,17 +17443,17 @@ Baseline: `44b11710`. With the request count per nested level cut, the hop
 itself is what remains, and ticks were too coarse to see inside one. This entry
 adds the clock to see it and reports what it shows.
 
-**A microsecond clock in every stage trace.** [CLOCK_READ](source-rs/kernel/contracts/user.rs)
+**A microsecond clock in every stage trace.** [CLOCK_READ](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/contracts/user.rs)
 with a 24-byte record writes the tick, the kernel's microsecond clock behind it
 (the TSC-derived clock the scheduler already accounts with) and this task's
-measured execution, in one read; [time.rs](source-rs/platform/libraries/user-runtime/time.rs)
+measured execution, in one read; [time.rs](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/time.rs)
 uses it for `storage_trace`, so every stage line carries the microsecond clock
 as its fifth value and costs two syscalls and a write instead of five and a
 write. The timing parsers accept the fifth value. Each matrix writes two
 `trace-calibrate` stamps back to back at startup, so the cost of a trace line
 itself is in the log beside what it measures.
 
-**hop_latency.py.** [The tool](tools/boot-harness-rs/hop_latency.py) pairs
+**hop_latency.py.** [The tool](https://github.com/CathedralOS/Cathedral/blob/724dc37fe00886871a7285d2b2650f6d039e65a6/tools/boot-harness-rs/hop_latency.py) pairs
 consecutive stages of a request chain in serial order and reports each
 transition's count, total, mean, median, median net of the calibration and p90:
 a send to the next receive is the hop (kernel delivery plus the receiving
@@ -17484,7 +17488,7 @@ reaches its wait.
 
 **Yield after forward and reply.** The scheduler gives a woken task its turn
 when the running one blocks, yields or the timer fires, so a matrix's loop tail
-sat between every hop. [pending.rs](source-rs/distribution/matrix/service/parent/storage/pending.rs)
+sat between every hop. [pending.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/parent/storage/pending.rs)
 now yields right after forwarding a request upstream and right after answering
 a child (`build/latency-yield.log`): the hop down from the root to a matrix fell
 from 222 to 54 ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Âµs net and matrix to matrix from 406 to 368, the depth-4 user
@@ -17560,15 +17564,15 @@ Next, in order:
    before the wake and none of it in the matrix's turn, and showed the server
    rescanning every client after a wake; the wait now points the poll at the
    channel the kernel reported ready and a scan reads the clock once
-   ([polling.rs](source-rs/platform/libraries/user-runtime/server/polling.rs)),
+   ([polling.rs](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/server/polling.rs)),
    which removes a receive per quiet client per wake but leaves the hop at
    294 ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Âµs net (`build/latency-poll3.log`) against 287 to 293 before. The
    per-turn stamp itself cost 250 ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Âµs a turn and was retired. The refill's
-   origin is in [entry.S](source-rs/kernel/arch/isa/x86_64/interrupts/entry.S):
+   origin is in [entry.S](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/interrupts/entry.S):
    every trap switches to the kernel's own root on entry and back to the
    task's root on return, and no mapping is global
-   ([inherited.rs](source-rs/kernel/arch/isa/x86_64/memory/inherited.rs)
-   strips the flag, [creation.rs](source-rs/kernel/arch/isa/x86_64/user/memory/creation.rs)
+   ([inherited.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/memory/inherited.rs)
+   strips the flag, [creation.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/user/memory/creation.rs)
    masks it), so every syscall drops both the kernel's and the task's
    translations and the emulator re-walks them: 45 ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Âµs for a tiny task, far
    more for a matrix. Global supervisor leaves (the seven identical ranges and
@@ -17589,13 +17593,13 @@ Next, in order:
    the proofs, seven requests, and a depth-1 entry eight. The background rides
    the configure listing (`build/suite20-latency-four.log`) and a program the
    matrix runs from its realm receives its own object above a role byte in
-   its launch argument ([matrix.rs](source-rs/distribution/matrix/contracts/matrix.rs)),
+   its launch argument ([matrix.rs](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/distribution/matrix/contracts/matrix.rs)),
    so the launcher hides itself without a read (`build/suite22-latency-four.log`).
    The proofs are the trust model, one per matrix that forwards; the rest is
    the realm's content. The entry's remaining time is admission, placement and
    drawing.
 3. The clean-close LOSS timeout: the mechanism is in
-   [control.rs](source-rs/distribution/matrix/service/children/control/control.rs). A
+   [control.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/control/control.rs). A
    close's answer is left queued while this matrix's storage is busy, and the
    deadline used to keep running meanwhile, so the first poll after a long
    busy window could refuse a sibling that had answered cleanly as timed out.
@@ -17633,8 +17637,8 @@ the global bit (v9.2.0 and current master alike). Under TCG a global leaf
 therefore costs nothing and saves nothing, and the 45 ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Âµs a bare switch costs
 there is the emulator rebuilding its own TLB, not the guest's. The lab's QEMU
 (11.0.50) also carries WHPX, the Windows hypervisor accelerator, under which
-the guest's page tables and TLB run on the host CPU. [run.py](tools/boot-harness-rs/run.py)
-and [desktop_test.py](tools/boot-harness-rs/desktop_test.py) take `--accel whpx`.
+the guest's page tables and TLB run on the host CPU. [run.py](https://github.com/CathedralOS/Cathedral/blob/15509b98c3120c22066e465683212dacf09a57c0/tools/boot-harness-rs/run.py)
+and [desktop_test.py](https://github.com/CathedralOS/Cathedral/blob/15509b98c3120c22066e465683212dacf09a57c0/tools/boot-harness-rs/desktop_test.py) take `--accel whpx`.
 The guest cannot see QEMU's VM port under WHPX, so the desktop runs there with
 `--relative-pointer`, which the latency and soak workloads now accept, and the
 latency workload's pointer steps go through the transport-aware `point` helper
@@ -17675,12 +17679,12 @@ pointer's paced walk, about 40 ms per 70 pixels, which the TCG run on the
 absolute pointer does not pay; the depth-4 picker launch is mostly that walk.
 What the kernel and the matrices add on hardware is small beside both.
 
-**Global shared leaves.** [shared.rs](source-rs/kernel/arch/isa/x86_64/memory/shared.rs)
+**Global shared leaves.** [shared.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/memory/shared.rs)
 names the supervisor ranges every root maps identically, the image, the boot
 and emergency stacks and the context heap, and marks the image's identity
-leaves global in the kernel root after [inherited.rs](source-rs/kernel/arch/isa/x86_64/memory/inherited.rs)
+leaves global in the kernel root after [inherited.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/memory/inherited.rs)
 has copied the firmware's tables; the stack and heap leaves are mapped global,
-and [creation.rs](source-rs/kernel/arch/isa/x86_64/user/memory/creation.rs)
+and [creation.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/isa/x86_64/user/memory/creation.rs)
 copies the flag into every user root with the leaf. Activation retires the
 firmware's global translations and sets CR4.PGE; the user session asserts it
 instead of clearing it. Nothing else is global: the firmware's aliases of
@@ -17702,7 +17706,7 @@ half still needs PCID or the kernel executing in the task's root, which is the
 isolation boundary the owner has left open; both evidence paragraphs in
 OWNER_QUESTIONS.md carry the hardware figures now.
 
-**Where the rest of the entry goes.** [startup_timeline.py](tools/boot-harness-rs/startup_timeline.py)
+**Where the rest of the entry goes.** [startup_timeline.py](https://github.com/CathedralOS/Cathedral/blob/724dc37fe00886871a7285d2b2650f6d039e65a6/tools/boot-harness-rs/startup_timeline.py)
 lists one matrix startup from its calibration stamps: every request of its
 chain that reached the provider, in milliseconds after it started, until its
 launcher names the tiles. For the depth-4 matrix of today's traced TCG run
@@ -17722,16 +17726,16 @@ with the pointer's walk inside it, so on hardware the entry sits at the
 harness's floor.
 
 **The held close deadline, pinned.** The clean-close fix in
-[control.rs](source-rs/distribution/matrix/service/children/control/control.rs), which
+[control.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/control/control.rs), which
 keeps a close answer's deadline at least the outcome grace ahead while this
 matrix's storage is busy, had only non-reproduction behind it. The test-only
-[delay probe](source-rs/distribution/matrix/service/delay_probe.rs) lets F4
+[delay probe](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/delay_probe.rs) lets F4
 travel on from the root, and the matrix on the focused chain that receives it
 from its parent arms its next close to count its storage as busy for two
 seconds, exchange or none, longer than the answer's 100-tick deadline and
 shorter than the chrome's 600-tick wait for the close; that close keeps its
 deadline from the moment it was asked but sends its LOSS only when the window
-ends ([lifecycle.rs](source-rs/distribution/matrix/service/children/lifecycle.rs)),
+ends ([lifecycle.rs](https://github.com/CathedralOS/Cathedral/blob/268912634f677b085a5c0dd3331142d3c4ccb66c/source-rs/distribution/matrix/service/children/lifecycle.rs)),
 so the sibling's clean answer lands after the busy window and inside the
 grace, which is the only timing the fix decides: a matrix polls a close's
 control channel without blocking, so an answer already queued is read however
@@ -17755,7 +17759,7 @@ reachable.
 client now runs eight bursts of 32, times each, and reports the fastest burst
 beside the whole exchange (`ipc-roundtrip 32 <fastest> <total>`); the fastest
 burst is the switch cost with no tick or host preemption inside it.
-[lab.rs](source-rs/kernel/contracts/lab.rs) holds the counts for the kernel's
+[lab.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/contracts/lab.rs) holds the counts for the kernel's
 lab and the program alike, so the lab's accounting check and the program agree
 by construction.
 
@@ -17817,7 +17821,7 @@ Next, in order:
 
 The owner has accepted [executing-program CPU charging](wiki/spec/resources/execution_budgets.md). The following evidence was moved from the closed owner question to retain its measurements and implementation links. Its historical references to unresolved CPU sponsorship are superseded by that contract; caller-funded execution is deferred. Other memory, capability and accounting limitations remain limitations. No tests were rerun for this documentation change.
 
-**Rust experiment (not resolution).** [Hierarchical turns](source-rs/kernel/core/scheduler/README.md)
+**Rust experiment (not resolution).** [Hierarchical turns](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/scheduler/README.md)
 now follow current launch ownership. Descendants divide their owner's outer turns;
 loans reattach dormant scheduling accounts, and reclamation returns them without
 resetting rotation. A provider still runs within its own launch tree even when
@@ -17853,7 +17857,7 @@ receiver's work, which is this question; the lab keeps the yield and leaves the
 switch policy open.
 
 **Resource-subdivision lab evidence (not a production sponsorship decision).**
-[The Rust resource coordinator](source-rs/kernel/core/user_tasks/resources/README.md) now
+[The Rust resource coordinator](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/resources/README.md) now
 conserves runtime page/reader/channel allowances across owner-to-child assignment.
 Only owned idle launch accounts can be resized, and every family validates before
 commit. Accepted pages now retain the original backing sponsor after producer
@@ -17865,7 +17869,7 @@ below now includes ELF, page-table and stack admission costs.
 
 
 **Executable-admission lab evidence (not a stable delegation contract).**
-[Dynamic admission](source-rs/kernel/core/user_tasks/admission/pool/README.md) now separates
+[Dynamic admission](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/admission/pool/README.md) now separates
 code authority from a bounded process pool. Exporting an owned plain launch
 creates a distinct code grant; dynamic admission explicitly supplies that code
 grant to its child for funded recursive launch. Device-granted launches cannot
@@ -17895,7 +17899,7 @@ The [memory-budget contract](wiki/spec/resources/memory_budgets.md) now settles
 hierarchical conservation, retained charging and optional allocator interception.
 The following measurements and sizes remain historical lab evidence, not new runs
 or a production allocator ABI.
-The [Rust frame bank](source-rs/kernel/core/user_tasks/resources/physical/README.md) now backs
+The [Rust frame bank](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/core/user_tasks/resources/physical/README.md) now backs
 conserved allowances with real reserved RAM. Executable pages, stacks, private
 page tables and runtime buffers charge the same account. Retained readers keep
 the original producer's physical charge after process death; final release refunds

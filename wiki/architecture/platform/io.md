@@ -32,8 +32,6 @@ service coordinators, and standalone x86-64 process packages:
 
 [Source](../../../source/platform/contracts/display/)
 
-Pure-Omega port of `source-rs/platform/contracts/display/{display.rs,composition.rs,pointer.rs,interaction.rs}` and `source-rs/platform/contracts/capture.rs`.
-
 Defines six-word display request codecs (`display.omg`), retained-scene
 snapshot and image-geometry validation (`composition.omg`), packed 4-report
 pointer `SourceBatch` and `Event` codecs (`pointer.omg`), focus/hosting
@@ -43,9 +41,6 @@ session constants (`interaction.omg`), and capture endpoint constants
 ## Display Composition Service
 
 [Source](../../../source/platform/services/display/)
-
-Pure-Omega port of the complete pure composition engine in
-`source-rs/platform/services/display/composition/`:
 
 - `geometry.omg`: overflow-safe `Rect` operations and bounded disjoint `DamageList`.
 - `labels.omg`: bounded 32-slot retained control labels rendered via `cathedral_bitmap_font`.
@@ -59,7 +54,7 @@ Pure-Omega port of the complete pure composition engine in
 - `compositor.omg`: connection-authorized control, bootstrap, physical source, and 3-client request dispatcher (`INFO`, `BACKGROUND`, `ENABLE`, labels, presentation batches, matrix tiles/images/pointer, hosting, focus, pointer devices/batches/leases/capture, `PLACE`/`SUBMIT`/`STATUS`/`PIXEL`, and disconnect cleanup).
 - `surface.omg`: direct framebuffer surface request handler (`INFO`, `CLEAR`, `RECT`, `TEXT`, `BLIT`), RGB/BGR pixel encoding and readback, atomic RGBX alpha validation before mutation, and scaled 5×7 bitmap-font text rendering over bounded pixel slices.
 - `process/`: standalone userspace process wrapper (`main.omg` mode selector, `compositor.omg` retained compositor event loop + deferred `WAIT` delivery + sealed image custody, `direct.omg` direct framebuffer server, `transport.omg` multi-slot shared-v4 pipelined transport, `scanout.omg` 5-layer hardware scanout with sealed `MATRIX_IMAGE` tiles, and `framebuffer.omg` checked display gate adapter).
-- `native/`: standalone x86-64 ELF export (`main.omg`, `build.omg`, `link.json`) linked via `tools/omega-user/build.py`.
+- `native/`: standalone x86-64 ELF export (`main.omg`, `build.omg`, `link.json`) packaged by the [process builder](../../../tools/omega-user/README.md).
 
 ## Capture Contract
 

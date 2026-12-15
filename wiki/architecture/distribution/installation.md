@@ -116,8 +116,7 @@ slots. These are bounded distribution defaults, not executable privileges or a
 new persistent configuration format.
 
 Host tests cover existing-user data/IDs, custom layout, exact program replacement,
-name collisions and idempotence. The historical `labels_upgrade_test.py` verified a retained
-six-program desktop copy through the actual F5 installer and user boot.
+name collisions and idempotence.
 
 ### Complete F5 installation
 

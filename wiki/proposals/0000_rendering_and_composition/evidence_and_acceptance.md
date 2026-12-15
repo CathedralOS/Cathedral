@@ -11,13 +11,13 @@ decisions live in the linked queue rather than being copied here.
 
 | Mechanism | Evidence | What it does not establish |
 | --- | --- | --- |
-| Copied drawing requests and shared pixel input | [Rust display contract](../../../source-rs/platform/contracts/display/display.rs), [provider](../../../source-rs/platform/services/display/surface/surface.rs) | Production drawing ops, retained resources, or atomic frames |
-| Private pages, sealing and accepted readers | [Page contract](../../../source-rs/kernel/contracts/memory.rs), [runtime wrappers](../../../source-rs/platform/libraries/user-runtime/memory/memory.rs) | Multi-reader delegation, revocable live borrows, or GPU fences |
+| Copied drawing requests and shared pixel input | [Rust display contract](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/display/display.rs), [provider](https://github.com/CathedralOS/Cathedral/blob/b9c5cfbdb176423fcef251800edbf5165983da54/source-rs/platform/services/display/surface/surface.rs) | Production drawing ops, retained resources, or atomic frames |
+| Private pages, sealing and accepted readers | [Page contract](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/contracts/memory.rs), [runtime wrappers](https://github.com/CathedralOS/Cathedral/blob/9e9e9d6186095b8b60955a374c18df8b8d9142bd/source-rs/platform/libraries/user-runtime/memory/memory.rs) | Multi-reader delegation, revocable live borrows, or GPU fences |
 | Bounded retained scenes and connection-scoped drawing | [Two-client compositor experiment](../../architecture/distribution/labs/compositor.md#retained-compositor-experiment) | Cross-process Matrix delegation, protected output, general resource lifetimes, or tear-free display |
 | Separate host/child processes with root-resolved clips and no ancestor pixel buffers | [Persistent session experiment](../../architecture/distribution/labs/compositor.md#persistent-input-and-hosting-experiment) | Arbitrary Matrix graphs/effects, cache residency, general delegation, or GPU output |
 | Flattened leaves versus ancestor copies | [Rendering investigation](../../architecture/distribution/labs/rendering.md#rendering-lease-investigation) | Nested Matrix IPC, arbitrary effects, alpha blending, or GPU speed |
 | Checked row spans and native stores | Same investigation's host tests and QEMU bounds probe | Sub-page native isolation or proof-carrying admission |
-| Handle and peer lifetime failures | [Memory fixture](../../../source-rs/distribution/lab/memory/main.rs) | Persistent principal accounting, cache eviction, or async resource loads |
+| Handle and peer lifetime failures | [Memory fixture](https://github.com/CathedralOS/Cathedral/blob/c2efc32b3627559b37af5e163261a99563280450/source-rs/distribution/lab/memory/main.rs) | Persistent principal accounting, cache eviction, or async resource loads |
 
 The rendering investigation logs host byte counts, timing bounds, and guest
 mapping/IPC counters. Its repeated opaque-quadrant test cannot justify general
@@ -31,7 +31,7 @@ than duplicating them here.
 | Commands and completed images are both accepted | Validate prepared resources and bounded drawing without forcing apps to rasterize | [Accepted drawing boundary](../../spec/human_surface/rendering.md#drawing-commands-and-completed-images) |
 | Recursive compositor receives frames and presents a result upward | Forward scenes/resources with delegation and host interception without mandatory parent buffers | [Scene submission](scene_submission.md#authority-through-the-host-chain); acceptance evidence below |
 | Hardware-separated programs submit commands or their own images | Row splitting is internal renderer work, never cross-process sub-page write access | [Final target writers](../../spec/human_surface/rendering.md#final-target-writers) |
-| Revocation wording allows redeemed operations to finish | Accepted mappings and queued GPU work can outlive a producer or stop request | [Endpoint and accepted-lease lifetime](../../../OWNER_QUESTIONS.md#endpoint-transport-and-revocation-of-pending-ipc) |
+| Revocation wording allows redeemed operations to finish | Accepted mappings and queued GPU work can outlive a producer or stop request | [Endpoint and accepted-lease lifetime](../../spec/communication/ipc.md#established-connections-and-service-authority) |
 | Resource costs are bounded; shared backing and derived caches need clear ownership | Shared pages must keep an owner after producer exit, and derived caches must stay bounded | [Bounded retention and work](../../spec/human_surface/rendering_resources.md#bounded-retention-and-work) |
 | Heavy GPU service is optional and contained; trusted output remains available | Accelerating the common renderer changes display trust and recovery dependencies | [Execution and presentation](execution_and_presentation.md#presentation-and-protected-output); device-profile evidence below |
 

@@ -130,7 +130,7 @@ on another window.
 
 The current focus doc says already-queued events drain; pointer revocation must
 reconcile that with cancellation and the
-[pending-IPC question](../../OWNER_QUESTIONS.md#endpoint-transport-and-revocation-of-pending-ipc).
+[rules for already accepted operations](../spec/communication/ipc.md#established-connections-and-service-authority).
 This proposal does not make revocation undo already-committed input — the final
 spec must pin the commit point and how both sides clear held state without
 triggering new actions.
