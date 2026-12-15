@@ -74,7 +74,7 @@ ordinary bytes. No address is resolved or service invoked by this check.
 
 [map_services.omg](map_services.omg) implements the provider-side data
 operations for slots 4 and 26 (UEFI 2.11 §§7.2.3 and 7.4.6). Start with a
-fresh zeroed State, set its image identifier, publish its System Table and
+fresh State, select Active, set its image identifier, publish its System Table and
 install a complete nonempty version-1 map. Each accepted replacement copies
 the original order and extensions, advances the key without wrapping and
 invalidates the previous snapshot. Invalid replacements leave the current
@@ -93,6 +93,32 @@ Omega 51901d1fca68 and 7c4e09cba19 using the [memory map commands](memory_maps.P
 They include Cathedral's 16 KiB to 64 KiB retry, a one-byte-short buffer,
 descriptor decoding, extension-only changes, key exhaustion, wrong image,
 corruption, stale and unissued keys, retry and repeated exit.
+
+### Protocol discovery and exit retry
+
+The [provider](protocols.omg) implements the discovery decisions in
+HandleProtocol and LocateProtocol with null registration (UEFI 2.11 §7.3)
+for one root EFI application, its device and an optional graphics output.
+It compares all GUID fields against the raw contract. A zero handle
+denotes absence. Invalid handles, an unsupported protocol on a known
+handle and an absent protocol have separate status codes.
+
+Loaded Image (§9.1) returns the 96-byte x64 record with revision 0x1000,
+System Table, device, image range and loader memory types. The provider
+refuses wrapping or empty ranges. It leaves optional fields zero.
+File system and graphics results describe matched handles only. None
+of these results supply pointers, open files or configure a display.
+
+The first exit attempt leaves Active even if the key is stale. In
+ExitRetry, protocol discovery stays unavailable across a fresh map read.
+Success retires the map operations as well. This models the
+[phase restrictions](../../../../wiki/spec/boot/uefi_entry_handoff.md#firmware-access-during-the-boot-phase)
+in ordinary data. Only the target's linear session enforces live authority.
+
+The [native test](../../../../tools/uefi-data-canary/protocols.omg)
+checks discovery from image to ESP, absent and present display, changed
+GUID tail byte, wrong handle, image bounds and retry through successful
+exit. It passed in the UEFI data suite on 51901d1fca68 and 7c4e09cba19.
 
 ## Native x86-64 check
 

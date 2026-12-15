@@ -1540,8 +1540,11 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
     all three images and the post-exit System Table.
   - [x] [GetMemoryMap and ExitBootServices state](source/platform/libraries/uefi/table_images.PORT.md#map-generation-and-exit)
     supports buffer negotiation, stale keys, retry and one successful
-    transition on a caller-provided map. Firmware entry, live memory
-    management and service binding remain open.
+    transition on a caller-provided map.
+  - [x] [Protocol discovery and exit retry](source/platform/libraries/uefi/table_images.PORT.md#protocol-discovery-and-exit-retry)
+    produce the x64 Loaded Image record and match ESP and graphics
+    handles only before the first exit attempt. Firmware entry, live
+    memory management and service binding remain open.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
   the Omega-authored UEFI implementation.
   The [provider trust decision](OWNER_QUESTIONS.md#where-does-the-first-omega-authored-uefi-provider-obtain-its-authority)

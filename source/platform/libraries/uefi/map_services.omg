@@ -6,13 +6,19 @@ use {cathedral_uefi_raw}/scalars.omg;
 use memory_maps.omg as maps;
 use firmware_tables.omg;
 
+public data Phase [copy] {
+    case Active;
+    case ExitRetry;
+    case Exited;
+}
+
 public data State {
     image: |scalars|::Handle;
     system: [u8; 120];
     descriptors: [u8; 65536];
     current: |maps|::Metadata;
     issued: bool;
-    exited: bool;
+    phase: Phase;
 }
 
 // Install a complete map generation or leave the previous one untouched.
@@ -25,7 +31,7 @@ public machine replace_map(
 ) -> bool {
     let key: u64 = state.current.key;
     transition {
-        state.exited || key == 0xffffffffffffffff || bytes.length == 0 || bytes.length > 65536 -> false,
+        state.phase in Phase::Exited || key == 0xffffffffffffffff || bytes.length == 0 || bytes.length > 65536 -> false,
         _ -> {
             let next: |maps|::Metadata = |maps|::Metadata {
                 size: bytes.length,
@@ -59,7 +65,7 @@ public machine get_memory_map(
     let meta: |maps|::Metadata = state.current;
     let size: u64 = meta.size;
     transition {
-        state.exited || meta.key == 0 || size == 0 || size > 65536 -> Read::Unavailable,
+        state.phase in Phase::Exited || meta.key == 0 || size == 0 || size > 65536 -> Read::Unavailable,
         !(|maps|::inspect(meta) in |maps|::Shape::Valid) -> Read::Unavailable,
         output.length < size -> Read::TooSmall { status: |status|::STATUS_BUFFER_TOO_SMALL, required: size },
         _ -> {
@@ -82,14 +88,19 @@ public machine exit_boot_services(
     key: u64
 ) -> Exit {
     transition {
-        state.exited -> Exit::Unavailable,
-        image.raw == 0 || image.raw != state.image.raw || key == 0 || key != state.current.key || !state.issued ->
-            Exit::Retry { status: |status|::STATUS_INVALID_PARAMETER },
-        !|firmware_tables|::detach_boot_services(@mutable state.system[..]) -> Exit::Unavailable,
+        state.phase in Phase::Exited -> Exit::Unavailable,
         _ -> {
-            state.exited = true;
-            state.issued = false;
-            Exit::Success
+            state.phase = Phase::ExitRetry;
+            transition {
+                image.raw == 0 || image.raw != state.image.raw || key == 0 || key != state.current.key || !state.issued ->
+                    Exit::Retry { status: |status|::STATUS_INVALID_PARAMETER },
+                !|firmware_tables|::detach_boot_services(@mutable state.system[..]) -> Exit::Unavailable,
+                _ -> {
+                    state.phase = Phase::Exited;
+                    state.issued = false;
+                    Exit::Success
+                }
+            }
         }
     }
 }
