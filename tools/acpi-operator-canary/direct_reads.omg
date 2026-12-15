@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {aml}/model.omg;
+use {aml}/object_types.omg as types;
+use {aml}/object_access.omg as access;
+use {aml}/byte_storage.omg as storage;
+use {aml}/object_conversions.omg as convert;
+use {integers}/integers.omg;
+
+machine wrong(read: |access|::Read, want: |types|::ObjectType, got: |types|::ObjectType) -> bool {
+    transition read {
+        |access|::Read::WrongType { expected, actual } -> expected == want && actual == got,
+        _ -> false
+    }
+}
+machine invalid(read: |access|::Read) -> bool {
+    transition read {
+        |access|::Read::InvalidState -> true,
+        _ -> false
+    }
+}
+machine failed(read: |access|::Read, failure: |storage|::ByteOutcome) -> bool {
+    transition read {
+        |access|::Read::Storage { reason } -> reason == failure,
+        _ -> false
+    }
+}
+machine exact(read: |access|::Read, count: u64) -> bool {
+    transition read {
+        |access|::Read::Bytes { length, bytes } -> length == count && bytes[0] == 0x34 && bytes[1] == 0x32 && bytes[2] == 0 && bytes[255] == 0,
+        _ -> false
+    }
+}
+machine converted(result: |convert|::ConversionResult, count: u64) -> bool {
+    transition result {
+        |convert|::ConversionResult::Bytes { length, bytes } -> length == count && bytes[0] == 0x34 && bytes[1] == 0x32 && bytes[2] == 0 && bytes[255] == 0,
+        _ -> false
+    }
+}
+machine encoded(result: |convert|::ConversionResult, count: u64, high: u8) -> bool {
+    transition result {
+        |convert|::ConversionResult::Bytes { length, bytes } -> length == count && bytes[0] == 1 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 0
+            && bytes[4] == high && bytes[5] == 0 && bytes[6] == 0 && bytes[7] == 0 && bytes[8] == 0,
+        _ -> false
+    }
+}
+machine unsupported(result: |convert|::ConversionResult) -> bool {
+    transition result {
+        |convert|::ConversionResult::Failure { reason } -> reason == |convert|::ConversionFailure::UnsupportedValue,
+        _ -> false
+    }
+}
+machine integer(read: |access|::Read) -> bool {
+    transition read {
+        |access|::Read::Integer { number } -> number == 0x100000001,
+        _ -> false
+    }
+}
+public machine check() -> bool {
+    mutable store: |model|::ObjectStore;
+    mutable input: [u8; 1024];
+    input[1] = 0x34;
+    input[2] = 0x32;
+    input[3] = 0xee;
+    let span: |model|::Span = |model|::Span { unit: 9, start: 1, end: 3 };
+    store.space.object_count = 5;
+    store.space.objects[0].value = |model|::Value::Integer { number: 0x100000001 };
+    store.space.objects[1].value = |model|::Value::String { string_storage: |model|::StringStorage::Source { string_source: span } };
+    store.space.objects[2].value = |model|::Value::Buffer { buffer_storage: |model|::BufferStorage::Owned { buffer_owner: 2 } };
+    store.bytes.blocks[2].initialized = true;
+    store.bytes.blocks[2].length = 2;
+    store.bytes.blocks[2].bytes[0] = 0x34;
+    store.bytes.blocks[2].bytes[1] = 0x32;
+    store.bytes.blocks[2].bytes[2] = 0x91;
+    store.bytes.blocks[2].bytes[255] = 0x92;
+    store.space.objects[3].value = |model|::Value::Reference { kind: |model|::ReferenceKind::Named, object_id: 2 };
+    store.space.objects[4].value = |model|::Value::BufferField { backing_object: 2, bit_offset: 0, bit_length: 8 };
+    let num: |types|::ObjectType = |types|::ObjectType::Integer;
+    let buf: |types|::ObjectType = |types|::ObjectType::Buffer;
+    let str: |types|::ObjectType = |types|::ObjectType::String;
+    let direct: bool = integer(|access|::as_integer(store.space.objects[0].value))
+        && exact(|access|::as_string(@input, 4, 9, @store, 1), 2)
+        && exact(|access|::as_buffer(@input, 1025, 0, @store, 2), 2);
+    let errors: bool = wrong(|access|::as_integer(store.space.objects[1].value), num, str)
+        && wrong(|access|::as_integer(store.space.objects[4].value), num, |types|::ObjectType::BufferField)
+        && wrong(|access|::as_string(@input, 4, 9, @store, 2), str, buf)
+        && wrong(|access|::as_buffer(@input, 0, 0, @store, 1), buf, str)
+        && wrong(|access|::as_buffer(@input, 4, 9, @store, 3), buf, |types|::ObjectType::Reference)
+        && failed(|access|::as_string(@input, 4, 8, @store, 1), |storage|::ByteOutcome::Bounds)
+        && invalid(|access|::as_buffer(@input, 4, 9, @store, 5));
+    let size: |integers|::IntegerSize = |integers|::IntegerSize::FourBytes;
+    let pinned: |convert|::BufferRule = |convert|::BufferRule::PinnedObjectBytes;
+    let explicit: |convert|::BufferRule = |convert|::BufferRule::ExplicitTerminated;
+    let rules: bool = converted(|convert|::to_buffer(@input, 4, 9, @store, 1, size, pinned), 2)
+        && converted(|convert|::to_buffer(@input, 4, 9, @store, 1, size, explicit), 3)
+        && converted(|convert|::to_buffer(@input, 4, 9, @store, 2, size, explicit), 2)
+        && converted(|convert|::to_buffer(@input, 4, 9, @store, 2, size, pinned), 2)
+        && encoded(|convert|::to_buffer(@input, 4, 9, @store, 0, size, pinned), 4, 0)
+        && encoded(|convert|::to_buffer(@input, 4, 9, @store, 0, |integers|::IntegerSize::EightBytes, pinned), 8, 1)
+        && unsupported(|convert|::to_buffer(@input, 4, 9, @store, 3, size, pinned));
+    store.bytes.blocks[2].length = 257;
+    let capacity: bool = failed(|access|::as_buffer(@input, 4, 9, @store, 2), |storage|::ByteOutcome::Capacity);
+    store.space.objects[2].value = |model|::Value::Buffer { buffer_storage: |model|::BufferStorage::Source { declared_size: 4, buffer_initializer: span } };
+    let padded: bool = exact(|access|::as_buffer(@input, 4, 9, @store, 2), 4);
+    input[1] = 0xff;
+    let encoding: bool = failed(|access|::as_string(@input, 4, 9, @store, 1), |storage|::ByteOutcome::Encoding);
+    store.space.object_count = 65;
+    direct && errors && rules && capacity && padded && encoding && invalid(|access|::as_string(@input, 4, 9, @store, 1))
+}

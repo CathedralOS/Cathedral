@@ -1,6 +1,34 @@
 # Canonical Value conversion preflight
 
-Status: tested at the pure bounded adapter boundary. Final real-path verification
+## Direct object reads
+
+[object_access.omg](object_access.omg) adapts the three direct accessors in
+[object.rs](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/object.rs#L187).
+`as_integer` preserves all 64 bits. `as_string` and `as_buffer` return a
+detached copy of the logical bytes, with up to 256 bytes and zeroed padding.
+They check the raw slot type before storage can follow a reference. WrongType
+reports both kinds, even when the underlying bytes would fail validation.
+An invalid slot or storage error carries no value.
+
+`to_buffer` reuses these reads. PinnedObjectBytes keeps a String's logical
+length. ExplicitTerminated appends a zero to a nonempty String when it fits.
+Unsupported values yield UnsupportedValue. The pinned direct conversion
+does not perform AML target dispatch.
+
+The [native operator checks](../../../../../tools/acpi-operator-canary/direct_reads.omg)
+cover both Integer widths, reference and field mismatches, checked source
+spans, owned tails, Buffer padding, malformed input and both String rules.
+Run from the repository root with Omega on PATH and its library root set.
+
+```sh
+ulimit -s unlimited
+omega build --target linux_x86_64 --build-dir build/native-operator tools/acpi-operator-canary/build.omg
+build/native-operator/omega-program
+```
+
+## Original conversion preflight
+
+The original pure bounded adapter verification
 passed 207 behavior/control pairs, 3 constant-expression pairs, 100 actual public
 Object observations and 66 separate public Interpreter opcode observations.
 There is no execution import, opcode or Store integration.
@@ -85,9 +113,9 @@ public Object::to_integer retains raw values, which is a recorded profile change
 Source Buffer virtual padding and max(declared,initializer) semantics reuse the
 prior canonical storage contract, including its documented correction to the pin.
 
-## Evidence
+## Historical evidence
 
-Owned tools live under tools/ports/acpi/aml/object-conversions. The fixture set
+The retired tools lived under tools/ports/acpi/aml/object-conversions. The fixture set
 exercises actual helper bodies and changed assertions. It checks all 256 bytes
 of each successful byte output, including the zero tail, plus Source/Owned
 validation, maximum unsigned metadata, both integer widths, strict String
@@ -102,17 +130,5 @@ Historical scratch Object-probe limitation: all 12 Reference-labelled rows call
 actual Object methods on RefOf(Integer 42), irrespective of the corresponding
 Omega fixture ReferenceKind. The 207 Omega fixtures themselves use their exact
 kind. These public rows attest RefOf rejection only, not all six upstream
-ReferenceKind constructors. The final probe passes exact kinds to the Rust
-probe; current receipts regenerate those observations. The raw scratch receipt
-and original source remain immutable under history/prepublication.
-
-Reproduce from the repository root:
-
-```sh
-python3 tools/ports/acpi/aml/object-conversions/fixtures.py --check
-python3 tools/ports/acpi/aml/object-conversions/inventory.py --check
-python3 tools/ports/acpi/aml/object-conversions/reference.py --write
-python3 tools/ports/acpi/aml/object-conversions/check.py --record tools/ports/acpi/aml/object-conversions/verification.json
-python3 tools/ports/acpi/aml/object-conversions/check_const.py
-python3 tools/ports/acpi/aml/object-conversions/verify_record.py
-```
+ReferenceKind constructors. The final probe passed exact kinds to the Rust
+probe. Those historical counts are separate from the native checks above.
