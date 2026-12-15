@@ -400,7 +400,7 @@ driver. [Page walk](../../source/kernel/boot/uefi/lab/memory/mapping/device_wind
 With handoff version 6 the kernel retains a bounded DSDT copy and the
 endpoint coordinates. It verifies that all eight candidate Q35 links are
 masked and idle, then checks and restores register liveness. Only then can
-the [userspace driver](../../source/platform/drivers/firmware/acpi/README.md)
+the [userspace driver](../../wiki/architecture/platform/firmware.md#optional-acpi-compatibility-driver)
 read the snapshot through device ID 2. The supervisor checks an ungranted
 launch and a granted launch of the same program. Only the latter must
 return GSI 16 for the fixture at 19.0. The supervisor then runs the shared
@@ -761,7 +761,7 @@ and the five shared IPC phases.
 On q35, moving EDU to 18.0 produced both the supervisor translation and UC
 MMIO witnesses. With EDU absent, the shared IPC guest returned zero and
 device verification failed. Firmware-reported attributes and the CPU PAT/MTRR
-observations above were collected independently. [Boot record](../../source/kernel/boot/uefi/handoff/README.md)
+observations above were collected independently. [Boot record](../../wiki/architecture/kernel/boot.md#retained-boot-record)
 
 ### Live hardware MTRR and PAT UC check in the kernel
 

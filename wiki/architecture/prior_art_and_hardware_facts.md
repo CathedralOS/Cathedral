@@ -60,7 +60,7 @@ Six steps take a port from pinned source to live integration:
 
 1. **Fix the scope and origin.** Use the queue's exact upstream pin. Check its
    license files and notices, record them in `THIRD_PARTY_NOTICES.md`, and start
-   a co-located `PORT.md` from the [template](../../tools/ports/PORT.template.md).
+   a port record under `wiki/history/hardware/` for the translation.
    Map every upstream file and public symbol in the slice to a translation, an
    omission with a reason, or a named blocker. Updating a pin is a separate
    reviewed change with a fresh inventory and license audit.

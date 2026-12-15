@@ -31,7 +31,7 @@ its state private.
    or launch. Both paths must request the first surface for display 77.
 
 The host scripts acquisition, time, service replies and input. It uses no
-kernel gate. Run [`omega-chooser-test`](../../source/distribution/lab/omega-harnesses/README.md#chooser-catalogue)
+kernel gate. Run [`omega-chooser-test`](../../wiki/architecture/distribution/labs/apps.md#chooser-catalogue)
 for the same catalogues in sealed pages, process startup, IPC, owner replies,
 image transfer, refresh and budget recovery. Both providers record the
 launch request. A real launch and display need the desktop suite.

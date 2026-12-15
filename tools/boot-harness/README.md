@@ -2,7 +2,7 @@
 
 This host-only tool compiles the Omega boot source and boots that invocation's
 image under QEMU/OVMF. Smoke acceptance requires all twenty-four ordered boot
-markers, then exactly eight wake dots and the complete `Timer wakes 8` line. See the [boot frontier](../../source/kernel/boot/uefi/README.md)
+markers, then exactly eight wake dots and the complete `Timer wakes 8` line. See the [boot frontier](../../wiki/architecture/kernel/boot.md#boot-and-handoff)
 for the required compiler support and remaining kernel work. The Rust lab has its
 own harness and is not evidence that the Omega source works. The
 [current qualification](../../wiki/boot/omega_uefi_qualification.md) records

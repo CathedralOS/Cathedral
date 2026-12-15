@@ -5,9 +5,9 @@ or start with the owner of the decision you want to change.
 
 | Owner | Question | Start here |
 | --- | --- | --- |
-| [Kernel](kernel/README.md) | Can the caller do this? | [UEFI entry](kernel/boot/uefi/main.omg) or [session enforcement](kernel/core/session/README.md) |
-| [Platform](platform/README.md) | How do independent programs cooperate? | [Services](platform/services/README.md) and [process runtime](platform/libraries/user-runtime/README.md) |
-| [Distribution](distribution/README.md) | Which programs run and what does each get? | [Composition](distribution/profile.json) and [Boot Matrix](distribution/matrix/boot/README.md) |
+| [Kernel](../wiki/architecture/kernel/index.md#kernel-entry-points) | Can the caller do this? | [UEFI entry](kernel/boot/uefi/main.omg) or [session enforcement](../wiki/architecture/kernel/core.md#kernel-core-session-coordinator) |
+| [Platform](../wiki/architecture/platform/index.md#common-platform) | How do independent programs cooperate? | [Services](../wiki/architecture/platform/index.md#service-boundaries) and [process runtime](../wiki/architecture/platform/runtime.md#omega-process-runtime) |
+| [Distribution](../wiki/architecture/distribution/index.md#desktop-composition) | Which programs run and what does each get? | [Composition](distribution/profile.json) and [Boot Matrix](../wiki/architecture/distribution/session.md#boot-matrix) |
 
 [External UEFI declarations](contracts/uefi/PORT.md) predate the three owners.
 New OS protocols belong to the kernel or platform owner of the boundary.

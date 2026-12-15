@@ -36,18 +36,18 @@ Cathedral/
 
 1. [The boot profile](../../source/distribution/profile.json) names the initial
    program and the images, links and grants available to it. The
-   [kernel](../../source/kernel/boot/uefi/README.md) handles firmware handoff,
+   [kernel](kernel/boot.md#boot-and-handoff) handles firmware handoff,
    address spaces, task lifetime, grants and IPC. Only the distribution knows
    why a particular task is a session.
-2. The [Boot Matrix](../../source/distribution/matrix/boot/README.md) starts
+2. The [Boot Matrix](distribution/session.md#boot-matrix) starts
    and supervises the platform services and the user session. Hardware access
    follows the profile's explicit grants. Boot Matrix can use a display for
    protected recovery even when the session service has failed.
-3. The [user session](../../source/distribution/desktop/session/README.md)
+3. The [user session](distribution/session.md#user-session)
    hosts the picker and the selected user's Matrix. Sign-in, lock and recovery
    are distribution choices. A different distribution can replace this entire
    composition or boot without a desktop.
-4. The [installed Matrix](../../source/distribution/matrix/README.md) arranges
+4. The [installed Matrix](distribution/index.md#matrix-programs) arranges
    chrome, background and apps in the view it receives. It can host another
    Matrix. Layout, launch decisions and per-child service offers belong to
    the owner at each level.
@@ -57,16 +57,16 @@ Cathedral/
 The kernel owns privileged operations. Shared mechanisms live in `kernel/core`,
 CPU mechanisms in `kernel/arch/isa` and board adapters in `kernel/arch/board`.
 Platform supplies services, drivers, public protocols and reusable libraries.
-The [user runtime](../../source/platform/libraries/user-runtime/README.md)
+The [user runtime](platform/runtime.md#omega-process-runtime)
 handles common transport. The [display service](../../source/platform/services/display/)
 composes authorized content. It has no concept of the chooser, a taskbar,
 or the rule for replacing a failed session.
 
-Reusable [World](../../source/platform/libraries/matrix/world/README.md)
-and [process runtime](../../source/platform/libraries/user-runtime/README.md)
-code support independent owners. The [independent Matrix lab](../../source/distribution/lab/matrix-composition/README.md)
+Reusable [World](platform/hosting.md#world)
+and [process runtime](platform/runtime.md#omega-process-runtime)
+code support independent owners. The [independent Matrix lab](distribution/labs/matrix.md#independent-omega-matrix)
 exercises those libraries with its own peers. It does not need the installed
-Matrix's [launch and recovery policies](../../source/distribution/matrix/README.md).
+Matrix's [launch and recovery policies](distribution/index.md#matrix-programs).
 The runtime handles endpoints, pending replies and parking. Each owner
 chooses budgets, placement and service offers within its grants.
 
@@ -118,7 +118,7 @@ foundation         -> no implementation packages
   `platform/drivers/facts`; they carry no authority and import no kernel code.
 - The [UEFI adapter](../../source/kernel/boot/uefi/firmware/acpi/q35_tables.omg)
   may import the pure ACPI table package for fixed data and snapshot validation.
-  The [optional driver](../../source/platform/drivers/firmware/acpi/README.md)
+  The [optional driver](platform/firmware.md#optional-acpi-compatibility-driver)
   owns the AML interpreter and Q35 routing dependency. See the
   [firmware boundary](../spec/boot/firmware_compatibility.md).
 - Omega's boot-to-core extent-provider edge is a boot wiring dependency, not

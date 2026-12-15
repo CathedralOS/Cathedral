@@ -40,7 +40,7 @@ offers only 320 × 200.
 
 ## Chooser provider
 
-Build [Chooser](../../source/distribution/applications/chooser/README.md) as a CXE
+Build [Chooser](../../wiki/architecture/distribution/apps/chooser.md#chooser-omega-login-picker-and-desktop-taskbar) as a CXE
 and place it at `build/preview.cxe`. Run the same checker with `--chooser`
 to give it a disposable directory and task list. The [provider checks](provider_checks.omg)
 use the picker to copy a user template, launch the new user, then exercise

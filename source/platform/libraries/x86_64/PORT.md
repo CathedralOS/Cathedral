@@ -142,8 +142,8 @@ Numeric plans and licensed algorithms remain useful separately.
 
 ## Cathedral integration and authority
 
-The [library charter](../CHARTER.md), [driver charter](../../drivers/CHARTER.md),
-[core charter](../../../kernel/core/CHARTER.md), and [porting policy](../../../../wiki/architecture/prior_art_and_hardware_facts.md)
+The [library charter](../../../../wiki/architecture/platform/index.md#library-authority), [driver charter](../../../../wiki/architecture/platform/drivers.md#driver-ownership),
+[core charter](../../../../wiki/history/kernel/charters.md#shared-kernel-core), and [porting policy](../../../../wiki/architecture/prior_art_and_hardware_facts.md)
 own the split. New pure reusable algorithms must not depend on core. Existing
 bootstrap CPU selection, page-table placement, interrupt roots and admitted
 instruction services remain Cathedral policy.

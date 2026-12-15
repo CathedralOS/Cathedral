@@ -121,8 +121,8 @@ Deliberate API differences:
 
 ## Authority, integration and blockers
 
-Owning [drivers charter](../CHARTER.md): facts reach nothing; behavior here
-produces values and requests. [BOUNDARIES.md](BOUNDARIES.md) records PortIo/MMIO
+Owning [drivers charter](../../../../wiki/architecture/platform/drivers.md#driver-ownership): facts reach nothing; behavior here
+produces values and requests. [BOUNDARIES.md](../../../../wiki/architecture/platform/drivers.md#uart-access-boundaries-and-behavior-reconciliation) records PortIo/MMIO
 range/custody, read side effects, DLAB exclusion, access width, initialization
 ordering, FIFO loss, polling, completion and loopback restoration obligations.
 No address constructs an authority-bearing value, and no Rust `unsafe` is

@@ -59,7 +59,7 @@ omega --check --target linux_x86_64 tools/elf-trim/build.omg
 
 The [bundle builder](../boot-harness-rs/harness/bundle.omg) supplies the
 distribution display title. Known stock titles get default artwork.
-To supply your own [icon commands or mask](../../source/distribution/applications/chooser/RESOURCES.md),
+To supply your own [icon commands or mask](../../wiki/architecture/distribution/apps/chooser.md#launcher-presentation-records),
 pass the 24 payload bytes as 48 hex digits in file order. This example
 draws a white square covering the whole icon.
 

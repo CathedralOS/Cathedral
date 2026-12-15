@@ -120,7 +120,7 @@ such an interrupt is real.
 
 ## Cathedral integration and authority
 
-[Library charter](../CHARTER.md) owns pure helpers; existing
+[Library charter](../../../../wiki/architecture/platform/index.md#library-authority) owns pure helpers; existing
 [hardware facts](../../drivers/facts/pic_8259.omg) remain zero-authority data.
 [Core adapter](../../../kernel/arch/board/pc/timer/pic.omg) retains its exact PortIo reach and Pending
 acknowledgement lifecycle. New package has no production dependency. `source/platform/drivers/facts/build.omg` now

@@ -42,7 +42,7 @@ It cannot claim a stock store or occupy a stock role.
 
 ## Files and Folio
 
-The owner launches [Files](../../source/distribution/applications/files/README.md)
+The owner launches [Files](../../wiki/architecture/distribution/apps/files.md#files)
 on demand. Only the role launch gets a catalogue. [New user creation](workspace.omg)
 seeds each of that user's three shelves with Folio as a removable install.
 Older accounts keep their installs. A Files digest alone can also run the

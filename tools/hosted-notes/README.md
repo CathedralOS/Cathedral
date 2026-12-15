@@ -27,7 +27,7 @@ The test uses the same [session transport](../hosted-session/kernel/transport.om
 as [Colors](../hosted-colors/README.md). It deliberately picks a note small
 enough for one message. Startup, storage metadata, and the read after the
 lost acknowledgement use scripted replies. Large notes, object sealing and
-native service connections need the [installed Notes scenarios](../../source/distribution/lab/omega-harnesses/README.md#notes-readback).
+native service connections need the [installed Notes scenarios](../../wiki/architecture/distribution/labs/apps.md#notes-readback).
 
 [The nested check](survey.omg) starts a separate session with three slots.
 The root Matrix sends LOSS and blocks. A nested Matrix receives the request,

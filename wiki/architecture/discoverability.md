@@ -7,9 +7,9 @@ event that starts the work.
 | Event | First decision | Next owner |
 | --- | --- | --- |
 | Firmware enters the kernel | [Check the system table](../../source/kernel/boot/uefi/main.omg) | [Firmware discovery](../../source/kernel/boot/uefi/firmware/firmware.omg) |
-| A task traps | [Trap entry](../../source/kernel/boot/uefi/runtime/interrupts/traps.omg) | [Execution](../../source/kernel/boot/uefi/runtime/execution/session_loop.omg) and [core policies](../../source/kernel/core/README.md) |
-| The stock bundle starts | [Boot Matrix](../../source/distribution/matrix/boot/README.md) | [Provider and session admission](../../source/distribution/matrix/boot/process/admission/admission.omg) |
-| A user signs in | [Session](../../source/distribution/desktop/session/README.md) | [Seat selection](../../source/distribution/matrix/process/program/seat.omg) |
+| A task traps | [Trap entry](../../source/kernel/boot/uefi/runtime/interrupts/traps.omg) | [Execution](../../source/kernel/boot/uefi/runtime/execution/session_loop.omg) and [core policies](kernel/core.md#shared-kernel-mechanisms) |
+| The stock bundle starts | [Boot Matrix](distribution/session.md#boot-matrix) | [Provider and session admission](../../source/distribution/matrix/boot/process/admission/admission.omg) |
+| A user signs in | [Session](distribution/session.md#user-session) | [Seat selection](../../source/distribution/matrix/process/program/seat.omg) |
 | A Matrix takes a turn | [Process](../../source/distribution/matrix/process/program/main.omg) | [Owner commands](../../source/distribution/matrix/process/program/commands.omg) or [child launch](../../source/distribution/matrix/process/children/launch/launch.omg) |
 | An app receives a result | [Notes completion](../../source/distribution/applications/notes/app/main.omg) | [Resume the session](../../source/distribution/applications/notes/app/session/session.omg) or [handle storage failure](../../source/distribution/applications/notes/app/storage/storage.omg) |
 
@@ -26,8 +26,8 @@ can tell which implementation actually runs.
 ## Crossing a process boundary
 
 A send ends the local call chain. Show the [shared protocol and receiving
-service](../../source/platform/services/README.md) together. Follow the
-[composition](../../source/distribution/profile.json) and [supervisor](../../source/distribution/matrix/boot/README.md)
+service](platform/index.md#service-boundaries) together. Follow the
+[composition](../../source/distribution/profile.json) and [supervisor](distribution/session.md#boot-matrix)
 to understand who connected them. Use links or short comments across the
 boundary so documenting a peer never creates a reverse package dependency.
 

@@ -33,10 +33,10 @@ Enlarge a window if the client area is smaller than 350 × 230. Below this size 
    A concurrent change requires a fresh open.
 4. Try **F4** for rename, **F5** for copy, **Shift+F6** for move or click **Delete**
    to request removal. **Backspace** goes up one folder after clearing
-   search. [The app guide](../../source/distribution/applications/files/README.md)
+   search. [The app guide](../../wiki/architecture/distribution/apps/files.md#files)
    covers keyboard and pointer input.
 
-For a second editor, install [Jot](../../source/distribution/applications/notes/editor-native/README.md).
+For a second editor, install [Jot](../../wiki/architecture/distribution/apps/notes.md#jot).
 Close Folio, open the document with Jot, save a change and reopen it
 with Folio. Opening Jot directly starts a scratchpad.
 
@@ -49,7 +49,7 @@ from private app storage. The Windows host is a development environment.
 
 ## Open a copy
 
-Install [Folio](../../source/distribution/applications/folio/README.md)
+Install [Folio](../../wiki/architecture/distribution/apps/folio.md#folio)
 if needed and leave it closed. Save a note, press **Ctrl+D**,
 and open the published revision. Choose **Open copy** or press **Right**.
 Select the receiving app by slot with the mouse or **Up** or **Down**.
@@ -59,7 +59,7 @@ file in its private storage. Neither editing nor saving it changes Notes.
 
 Only approve an app you trust with the displayed text. The receiver can
 keep the copy. The owner checks the current revision, installation,
-permissions and closed task again. The [launch offer](../../source/distribution/desktop/documents/README.md)
+permissions and closed task again. The [launch offer](../../wiki/architecture/distribution/documents.md#files-and-shared-documents)
 expires at the first ordinary view or poll. An app that ignores the offer
 opens normally. Opening a copy is disabled for a read-only workspace,
 withheld storage or an invalid document. This workflow is specific to the

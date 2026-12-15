@@ -12,7 +12,7 @@ It runs the pure-Omega native host benchmark, verifies all 36 outputs, and saves
 `measurements.csv` and `context.json` under `build/rendering-lab/`. Pass `--test`
 to run the rendering core and benchmark-accounting unit tests.
 
-Follow the [investigation](../../source/distribution/lab/rendering/README.md)
+Follow the [investigation](../../wiki/architecture/distribution/labs/rendering.md#rendering-lease-investigation)
 for strategy definitions, measured results, limitations and QEMU commands that
 exercise actual mappings. Start at the
 [host entrance](../../source/distribution/lab/rendering/host/main.omg) for the
