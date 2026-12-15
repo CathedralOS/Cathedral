@@ -410,6 +410,11 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+The [PCI_Config word protocol](source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-field-locations)
+now covers one-, two- and four-byte accesses including a partial Preserve
+write spanning two words. The interpreter still needs a provider to
+complete each access. No live operation-region handler is installed.
+
 The [method and table frame checks](source/platform/libraries/acpi/interpreter/execution/PORT.md#method-and-table-frames)
 cover argument binding, span limits, nested operations, scope restoration
 and loop reentry. Table entry rejects a method context before changing the

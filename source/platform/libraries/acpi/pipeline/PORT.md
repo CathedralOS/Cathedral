@@ -436,14 +436,31 @@ The Rust recording handler observes that offset for both the write and the
 read. Cathedral reports the same address, offset and width. Ordinary method
 execution still stops at UnresolvedRegion without a provider.
 
+The [PCI word protocol](pci_field_words.omg) adapts the pin's native
+read and write dispatch at src/aml/mod.rs lines 2714 and 2770. It resolves
+the suspended field in a detached program copy so evaluating address
+methods cannot change the running program. Keep the observation, including
+presence flags, with the transfer. Reads use normal_field_read step and
+accept. Each Store pass uses the same correlated Preserve reads and write
+acknowledgements as memory and port fields. A copied Store source gets
+another [function bounds check](pci_field_location.omg) before issuing
+a pass. No handler registry is installed.
+
 The [native method fixture](../../../../../tools/acpi-method-canary/pci_method_words.omg)
-supplies a scripted one-byte write and read for the original TEST.RDWR call
-inside MAIN. It resolves the suspended field in a detached program copy so
-evaluating the address methods cannot change the running program. It accepts
-only a complete unlocked byte at the requested function and offset. A wrong
-function stops before the write. A wrong read offset or width stops after
-one accepted word. The original 0xa5 reply gives zero and changing that reply
-to 0xa4 gives AML Ones at each Integer width.
+requires all three address properties and checks the function, offset,
+width and direction on every word. For the original TEST.RDWR call
+inside MAIN, a wrong function stops before the write. A wrong read
+offset or width stops after one accepted word. The original 0xa5
+reply gives zero and changing that reply to 0xa4 gives AML Ones at
+each Integer width.
+
+In the iASL 20250404 `-oa` PCIWIDE fixture, PART writes 12 bits at
+bit 12, converting 0x5123 and 0x7654 to 0xc123 and 0x76ab. Two further
+reads return 0xabc. FULL uses AccessAs to write and read 0x12345678 at
+0x44. Both results match ACPIExec 20250404 for revisions 1 and 2.
+Changing the function on the sixth word or exceeding the DWord read
+width leaves the access pending. GRAB requires a Global Lock, so the
+script accepts no word for that field.
 
 The pinned Rust test passed. ACPICA 20250404 returned zero after two accesses
 to space 0x02 at each width. Its trace reports the space and count. The Rust

@@ -38,6 +38,24 @@ public machine locate(
             }
     }
 }
+data Footprint [copy] {
+    case UnsupportedWidth;
+    case OutsideFunction;
+    case Unaligned;
+    case Valid;
+}
+machine footprint(
+    base: u64,
+    plan: @|fields|::Plan
+) -> Footprint {
+    // The planner emits consecutive naturally aligned units of one width.
+    transition {
+        plan.width != 1 && plan.width != 2 && plan.width != 4 -> Footprint::UnsupportedWidth,
+        base > 4096 || plan.end > 4096 - base || plan.start >= plan.end -> Footprint::OutsideFunction,
+        !|snapshot|::native_access_valid((base + plan.start) as u16, plan.width as u8) -> Footprint::Unaligned,
+        _ -> Footprint::Valid
+    }
+}
 machine checked(
     state: @mutable |program|::Program,
     region: u64,
@@ -45,12 +63,11 @@ machine checked(
     plan: |fields|::Plan,
     budget: u64
 ) -> Location {
-    // The planner emits consecutive naturally aligned units of one width.
-    transition {
-        plan.width != 1 && plan.width != 2 && plan.width != 4 -> Location::UnsupportedWidth,
-        base > 4096 || plan.end > 4096 - base || plan.start >= plan.end -> Location::OutsideFunction,
-        !|snapshot|::native_access_valid((base + plan.start) as u16, plan.width as u8) -> Location::Unaligned,
-        _ -> {
+    transition footprint(base, @plan) {
+        Footprint::UnsupportedWidth -> Location::UnsupportedWidth,
+        Footprint::OutsideFunction -> Location::OutsideFunction,
+        Footprint::Unaligned -> Location::Unaligned,
+        Footprint::Valid -> {
             let address: |pci_region|::Observation = |pci_region|::identify(state, region, budget);
             match address.outcome in |pci_region|::Address::Declared {
                 true -> Location::Located { base: base, geometry: plan, address: address },
