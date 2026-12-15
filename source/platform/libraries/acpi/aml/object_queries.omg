@@ -2,7 +2,6 @@
 // Modified resolve_name_path/object_type/do_size_of components from acpi
 // 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5; copyright 2018 Isaac Woods.
 // Bounded initialized metadata only; no interpreter, handler or live services.
-use {omega}/language/core/math/nat.omg;
 use model.omg;
 use object_types.omg;
 use namespace.omg;
@@ -23,82 +22,63 @@ public machine resolve_object(
     object: u64,
     budget: u64
 ) -> |model|::ReferenceState {
+    resolve(space, object, budget, budget)
+}
+public const MAX_OBJECT_INSPECTIONS: u64 = 64;
+const PINNED_NAME_ITERATIONS: u64 = 8;
+
+// The Rust loop must see the terminal payload within eight iterations.
+// Unwrapping an ordinary reference does not consume a lexical iteration.
+public machine resolve_pinned(
+    space: @|model|::Namespace,
+    object: u64
+) -> |model|::ReferenceState {
+    resolve(space, object, MAX_OBJECT_INSPECTIONS, PINNED_NAME_ITERATIONS)
+}
+machine resolve(
+    space: @|model|::Namespace,
+    object: u64,
+    budget: u64,
+    names: u64
+) -> |model|::ReferenceState {
     let count: u64 = space.object_count;
     let entries: u64 = space.count;
-    transition count <= 64 && entries <= 32 && object < count && object < 64 && budget <= 64 {
-        true -> walk(space, object, budget),
-        _ -> (|model|::ReferenceState { outcome: |model|::Outcome::InvalidState, object: object, visited: 0, done: true })
-    }
-    machine walk(
-        space: @|model|::Namespace,
-        object: u64,
-        budget: u64
-    ) -> |model|::ReferenceState {
-        let result: |model|::ReferenceState = oq_walk(
-            space,
-            |model|::ReferenceState {
-                outcome: |model|::Outcome::Success,
+    transition count <= 64 && entries <= 32 && object < count && object < 64 && budget <= MAX_OBJECT_INSPECTIONS {
+        true -> oq_walk(space, |model|::ReferenceState { outcome: |model|::Outcome::Success, object: object, visited: 0, done: false }, budget, names),
+        _ -> |model|::ReferenceState {
+                outcome: |model|::Outcome::InvalidState,
                 object: object,
                 visited: 0,
-                done: false
-            },
-            0,
-            budget
-        );
-        transition result.done {
-            true -> (result),
-            _ -> (|model|::ReferenceState { outcome: |model|::Outcome::WorkLimit, object: result.object, visited: result.visited, done: true })
-        }
+                done: true
+            }
     }
 }
 machine oq_walk(
     space: @|model|::Namespace,
     current: |model|::ReferenceState,
-    index: u64,
-    count: u64
+    remaining: u64,
+    names: u64
 ) -> |model|::ReferenceState
-    terminates by (index, count) -> |nat|::Nat::BoundedDistance
+    terminates by remaining
 {
-    let next: |model|::ReferenceState = oq_step(space, current, index, count);
-    transition index < count {
-        true -> oq_walk(space, next, index + 1, count),
-        _ -> (current)
-    }
-}
-machine oq_step(
-    space: @|model|::Namespace,
-    current: |model|::ReferenceState,
-    index: u64,
-    count: u64
-) -> |model|::ReferenceState {
-    transition current.done || index >= count {
-        true -> (current),
-        _ -> inspect(space, current, current.object)
-    }
-    machine inspect(
-        space: @|model|::Namespace,
-        current: |model|::ReferenceState,
-        object: u64
-    ) -> |model|::ReferenceState {
-        transition object < space.object_count && object < 64 {
-            true -> payload(space, current, object),
-            _ -> failure(current, |model|::Outcome::InvalidState)
-        }
-    }
-    machine payload(
-        space: @|model|::Namespace,
-        current: |model|::ReferenceState,
-        object: u64
-    ) -> |model|::ReferenceState
-        requires object < 64
-    {
-        let seen: u64 = current.visited | ((1 as u64) << object);
-        let value: |model|::Value = space.objects[object].value;
-        transition value {
-            |model|::Value::Reference { kind, object_id } -> target (space, object_id, seen),
-            |model|::Value::NameReference { name, scope } -> lookup(space, object, seen, name, scope),
-            _ -> (|model|::ReferenceState { outcome: |model|::Outcome::Success, object: object, visited: seen, done: true })
-        }
+    let object: u64 = current.object;
+    transition {
+        current.done -> current,
+        remaining == 0 || names == 0 -> failure(current, |model|::Outcome::WorkLimit),
+        object < space.object_count && object < 64 -> {
+            let seen: u64 = current.visited | ((1 as u64) << object);
+            transition space.objects[object].value {
+                |model|::Value::Reference { kind, object_id } -> oq_walk(space, target (space, object_id, seen), remaining - 1, names),
+                |model|::Value::NameReference { name, scope } -> oq_walk(space, lookup(space, object, seen, name, scope), remaining - 1, names - 1),
+                _ -> |model|::ReferenceState {
+                        outcome: |model|::Outcome::Success,
+                        object: object,
+                        visited: seen,
+                        done: true
+                    }
+            }
+        },
+        _ -> failure(current, |model|::Outcome::InvalidState)
     }
     machine lookup(
         space: @|model|::Namespace,

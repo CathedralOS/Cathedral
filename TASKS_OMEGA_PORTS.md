@@ -928,6 +928,10 @@ Current model-migration regression receipts live under
 original hashes as historical evidence. Generic opcode dispatch and complete
 AML resource accounting remain pending.
 
+[Pinned name resolution](source/platform/libraries/acpi/aml/object-queries.PORT.md#pinned-name-resolution)
+checks the eight-iteration boundary separately from the shared 64-object
+limit. The resolver stops immediately at a terminal value or failure.
+
 [Canonical object queries](source/platform/libraries/acpi/aml/object-queries.PORT.md) add
 mixed name/reference resolution under one inspection budget, numeric ObjectType
 and validated SizeOf components. All 96 checked pairs, 306 regression pairs,
