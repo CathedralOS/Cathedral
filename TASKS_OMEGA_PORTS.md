@@ -1412,6 +1412,10 @@ through the final write, including a Divide with two Field targets.
 Copied SDTs can supply the read for Increment and Decrement. The write
 still needs a provider.
 
+ACPI-005 checks [conversion and byte result destinations](source/platform/libraries/acpi/interpreter/execution/PORT.md#conversion-and-byte-result-destinations)
+against BufferField readbacks and scripted region writes at both AML widths.
+The result object is allocated only after the final acknowledgement.
+
 A method can now load an explicitly supplied OEM definition block by signature, OEM ID and table ID. [Catalog, namespace root and parameter handling](source/platform/libraries/acpi/pipeline/PORT.md#loading-an-oem-definition-block-by-name)
 
 DataTableRegion binds checked SDT identities to their supplied physical ranges during module and method execution. [Memory-map requirements and reference comparisons](source/platform/libraries/acpi/aml/operation-regions.PORT.md#supplying-an-sdt-location)

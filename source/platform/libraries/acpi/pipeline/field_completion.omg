@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Complete a suspended AML value after a caller has serviced its entire field.
 use {aml}/model.omg;
+use {aml}/byte_storage.omg;
 use {execution}/execution_model.omg as exec;
 use {execution}/operands.omg;
 use {execution}/targets.omg;
@@ -136,6 +137,7 @@ public machine stored(
 ) -> |exec|::ExecutionOutcome {
     let resume: |exec|::FieldValueResume = frame.field_value_resume;
     transition resume {
+        |exec|::FieldValueResume::PreparedBytes -> prepared_bytes(input, store, frame),
         |exec|::FieldValueResume::Quotient { target, number } ->
             match frame.field_operand in |exec|::FieldOperand::Store {
                 true -> finish(input, store, frame, target, number),
@@ -146,16 +148,44 @@ public machine stored(
                 false -> |exec|::ExecutionOutcome::UnresolvedRegion,
                 true -> {
                     let outcome: |exec|::ExecutionOutcome = |operands|::contribute_operand(frame, source);
-                    match outcome == |exec|::ExecutionOutcome::Success {
-                        true -> {
-                            frame.field_operand = |exec|::FieldOperand::None;
-                            frame.field_value_resume = |exec|::FieldValueResume::None;
-                        },
-                        false -> {}
-                    };
-                    outcome
+                    complete(frame, outcome)
                 }
             },
         _ -> |exec|::ExecutionOutcome::UnresolvedRegion
+    }
+    machine prepared_bytes(
+        input: @[u8; 1024],
+        store: @mutable |model|::ObjectStore,
+        frame: @mutable |exec|::Frame
+    ) -> |exec|::ExecutionOutcome {
+        let pending: |exec|::FieldOperand = frame.field_operand;
+        transition pending {
+            |exec|::FieldOperand::BytesStore { kind, length, bytes,.. } -> {
+                let outcome: |exec|::ExecutionOutcome = |byte_result|::explicit(
+                    input,
+                    store,
+                    frame,
+                    |exec|::Target::Null,
+                    kind == |byte_storage|::ByteKind::String,
+                    length,
+                    bytes
+                );
+                complete(frame, outcome)
+            },
+            _ -> |exec|::ExecutionOutcome::UnresolvedRegion
+        }
+    }
+    machine complete(
+        frame: @mutable |exec|::Frame,
+        outcome: |exec|::ExecutionOutcome
+    ) -> |exec|::ExecutionOutcome {
+        match outcome == |exec|::ExecutionOutcome::Success {
+            true -> {
+                frame.field_operand = |exec|::FieldOperand::None;
+                frame.field_value_resume = |exec|::FieldValueResume::None;
+            },
+            false -> {}
+        };
+        outcome
     }
 }
