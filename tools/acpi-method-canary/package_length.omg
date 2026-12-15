@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Adapted from rust-osdev/acpi 257aa561, tools/aml-test-tools/src/pkglength.rs.
+// Copyright (c) 2018 Isaac Woods. See licenses/rust-osdev/acpi.
+use {aml}/bytes.omg;
+use {aml}/model.omg;
+
+// A zero count is invalid. The encoded length zero itself occupies one byte.
+public data Encoding [copy] {
+    count: u64;
+    octets: [u8; 4];
+}
+public machine encode(payload: u64) -> Encoding {
+    transition {
+        payload < 63 -> encode_raw(payload + 1),
+        payload < 0xffe -> encode_raw(payload + 2),
+        payload < 0xffffd -> encode_raw(payload + 3),
+        payload <= 0xffffffb -> encode_raw(payload + 4),
+        _ -> invalid()
+    }
+}
+machine invalid() -> Encoding {
+    Encoding { count: 0, octets: [0, 0, 0, 0] }
+}
+machine encode_raw(length: u64) -> Encoding {
+    transition {
+        length < 64 -> (Encoding { count: 1, octets: [length as u8, 0, 0, 0] }),
+        length > 0xfffffff -> invalid(),
+        _ -> {
+            let following: u64 = match {
+                length < 0x1000 -> 1,
+                length < 0x100000 -> 2,
+                _ -> 3
+            };
+            let lead: u64 = (following << 6) | (length & 15);
+            Encoding { count: 1 + following, octets: [lead as u8, ((length >> 4) & 255) as u8, ((length >> 12) & 255) as u8, (length >> 20) as u8] }
+        }
+    }
+}
+public machine check() -> bool {
+    raw(0, 1, 0) && raw(63, 1, 0x3f) && raw(64, 2, 0x0440)
+        && raw(0xfff, 2, 0xff4f) && raw(0x1000, 3, 0x010080)
+        && raw(0xfffff, 3, 0xffff8f) && raw(0x100000, 4, 0x010000c0)
+        && raw(0x1234567, 4, 0x123456c7) && raw(0xfffffff, 4, 0xffffffcf)
+        && encode_raw(0x10000000).count == 0
+        && package(0, 1) && package(62, 1) && package(63, 2)
+        && package(0xffd, 2) && package(0xffe, 3)
+        && package(0xffffc, 3) && package(0xffffd, 4)
+        && package(0xffffffb, 4) && encode(0xffffffc).count == 0 && encode(0xffffffffffffffff).count == 0
+}
+machine raw(length: u64, count: u64, packed: u64) -> bool {
+    let encoded: Encoding = encode_raw(length);
+    let actual: |model|::Read = |bytes|::read_le_slice(@encoded.octets[..], count, 0, count);
+    actual.outcome == |model|::Outcome::Success && actual.value == packed && encoded.count == count
+}
+machine package(payload: u64, count: u64) -> bool
+    requires payload <= 0xffffffb && count <= 4
+{
+    let encoded: Encoding = encode(payload);
+    mutable input: [u8; 1024];
+    input[1] = encoded.octets[0];
+    input[2] = encoded.octets[1];
+    input[3] = encoded.octets[2];
+    input[4] = encoded.octets[3];
+    let decoded: |model|::Read = |bytes|::pkg_length(@input, count + 1, 1);
+    encoded.count == count && decoded.outcome == |model|::Outcome::Success && decoded.value == payload + count && decoded.next == count + 1
+}

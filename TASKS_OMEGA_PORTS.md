@@ -415,6 +415,10 @@ before module loading. The device walk records initialized paths, so a
 profile can report a missing required device without retrying initialization.
 No interface groups or live providers are enabled.
 
+The [raw opcode fixture](source/platform/libraries/acpi/PORT.md#raw-opcode-tests)
+constructs MAIN around the original stray One test at both AML widths.
+Its PkgLength encoder covers all four widths and rejects overflow.
+
 ACPI-005 now tests [five differences from the Rust pin](source/platform/libraries/acpi/PORT.md#five-tests-with-different-reference-results)
 at both AML widths. The method suite checks changed BufferField values
 through explicit references and the first unmatched transaction in each

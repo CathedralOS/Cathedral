@@ -2,12 +2,32 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 813
-translated, 21 omitted and 747 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 820
+translated, 21 omitted and 740 pending source anchors. The fixture inventory
 records a native translation for 61 of 66 Rust tests and compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
+
+### Raw opcode tests
+
+The [hosted wrapper](../../../../tools/acpi-method-canary/opcode_fixture.omg)
+builds a zero-argument MAIN around the original four opcodes from
+[stray_opcodes_test.rs](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/stray_opcodes_test.rs).
+It passes a TermList directly to the native loader. SDT construction
+and handler plumbing in the upstream runner remain separate work.
+The [PkgLength encoder](../../../../tools/acpi-method-canary/package_length.omg)
+adapts both functions in the pin's `tools/aml-test-tools/src/pkglength.rs`.
+Raw lengths can reach 0x0fffffff. A package payload can reach 0x0ffffffb
+because the encoded size includes its own four bytes. The encoder returns
+a zero byte count on overflow. A valid raw zero takes one byte.
+
+Linux x86-64 checks cover every width transition, the last 1,016-byte
+method body that fits the 1,024-byte input and the first oversized body.
+The pin's stray One test passed. At both AML widths the native fixture
+returns Integer zero and rejects an expected String. Other controls check
+a changed Integer, different String contents and lengths, a truncated
+String and a Buffer with the expected String's bytes.
 
 ### Package names and String lookup
 
