@@ -4,6 +4,11 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The desktop lab gives both Notes editors room for all 30 columns. Notes
+and Matrix database tests share screenshot polling, keeping their original
+15- and 10-second limits. Replaying a saved frame accepted both notes and
+rejected a changed final glyph and a one-step change in status color.
+
 [Volume CLI](wiki/tools/storage/volume.md) now owns installation, fixtures,
 maintenance and verification. Replace `storage-lab engines volume install`
 with `volume-cli install`. Both installer and fixture writes use the same
