@@ -1510,7 +1510,7 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [APIC model](source/platform/libraries/acpi/topology.PORT.md#apic-model)
     uses the licensed ACPI pin to summarize copied MADT records and
     match an observed boot CPU. Both native builds passed.
-- [ ] Port higher-level `uefi` conveniences only where they survive Omega's
+- [x] Port higher-level `uefi` conveniences only where they survive Omega's
   ownership and authority model.  Do not preserve Rust ergonomics as an API
   requirement.
   - [x] [Latin-1 and UCS-2 characters and terminated input](source/platform/libraries/uefi/text.PORT.md)
@@ -1525,6 +1525,11 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [Partition information](source/platform/libraries/uefi/partitions.PORT.md)
     decodes copied MBR and GPT records, checks inclusive block counts
     and retains the complete attributes word.
+  - [x] [File paths](source/platform/libraries/uefi/file_paths.PORT.md)
+    validate exact strings, compare component ranges and join into
+    caller storage. The full pinned Rust library passed 135 tests.
+    The selected Omega helpers here and in USB use initialized data.
+    Live protocol dispatch and firmware-owned allocations remain separate.
 - [ ] Build an Omega-authored UEFI implementation against the same raw contracts
   and producer fixtures used by the Cathedral consumer.
   - [x] [CalculateCrc32 and table checksums](source/platform/libraries/uefi/table_images.PORT.md#checksum-implementation)
