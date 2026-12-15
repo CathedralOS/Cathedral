@@ -1,0 +1,167 @@
+// One publication per page. Word zero holds the length. Each following
+// block is eight little-endian words. Transfer the read right last.
+// Snapshot untrusted bytes before interpreting them. No mapped pointers
+// or provider handle names are part of the data.
+use {runtime}/kernel.omg;
+use {runtime}/memory/main.omg as memory;
+use {net}/channel.omg;
+use {omega}/language/core/math/nat.omg;
+
+public machine publish(
+    g: @|kernel|::Gate,
+    tx: u64,
+    m: @|channel|::Message
+) -> bool
+    blocks?
+{
+    transition {
+        m.size == 0 || m.size > |channel|::MAX_MESSAGE -> false,
+        _ ->
+            match blocks? |memory|::allocate(g, 1) {
+                |memory|::Allocation::Ready { writer } -> {
+                    mutable header: [u64; 8];
+                    header[0] = m.size;
+                    let ok: bool = (blocks? put(g, @writer, m, 0)) && (blocks? |memory|::write(g, @writer, 0, @header, 1)) == 0 && (blocks? offer(
+                        g,
+                        tx,
+                        writer.handle,
+                        64
+                    ));
+                    _ = blocks? |kernel|::Kernel::memory_release(g, writer.handle);
+                    ok
+                },
+                _ -> false
+            }
+    }
+}
+
+machine offer(
+    g: @|kernel|::Gate,
+    tx: u64,
+    h: u64,
+    fuel: u64
+) -> bool
+    blocks?
+    terminates by fuel
+{
+    let result: u64 = |memory|::delegate(g, h, tx);
+    transition {
+        result == 0 -> true,
+        result != |kernel|::WOULD_BLOCK || fuel == 0 -> false,
+        _ -> {
+            _ = blocks? |kernel|::Kernel::yield_now(g);
+            blocks? offer(g, tx, h, fuel - 1)
+        }
+    }
+}
+
+public machine take(
+    g: @|kernel|::Gate,
+    rx: u64,
+    m: @mutable |channel|::Message
+) -> bool
+    blocks?
+{
+    let zero: [u8; 1200];
+    m.bytes = zero;
+    m.size = 0;
+    match blocks? |memory|::accept(g, rx) {
+        |memory|::Acceptance::Ready { reader } -> {
+            mutable words: [u64; 8];
+            let ok: bool = (blocks? |memory|::read(g, @reader, 0, @mutable words, 1)) == 0;
+            let n: u64 = words[0];
+            let valid: bool = ok && n > 0 && n <= |channel|::MAX_MESSAGE && (blocks? get(g, @reader, m, n, 0));
+            _ = blocks? |kernel|::Kernel::memory_release(g, reader.handle);
+            transition {
+                !valid -> {
+                    m.bytes = zero;
+                    false
+                },
+                _ -> {
+                    m.size = n;
+                    true
+                }
+            }
+        },
+        _ -> false
+    }
+}
+
+machine put(
+    g: @|kernel|::Gate,
+    w: @|memory|::Writer,
+    m: @|channel|::Message,
+    i: u64
+) -> bool
+    blocks?
+    terminates by (i, 1216u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= m.size -> true,
+        i >= 1200 -> false,
+        _ -> {
+            mutable words: [u64; 8];
+            pack(@mutable words, m, i, 0);
+            transition {
+                (blocks? |memory|::write(g, w, 1 + i / 8, @words, 8)) != 0 -> false,
+                _ -> blocks? put(g, w, m, i + 64)
+            }
+        }
+    }
+}
+machine get(
+    g: @|kernel|::Gate,
+    r: @|memory|::Reader,
+    m: @mutable |channel|::Message,
+    n: u64,
+    i: u64
+) -> bool
+    blocks?
+    requires n <= 1200
+    terminates by (i, 1216u64) -> |nat|::Nat::BoundedDistance
+{
+    mutable words: [u64; 8];
+    transition {
+        i >= n -> true,
+        (blocks? |memory|::read(g, r, 1 + i / 8, @mutable words, 8)) != 0 -> false,
+        _ -> {
+            unpack(@words, m, n, i, 0);
+            blocks? get(g, r, m, n, i + 64)
+        }
+    }
+}
+machine pack(
+    words: @mutable [u64; 8],
+    m: @|channel|::Message,
+    base: u64,
+    i: u64
+)
+    requires base < 1200
+    terminates by (i, 64u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 64 || base + i >= m.size || base + i >= 1200 -> {},
+        _ -> {
+            words[i / 8] = words[i / 8] | ((m.bytes[base + i] as u64) << ((i % 8) * 8));
+            pack(words, m, base, i + 1)
+        }
+    }
+}
+machine unpack(
+    words: @[u64; 8],
+    m: @mutable |channel|::Message,
+    n: u64,
+    base: u64,
+    i: u64
+)
+    requires n <= 1200 && base < 1200
+    terminates by (i, 64u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 64 || base + i >= n || base + i >= 1200 -> {},
+        _ -> {
+            m.bytes[base + i] = ((words[i / 8] >>((i % 8) * 8)) & 255) as u8;
+            unpack(words, m, n, base, i + 1)
+        }
+    }
+}

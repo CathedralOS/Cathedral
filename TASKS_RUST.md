@@ -20,6 +20,8 @@ CXEs. Live desktop grants and remote authentication remain open.
 Windows IPv4 and IPv6 TCP loopback checks passed with nested withdrawal,
 peer EOF and replacement by an isolated in-memory service. The optional
 libsodium check passed separately. This does not secure the lab chat.
+The guest and linked Windows responder now also pass a full 1,200-byte
+round trip through the platform IPC adapter, VirtIO and CINE.
 
 ## Active direction: Omega-owned desktop behavior
 

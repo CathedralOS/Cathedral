@@ -6,14 +6,75 @@ public machine hello(
 ) {
     fill(m, "Hello from Cathedral", 0);
 }
+// Exercise a complete channel slot, including a partial final IPC block.
+public machine large(
+    m: @mutable |channel|::Message
+) {
+    hello(m);
+    pad(m, 20, 17);
+}
+machine pad(
+    m: @mutable |channel|::Message,
+    i: u64,
+    salt: u8
+)
+    terminates by (i, 1200u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 1200 -> {
+            m.size = 1200;
+        },
+        _ -> {
+            m.bytes[i] = ((i & 255) as u8) ^ salt;
+            pad(m, i + 1, salt)
+        }
+    }
+}
+machine valid(
+    m: @|channel|::Message,
+    i: u64,
+    salt: u8
+) -> bool
+    terminates by (i, 1200u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 1200 -> true,
+        m.bytes[i] != (((i & 255) as u8) ^ salt) -> false,
+        _ -> valid(m, i + 1, salt)
+    }
+}
 public machine respond(
     m: @mutable |channel|::Message
 ) -> bool {
     transition {
+        m.size == 1200 && valid(m, 20, 17) -> {
+            m.size = 20;
+            transition {
+                !matches(m, "Hello from Cathedral", 0) -> false,
+                _ -> {
+                    fill(m, "Hello from Windows", 0);
+                    pad(m, 18, 93);
+                    true
+                }
+            }
+        },
         !matches(m, "Hello from Cathedral", 0) -> false,
         _ -> {
             fill(m, "Hello from Windows", 0);
             true
+        }
+    }
+}
+public machine full_reply(
+    m: @mutable |channel|::Message
+) -> bool {
+    transition {
+        m.size != 1200 || !valid(m, 18, 93) -> false,
+        _ -> {
+            m.size = 18;
+            let ok: bool = replied(m);
+            m.size = 1200;
+            ok
         }
     }
 }
