@@ -1,0 +1,205 @@
+// Optional host provider. Secret material stays in the calling service.
+// The ABI binds sizes to the exact references handed to the library.
+use {net}/channel.omg;
+boundary trait Sodium {
+    machine initialize(
+    ) -> i32
+        blocks?
+        reaches none;
+    machine random(
+        out: @mutable [u8; 24],
+        count: u64
+    )
+        requires count == 24
+        blocks?
+        reaches none;
+    machine generate(
+        out: @mutable [u8; 32]
+    )
+        blocks?
+        reaches none;
+    machine seal(
+        out: @mutable [u8; 1216],
+        msg: @[u8; 1200],
+        n: u64,
+        nonce: @[u8; 24],
+        key: @[u8; 32]
+    ) -> i32
+        requires n <= 1200
+        blocks?
+        reaches none;
+    machine open_box(
+        msg: @mutable [u8; 1200],
+        cipher: @[u8; 1216],
+        n: u64,
+        nonce: @[u8; 24],
+        key: @[u8; 32]
+    ) -> i32
+        requires n >= 16 && n <= 1216
+        blocks?
+        reaches none;
+    machine hash(
+        out: @mutable [u8; 32],
+        msg: @[u8; 1200],
+        n: u64
+    ) -> i32
+        requires n <= 1200
+        blocks?
+        reaches none;
+    machine keypair(
+        pk: @mutable [u8; 32],
+        sk: @mutable [u8; 64]
+    ) -> i32
+        blocks?
+        reaches none;
+    machine sign(
+        sig: @mutable [u8; 64],
+        len: @mutable u64,
+        msg: @[u8; 1200],
+        n: u64,
+        sk: @[u8; 64]
+    ) -> i32
+        requires n <= 1200
+        blocks?
+        reaches none;
+    machine verify(
+        sig: @[u8; 64],
+        msg: @[u8; 1200],
+        n: u64,
+        pk: @[u8; 32]
+    ) -> i32
+        requires n <= 1200
+        blocks?
+        reaches none;
+    machine wipe(
+        bytes: @mutable [u8; 64],
+        n: u64
+    )
+        requires n == 64
+        blocks?
+        reaches none;
+    machine wipe_key(
+        bytes: @mutable [u8; 32],
+        n: u64
+    )
+        requires n == 32
+        blocks?
+        reaches none;
+}
+public data Keys {
+    signing: [u8; 64];
+    verification: [u8; 32];
+    symmetric: [u8; 32];
+    ready: bool;
+}
+public data Box {
+    size: u64;
+    nonce: [u8; 24];
+    body: [u8; 1216];
+}
+
+public machine start(
+    k: @mutable Keys
+) -> bool
+    blocks?
+{
+    transition {
+        k.ready || (blocks? Sodium::initialize()) < 0 -> false,
+        (blocks? Sodium::keypair(@mutable k.verification, @mutable k.signing)) != 0 -> {
+            blocks? retire(k);
+            false
+        },
+        _ -> {
+            blocks? Sodium::generate(@mutable k.symmetric);
+            k.ready = true;
+            true
+        }
+    }
+}
+public machine retire(
+    k: @mutable Keys
+)
+    blocks?
+{
+    k.ready = false;
+    blocks? Sodium::wipe(@mutable k.signing, 64);
+    blocks? Sodium::wipe_key(@mutable k.symmetric, 32);
+}
+public machine seal(
+    k: @Keys,
+    m: @|channel|::Message,
+    out: @mutable Box
+) -> bool
+    blocks?
+{
+    out.size = 0;
+    let n: u64 = m.size;
+    let empty: [u8; 1216];
+    out.body = empty;
+    transition {
+        !k.ready || n == 0 || n > 1200 -> false,
+        _ -> {
+            blocks? Sodium::random(@mutable out.nonce, 24);
+            transition {
+                (blocks? Sodium::seal(@mutable out.body, @m.bytes, n, @out.nonce, @k.symmetric)) != 0 -> false,
+                _ -> {
+                    out.size = n + 16;
+                    true
+                }
+            }
+        }
+    }
+}
+public machine open_box(
+    k: @Keys,
+    box: @Box,
+    m: @mutable |channel|::Message
+) -> bool
+    blocks?
+{
+    let n: u64 = box.size;
+    let empty: [u8; 1200];
+    m.bytes = empty;
+    m.size = 0;
+    transition {
+        !k.ready || n <= 16 || n > 1216 -> false,
+        (blocks? Sodium::open_box(@mutable m.bytes, @box.body, n, @box.nonce, @k.symmetric)) != 0 -> {
+            m.bytes = empty;
+            false
+        },
+        _ -> {
+            m.size = n - 16;
+            true
+        }
+    }
+}
+public machine sign(
+    k: @Keys,
+    m: @|channel|::Message,
+    out: @mutable [u8; 64]
+) -> bool
+    blocks?
+{
+    mutable count: u64;
+    let n: u64 = m.size;
+    k.ready && n <= 1200 && (blocks? Sodium::sign(out, @mutable count, @m.bytes, n, @k.signing)) == 0 && count == 64
+}
+public machine verify(
+    pk: @[u8; 32],
+    m: @|channel|::Message,
+    sig: @[u8; 64]
+) -> bool
+    blocks?
+{
+    let n: u64 = m.size;
+    n <= 1200 && (blocks? Sodium::initialize()) >= 0 && (blocks? Sodium::verify(sig, @m.bytes, n, pk)) == 0
+}
+public machine hash(
+    m: @|channel|::Message,
+    out: @mutable [u8; 32]
+) -> bool
+    blocks?
+{
+    let n: u64 = m.size;
+    n <= 1200 && (blocks? Sodium::initialize()) >= 0 && (blocks? Sodium::hash(out, @m.bytes, n)) == 0
+}

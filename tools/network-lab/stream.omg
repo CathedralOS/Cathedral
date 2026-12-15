@@ -1,0 +1,138 @@
+// A provider owns a TCP flow only as long as the matching grant is live.
+// One bounded Chat message in each direction, followed by parent withdrawal.
+use {system}/network.omg as sockets;
+use {omega}/language/core/authority/network_authority.omg as auth;
+use {streams}/transfer.omg;
+use {broker}/grants.omg;
+use {broker}/service.omg;
+use {net}/channel.omg;
+use {chat}/chat.omg;
+use udp.omg;
+
+public machine check(
+    v6: bool
+) -> bool
+    blocks?
+    reaches |auth|::Network + |auth|::NetworkServe + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    mutable b: |service|::Broker;
+    let limit: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 1200, bytes_per_second: 2400 };
+    let root: u64 = |grants|::issue(@mutable b.grants, 1, 1, 9, 5, limit);
+    let matrix: u64 = |grants|::delegate(@mutable b.grants, 1, root, 2, 5, limit);
+    let reach: u64 = |grants|::delegate(@mutable b.grants, 2, matrix, 3, 1, limit);
+    let serve: u64 = |grants|::issue(@mutable b.grants, 4, 1, 9, 2, limit);
+    let wrong: u64 = |grants|::issue(@mutable b.grants, 4, 1, 10, 2, limit);
+    let denied: bool = |service|::connect(@mutable b, 3, reach, 4, wrong) == 0;
+    let flow: u64 = |service|::connect(@mutable b, 3, reach, 4, serve);
+    let local: |sockets|::EndpointAddress = match v6 {
+        true -> |sockets|::ipv6_loopback(0),
+        false -> |sockets|::ipv4_endpoint(127, 0, 0, 1, 0)
+    };
+    transition {
+        !denied || flow == 0 -> false,
+        _ ->
+            match blocks? |sockets|::NetworkService::bind_listener(local, 1) {
+                |sockets|::ListenerOutcome::Ok { listener } -> {
+                    let ok: bool = blocks? dial(@mutable b, flow, root, matrix, @listener);
+                    _ = blocks? |sockets|::NetworkService::close_listener(listener);
+                    ok && virtual_chat(@mutable b, flow, limit)
+                },
+                _ -> false
+            }
+    }
+}
+
+machine dial(
+    b: @mutable |service|::Broker,
+    h: u64,
+    root: u64,
+    matrix: u64,
+    listener: @|sockets|::ListenerSocket
+) -> bool
+    blocks?
+    reaches |auth|::NetworkServe + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    transition blocks? |sockets|::NetworkService::connect_flow(listener.local) {
+        |sockets|::FlowOutcome::Ok { flow } -> {
+            let ok: bool = blocks? accept(b, h, root, matrix, listener, @flow);
+            _ = blocks? |sockets|::NetworkService::close_flow(flow);
+            ok
+        },
+        _ -> false
+    }
+}
+
+machine accept(
+    b: @mutable |service|::Broker,
+    h: u64,
+    root: u64,
+    matrix: u64,
+    listener: @|sockets|::ListenerSocket,
+    client: @|sockets|::ConnectedFlow
+) -> bool
+    blocks?
+    reaches |auth|::NetworkServe + |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    transition blocks? |sockets|::NetworkService::accept_flow(listener) {
+        |sockets|::FlowOutcome::Ok { flow } -> {
+            mutable m: |channel|::Message;
+            |chat|::hello(@mutable m);
+            let ok: bool = (blocks? |udp|::bound(client.socket.handle)) && (blocks? |udp|::bound(flow.socket.handle)) && outbound(b, h, @mutable m)
+                && (blocks? relay(client, @flow, @mutable m)) && |chat|::respond(@mutable m) && (blocks? relay(@flow, client, @mutable m)) && inbound(
+                b,
+                h,
+                @mutable m
+            ) && |chat|::replied(@m) && |service|::revoke(b, 1, root, matrix) && !outbound(b, h, @mutable m);
+            let closed: bool = (blocks? |sockets|::NetworkService::close_flow(flow)) in |sockets|::NetworkUnitOutcome::Ok;
+            mutable buf: [u8; 1];
+            ok && closed && match blocks? |sockets|::NetworkService::receive_flow(client, @mutable buf[..], 1) {
+                |sockets|::TransferOutcome::Ok { count } -> count == 0,
+                _ -> false
+            }
+        },
+        _ -> false
+    }
+}
+
+machine outbound(
+    b: @mutable |service|::Broker,
+    h: u64,
+    m: @mutable |channel|::Message
+) -> bool {
+    |service|::send(b, 3, h, m, 0) == |channel|::OK && |service|::receive(b, 4, h, m) == |channel|::OK
+}
+machine inbound(
+    b: @mutable |service|::Broker,
+    h: u64,
+    m: @mutable |channel|::Message
+) -> bool {
+    |service|::send(b, 4, h, m, 0) == |channel|::OK && |service|::receive(b, 3, h, m) == |channel|::OK
+}
+
+// Same guest and responder with an isolated service and no host socket.
+machine virtual_chat(
+    b: @mutable |service|::Broker,
+    old: u64,
+    limit: |channel|::Budget
+) -> bool {
+    let root: u64 = |grants|::issue(@mutable b.grants, 2, 2, 9, 5, limit);
+    let reach: u64 = |grants|::delegate(@mutable b.grants, 2, root, 3, 1, limit);
+    let serve: u64 = |grants|::issue(@mutable b.grants, 4, 2, 9, 2, limit);
+    let h: u64 = |service|::connect(b, 3, reach, 4, serve);
+    mutable msg: |channel|::Message;
+    |chat|::hello(@mutable msg);
+    h != 0 && old != h && !outbound(b, old, @mutable msg) && outbound(b, h, @mutable msg) && |chat|::respond(@mutable msg) && inbound(b, h, @mutable msg)
+        && |chat|::replied(@msg) && |service|::close(b, 3, h)
+}
+
+machine relay(
+    src: @|sockets|::ConnectedFlow,
+    dst: @|sockets|::ConnectedFlow,
+    msg: @mutable |channel|::Message
+) -> bool
+    blocks?
+    reaches |auth|::NetworkSend + |auth|::NetworkReceive
+{
+    let n: u64 = msg.size;
+    (blocks? |transfer|::write_message(src, msg)) && (blocks? |transfer|::read_exact(dst, msg, n))
+}

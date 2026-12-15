@@ -17,6 +17,10 @@ and two frozen-page transfers. The Windows desktop built and the Linux
 desktop check under WSL returned success with 51 PASS lines without staged
 CXEs. Live desktop grants and remote authentication remain open.
 
+Windows IPv4 and IPv6 TCP loopback checks passed with nested withdrawal,
+peer EOF and replacement by an isolated in-memory service. The optional
+libsodium check passed separately. This does not secure the lab chat.
+
 ## Active direction: Omega-owned desktop behavior
 
 **Owner instruction, 2026-10-26:** focus on driving the Omega implementation

@@ -39,3 +39,14 @@ Start at [the broker](../../source/platform/services/network/service.omg). The p
 Eight flows each have one bounded message per direction. A full slot returns busy without overwriting the previous message. Both directions draw on the union of the endpoints' ancestor budgets, once per distinct grant. Bytes count in fixed one-second windows. Closing frees queue and flow capacity and leaves spent bandwidth charged. A revoked subtree loses undelivered messages. The provider must separately close associated OS sockets. Bytes already sent cannot be recalled.
 
 [Policy tests](policy.omg) exercise nested delegation, ownership, cross-interface and service rejection, queue contention, throttling, stale handles and disconnect. [Windows exchange](udp.omg) drives the provider side over Winsock. The lab uses trusted host code to stand in for caller bindings.
+
+The [stream test](stream.omg) opens TCP connections on IPv4 and IPv6 loopback. It checks a wrong-service denial before opening any socket, withdraws a nested grant, closes the associated connection, checks EOF on its peer and replaces the connection with an isolated service. The [stream adapter](../../source/platform/services/network/streams/transfer.omg) handles short reads and writes. It expects a blocking worker, a known frame length and provider-configured timeouts.
+
+## Optional cryptography check
+
+With a trusted Windows x64 build of [libsodium](https://doc.libsodium.org/) available to the DLL loader, run the separate test below. The [provider](../../source/platform/libraries/network/sodium/provider.omg) uses the library for random nonces, secretbox authenticated encryption, Ed25519 signatures, SHA-256 and secret erasure. The check covers modified messages and ciphertext and retirement of ephemeral keys. Keep the provider inside the trusted key owner. This experiment supplies no key exchange, identity binding, replay protection or persistent keys. Neither the desktop nor the ordinary lab depends on this DLL.
+
+```powershell
+omega build --target windows_x86_64 --build-dir build/tools/network-crypto tools/network-lab/crypto/build.omg
+.\build\tools\network-crypto\omega-program.exe
+```
