@@ -5,7 +5,9 @@
 Start with the [network lab](tools/network-lab/README.md). Windows x64 passed
 the nested grant and quota checks, a two-socket UDP exchange through the
 broker and IPv4 wire checks. UEFI smoke and the isolated QEMU network-test
-passed with a userspace VirtIO-net ARP exchange and device release.
+passed. The isolated VirtIO-net guest now acquires a DHCP lease, verifies
+ARP and ICMP against the gateway and releases the device. Windows also
+checks malformed DHCP replies, mismatched transactions and echo integrity.
 Source layout, harness self-test and changed-file formatting passed. These
 are opt-in labs. The network-chat guest and Windows peer exchanged both
 greetings twice through shared pages, the broker and the loopback Ethernet

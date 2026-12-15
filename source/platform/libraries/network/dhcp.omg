@@ -1,0 +1,139 @@
+// Initial broadcast acquisition on a directly attached Ethernet segment.
+// The owner must validate the offered network against its own route policy.
+use ethernet.omg as eth;
+use udp.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Lease [copy] {
+    address: u32;
+    server: u32;
+    seconds: u32;
+    router: u32;
+    kind: u8;
+}
+
+public machine solicit(
+    f: @mutable |eth|::Frame,
+    mac: u64,
+    xid: u32,
+    offer: @Lease
+) -> bool {
+    let src: |udp|::Endpoint = |udp|::Endpoint { mac: mac, ip: 0, port: 68 };
+    let dst: |udp|::Endpoint = |udp|::Endpoint { mac: 0xffffffffffff, ip: 0xffffffff, port: 67 };
+    mutable p: |eth|::Frame;
+    |eth|::put(@mutable p, 0, 0x0101);
+    p.bytes[2] = 6;
+    |eth|::set_ipv4(@mutable p, 4, xid);
+    |eth|::put(@mutable p, 10, 0x8000);
+    |eth|::set_mac(@mutable p, 28, mac);
+    |eth|::set_ipv4(@mutable p, 236, 0x63825363);
+    |eth|::put(@mutable p, 240, 0x3501);
+    transition {
+        offer.kind == 0 -> {
+            p.bytes[242] = 1;
+            p.bytes[243] = 255;
+            |udp|::encode(f, src, dst, @p.bytes[0..300])
+        },
+        offer.kind == 2 && offer.address != 0 && offer.server != 0 -> {
+            p.bytes[242] = 3;
+            |eth|::put(@mutable p, 243, 0x3204);
+            |eth|::set_ipv4(@mutable p, 245, offer.address);
+            |eth|::put(@mutable p, 249, 0x3604);
+            |eth|::set_ipv4(@mutable p, 251, offer.server);
+            p.bytes[255] = 255;
+            |udp|::encode(f, src, dst, @p.bytes[0..300])
+        },
+        _ -> false
+    }
+}
+
+public machine reply(
+    f: @|eth|::Frame,
+    mac: u64,
+    xid: u32,
+    offer: @Lease,
+    out: @mutable Lease
+) -> bool {
+    let src: |udp|::Endpoint = |udp|::Endpoint { mac: |eth|::mac(f, 6), ip: |eth|::ipv4(f, 26), port: 67 };
+    let dst: |udp|::Endpoint = |udp|::Endpoint { mac: |eth|::mac(f, 0), ip: |eth|::ipv4(f, 30), port: 68 };
+    let end: u64 = 34 + (|eth|::word(f, 38) as u64);
+    mutable parsed: Lease;
+    parsed.address = |eth|::ipv4(f, 58);
+    transition {
+        end <= 282 || end > 1514 || !|udp|::decode(f, src, dst) -> false,
+        dst.mac != mac && dst.mac != 0xffffffffffff -> false,
+        dst.ip != 0xffffffff && dst.ip != parsed.address -> false,
+        |eth|::word(f, 42) != 0x0201 || |eth|::word(f, 44) != 0x0600 || |eth|::ipv4(f, 46) != xid -> false,
+        |eth|::mac(f, 70) != mac || |eth|::ipv4(f, 278) != 0x63825363 -> false,
+        !options(f, 282, end, @mutable parsed) || parsed.server != src.ip -> false,
+        offer.kind == 0 && parsed.kind != 2 -> false,
+        offer.kind != 0 && (offer.kind != 2 || parsed.kind != 5 || parsed.server != offer.server || parsed.address != offer.address) -> false,
+        _ -> {
+            out.address = parsed.address;
+            out.server = parsed.server;
+            out.router = parsed.router;
+            out.seconds = parsed.seconds;
+            out.kind = parsed.kind;
+            true
+        }
+    }
+}
+
+machine options(
+    f: @|eth|::Frame,
+    i: u64,
+    end: u64,
+    p: @mutable Lease
+) -> bool
+    requires end <= 1514
+    terminates by (i, 1514u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= end -> false,
+        f.bytes[i] == 255 -> p.address != 0 && p.server != 0 && p.seconds != 0 && p.kind != 0,
+        f.bytes[i] == 0 -> options(f, i + 1, end, p),
+        i + 1 >= end -> false,
+        _ -> {
+            let len: u64 = f.bytes[i + 1] as u64;
+            let tag: u8 = f.bytes[i];
+            let next: u64 = i + 2 + len;
+            transition {
+                next > end || tag == 52 -> false,
+                tag == 53 -> {
+                    transition {
+                        len != 1 || p.kind != 0 || i > 1511 || (f.bytes[i + 2] != 2 && f.bytes[i + 2] != 5) -> false,
+                        _ -> {
+                            p.kind = f.bytes[i + 2];
+                            options(f, next, end, p)
+                        }
+                    }
+                },
+                tag == 54 || tag == 51 || tag == 3 -> {
+                    transition {
+                        i > 1508 || len < 4 || (len != 4 && (tag != 3 || len % 4 != 0)) -> false,
+                        _ -> {
+                            let v: u32 = |eth|::ipv4(f, i + 2);
+                            transition {
+                                v == 0 -> false,
+                                tag == 54 && p.server == 0 -> {
+                                    p.server = v;
+                                    options(f, next, end, p)
+                                },
+                                tag == 51 && p.seconds == 0 -> {
+                                    p.seconds = v;
+                                    options(f, next, end, p)
+                                },
+                                tag == 3 && p.router == 0 -> {
+                                    p.router = v;
+                                    options(f, next, end, p)
+                                },
+                                _ -> false
+                            }
+                        }
+                    }
+                },
+                _ -> options(f, next, end, p)
+            }
+        }
+    }
+}

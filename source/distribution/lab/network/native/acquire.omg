@@ -1,0 +1,143 @@
+use {runtime}/kernel.omg;
+use {ipc_lab}/common.omg as log;
+use {wire}/dhcp.omg;
+use {wire}/ethernet.omg;
+use {wire}/arp.omg;
+use {wire}/icmp.omg;
+use {nic}/driver.omg;
+use {omega}/language/core/math/nat.omg;
+
+const LOCAL: u32 = 0x0a00020f;
+const ROUTER: u32 = 0x0a000202;
+
+public machine probe(
+    g: @|kernel|::Gate,
+    h: u64
+) -> u64
+    blocks?
+{
+    let mac: u64 = blocks? |driver|::start(g, h);
+    mutable f: |ethernet|::Frame;
+    mutable lease: |dhcp|::Lease;
+    let xid: u32 = ((|kernel|::Kernel::clock(g) & 0xffffffff) as u32) ^ 0x43617468;
+    transition {
+        mac != 0x525400123456 -> 3,
+        !(blocks? acquire(g, h, mac, xid, @mutable lease)) -> 22,
+        lease.address != LOCAL || lease.server != ROUTER || (lease.router != 0 && lease.router != ROUTER) -> 23,
+        _ -> {
+            _ = |log|::write_line(g, "VirtIO-net DHCP lease confirmed\n");
+            |arp|::who_has(@mutable f, mac, lease.address, ROUTER);
+            transition {
+                !(blocks? |driver|::send(g, h, @f)) -> 4,
+                _ -> {
+                    _ = |log|::write_line(g, "VirtIO-net ARP request sent\n");
+                    blocks? wait_for_router(g, h, mac, @mutable f, 0)
+                }
+            }
+        }
+    }
+}
+machine wait_for_router(
+    g: @|kernel|::Gate,
+    h: u64,
+    mac: u64,
+    f: @mutable |ethernet|::Frame,
+    i: u64
+) -> u64
+    blocks?
+    terminates by (i, 20000u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 20000 -> 5,
+        (blocks? |driver|::poll(g, h, f)) && |arp|::answer(f, mac, LOCAL, ROUTER) != 0 -> {
+            _ = |log|::write_line(g, "VirtIO-net ARP gateway reply matched\n");
+            let e: |icmp|::Echo = |icmp|::Echo {
+                local: LOCAL,
+                peer: ROUTER,
+                mac: mac,
+                gateway: |arp|::answer(f, mac, LOCAL, ROUTER),
+                token: (|kernel|::Kernel::clock(g) & 0xffffffff) as u32
+            };
+            |icmp|::request(f, e);
+            transition {
+                !(blocks? |driver|::send(g, h, f)) -> 24,
+                _ -> blocks? echo(g, h, e, f, 20000)
+            }
+        },
+        _ -> blocks? wait_for_router(g, h, mac, f, i + 1)
+    }
+}
+machine echo(
+    g: @|kernel|::Gate,
+    h: u64,
+    e: |icmp|::Echo,
+    f: @mutable |ethernet|::Frame,
+    fuel: u64
+) -> u64
+    blocks?
+    terminates by fuel
+{
+    transition {
+        fuel == 0 -> 25,
+        (blocks? |driver|::poll(g, h, f)) && |icmp|::reply(f, e) -> {
+            _ = |log|::write_line(g, "VirtIO-net ICMP echo matched\n");
+            0
+        },
+        _ -> blocks? echo(g, h, e, f, fuel - 1)
+    }
+}
+machine acquire(
+    g: @|kernel|::Gate,
+    h: u64,
+    mac: u64,
+    xid: u32,
+    lease: @mutable |dhcp|::Lease
+) -> bool
+    blocks?
+{
+    mutable f: |ethernet|::Frame;
+    let empty: |dhcp|::Lease;
+    mutable offer: |dhcp|::Lease;
+    transition {
+        !|dhcp|::solicit(@mutable f, mac, xid, @empty) || !(blocks? |driver|::send(g, h, @f)) -> false,
+        _ -> {
+            _ = |log|::write_line(g, "VirtIO-net DHCP discovery sent\n");
+            transition {
+                !(blocks? wait_lease(g, h, mac, xid, @empty, @mutable offer, @mutable f, 20000)) -> false,
+                offer.address != LOCAL || offer.server != ROUTER -> false,
+                _ -> {
+                    _ = |log|::write_line(g, "VirtIO-net DHCP offer matched\n");
+                    |dhcp|::solicit(@mutable f, mac, xid, @offer) && (blocks? |driver|::send(g, h, @f)) && (blocks? wait_lease(
+                        g,
+                        h,
+                        mac,
+                        xid,
+                        @offer,
+                        lease,
+                        @mutable f,
+                        20000
+                    ))
+                }
+            }
+        }
+    }
+}
+machine wait_lease(
+    g: @|kernel|::Gate,
+    h: u64,
+    mac: u64,
+    xid: u32,
+    offer: @|dhcp|::Lease,
+    lease: @mutable |dhcp|::Lease,
+    f: @mutable |ethernet|::Frame,
+    fuel: u64
+) -> bool
+    blocks?
+    terminates by fuel
+{
+    transition {
+        fuel == 0 -> false,
+        (blocks? |driver|::poll(g, h, f)) && |dhcp|::reply(f, mac, xid, offer, lease) -> true,
+        _ -> blocks? wait_lease(g, h, mac, xid, offer, lease, f, fuel - 1)
+    }
+}
