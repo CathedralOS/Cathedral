@@ -3,6 +3,7 @@
 use {cathedral_uefi_raw}/tables.omg;
 use {cathedral_uefi_raw}/revision.omg;
 use checksums.omg;
+use little_endian.omg as le;
 
 public data Kind [copy] {
     case System;
@@ -28,12 +29,12 @@ public machine publish(
     transition fits && bytes.length >= 24 && bytes.length <= 376 && version.raw >= |revision|::REVISION_EFI_2_00.raw {
         false -> false,
         true -> {
-            write_word(@mutable bytes[0..4], (signature & 0xffffffff) as u32);
-            write_word(@mutable bytes[4..8], (signature >> 32) as u32);
-            write_word(@mutable bytes[8..12], version.raw);
+            |le|::write_word(@mutable bytes[0..4], (signature & 0xffffffff) as u32);
+            |le|::write_word(@mutable bytes[4..8], (signature >> 32) as u32);
+            |le|::write_word(@mutable bytes[8..12], version.raw);
             let size: u32 = bytes.length as u32;
-            write_word(@mutable bytes[12..16], size);
-            write_word(@mutable bytes[20..24], 0);
+            |le|::write_word(@mutable bytes[12..16], size);
+            |le|::write_word(@mutable bytes[20..24], 0);
             |checksums|::seal_table(bytes)
         }
     }
@@ -44,7 +45,7 @@ machine reserved_slot_zero(
 ) -> bool {
     let offset: u64 = 24 + |tables|::BOOTSERVICES_RESERVED_SLOT * 8;
     transition bytes.length >= offset + 8 {
-        true -> wide(@bytes[offset..offset + 8]) == 0,
+        true -> |le|::wide(@bytes[offset..offset + 8]) == 0,
         false -> false
     }
 }
@@ -57,9 +58,9 @@ public machine detach_boot_services(
     transition system.length == 120 {
         false -> false,
         true -> {
-            let signature: u64 = wide(@system[0..8]);
-            transition signature == |tables|::SYSTEM_TABLE_SIGNATURE && word(@system[8..12]) >= |revision|::REVISION_EFI_2_00.raw && word(@system[12..16]) == 120
-                    && word(@system[20..24]) == 0 && wide(@system[96..104]) != 0 && |checksums|::table_matches(system) {
+            let signature: u64 = |le|::wide(@system[0..8]);
+            transition signature == |tables|::SYSTEM_TABLE_SIGNATURE && |le|::word(@system[8..12]) >= |revision|::REVISION_EFI_2_00.raw && |le|::word(@system[12..16]) == 120
+                    && |le|::word(@system[20..24]) == 0 && |le|::wide(@system[96..104]) != 0 && |checksums|::table_matches(system) {
                 false -> false,
                 true -> {
                     clear(@mutable system[40..88], 0);
@@ -85,29 +86,4 @@ machine clear(
         },
         false -> {}
     }
-}
-machine wide(
-    bytes: @[u8]
-) -> u64
-    requires bytes.length >= 8
-{
-    (word(@bytes[0..4]) as u64) | ((word(@bytes[4..8]) as u64) << 32)
-}
-machine word(
-    bytes: @[u8]
-) -> u32
-    requires bytes.length >= 4
-{
-    (bytes[0] as u32) | ((bytes[1] as u32) << 8) | ((bytes[2] as u32) << 16) | ((bytes[3] as u32) << 24)
-}
-machine write_word(
-    bytes: @mutable [u8],
-    value: u32
-)
-    requires bytes.length >= 4
-{
-    bytes[0] = (value & 255) as u8;
-    bytes[1] = ((value >> 8) & 255) as u8;
-    bytes[2] = ((value >> 16) & 255) as u8;
-    bytes[3] = (value >> 24) as u8;
 }

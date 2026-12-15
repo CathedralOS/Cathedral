@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) The uefi-rs contributors
+// Modified Omega translation of rust-osdev/uefi-rs c0facddf9ba42b74906a37fca2869e6cdbc8da6a.
+// uefi/src/proto/media/partition.rs. See partitions.PORT.md. No firmware pointers or protocol calls.
+use {uefi}/partitions.omg as part;
+
+machine check() -> bool {
+    let flags: u64 = |part|::REQUIRED_PARTITION | |part|::NO_BLOCK_IO_PROTOCOL | |part|::LEGACY_BIOS_BOOTABLE;
+    let legacy: [u8; 16] = [0x41,0xee,0x4d,0x02,0xe7,0x33,0xd3,0x11,0x9d,0x69,0,8,0xc7,0x81,0xf3,0x9f];
+    flags == 7 && |part|::type_specific_bits(0xabcd000000000007) == 0xabcd
+        && all_bits(0, 0) == |part|::RESERVED_FOR_PARTITION_TYPE && |part|::RESERVED_FOR_PARTITION_TYPE == 0xffff000000000000
+        && count(0, 0, 1) && count(0xffffffffffffffff, 0xffffffffffffffff, 1)
+        && count(1, 0xffffffffffffffff, 0xffffffffffffffff)
+        && |part|::num_blocks(0, 0xffffffffffffffff) in |part|::Blocks::Invalid
+        && |part|::num_blocks(2, 1) in |part|::Blocks::Invalid
+        && |part|::classify(@legacy[..]) in |part|::GptType::LegacyMbr && records()
+}
+
+machine count(first: u64, last: u64, expected: u64) -> bool {
+    transition |part|::num_blocks(first, last) {
+        |part|::Blocks::Count { value } -> value == expected,
+        _ -> false
+    }
+}
+machine all_bits(at: u64, mask: u64) -> u64
+    requires at <= 16
+    terminates by 16 - at
+{
+    transition at < 16 {
+        true -> all_bits(at + 1, mask | |part|::type_specific_bit(at)),
+        false -> mask
+    }
+}
+
+machine records() -> bool {
+    mutable bytes: [u8; 145];
+    bytes[2] = 16;
+    let other: bool = |part|::inspect(@bytes[1..145]) in |part|::Record::Other;
+    bytes[5] = 1;
+    bytes[17] = 128;
+    bytes[21] = 0xee;
+    bytes[25] = 1;
+    bytes[32] = 128;
+    let mbr: bool = match |part|::inspect(@bytes[1..145]) {
+        |part|::Record::Mbr { system, bootable, os_type, first, blocks } ->
+            !system && bootable && os_type == |part|::GPT_PROTECTIVE && first == 1 && blocks == 0x80000000,
+        _ -> false
+    };
+    bytes[17] = 1;
+    bytes[21] = 0xef;
+    let efi: bool = match |part|::inspect(@bytes[1..145]) {
+        |part|::Record::Mbr { bootable, os_type,.. } -> !bootable && os_type == |part|::UEFI_SYSTEM_PARTITION,
+        _ -> false
+    };
+    bytes[5] = 2;
+    bytes[9] = 1;
+    bytes[17] = 0x28;
+    bytes[18] = 0x73;
+    bytes[19] = 0x2a;
+    bytes[20] = 0xc1;
+    bytes[21] = 0x1f;
+    bytes[22] = 0xf8;
+    bytes[23] = 0xd2;
+    bytes[24] = 0x11;
+    bytes[25] = 0xba;
+    bytes[26] = 0x4b;
+    bytes[28] = 0xa0;
+    bytes[29] = 0xc9;
+    bytes[30] = 0x3e;
+    bytes[31] = 0xc9;
+    bytes[32] = 0x3b;
+    bytes[53] = 1;
+    bytes[57] = 31;
+    bytes[61] = 1;
+    bytes[65] = 7;
+    bytes[71] = 0xcd;
+    bytes[72] = 0xab;
+    let gpt: bool = match |part|::inspect(@bytes[1..145]) {
+        |part|::Record::Gpt { system, kind, first, last, attributes } ->
+            system && kind in |part|::GptType::System && first == 0x100000000 && count(first, last, 32)
+            && attributes == 0xabcd000000000007,
+        _ -> false
+    };
+    bytes[32] = 0;
+    let unknown: bool = |part|::classify(@bytes[17..33]) in |part|::GptType::Other
+        && |part|::classify(@bytes[73..89]) in |part|::GptType::Unused;
+    bytes[5] = 3;
+    let bad_type: bool = |part|::inspect(@bytes[1..145]) in |part|::Record::Invalid;
+    bytes[5] = 2;
+    let short: bool = |part|::inspect(@bytes[1..144]) in |part|::Record::Invalid;
+    bytes[2] = 1;
+    other && mbr && efi && gpt && unknown && bad_type && short
+        && |part|::inspect(@bytes[1..145]) in |part|::Record::Invalid
+}
