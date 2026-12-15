@@ -1,5 +1,31 @@
 # Direct named-value Store
 
+## Pinned object replacement
+
+`replace_pinned` in [named_value_store.omg](named_value_store.omg) adapts
+`Object::replace_with_implicit_casting` at the Rust pin. It reuses destination
+admission, including read-only protection, and takes a detached snapshot of
+the source. Integer sources supply eight little-endian bytes. String and
+Buffer sources supply exactly their logical bytes.
+
+| Existing type | Result |
+| --- | --- |
+| Integer | First eight bytes, zero extended |
+| String | ASCII prefix ending before the first zero |
+| Buffer | All source bytes, including an empty result |
+
+The Rust pin uses lossy UTF-8 conversion. Cathedral rejects a non-ASCII
+byte before the first zero because its String storage cannot represent
+that result. No destination write occurs on failure. The existing AML
+Store entry points keep their own conversion and Buffer length rules.
+
+The [native checks](../../../../../tools/acpi-operator-canary/pinned_replacement.omg)
+exercise all nine pairs, raw ASCII bytes in an Integer, unrepresentable
+prefixes, zero termination, full and empty replacements, source snapshots
+for self-stores, read-only slots and reference rejection.
+
+## Original named Store profile
+
 The later [zero-length Buffer conversion extension](zero-buffer-store.PORT.md)
 admits Integer/String stores into existing empty Buffers. The profile and
 source-bound receipts below record this earlier milestone, before that extension.
@@ -33,7 +59,8 @@ branch of `src/aml/mod.rs:2406` `Interpreter::do_store` and
 `src/aml/object.rs:317` `Object::replace_with_implicit_casting`, rust-osdev/acpi
 `257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5`, MIT OR Apache-2.0, copyright 2018 Isaac
 Woods. Existing licenses/rust-osdev/acpi and THIRD_PARTY_NOTICES.md retain notices.
-Both aggregate anchors remain pending.
+The pinned direct replacement is covered above. General Store dispatch
+has its own evidence.
 
 ## Admission and conversion
 

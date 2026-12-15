@@ -1220,6 +1220,9 @@ Integer followed by a described object now concatenates two width-sized Integers
 The second is zero under the standard implicit hexadecimal conversion.
 Aggregate source counts are unchanged.
 
+[Pinned object replacement](source/platform/libraries/acpi/aml/named-value-store.PORT.md#pinned-object-replacement)
+checks all nine primitive type pairs and preserves the destination on failure.
+
 [Atomic named-value Store](source/platform/libraries/acpi/aml/named-value-store.PORT.md) admits existing direct Integer/String/Buffer destinations, prepares canonical conversion,
 and publishes only after success. All 305 whole-store checked pairs, three constant
 pairs and 297 actual public Store observations pass. Destination identity and links
