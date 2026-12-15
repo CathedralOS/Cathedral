@@ -4,6 +4,13 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+Recursive [watch matching](wiki/architecture/platform/storage.md#follow-a-change-watch)
+uses a per-root object index and follows the full ancestor chain. The QEMU
+watch client verifies delivery at distances 16 and 17, including departure
+and arrival with the remote parent hidden. Watch, batch and deletion each
+passed three cold boots with intact guards. Live delivery still uses the
+bounded polling buffer pending the shared ring change.
+
 The [watch workload](source/distribution/lab/watch/process/client.omg) now
 asserts exact content and metadata categories for a mixed atomic batch in
 the live feed and again after a cold boot. Both `watch-test` and `batch-test`

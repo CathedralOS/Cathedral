@@ -54,6 +54,24 @@ the transaction to watch capture. Live and durable feeds use the same change
 categories. The durable retry record still contains only the results and
 request evidence. A retry returns the saved reply without a second event.
 
+### Follow a change watch
+
+The [watch handlers](../../../source/platform/services/storage/process/watch.omg)
+bind a target and up to two scope roots to a slot in the per-root
+[object index](../../../source/platform/services/storage/process/watches/index.omg).
+Opening and closing live watches updates that index in memory.
+[Durable registration recovery](../../../source/platform/services/storage/process/watches/subscriptions.omg)
+rebuilds the durable entries at boot and after subscription or policy edits.
+
+On a mutation, the [parent walk](../../../source/platform/services/storage/process/watches/ancestry.omg)
+accumulates membership bits for the registered targets and scopes. A move
+captures both paths. Scratch space depends on registration capacity, so a
+deep tree cannot exhaust an array of ancestor IDs. A repeated cycle aborts
+the transaction. [Matching](../../../source/platform/services/storage/process/watches/matching.omg)
+combines the subject and both paths, checks direct versus recursive membership
+and hides parents outside the view. Only candidate slots receive the batch.
+Durable capture precedes commit. Live delivery follows it.
+
 Follow the [process dependencies](../../../source/platform/services/storage/process/build.omg) for the
 [engine](#pure-omega-copy-on-write-key-value-engine), [volume](#storage-volume-envelope-and-byte-region-translation)
 and [ATA driver](#ata-pio-lba28-pure-driver-protocol). The [client](../../../source/platform/libraries/user-runtime/storage/main.omg)

@@ -746,9 +746,72 @@ machine run_boot1(
         let ok: bool = is_ok(o_rec) && w_rec == 1u64 && word_at(o_rec, 2u64) == 0u64 && is_ok(o_dir) && w_dir == 2u64 && is_ok(o_sub) && w_sub == 3u64
             && is_ok(o_sml) && w_sml == 4u64 && ent_ok;
         transition ok {
-            true -> blocks? step_content_meta_cow(gate, c),
+            true -> blocks? seed_deep_path(gate, c, 3u64, 9u64),
             _ -> (11u64)
         }
+    }
+
+    // Grow a separate branch under outside (3). The last two watches
+    // observe the same leaf at distances 16 and 17 across a move.
+    machine seed_deep_path(
+        gate: @|kernel|::Gate,
+        c: @mutable Client,
+        parent: u64,
+        next: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let name: [u8; 1] = "n";
+        let made: ExchangeResult = blocks? create_named(gate, c, parent, @name[..], @name[..]);
+        transition {
+            !is_ok(made) || word_at(made, 1u64) != next -> (71u64),
+            next < 25u64 -> blocks? seed_deep_path(gate, c, next, next + 1u64),
+            _ -> blocks? check_deep_watches(gate, c)
+        }
+    }
+
+    machine check_deep_watches(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let far: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_OPEN, 3u64, 0u64, |watch_wire|::WATCH_FLAG_RECURSIVE, 8u64, 0u64, 0u64);
+        let near: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_OPEN, 9u64, 0u64, |watch_wire|::WATCH_FLAG_RECURSIVE, 8u64, 0u64, 0u64);
+        let body: [u8; 3] = "new";
+        let wr: ExchangeResult = blocks? publish_body(gate, c, 25u64, 1u64, @body[..]);
+        let moved: ExchangeResult = blocks? call_inline(gate, c, |wire|::REPARENT, 25u64, 2u64, 2u64, 0u64, 0u64, 0u64);
+        let returned: ExchangeResult = blocks? call_inline(gate, c, |wire|::REPARENT, 25u64, 3u64, 24u64, 0u64, 0u64, 0u64);
+        let left: bool = blocks? verify_branch(gate, c, word_at(far, 1u64));
+        let right: bool = blocks? verify_branch(gate, c, word_at(near, 1u64));
+        transition {
+            !is_ok(far) || !is_ok(near) || !is_ok(wr) -> (72u64),
+            !is_ok(moved) || !is_ok(returned) -> (73u64),
+            !left || !right -> (74u64),
+            _ -> blocks? step_content_meta_cow(gate, c)
+        }
+    }
+
+    machine verify_branch(
+        gate: @|kernel|::Gate,
+        c: @mutable Client,
+        watch: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        let events: PollResult = blocks? poll_watch(gate, c, watch, 0u64, 0u64, 8u64, 0u64, 0u64);
+        let closed: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, watch, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE, 0u64, 0u64, 0u64);
+        is_ok(closed) && events.ok && events.ev_count == 3u64 && events.hdr.producer_seq == 3u64 && (events.hdr.status_flags & |watch_wire|::WATCH_ST_OVERFLOW) == 0u64
+            && events.evs[0u64].subject == 25u64 && |watch_wire|::event_kind(events.evs[0u64].kind_flags) == |watch_wire|::EV_CONTENT && events.evs[1u64].subject == 25u64
+            && |watch_wire|::event_kind(events.evs[1u64].kind_flags) == |watch_wire|::EV_DEPARTED && events.evs[1u64].old_parent == 24u64 && events.evs[1u64].new_parent == 0u64
+            && events.evs[2u64].subject == 25u64 && |watch_wire|::event_kind(events.evs[2u64].kind_flags) == |watch_wire|::EV_ARRIVED && events.evs[2u64].old_parent == 0u64
+            && events.evs[2u64].new_parent == 24u64
     }
 
     machine step_content_meta_cow(

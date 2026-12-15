@@ -1,0 +1,260 @@
+// One per storage root. Live slots occupy bits 0..7 and the recovered
+// durable slots occupy 8..16 (including the reserved audit stream).
+// Each registration names at most three objects. Keep a sorted directory
+// so lookup work depends on depth and matches, even for very deep objects.
+use {omega}/language/core/math/nat.omg;
+
+public const LIVE: u64 = 0xffu64;
+public const DURABLE: u64 = 0x1ff00u64;
+public const FIRST_SCOPE: u64 = 20u64;
+public const SECOND_SCOPE: u64 = 40u64;
+
+data Entry [copy] {
+    object: u64;
+    members: u64;
+}
+
+public data Index [copy] {
+    entries: [Entry; 51];
+    count: u64;
+    durable_ids: [u64; 9];
+    durable_count: u64;
+    failed: bool;
+    live: u64;
+}
+
+// One bit per registration in each of the target and two scope fields.
+// Union over the whole chain retains exact membership without retaining IDs.
+// Six bisections suffice for the 51 possible entries.
+public machine lookup(
+    index: @Index,
+    object: u64
+) -> u64
+    reaches none
+{
+    transition index.count <= 51u64 {
+        true -> search(index, object, 0u64, index.count, 6u64),
+        _ -> (0u64)
+    }
+    machine search(
+        index: @Index,
+        object: u64,
+        lo: u64,
+        hi: u64,
+        rounds: u64
+    ) -> u64
+        requires lo <= hi && hi <= 51u64
+        reaches none
+        terminates by rounds
+    {
+        let mid: u64 = lo + ((hi - lo) / 2u64);
+        transition rounds > 0u64 && lo < hi && lo <= mid && mid < hi {
+            true -> compare(index, object, lo, hi, mid, rounds),
+            _ -> (0u64)
+        }
+    }
+    machine compare(
+        index: @Index,
+        object: u64,
+        lo: u64,
+        hi: u64,
+        mid: u64,
+        rounds: u64
+    ) -> u64
+        requires rounds > 0u64 && lo <= mid && mid < hi && hi <= 51u64
+        reaches none
+        terminates by rounds
+    {
+        let item: Entry = index.entries[mid];
+        transition {
+            object == item.object -> (item.members),
+            object < item.object -> search(index, object, lo, mid, rounds - 1u64),
+            _ -> search(index, object, mid + 1u64, hi, rounds - 1u64)
+        }
+    }
+}
+
+public machine bind(
+    index: @mutable Index,
+    bit: u64,
+    target: u64,
+    scope0: u64,
+    scope1: u64
+)
+    reaches none
+{
+    insert(index, target, bit, 0u64);
+    insert(index, scope0, bit <<% FIRST_SCOPE, 0u64);
+    insert(index, scope1, bit <<% SECOND_SCOPE, 0u64)
+
+    machine insert(
+        index: @mutable Index,
+        object: u64,
+        members: u64,
+        i: u64
+    )
+        requires i <= 51u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        transition i < 51u64 {
+            true -> put(index, object, members, i),
+            _ -> failed(index)
+        }
+    }
+    machine put(
+        index: @mutable Index,
+        object: u64,
+        members: u64,
+        i: u64
+    )
+        requires i < 51u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        let item: Entry = index.entries[i];
+        transition {
+            i == index.count -> append(index, object, members, i),
+            item.object == object -> merge(index, members, i),
+            item.object > object -> shift(index, object, members, i, item),
+            _ -> insert(index, object, members, i + 1u64)
+        }
+    }
+    machine append(
+        index: @mutable Index,
+        object: u64,
+        members: u64,
+        i: u64
+    )
+        requires i < 51u64
+        reaches none
+    {
+        index.entries[i] = Entry { object: object, members: members };
+        index.count = i + 1u64;
+    }
+    machine merge(
+        index: @mutable Index,
+        members: u64,
+        i: u64
+    )
+        requires i < 51u64
+        reaches none
+    {
+        index.entries[i].members = index.entries[i].members | members;
+    }
+    machine shift(
+        index: @mutable Index,
+        object: u64,
+        members: u64,
+        i: u64,
+        displaced: Entry
+    )
+        requires i < 51u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        index.entries[i] = Entry { object: object, members: members };
+        insert(index, displaced.object, displaced.members, i + 1u64)
+    }
+    machine failed(
+        index: @mutable Index
+    )
+        reaches none
+    {
+        index.failed = true;
+    }
+}
+
+public machine unbind(
+    index: @mutable Index,
+    bits: u64
+)
+    reaches none
+{
+    let remove: u64 = bits | (bits <<% FIRST_SCOPE) | (bits <<% SECOND_SCOPE);
+    compact(index, 0xFFFF_FFFF_FFFF_FFFFu64 ^ remove, 0u64, 0u64)
+
+    machine compact(
+        index: @mutable Index,
+        keep: u64,
+        read: u64,
+        write: u64
+    )
+        requires write <= read && read <= 51u64
+        reaches none
+        terminates by 51u64 - read
+    {
+        transition read < index.count && read < 51u64 {
+            true -> filter(index, keep, read, write),
+            _ -> finish(index, write)
+        }
+    }
+    machine filter(
+        index: @mutable Index,
+        keep: u64,
+        read: u64,
+        write: u64
+    )
+        requires write <= read && read < 51u64
+        reaches none
+        terminates by 51u64 - read
+    {
+        let members: u64 = index.entries[read].members & keep;
+        transition members == 0u64 {
+            true -> compact(index, keep, read + 1u64, write),
+            _ -> retain(index, keep, read, write, members)
+        }
+    }
+    machine retain(
+        index: @mutable Index,
+        keep: u64,
+        read: u64,
+        write: u64,
+        members: u64
+    )
+        requires write <= read && read < 51u64
+        reaches none
+        terminates by 51u64 - read
+    {
+        let object: u64 = index.entries[read].object;
+        index.entries[write] = Entry { object: object, members: members };
+        compact(index, keep, read + 1u64, write + 1u64)
+    }
+    machine finish(
+        index: @mutable Index,
+        count: u64
+    )
+        reaches none
+    {
+        index.count = count;
+    }
+}
+
+// Return the lowest matching slot. Bits outside the registration range
+// are never candidates. Split the word so sparse sets skip empty ranges.
+public machine first(
+    bits: u64
+) -> u64
+    reaches none
+{
+    let a: u64 = match (bits & 0xffffu64) == 0u64 {
+        true -> 16u64,
+        _ -> 0u64
+    };
+    let b: u64 = match ((bits >>% a) & 0xffu64) == 0u64 {
+        true -> a +% 8u64,
+        _ -> a
+    };
+    let c: u64 = match ((bits >>% b) & 0xfu64) == 0u64 {
+        true -> b +% 4u64,
+        _ -> b
+    };
+    let d: u64 = match ((bits >>% c) & 3u64) == 0u64 {
+        true -> c +% 2u64,
+        _ -> c
+    };
+    match ((bits >>% d) & 1u64) == 0u64 {
+        true -> d +% 1u64,
+        _ -> d
+    }
+}
