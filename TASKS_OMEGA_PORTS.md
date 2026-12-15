@@ -1482,6 +1482,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
 - [ ] Port higher-level `uefi` conveniences only where they survive Omega's
   ownership and authority model.  Do not preserve Rust ergonomics as an API
   requirement.
+  - [x] [Latin-1 and UCS-2 characters and terminated input](source/platform/libraries/uefi/text.PORT.md)
+    use checked values and caller-owned storage. Native checks cover the
+    complete 16-bit range and packed strings at odd byte offsets.
 - [ ] Build an Omega-authored UEFI implementation against the same raw contracts
   and producer fixtures used by the Cathedral consumer.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
