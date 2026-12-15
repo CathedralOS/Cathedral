@@ -10,7 +10,7 @@ event that starts the work.
 | A task traps | [Trap entry](../../source/kernel/boot/uefi/runtime/interrupts/traps.omg) | [Execution](../../source/kernel/boot/uefi/runtime/execution/session_loop.omg) and [core policies](kernel/core.md#shared-kernel-mechanisms) |
 | The stock bundle starts | [Boot Matrix](distribution/session.md#boot-matrix) | [Provider and session admission](../../source/distribution/matrix/boot/process/admission/admission.omg) |
 | A user signs in | [Session](distribution/session.md#user-session) | [Seat selection](../../source/distribution/matrix/process/program/seat.omg) |
-| A Matrix takes a turn | [Process](../../source/distribution/matrix/process/program/main.omg) | [Owner commands](../../source/distribution/matrix/process/program/commands.omg) or [child launch](../../source/distribution/matrix/process/children/launch/launch.omg) |
+| A Matrix takes a turn | [Four phases](../../source/distribution/matrix/process/program/turn.omg) | [Owner commands](../../source/distribution/matrix/process/program/commands.omg) or [child launch](../../source/distribution/matrix/process/children/launch/launch.omg) |
 | An app receives a result | [Notes completion](../../source/distribution/applications/notes/app/main.omg) | [Resume the session](../../source/distribution/applications/notes/app/session/session.omg) or [handle storage failure](../../source/distribution/applications/notes/app/storage/storage.omg) |
 
 ## Crossing a build boundary

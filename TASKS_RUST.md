@@ -1,5 +1,11 @@
 # Cathedral OS tasks and handoff
 
+Follow the [Matrix turn](source/distribution/matrix/process/program/turn.omg)
+from the [installed Matrix guide](wiki/architecture/distribution/workspace.md).
+The native Matrix build and startup quota comparison passed with alpha.5.
+The matrix-desktop-test workload verified focus, nested clipping, recovery
+and both apps’ persisted colors after a cold boot.
+
 Hardware translations now follow the [hardware guide](wiki/architecture/platform/hardware.md).
 [Port evidence](wiki/history/hardware/index.md) retains the original inventory
 bytes. Smoke, chat-siblings and network-test passed on the rebuilt alpha.5
@@ -3725,7 +3731,7 @@ removing its Rust bridge. No new owner decision blocks this sequence.
 ### Stock matrix migration: existing-app selection waits
 
 The chrome's SELECT_APP now returns to the event loop while
-[selection.omg](source/distribution/matrix/process/children/selection.omg)
+[selection.omg](source/distribution/matrix/process/children/arrangement/selection.omg)
 publishes the switch. It uses the World's existing `preview_replay` to stage
 hidden/visible surfaces without changing local input routes, render demand or
 the catalogue. Only an accepted COMMIT changes those local facts. The old visible
@@ -4842,7 +4848,7 @@ Verified with the pinned producer, matrix image **341 of 496 load pages**:
 ### Stock matrix migration: independent parent polling
 
 Regular Omega parent polling now submits once and returns to the matrix turn.
-[upstream.omg](source/distribution/matrix/process/connections/upstream.omg)
+[upstream.omg](source/distribution/matrix/process/connections/parent/upstream.omg)
 remembers wakeups during an outstanding request and retains a received snapshot
 until input retirement permits adopting it. The sole
 [parent receiver](source/distribution/matrix/process/connections/parent/connection.omg)
@@ -4874,7 +4880,7 @@ Bringing up that mixed composition exposed two real capacity mistakes:
   storage handshake to a subsequent child. Its storage listener then failed
   `MEMORY_ALLOCATE` at the physical funding charge, and the launcher observed
   PEER_CLOSED. Before further funding,
-  [transport_funding.omg](source/distribution/matrix/process/children/transport_funding.omg)
+  [transport_funding.omg](source/distribution/matrix/process/children/launch/transport_funding.omg)
   counts mailbox writers, readers and bells that live connections still need.
   These are obligations in addition to current kernel usage, not extra authority.
   Provider failure diagnostics distinguish storage sources 0..2 from child

@@ -1,0 +1,239 @@
+use {kernel_contracts}/user.omg as abi;
+use {omega}/language/core/math/nat.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use {shared}/probes/report.omg;
+use lifecycle/retirement.omg as child_retirement;
+
+// Ticks allowed for a child to finish each startup handshake, matching the Rust host.
+public const HANDSHAKE_TICKS: u64 = 300u64;
+// Give a CPU-capped child time to execute its startup handshake. Stop waiting
+// after ten ordinary windows even if the owner selected a very small quota.
+public machine control_window(
+    limit_us: u64
+) -> u32 {
+    transition {
+        limit_us == 0 || limit_us >= |abi|::CPU_REFILL_PERIOD_US -> (HANDSHAKE_TICKS as u32),
+        limit_us <= |abi|::CPU_REFILL_PERIOD_US / 10 -> ((HANDSHAKE_TICKS * 10u64) as u32),
+        _ -> {
+            let limit: u32 = limit_us as u32;
+            let work: u32 = (HANDSHAKE_TICKS * |abi|::CPU_REFILL_PERIOD_US) as u32;
+            (work + limit - 1u32) / limit
+        }
+    }
+}
+
+// True while any newly started child is still finishing its owner-control,
+// broker, or active storage handshake. Realm setup yields to the turn loop
+// until they complete or fail, rather than blocking them on disk reads.
+public machine starting(
+    context: @|shared_state|::State
+) -> bool {
+    opening_child(context, 0u64)
+    machine opening_child(
+        context: @|shared_state|::State,
+        slot: u64
+    ) -> bool
+        requires slot <= 5u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        transition slot < 5u64 {
+            true -> checked(context, slot),
+            _ -> (false)
+        }
+    }
+    machine checked(
+        context: @|shared_state|::State,
+        slot: u64
+    ) -> bool
+        requires slot <= 4u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        let storage_opening: bool = context.store.listeners[slot].peer.receiver != 0u64 && !context.store.listeners[slot].ready && context.store.listeners[slot].peer.fault == 0u64
+            && ((context.slots[slot].offers[0] == 0u64 && context.slots[slot].offers[1] == 0u64) || (slot == 0u64 && context.saved_bound[0]));
+        let opening: bool = context.slots[slot].live && (context.opening[slot] != 0u64 || (!context.slots[slot].listener.ready && context.slots[slot].listener.peer.fault == 0u64)
+            || storage_opening);
+        transition opening {
+            true -> (true),
+            _ -> opening_child(context, slot + 1u64)
+        }
+    }
+}
+public machine open_controls(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? opening_slot(gate, context, now, 0u64, 0u64);
+    blocks? opening_slot(gate, context, now, 1u64, 0u64);
+    blocks? opening_slot(gate, context, now, 2u64, 0u64);
+    blocks? opening_slot(gate, context, now, 3u64, 0u64);
+    blocks? opening_slot(gate, context, now, 4u64, 0u64);
+}
+// Wait briefly for a newly started child to accept its owner control before
+// starting longer work this turn, so a slow scene switch does not expire an
+// app's handshake. Hosts that initialize services first answer on a later turn.
+public machine open_control(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    slot: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    blocks? opening_slot(gate, context, now, slot, FIRST_ANSWER_TICKS);
+}
+// Initial wait window (in ticks) for a newly started child's first answer.
+const FIRST_ANSWER_TICKS: u64 = 30u64;
+machine opening_slot(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    slot: u64,
+    window: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let deadline: u64 = context.opening[slot];
+    transition {
+        context.retire_after_present[slot] -> done(),
+        deadline == 0u64 -> done(),
+        !context.slots[slot].live -> forgotten(context, slot),
+        window < 0x8000000000000000u64 -> blocks? probed(gate, context, now, slot, deadline, window),
+        _ -> done()
+    }
+    machine forgotten(
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        requires slot <= 4u64
+    {
+        context.opening[slot] = 0u64;
+    }
+    machine probed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64,
+        deadline: u64,
+        window: u64
+    )
+        reaches none
+        requires slot <= 4u64 && window < 0x8000000000000000u64
+        blocks?
+        terminates?
+    {
+        // `now` is from turn start, so earlier work may have passed this short window.
+        // Observe the first reply even on the last turn. Every handshake phase
+        // uses the same absolute deadline, including when that reply is queued.
+        mutable wait: |waiting|::Set;
+        |waiting|::reset(@mutable wait, |time|::after(now, window));
+        |waiting|::expire_by(@mutable wait, deadline);
+        |waiting|::add(@mutable wait, |waiting|::IPC, context.controls[slot].receiver);
+        let status: u64 = blocks? |waiting|::wait(gate, @wait);
+        transition {
+            status == 0u64 -> blocks? finishing(gate, context, slot, deadline),
+            status == |kernel|::TIMED_OUT && !|time|::reached(now, deadline) -> done(),
+            _ -> abandoned(gate, context, slot, 12, status)
+        }
+    }
+    machine finishing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        deadline: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |connection_main|::connect_resume(gate, @mutable context.controls[slot], deadline);
+        transition status == 0u64 {
+            true -> control_opened(gate, context, slot),
+            _ -> abandoned(gate, context, slot, 13, status)
+        }
+        machine control_opened(
+            gate: @|kernel|::Gate,
+            context: @mutable |shared_state|::State,
+            slot: u64
+        )
+            reaches none
+            requires slot <= 4u64
+        {
+            context.opening[slot] = 0u64;
+            |report|::child_control_ready(gate);
+            refresh_listener_deadline(gate, context, slot);
+        }
+        // Children open owner control before their broker connection; grant the
+        // broker handshake its own startup window once control is up.
+        machine refresh_listener_deadline(
+            gate: @|kernel|::Gate,
+            context: @mutable |shared_state|::State,
+            slot: u64
+        )
+            reaches none
+            requires slot <= 4u64
+        {
+            transition !context.slots[slot].listener.ready {
+                true -> read_clock(gate, context, slot),
+                _ -> done()
+            }
+            machine read_clock(
+                gate: @|kernel|::Gate,
+                context: @mutable |shared_state|::State,
+                slot: u64
+            )
+                reaches none
+                requires slot <= 4u64
+            {
+                let tick: |time|::Tick = |time|::read(gate, context.clock);
+                transition tick {
+                    |time|::Tick::Read { value } -> extend(context, slot, value),
+                    |time|::Tick::Failed { code } -> done()
+                }
+            }
+            machine extend(
+                context: @mutable |shared_state|::State,
+                slot: u64,
+                now: u64
+            )
+                requires slot <= 4u64
+            {
+                context.slots[slot].listener.opening.deadline = |time|::after(now, context.control_window[slot] as u64);
+            }
+            machine done() {
+            }
+        }
+    }
+    // Launch stages 12 and 13 identify the first reply and the resumed handshake.
+    machine abandoned(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        stage: u64,
+        status: u64
+    )
+        requires slot <= 4u64
+    {
+        |report|::launch_stage(gate, slot, stage, status);
+        context.opening[slot] = 0u64;
+        |child_retirement|::request_retirement(context, slot);
+    }
+}
+
+machine done() {
+}

@@ -1,0 +1,291 @@
+use {protocol}/main.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as server_main;
+use {runtime}/connection/main.omg as connection_main;
+use {world}/main.omg as world_main;
+use {world}/children.omg as world_children;
+use {connections}/presentation/submission.omg as present_submission;
+use {connections}/presentation/images.omg as present_images;
+use {connections}/presentation/drawing.omg as present_drawing;
+use {connections}/presentation/resources.omg as present_resources;
+use {connections}/presentation/retention.omg as present_retention;
+use {connections}/presentation/batches.omg as present_batches;
+use {connections}/presentation/surfaces.omg as present_surfaces;
+use requests/reply.omg as request_reply;
+
+// Transfer the sealed image handle from the listener to presentation.
+public machine imaging(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let object: u64 = |request_reply|::take_object(context, slot, issued);
+    let result: |present_submission|::Submission = blocks? |present_images|::image(gate, context, slot, incarnation, issued, frame, object);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+public machine drawing(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let object: u64 = |request_reply|::take_object(context, slot, issued);
+    let result: |present_submission|::Submission = blocks? |present_drawing|::draw(gate, context, slot, incarnation, issued, frame, object);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+public machine resource_setting(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let object: u64 = |request_reply|::take_object(context, slot, issued);
+    let result: |present_submission|::Submission = blocks? |present_resources|::resource_set(gate, context, slot, incarnation, issued, frame, object);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+public machine resource_dropping(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let result: |present_submission|::Submission = blocks? |present_resources|::resource_drop(gate, context, slot, incarnation, issued, frame);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+// Validate and retain a bounded 1-page sealed cursor asset for one pointer stream.
+public machine cursor_asset(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let object: u64 = |request_reply|::take_object(context, slot, issued);
+    transition object != 0u64 && frame.payload[3] == |main|::CURSOR_ASSET && |kernel|::Kernel::memory_pages(gate, object) == 1u64 {
+        true -> blocks? checked_asset(gate, context, slot, issued, frame, incarnation, object),
+        _ -> blocks? denied_asset(gate, context, slot, issued, object)
+    }
+    machine checked_asset(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        incarnation: u64,
+        object: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let gen: u64 = next_gen(context);
+        let reply: [u64; 8] = |world_main|::request_cursor_asset(@mutable context.world, slot, incarnation, @frame.payload, gen);
+        transition reply[0] == 0u64 {
+            true -> blocks? bind_handle(gate, context, slot, issued, frame.payload[2], object, reply),
+            _ -> blocks? refused_asset(gate, context, slot, issued, object, reply)
+        }
+    }
+    machine next_gen(
+        context: @mutable |shared_state|::State
+    ) -> u64 {
+        let bumped: u64 = context.cursor_gen +% 1u64;
+        transition bumped == 0u64 {
+            true -> store_gen(context, 1u64),
+            _ -> store_gen(context, bumped)
+        }
+        machine store_gen(
+            context: @mutable |shared_state|::State,
+            v: u64
+        ) -> u64 {
+            context.cursor_gen = v;
+            v
+        }
+    }
+    machine bind_handle(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        channel: u64,
+        object: u64,
+        reply: [u64; 8]
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let queue: u64 = |world_children|::cursor_channel_index(@context.world.children[slot], channel);
+        transition queue < 4u64 {
+            true -> blocks? swap_handle(gate, context, slot, issued, queue, object, reply),
+            _ -> blocks? denied_asset(gate, context, slot, issued, object)
+        }
+    }
+    machine swap_handle(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        queue: u64,
+        object: u64,
+        reply: [u64; 8]
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && queue < 4u64
+        blocks?
+        terminates?
+    {
+        let old: u64 = context.cursor_handles[slot][queue];
+        context.cursor_handles[slot][queue] = object;
+        blocks? |present_retention|::release(gate, old);
+        blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+    }
+    machine denied_asset(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        object: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? |present_retention|::release(gate, object);
+        blocks? |request_reply|::answered(gate, context, slot, issued, |request_reply|::error(|kernel|::DENIED))
+    }
+    machine refused_asset(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        issued: |server_main|::Ticket,
+        object: u64,
+        reply: [u64; 8]
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? |present_retention|::release(gate, object);
+        blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+    }
+}
+public machine unattached(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let reply: [u64; 8] = |present_images|::image_missing(context, slot);
+    blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+}
+public machine presenting(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let result: |present_submission|::Submission = blocks? |present_batches|::batch_word(gate, context, slot, incarnation, issued, frame);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}
+public machine creating(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let reply: [u64; 8] = blocks? |present_surfaces|::create(gate, context, slot, incarnation, @frame.payload);
+    blocks? |request_reply|::answered(gate, context, slot, issued, reply)
+}
+public machine updating(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let result: |present_submission|::Submission = blocks? |present_surfaces|::update(gate, context, slot, incarnation, issued, frame);
+    transition result {
+        |present_submission|::Submission::Pending -> (0u64),
+        |present_submission|::Submission::Answer { words } -> blocks? |request_reply|::answered(gate, context, slot, issued, words)
+    }
+}

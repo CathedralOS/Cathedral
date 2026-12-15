@@ -1,0 +1,270 @@
+// Manages child surfaces on the root display or a parent matrix view.
+// Surface creation validates in World and maps each rank to a compositor tile
+// (at root) or an upstream surface (nested); children only see local names.
+// World clips and offsets updates, sends them upstream, and commits only on
+// success. Open batches stage updates for a single transaction; PRESENT_RECTS
+// packs one or two paints into one batch. Sealed images stay retained for
+// replay until painted over or erased, and queued erasures flush between turns.
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use {protocol}/display.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/server/main.omg as server_main;
+use {world}/surfaces.omg;
+use {world}/batch.omg;
+use transfers/forwarded.omg;
+use parent/upstream.omg;
+use presentation/retention.omg as present_retention;
+use presentation/submission.omg as present_submission;
+
+// Create a surface at an allotted rank (disallowed inside an open batch).
+// At root the backing key is rank + 1 (0 is unused); nested, it allocates an
+// upstream surface and uses the parent's returned name.
+public machine create(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    words: @[u64; 8]
+) -> [u64; 8]
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    blocks? |present_retention|::prune(gate, context, slot);
+    transition context.batches[slot].active {
+        true -> (|present_retention|::poisoned(context, slot, |kernel|::DENIED)),
+        _ -> blocks? creating(gate, context, slot, incarnation, words)
+    }
+    machine creating(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        words: @[u64; 8]
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let prepared: |surfaces|::Prepared = |surfaces|::prepare(@mutable context.world, slot, incarnation, words[1], words[2]);
+        let rank: u64 = words[2];
+        transition prepared {
+            |surfaces|::Prepared::Rank { upstream } -> blocks? ranked(gate, context, slot, rank, upstream),
+            |surfaces|::Prepared::Refused { code } -> (|present_submission|::error(code))
+        }
+    }
+    machine ranked(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        rank: u64,
+        backing: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition rank < 64u64 {
+            true -> blocks? backed(gate, context, slot, rank, backing),
+            _ -> (|present_submission|::error(|kernel|::NO_MEMORY))
+        }
+    }
+    machine backed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        rank: u64,
+        backing: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64 && rank < 64u64
+        blocks?
+        terminates?
+    {
+        transition context.has_parent {
+            true -> blocks? allocating(gate, context, slot, rank, backing),
+            _ -> tiled(context, slot, rank, backing)
+        }
+    }
+    machine tiled(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        rank: u64,
+        backing: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64 && rank < 64u64
+    {
+        transition backing < |display|::MATRIX_TILES {
+            true -> named(context, slot, rank, backing + 1u64),
+            _ -> (|present_submission|::error(|kernel|::NO_MEMORY))
+        }
+    }
+    machine allocating(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        rank: u64,
+        backing: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64 && rank < 64u64
+        blocks?
+        terminates?
+    {
+        mutable request: [u64; 8];
+        request[0] = |main|::SURFACE_CREATE;
+        request[1] = context.world.parent.epoch;
+        request[2] = backing;
+        let reply: [u64; 8] = blocks? |upstream|::exchange(gate, context, request);
+        transition reply[0] == 0u64 {
+            true -> named(context, slot, rank, reply[1]),
+            _ -> (reply)
+        }
+    }
+    machine named(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        rank: u64,
+        key: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64 && rank < 64u64
+    {
+        let name: u64 = |surfaces|::create(@mutable context.world, slot, rank, key);
+        mutable reply: [u64; 8];
+        reply[1] = name;
+        reply
+    }
+}
+// Handle paint, erase, or cursor updates: stage inside an open batch, or send
+// and commit immediately. Successful paints and stale erases drop the tile's image.
+public machine update(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame
+) -> |present_submission|::Submission
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let words: [u64; 8] = blocks? prepare_update(gate, context, slot, incarnation, ticket, frame);
+    transition context.presentation_work.active {
+        true -> (|present_submission|::Submission::Pending),
+        _ -> (|present_submission|::Submission::Answer { words: words })
+    }
+}
+machine prepare_update(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame
+) -> [u64; 8]
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    blocks? |present_retention|::prune(gate, context, slot);
+    let preview: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, false);
+    transition preview {
+        |surfaces|::Updated::Packet { words } -> blocks? publishing(gate, context, slot, incarnation, ticket, frame, words),
+        |surfaces|::Updated::Refused { code } -> (|present_retention|::poisoned(context, slot, code))
+    }
+    machine publishing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        packet: [u64; 8]
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition context.batches[slot].active {
+            true -> (staged(context, slot, frame)),
+            _ -> blocks? sent(gate, context, slot, incarnation, ticket, frame, packet)
+        }
+    }
+    machine staged(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        frame: |connection_main|::Frame
+    ) -> [u64; 8]
+        requires slot <= 4u64
+    {
+        let status: u64 = |batch|::stage(@mutable context.batches[slot], frame.payload, 0u64);
+        |present_submission|::error(status)
+    }
+    machine sent(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        packet: [u64; 8]
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, ticket, frame, packet, 0u64);
+        |present_submission|::error(status)
+    }
+}
+public machine finish_update(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    frame: |connection_main|::Frame,
+    key: u64,
+    status: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition {
+        status == 0u64 -> blocks? committed(gate, context, slot, incarnation, frame, key),
+        frame.payload[0] == |matrix|::MATRIX_ERASE && (status == |kernel|::DENIED || status == |kernel|::BAD_HANDLE) ->
+            blocks? |present_retention|::drop_image(gate, context, key),
+        _ -> done()
+    }
+    machine committed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        frame: |connection_main|::Frame,
+        key: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let committed: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, true);
+        blocks? |present_retention|::drop_image(gate, context, key);
+    }
+}
+
+machine done() {
+}

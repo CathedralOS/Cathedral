@@ -1,0 +1,138 @@
+use {omega}/language/core/math/nat.omg;
+use {protocol}/matrix.omg;
+use {shared}/state.omg as shared_state;
+use {protocol}/services.omg;
+use {policy}/requests/control/operation.omg;
+
+// True if any child has an in-flight forwarded request.
+public machine busy(
+    context: @|shared_state|::State
+) -> bool {
+    pending_mask(context, 0u64, 0u64) != 0u64
+}
+// Build current slot masks and host flags for the control-policy decision.
+public machine facts_of(
+    context: @|shared_state|::State
+) -> |operation|::Facts {
+    |operation|::Facts {
+        owner: true,
+        loss: false,
+        launching: false,
+        storing: false,
+        occupied: occupied_mask(context, 0u64, 0u64),
+        unavailable: unavailable_mask(context, 0u64, 0u64),
+        pending: pending_mask(context, 0u64, 0u64),
+        standing: standing_mask(context, 0u64, 0u64),
+        children: 5u64,
+        images: 0u64,
+        private_pages: 0u64,
+        reader_pages: 0u64,
+        supported_imports: |services|::SLOT_IMPORTS,
+        surfaces: 0u64,
+        configure_deadline: |matrix|::CONFIGURE_DEADLINE_TICKS
+    }
+}
+machine unavailable_mask(
+    context: @|shared_state|::State,
+    slot: u64,
+    mask: u64
+) -> u64
+    requires slot <= 5u64
+    terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+{
+    transition slot < 5u64 {
+        true -> counted(context, slot, mask),
+        _ -> (mask)
+    }
+    machine counted(
+        context: @|shared_state|::State,
+        slot: u64,
+        mask: u64
+    ) -> u64
+        requires slot < 5u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        transition context.slots[slot].live && context.controls[slot].fault != 0u64 {
+            true -> unavailable_mask(context, slot + 1u64, mask | (1u64 << slot)),
+            _ -> unavailable_mask(context, slot + 1u64, mask)
+        }
+    }
+}
+machine occupied_mask(
+    context: @|shared_state|::State,
+    slot: u64,
+    mask: u64
+) -> u64
+    requires slot <= 5u64
+    terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+{
+    transition slot < 5u64 {
+        true -> counted(context, slot, mask),
+        _ -> (mask)
+    }
+    machine counted(
+        context: @|shared_state|::State,
+        slot: u64,
+        mask: u64
+    ) -> u64
+        requires slot < 5u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        transition context.slots[slot].live {
+            true -> occupied_mask(context, slot + 1u64, mask | (1u64 << slot)),
+            _ -> occupied_mask(context, slot + 1u64, mask)
+        }
+    }
+}
+machine standing_mask(
+    context: @|shared_state|::State,
+    slot: u64,
+    mask: u64
+) -> u64
+    requires slot <= 5u64
+    terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+{
+    transition slot < 5u64 {
+        true -> counted(context, slot, mask),
+        _ -> (mask)
+    }
+    machine counted(
+        context: @|shared_state|::State,
+        slot: u64,
+        mask: u64
+    ) -> u64
+        requires slot < 5u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        transition context.policies[slot].standing {
+            true -> standing_mask(context, slot + 1u64, mask | (1u64 << slot)),
+            _ -> standing_mask(context, slot + 1u64, mask)
+        }
+    }
+}
+machine pending_mask(
+    context: @|shared_state|::State,
+    slot: u64,
+    mask: u64
+) -> u64
+    requires slot <= 5u64
+    terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+{
+    transition slot < 5u64 {
+        true -> counted(context, slot, mask),
+        _ -> (mask)
+    }
+    machine counted(
+        context: @|shared_state|::State,
+        slot: u64,
+        mask: u64
+    ) -> u64
+        requires slot < 5u64
+        terminates by slot -> |nat|::Nat::IncreasingTo(5u64)
+    {
+        transition context.forwards[slot].live {
+            true -> pending_mask(context, slot + 1u64, mask | (1u64 << slot)),
+            _ -> pending_mask(context, slot + 1u64, mask)
+        }
+    }
+}

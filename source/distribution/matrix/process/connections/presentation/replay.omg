@@ -1,0 +1,202 @@
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {world}/surfaces.omg;
+use transfers/maintenance.omg;
+use presentation/packets.omg as present_packets;
+use presentation/retention.omg as present_retention;
+
+// Flush one pending erasure; drop its retained image even if upstream already removed it.
+public machine queue_erasure(
+    context: @mutable |shared_state|::State
+)
+    reaches none
+{
+    transition context.presentation_work.active || (!context.has_parent && !context.has_scene) {
+        true -> {},
+        false -> {
+            match |surfaces|::take_owed(@mutable context.world) {
+                |surfaces|::Retained::Packet { words } -> |maintenance|::erase(context, words),
+                |surfaces|::Retained::Nothing -> {}
+            };
+        }
+    }
+}
+// Drain all pending erasures before lifecycle callers reuse backing ranks.
+public machine flush(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition context.presentation_work.active || (!context.has_parent && !context.has_scene) {
+        true -> (0u64),
+        _ -> blocks? blocking_flush(gate, context)
+    }
+}
+machine blocking_flush(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let owed: |surfaces|::Retained = |surfaces|::take_owed(@mutable context.world);
+    transition owed {
+        |surfaces|::Retained::Packet { words } -> blocks? owed_one(gate, context, words),
+        |surfaces|::Retained::Nothing -> (0u64)
+    }
+    machine owed_one(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |present_packets|::send_packet(gate, context, words, 0u64);
+        transition status == 0u64 || status == |kernel|::DENIED || status == |kernel|::BAD_HANDLE || status == |kernel|::INVALID_ARGUMENT {
+            true -> blocks? erased(gate, context, words[2]),
+            _ -> (status)
+        }
+    }
+    machine erased(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        key: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? |present_retention|::drop_image(gate, context, key);
+        transition {
+            _ -> (blocks? flush(gate, context))
+        }
+    }
+}
+// Replay a slot's retained surfaces using current placement geometry.
+public machine replay(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+) -> u64
+    reaches none
+    requires slot < 5u64
+    blocks?
+    terminates?
+{
+    blocks? replay_rank(gate, context, slot, 0u64)
+    machine replay_rank(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        rank: u64
+    ) -> u64
+        reaches none
+        requires slot < 5u64 && rank <= 64u64
+        blocks?
+        terminates?
+    {
+        transition rank < 64u64 {
+            true -> blocks? one(gate, context, slot, rank),
+            _ -> (0u64)
+        }
+    }
+    machine one(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        rank: u64
+    ) -> u64
+        reaches none
+        requires slot < 5u64 && rank < 64u64
+        blocks?
+        terminates?
+    {
+        let replayed: |surfaces|::Retained = |surfaces|::replay(@mutable context.world, slot, rank);
+        transition replayed {
+            |surfaces|::Retained::Packet { words } -> blocks? sent(gate, context, slot, rank, words),
+            |surfaces|::Retained::Nothing -> blocks? replay_rank(gate, context, slot, rank + 1u64)
+        }
+    }
+    machine sent(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        rank: u64,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        requires slot < 5u64 && rank < 64u64
+        blocks?
+        terminates?
+    {
+        let payload: u64 = |present_retention|::retained_image(context, words);
+        let status: u64 = blocks? |present_packets|::send_packet(gate, context, words, payload);
+        transition status == 0u64 {
+            true -> blocks? replay_rank(gate, context, slot, rank + 1u64),
+            _ -> (status)
+        }
+    }
+}
+public machine replay_all(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? replay_slot(gate, context, 0u64)
+    machine replay_slot(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 5u64
+        blocks?
+        terminates?
+    {
+        transition slot < 5u64 {
+            true -> blocks? one(gate, context, slot),
+            _ -> (0u64)
+        }
+    }
+    machine one(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot < 5u64
+        blocks?
+        terminates?
+    {
+        let flushed: u64 = blocks? flush(gate, context);
+        transition flushed == 0u64 {
+            true -> blocks? replayed(gate, context, slot),
+            _ -> (flushed)
+        }
+    }
+    machine replayed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot < 5u64
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? replay(gate, context, slot);
+        transition status == 0u64 {
+            true -> blocks? replay_slot(gate, context, slot + 1u64),
+            _ -> (status)
+        }
+    }
+}

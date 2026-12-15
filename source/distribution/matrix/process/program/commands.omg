@@ -16,7 +16,7 @@ use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {shared}/state.omg as shared_state;
 use {shared}/bounds.omg;
-use {shared}/presentation.omg as shared_presentation;
+use {shared}/view/presentation.omg as shared_presentation;
 use {runtime}/kernel.omg;
 use {runtime}/ipc/main.omg as ipc_main;
 use {runtime}/time.omg;
@@ -32,19 +32,21 @@ use {policy}/requests/desktop.omg;
 use {world}/scopes.omg;
 use {connections}/source.omg;
 use {connections}/scene.omg;
-use {connections}/audio.omg;
-use {connections}/presentation.omg;
+use {connections}/audio/audio.omg;
+use {connections}/presentation/replay.omg as present_replay;
 use {connections}/transfers/transfer.omg;
-use {children}/lifecycle.omg;
-use {children}/management.omg as children_management;
-use {children}/recovery.omg as children_recovery;
+use {children}/lifecycle/spawn.omg as child_spawn;
+use {children}/lifecycle/management.omg as children_management;
+use {children}/lifecycle/recovery.omg as children_recovery;
 use {connections}/storage/storage.omg;
-use {children}/stored.omg;
+use {children}/launch/stored.omg;
 use {children}/launch/authority.omg;
-use {children}/forward.omg;
-use {connections}/upstream.omg;
+use {children}/forward/forward.omg as forwarding;
+use {children}/forward/survey.omg as forward_survey;
+use {children}/forward/updates.omg as forward_updates;
+use {connections}/parent/upstream.omg;
 use {realm}/jobs.omg;
-use {connections}/listing.omg;
+use {connections}/parent/listing.omg;
 use stopping.omg;
 
 public machine step(
@@ -136,7 +138,7 @@ machine command(
 {
     transition {
         frame.payload[0] == |main|::HEALTH -> blocks? dispatch(gate, context, now, frame),
-        |forward|::routed(frame.payload[0]) -> blocks? dispatch(gate, context, now, frame),
+        |forwarding|::routed(frame.payload[0]) -> blocks? dispatch(gate, context, now, frame),
         frame.payload[0] == |main|::LOSS && |geometry|::zeros_from(@frame.payload, 1u64) -> blocks? dispatch(gate, context, now, frame),
         frame.payload[0] == |matrix|::UPDATE_NOTIFY || frame.payload[0] == |matrix|::UPDATE_STATUS -> blocks? dispatch(gate, context, now, frame),
         frame.payload[0] == |matrix|::STOP -> blocks? |stopping|::begin(gate, context, frame),
@@ -194,19 +196,19 @@ machine dispatch(
     blocks?
     terminates?
 {
-    let routed: bool = |forward|::routed(frame.payload[0]);
-    let child_word: bool = |lifecycle|::owner_word(frame.payload[0]);
+    let routed: bool = |forwarding|::routed(frame.payload[0]);
+    let child_word: bool = |child_spawn|::owner_word(frame.payload[0]);
     let storage_word: bool = |storage|::owner_word(frame.payload[0]);
     let stored_word: bool = |stored|::owner_word(frame.payload[0]);
     transition {
         frame.bytes != 64u64 -> blocks? reply(gate, context, error(|kernel|::DENIED)),
         |audio|::owner_word(frame.payload[0]) -> blocks? audio_owner(gate, context, frame.payload),
-        routed -> blocks? |forward|::owner(gate, context, now, frame),
+        routed -> blocks? |forwarding|::owner(gate, context, now, frame),
         context.user_session && !|seat|::permits(frame.payload[0], frame.payload[1]) -> blocks? reply(gate, context, error(|kernel|::DENIED)),
         // Only the canonical loss question may begin a close survey.
-        frame.payload[0] == |main|::LOSS && |geometry|::zeros_from(@frame.payload, 1u64) -> blocks? |forward|::survey(gate, context, now),
-        frame.payload[0] == |matrix|::UPDATE_NOTIFY -> blocks? |forward|::notify_update(gate, context, now, frame),
-        frame.payload[0] == |matrix|::UPDATE_STATUS -> blocks? |forward|::update_status(gate, context, frame),
+        frame.payload[0] == |main|::LOSS && |geometry|::zeros_from(@frame.payload, 1u64) -> blocks? |forward_survey|::survey(gate, context, now),
+        frame.payload[0] == |matrix|::UPDATE_NOTIFY -> blocks? |forward_updates|::notify_update(gate, context, now, frame),
+        frame.payload[0] == |matrix|::UPDATE_STATUS -> blocks? |forward_updates|::update_status(gate, context, frame),
         frame.payload[0] == |desktop|::SEAT_RECOVERY && |geometry|::zeros_from(@frame.payload, 2) -> {
             let status: u64 = blocks? |children_recovery|::seat(gate, context, frame.payload[1]);
             blocks? reply(gate, context, error(status))
@@ -332,7 +334,7 @@ machine child_owned(
         context,
         frame.payload[1] == 0u64 && (frame.payload[0] == |matrix|::SPAWN || frame.payload[0] == |matrix|::RUN_PAGES || frame.payload[0] == |matrix|::RUN_MEMORY)
     );
-    blocks? |lifecycle|::owner(gate, context, frame)
+    blocks? |child_spawn|::owner(gate, context, frame)
 }
 machine owner_source(
     gate: @|kernel|::Gate,
@@ -602,15 +604,14 @@ machine seat_lock(
 {
     let st: u64 = |demand|::set_locked(@mutable context.world, slot, locked);
     let rep: u64 = match st == 0u64 {
-        true -> blocks? |presentation|::replay(gate, context, slot),
+        true -> blocks? |present_replay|::replay(gate, context, slot),
         false -> st
     };
     match st == 0u64 && !locked && !context.has_parent {
         true -> {
             let ignored: u64 = |registration|::select(@mutable context.world, |source|::GROUP, slot + 1u64);
         },
-        false -> {
-        }
+        false -> {}
     };
     blocks? reply(gate, context, error(rep))
 }
@@ -759,8 +760,7 @@ machine rebind_source(
         let sent: u64 = blocks? |server_main|::reply_endpoint_to(gate, @mutable context.owner, issued, @words, ep);
         match sent != 0u64 {
             true -> close_if(gate, ep),
-            false -> {
-            }
+            false -> {}
         };
         sent
     }
@@ -774,8 +774,7 @@ machine rebind_source(
             true -> {
                 let ignored: u64 = |kernel|::Kernel::close(gate, handle);
             },
-            false -> {
-            }
+            false -> {}
         }
     }
 }
@@ -847,8 +846,7 @@ machine rebind_scene(
                         context.presentation_work.phase = |shared_presentation|::Phase::Begin;
                         context.presentation_work.index = 0u64 as + |bounds|::TransferIndex;
                     },
-                    false -> {
-                    }
+                    false -> {}
                 }
             }
         }
@@ -930,8 +928,7 @@ machine rebind_scene(
                 close_if(gate, ep);
                 clear_staged(gate, context);
             },
-            false -> {
-            }
+            false -> {}
         };
         sent
     }
@@ -989,10 +986,9 @@ machine rebind_scene(
                 context.revision = 1u64;
                 context.presentation_work.upstream_revision = 1u64;
             },
-            false -> {
-            }
+            false -> {}
         };
-        let replayed: u64 = blocks? |presentation|::replay_all(gate, context);
+        let replayed: u64 = blocks? |present_replay|::replay_all(gate, context);
         blocks? reply(gate, context, error(replayed))
     }
     machine clear_staged(
@@ -1018,8 +1014,7 @@ machine rebind_scene(
             true -> {
                 let ignored: u64 = |kernel|::Kernel::close(gate, handle);
             },
-            false -> {
-            }
+            false -> {}
         }
     }
     machine done()
@@ -1096,8 +1091,7 @@ machine binding(
     revoke_on_bind(context, status == 0u64);
     match context.user_session && status == 0u64 {
         true -> |seat|::bind(context),
-        _ -> {
-        }
+        _ -> {}
     };
     blocks? replay_bound(gate, context, status == 0u64);
     blocks? reply(gate, context, error(status))
@@ -1123,7 +1117,7 @@ machine binding(
         blocks?
         terminates?
     {
-        let ignored: u64 = blocks? |presentation|::replay_all(gate, context);
+        let ignored: u64 = blocks? |present_replay|::replay_all(gate, context);
     }
     machine done() {
     }
@@ -1322,8 +1316,8 @@ machine maybe_replay(
         blocks?
         terminates?
     {
-        let flushed: u64 = blocks? |presentation|::flush(gate, context);
-        let replayed: u64 = blocks? |presentation|::replay(gate, context, slot);
+        let flushed: u64 = blocks? |present_replay|::flush(gate, context);
+        let replayed: u64 = blocks? |present_replay|::replay(gate, context, slot);
     }
     machine flushing(
         gate: @|kernel|::Gate,
@@ -1333,7 +1327,7 @@ machine maybe_replay(
         blocks?
         terminates?
     {
-        let flushed: u64 = blocks? |presentation|::flush(gate, context);
+        let flushed: u64 = blocks? |present_replay|::flush(gate, context);
     }
     machine done() {
     }

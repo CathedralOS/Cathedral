@@ -1,0 +1,162 @@
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use {protocol}/display.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use scene.omg;
+use parent/upstream.omg;
+
+public machine view_words(
+) -> [u64; 8] {
+    mutable words: [u64; 8];
+    words[0] = |main|::MATRIX_VIEW;
+    words
+}
+// Send a translated packet upstream (with image object if any) or as a root
+// compositor tile command.
+public machine send_packet(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    packet: [u64; 8],
+    payload: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        context.has_parent -> blocks? forwarded(gate, context, packet, payload),
+        packet[0] == |main|::SURFACE_IMAGE -> blocks? |scene|::command_object(gate, context, image_words(packet), payload),
+        packet[0] == |main|::SURFACE_DRAW -> blocks? |scene|::command_object(gate, context, draw_words(packet), payload),
+        _ -> blocks? |scene|::command(gate, context, tile(packet))
+    }
+    machine forwarded(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        packet: [u64; 8],
+        payload: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition payload != 0u64 {
+            true -> blocks? imaged(gate, context, packet, payload),
+            _ -> blocks? plain(gate, context, packet)
+        }
+    }
+    machine imaged(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        packet: [u64; 8],
+        payload: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply: [u64; 8] = blocks? |upstream|::exchange_object(gate, context, packet, payload);
+        reply[0]
+    }
+    machine plain(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        packet: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply: [u64; 8] = blocks? |upstream|::exchange(gate, context, packet);
+        reply[0]
+    }
+}
+// Pack a translated packet into a 6-word compositor command (tile index in
+// upper bits of word 0; erases zero the rectangle).
+public machine tile(
+    packet: [u64; 8]
+) -> [u64; 6] {
+    mutable words: [u64; 6];
+    let index: u64 = (packet[2] -% 1u64);
+    words[0] = selected(packet[0]) | ((index <<% 16u64));
+    transition packet[0] == |matrix|::MATRIX_ERASE {
+        true -> (words),
+        _ -> (drawn(words, packet))
+    }
+    machine drawn(
+        words: [u64; 6],
+        packet: [u64; 8]
+    ) -> [u64; 6] {
+        mutable filled: [u64; 6] = words;
+        filled[1] = packet[3];
+        filled[2] = packet[4];
+        filled[3] = packet[5];
+        filled[4] = packet[6];
+        filled[5] = packet[7];
+        filled
+    }
+}
+public machine image_words(
+    packet: [u64; 8]
+) -> [u64; 6] {
+    mutable words: [u64; 6];
+    let index: u64 = (packet[2] -% 1u64);
+    words[0] = |display|::MATRIX_IMAGE | ((index <<% 16u64));
+    words[1] = packet[3];
+    words[2] = packet[4];
+    words[3] = packet[5];
+    words[4] = packet[6];
+    words[5] = packet[7];
+    words
+}
+public machine draw_words(
+    packet: [u64; 8]
+) -> [u64; 6] {
+    mutable words: [u64; 6];
+    let index: u64 = (packet[2] -% 1u64) & 0xffu64;
+    let flags: u64 = packet[7] & 0xffu64;
+    let owner_scope: u64 = packet[7] >> 8u64;
+    words[0] = |display|::MATRIX_DRAW | (index <<% 16u64) | (flags <<% 24u64);
+    words[1] = packet[3];
+    words[2] = packet[4];
+    words[3] = packet[5];
+    words[4] = packet[6];
+    words[5] = owner_scope;
+    words
+}
+public machine resource_set_words(
+    packet: [u64; 8]
+) -> [u64; 6] {
+    let rw: u64 = packet[4] & 0xffffu64;
+    let rh: u64 = packet[5] & 0xffffu64;
+    let stride: u64 = packet[6] & 0xffffu64;
+    let dims: u64 = rw | (rh <<% 16u64) | (stride <<% 32u64);
+    [
+        |display|::MATRIX_RESOURCE_SET,
+        packet[7],
+        packet[2],
+        packet[3],
+        dims,
+        0u64
+    ]
+}
+public machine resource_drop_words(
+    packet: [u64; 8]
+) -> [u64; 6] {
+    [
+        |display|::MATRIX_RESOURCE_DROP,
+        packet[7],
+        packet[2],
+        packet[3],
+        0u64,
+        0u64
+    ]
+}
+machine selected(
+    op: u64
+) -> u64 {
+    transition op == |matrix|::SURFACE_CURSOR {
+        true -> (|display|::MATRIX_CURSOR),
+        _ -> (|display|::MATRIX_RECT)
+    }
+}

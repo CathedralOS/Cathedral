@@ -1,0 +1,499 @@
+use {omega}/language/core/math/nat.omg;
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/server/main.omg as server_main;
+use {world}/surfaces.omg;
+use {world}/batch.omg;
+use {world}/main.omg as world_main;
+use {world}/geometry.omg;
+use view/rects.omg;
+use transfers/transaction.omg;
+use presentation/packets.omg as present_packets;
+use presentation/retention.omg as present_retention;
+use presentation/submission.omg as present_submission;
+
+// Handle batch commands bound to the current view: BEGIN opens a revision,
+// ABORT discards it, COMMIT sends staged updates as one transaction, and
+// PRESENT_RECTS runs all three for one or two paints.
+public machine batch_word(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame
+) -> |present_submission|::Submission
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let words: [u64; 8] = blocks? prepare_batch(gate, context, slot, incarnation, ticket, frame);
+    transition context.presentation_work.active {
+        true -> (|present_submission|::Submission::Pending),
+        _ -> (|present_submission|::Submission::Answer { words: words })
+    }
+}
+machine prepare_batch(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame
+) -> [u64; 8]
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let probe: [u64; 8] = |present_packets|::view_words();
+    let view: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @probe);
+    blocks? |present_retention|::prune(gate, context, slot);
+    let compact: bool = frame.payload[0] == |main|::PRESENT_RECTS;
+    let tail: bool = |geometry|::zeros_from(@frame.payload, 3u64);
+    transition view[0] == 0u64 && view[1] == frame.payload[1] && (compact || tail) {
+        true -> blocks? bound(gate, context, slot, incarnation, ticket, frame, compact),
+        _ -> (|present_submission|::error(|kernel|::DENIED))
+    }
+    machine bound(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        compact: bool
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        |batch|::bind(@mutable context.batches[slot], incarnation, frame.payload[1]);
+        transition compact {
+            true -> blocks? rectangles(gate, context, slot, incarnation, ticket, frame),
+            _ -> blocks? word(gate, context, slot, incarnation, ticket, frame)
+        }
+    }
+    machine word(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition {
+            frame.payload[0] == |matrix|::PRESENT_BEGIN -> (begun(context, slot, frame.payload[2])),
+            frame.payload[0] == |matrix|::PRESENT_ABORT -> blocks? aborting(gate, context, slot, frame.payload[2]),
+            frame.payload[0] == |matrix|::PRESENT_COMMIT -> committing(gate, context, slot, incarnation, ticket, frame.payload[2]),
+            _ -> (|present_submission|::error(|kernel|::DENIED))
+        }
+    }
+    machine begun(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        revision: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64
+    {
+        let status: u64 = |batch|::begin(@mutable context.batches[slot], revision);
+        |present_submission|::error(status)
+    }
+    machine aborting(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        revision: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition context.batches[slot].active && context.batches[slot].revision == revision {
+            true -> blocks? aborted(gate, context, slot, revision),
+            _ -> (|present_submission|::error(|kernel|::DENIED))
+        }
+    }
+    machine aborted(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        revision: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? |present_retention|::release_payloads(gate, context, slot, 0u64);
+        let status: u64 = |batch|::abort(@mutable context.batches[slot], revision);
+        |present_submission|::error(status)
+    }
+    machine committing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        revision: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+    {
+        let prepared: |batch|::Commit = |batch|::prepare(@context.batches[slot], revision);
+        transition prepared {
+            |batch|::Commit::Publish -> publish(context, slot, incarnation, ticket, revision, false),
+            |batch|::Commit::Repeat -> (|present_submission|::ok()),
+            |batch|::Commit::Refused { code } -> (|present_submission|::error(code))
+        }
+    }
+    // Validate all one or two paints first, then stage and commit a fresh revision.
+    machine rectangles(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let decoded: |rects|::Rects = |rects|::decode(@frame.payload);
+        let prepared: |batch|::Commit = |batch|::prepare(@context.batches[slot], frame.payload[2]);
+        transition decoded.count != 0u64 {
+            true -> blocks? fresh(gate, context, slot, incarnation, ticket, frame.payload[2], decoded, prepared),
+            _ -> (|present_submission|::error(|kernel|::INVALID_ARGUMENT))
+        }
+    }
+    machine fresh(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        revision: u64,
+        decoded: |rects|::Rects,
+        prepared: |batch|::Commit
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition prepared {
+            |batch|::Commit::Repeat -> (|present_submission|::ok()),
+            _ -> blocks? idle(gate, context, slot, incarnation, ticket, revision, decoded)
+        }
+    }
+    machine idle(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        revision: u64,
+        decoded: |rects|::Rects
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition context.batches[slot].active {
+            true -> (|present_submission|::error(|kernel|::BUSY)),
+            _ -> blocks? validated(gate, context, slot, incarnation, ticket, revision, decoded)
+        }
+    }
+    machine validated(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        revision: u64,
+        decoded: |rects|::Rects
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let first: [u64; 8] = decoded.first;
+        let second: [u64; 8] = decoded.second;
+        let one: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @first, false);
+        let two: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @second, false);
+        let first_status: u64 = refusal(one);
+        let second_status: u64 = refusal(two);
+        transition {
+            first_status != 0u64 -> (|present_submission|::error(first_status)),
+            decoded.count == 2u64 && second_status != 0u64 -> (|present_submission|::error(second_status)),
+            _ -> blocks? staged_rects(gate, context, slot, incarnation, ticket, revision, decoded)
+        }
+    }
+    machine staged_rects(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        revision: u64,
+        decoded: |rects|::Rects
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let begun: u64 = |batch|::begin(@mutable context.batches[slot], revision);
+        let first: u64 = |batch|::stage(@mutable context.batches[slot], decoded.first, 0u64);
+        transition begun == 0u64 && first == 0u64 && decoded.count == 2u64 {
+            true -> blocks? second_rect(gate, context, slot, incarnation, ticket, revision, decoded),
+            _ -> blocks? rects_staged(gate, context, slot, incarnation, ticket, revision, begun | first)
+        }
+    }
+    machine second_rect(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        revision: u64,
+        decoded: |rects|::Rects
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let second: u64 = |batch|::stage(@mutable context.batches[slot], decoded.second, 0u64);
+        blocks? rects_staged(gate, context, slot, incarnation, ticket, revision, second)
+    }
+    machine rects_staged(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        revision: u64,
+        status: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        transition status == 0u64 {
+            true -> blocks? compact_commit(gate, context, slot, incarnation, ticket, revision),
+            _ -> blocks? compact_failed(gate, context, slot, revision, status)
+        }
+    }
+    machine compact_commit(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        revision: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let reply: [u64; 8] = publish(context, slot, incarnation, ticket, revision, true);
+        transition reply[0] == 0u64 {
+            true -> (reply),
+            _ -> blocks? compact_failed(gate, context, slot, revision, reply[0])
+        }
+    }
+    // Abort and clean up on failure so PRESENT_RECTS leaves no open batch.
+    machine compact_failed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        revision: u64,
+        status: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? |present_retention|::release_payloads(gate, context, slot, 0u64);
+        let aborted: u64 = |batch|::abort(@mutable context.batches[slot], revision);
+        |present_submission|::error(status)
+    }
+}
+machine refusal(
+    updated: |surfaces|::Updated
+) -> u64 {
+    transition updated {
+        |surfaces|::Updated::Packet { words } -> (0u64),
+        |surfaces|::Updated::Refused { code } -> (code)
+    }
+}
+// Start publishing a staged batch as one upstream transaction. Rejection aborts
+// the upstream transaction and leaves the child's batch open to retry or abort;
+// success commits the updates in World and retains their images.
+machine publish(
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    revision: u64,
+    compact: bool
+) -> [u64; 8]
+    reaches none
+    requires slot <= 4u64
+{
+    let status: u64 = |transaction|::begin(context, slot, ticket, revision, compact);
+    |present_submission|::error(status)
+}
+public machine commit_batch(
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    revision: u64
+) -> [u64; 8]
+    requires slot <= 4u64
+{
+    committing(context, slot, incarnation, revision, 0u64)
+    machine committing(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        revision: u64,
+        index: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64 && index <= 64u64
+        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition index < 64u64 {
+            true -> commit_entry(context, slot, incarnation, revision, index),
+            _ -> (finished(context, slot, revision))
+        }
+    }
+    machine commit_entry(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        revision: u64,
+        index: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64 && index < 64u64
+        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition context.batches[slot].entries[index].used {
+            true -> commit_used(context, slot, incarnation, revision, index),
+            _ -> committing(context, slot, incarnation, revision, index + 1u64)
+        }
+    }
+    machine commit_used(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        revision: u64,
+        index: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64 && index < 64u64
+        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        let entry_words: [u64; 8] = context.batches[slot].entries[index].words;
+        let payload: u64 = |batch|::take_payload(@mutable context.batches[slot], index);
+        let result: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @entry_words, true);
+        transition result {
+            |surfaces|::Updated::Packet { words } -> kept(context, slot, incarnation, revision, index, words[2], payload),
+            |surfaces|::Updated::Refused { code } -> unkept(context, slot, incarnation, revision, index, payload)
+        }
+    }
+    machine kept(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        revision: u64,
+        index: u64,
+        key: u64,
+        payload: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64 && index < 64u64
+        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition payload != 0u64 {
+            true -> retaining(context, slot, incarnation, revision, index, key, payload),
+            _ -> painted(context, slot, incarnation, revision, index, key)
+        }
+    }
+    machine retaining(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        revision: u64,
+        index: u64,
+        key: u64,
+        payload: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64 && index < 64u64
+        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        context.presentation_work.releases[index] = |present_retention|::replace_image(context, key, payload);
+        transition {
+            _ -> (committing(context, slot, incarnation, revision, index + 1u64))
+        }
+    }
+    machine painted(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        revision: u64,
+        index: u64,
+        key: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64 && index < 64u64
+        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        context.presentation_work.releases[index] = |present_retention|::take_image(context, key);
+        transition {
+            _ -> (committing(context, slot, incarnation, revision, index + 1u64))
+        }
+    }
+    machine unkept(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        revision: u64,
+        index: u64,
+        payload: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64 && index < 64u64
+        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        context.presentation_work.releases[index] = payload;
+        transition {
+            _ -> (committing(context, slot, incarnation, revision, index + 1u64))
+        }
+    }
+    machine finished(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        revision: u64
+    ) -> [u64; 8]
+        requires slot <= 4u64
+    {
+        |batch|::committed(@mutable context.batches[slot], revision);
+        |present_submission|::ok()
+    }
+}

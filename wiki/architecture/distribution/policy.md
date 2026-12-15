@@ -13,7 +13,7 @@ work. The [build plan](../../../source/distribution/matrix/native/build.omg) sel
 This package also exposes individual decisions. Follow [child launch](../../../source/distribution/matrix/service/children/launch/main.omg)
 for admission and placement, [resource offers](../../../source/distribution/matrix/service/children/launch/resources/main.omg)
 for ceilings or [configuration](../../../source/distribution/matrix/service/children/configuration/main.omg) for layout.
-The [process declaration adapter](../../../source/distribution/matrix/process/children/declaration.omg) uses
+The [process declaration adapter](../../../source/distribution/matrix/process/children/launch/declaration.omg) uses
 [import policy](../../../source/distribution/matrix/service/children/launch/imports.omg) when it inspects an image.
 
 ### Policy adapter
@@ -27,4 +27,4 @@ interface. Older port records describe a Rust host that has since been retired.
 The policy keeps loss queries separate from busy admissions, advances retained
 reads before parking and distinguishes deferred events from dispatched events.
 For the live control path follow [owner commands](../../../source/distribution/matrix/process/program/commands.omg)
-and [child lifecycle](../../../source/distribution/matrix/process/children/lifecycle.omg).
+and [child lifecycle](../../../source/distribution/matrix/process/children/lifecycle/spawn.omg).

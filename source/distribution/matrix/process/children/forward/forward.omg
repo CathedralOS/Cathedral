@@ -1,0 +1,590 @@
+// Manages requests over child owner-control connections (at most one pending
+// per child):
+// - Routed owner commands: strip the top slot hop, forward to the child, and
+//   relay the reply (or TIMED_OUT past deadline) back to the owner.
+// - Owner LOSS survey: query every live child and report whether stopping any
+//   might lose work.
+// - Sibling close: query the target with LOSS and stop it only on a clean
+//   nothing-to-lose reply; missing, malformed, busy, or late replies refuse.
+// Late replies are drained silently before the slot accepts another request.
+use {runtime}/time.omg;
+use {shared}/probes/report.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/probes/host_probe.omg;
+use {shared}/probes/probe.omg;
+use {policy}/children/workspace/catalogue.omg;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/server/main.omg as server_main;
+use {policy}/requests/control/wire.omg;
+use {policy}/requests/control/main.omg as control_main;
+use {policy}/requests/control/operation.omg;
+use lifecycle/retirement.omg as child_retirement;
+use forward/protocol.omg as forward_protocol;
+use forward/updates.omg as forward_updates;
+use forward/survey.omg as forward_survey;
+use forward/close.omg as forward_close;
+use forward/facts.omg as forward_facts;
+use forward/reply.omg as forward_reply;
+
+public machine routed(
+    op: u64
+) -> bool {
+    (op >> 16u64) != 0u64
+}
+public machine owner(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let words: [u64; 8] = frame.payload;
+    let request: |operation|::Request = |wire|::decode(@words);
+    let facts: |operation|::Facts = |forward_facts|::facts_of(context);
+    let decision: |operation|::Decision = |control_main|::decide(@facts, request);
+    let operation: |operation|::Operation = decision.operation;
+    transition operation {
+        |operation|::Operation::Forward -> blocks? begin(gate, context, now, words, decision.slot, decision.deadline),
+        |operation|::Operation::Busy -> blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::BUSY)),
+        _ -> blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::DENIED))
+    }
+}
+machine begin(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    words: [u64; 8],
+    slot: u64,
+    ticks: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition slot < 5u64 && ticks < 0x8000000000000000u64 {
+        true -> blocks? occupied_slot(gate, context, now, words, slot, ticks),
+        _ -> blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::DENIED))
+    }
+    machine occupied_slot(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        words: [u64; 8],
+        slot: u64,
+        ticks: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && ticks < 0x8000000000000000u64
+        blocks?
+        terminates?
+    {
+        transition {
+            |shared_state|::unserved(context, slot) || context.retire_after_present[slot] ->
+                blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::BUSY)),
+            context.slots[slot].live && context.opening[slot] != 0u64 -> (queued_opening(context, slot, words, |time|::after(now, ticks))),
+            _ -> blocks? live_slot(gate, context, now, words, slot, ticks)
+        }
+    }
+    machine queued_opening(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        words: [u64; 8],
+        until: u64
+    ) -> u64
+        requires slot <= 4u64
+    {
+        mutable request: [u64; 8] = words;
+        request[0] = (words[0] & 0xffffu64) | ((words[0] >> 19u64) <<% 16u64);
+        let issued: |server_main|::Ticket = |server_main|::ticket(@context.owner);
+        let empty: |server_main|::Ticket;
+        context.forwards[slot] = |shared_state|::Forward {
+            live: true,
+            queued: true,
+            payload: request,
+            ticket: issued,
+            deadline: until,
+            grace_until: 0u64,
+            late: false,
+            purpose: |forward_protocol|::OWNER_WORD,
+            requester: 5u64,
+            request: empty
+        };
+        0u64
+    }
+    machine live_slot(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        words: [u64; 8],
+        slot: u64,
+        ticks: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && ticks < 0x8000000000000000u64
+        blocks?
+        terminates?
+    {
+        transition context.slots[slot].live {
+            true -> blocks? sending(gate, context, now, words, slot, ticks),
+            _ -> blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::PEER_CLOSED))
+        }
+    }
+    // Strip this matrix's hop and shift deeper hops down for the child.
+    machine sending(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        words: [u64; 8],
+        slot: u64,
+        ticks: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64 && ticks < 0x8000000000000000u64
+        blocks?
+        terminates?
+    {
+        mutable request: [u64; 8] = words;
+        request[0] = (words[0] & 0xffffu64) | ((words[0] >> 19u64) <<% 16u64);
+        let status: u64 = blocks? |connection_main|::begin(gate, @mutable context.controls[slot], @request);
+        transition status == 0u64 {
+            true -> (held(context, slot, |time|::after(now, ticks))),
+            _ -> blocks? |forward_reply|::reply(gate, context, |forward_reply|::error(|kernel|::BUSY))
+        }
+    }
+    machine held(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        until: u64
+    ) -> u64
+        requires slot <= 4u64
+    {
+        let issued: |server_main|::Ticket = |server_main|::ticket(@context.owner);
+        let empty: |server_main|::Ticket;
+        let zeros: [u64; 8];
+        context.forwards[slot] = |shared_state|::Forward {
+            live: true,
+            queued: false,
+            payload: zeros,
+            ticket: issued,
+            deadline: until,
+            grace_until: 0u64,
+            late: false,
+            purpose: |forward_protocol|::OWNER_WORD,
+            requester: 5u64,
+            request: empty
+        };
+        0u64
+    }
+}
+// Advance pending requests on all child owner-control connections.
+public machine step(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? maybe_cut_control_probe(gate, context);
+    blocks? slot_step(gate, context, 0u64, now);
+    blocks? slot_step(gate, context, 1u64, now);
+    blocks? slot_step(gate, context, 2u64, now);
+    blocks? slot_step(gate, context, 3u64, now);
+    blocks? slot_step(gate, context, 4u64, now);
+    0u64
+}
+// Test-only control-failure-probe: cut slot 1's established owner control once
+// catalogue entry 0 is live, while keeping the child process running.
+machine maybe_cut_control_probe(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let active: bool = |probe|::has(context.probe.flags, |probe|::FLAG_CONTROL_FAILURE) && !context.probe.control_cut_done && context.slots[1].live
+        && context.opening[1] == 0u64 && context.controls[1].fault == 0u64 && context.controls[1].sender != 0u64 && !context.forwards[1].live;
+    transition active && first_app_present(context) {
+        true -> blocks? cut_slot1(gate, context),
+        _ -> done()
+    }
+    machine first_app_present(
+        context: @|shared_state|::State
+    ) -> bool {
+        let entry: |catalogue|::Entry = |catalogue|::entry(@context.catalogue, 0u64);
+        transition entry {
+            |catalogue|::Entry::Present { ticket, program, selected } -> (true),
+            _ -> (false)
+        }
+    }
+    machine cut_slot1(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |connection_main|::close(gate, @mutable context.controls[1]);
+        context.controls[1].fault = |kernel|::PEER_CLOSED;
+        context.probe.control_cut_done = true;
+        let msg: [u8; 56] = "Cathedral control probe: owner link cut; child retained\n";
+        let ignored_w: u64 = |probe|::write_line(gate, @msg[..]);
+    }
+}
+machine slot_step(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    now: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition {
+        !context.forwards[slot].live -> done(),
+        context.forwards[slot].purpose == |forward_protocol|::CLOSE_COLLECT -> blocks? |forward_close|::collected_close(gate, context, slot),
+        context.retire_after_present[slot] && context.forwards[slot].purpose == |forward_protocol|::CLOSE_QUESTION -> wait_retired(context, slot),
+        // LOSS only queries child state; close waits for any active scene update.
+        context.presentation_work.active && context.forwards[slot].purpose == |forward_protocol|::CLOSE_QUESTION -> done(),
+        !context.slots[slot].live -> blocks? answered(gate, context, slot, |forward_reply|::error(|kernel|::PEER_CLOSED)),
+        context.forwards[slot].grace_until != 0u64 -> blocks? grace_wait(gate, context, slot, now),
+        context.probe.delay.held_loss[slot] -> done(),
+        context.forwards[slot].queued -> blocks? send_queued(gate, context, slot, now),
+        _ -> blocks? receive(gate, context, slot, now)
+    }
+    machine wait_retired(
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        requires slot <= 4u64
+    {
+        context.forwards[slot].purpose = |forward_protocol|::CLOSE_COLLECT;
+    }
+    machine grace_wait(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        now: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? |child_retirement|::reap_if_exited(gate, context, slot);
+        transition {
+            !context.slots[slot].live -> blocks? answered(gate, context, slot, |forward_reply|::error(|kernel|::PEER_CLOSED)),
+            context.retire_after_present[slot] -> blocks? pending(gate, context, slot, now),
+            |time|::reached(now, context.forwards[slot].grace_until) -> blocks? answered(gate, context, slot, |forward_reply|::error(|kernel|::BUSY)),
+            _ -> blocks? pending(gate, context, slot, now)
+        }
+    }
+}
+machine send_queued(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    now: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition {
+        context.opening[slot] != 0u64 && |time|::reached(now, context.forwards[slot].deadline) ->
+            blocks? answered(gate, context, slot, |forward_reply|::error(|kernel|::TIMED_OUT)),
+        context.opening[slot] != 0u64 -> done(),
+        _ -> blocks? dispatching(gate, context, slot)
+    }
+    machine dispatching(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let request: [u64; 8] = context.forwards[slot].payload;
+        context.forwards[slot].queued = false;
+        let status: u64 = blocks? |connection_main|::begin(gate, @mutable context.controls[slot], @request);
+        transition status == 0u64 {
+            true -> done(),
+            _ -> blocks? answered(gate, context, slot, |forward_reply|::error(|kernel|::BUSY))
+        }
+    }
+}
+machine receive(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    now: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    // Poll first so an already-delivered reply is accepted even if scheduling
+    // woke this matrix slightly past the deadline; only time out while Pending.
+    let reply: |connection_main|::Reply = blocks? |connection_main|::poll(gate, @mutable context.controls[slot], now);
+    transition reply {
+        |connection_main|::Reply::Complete { frame, notification } -> blocks? complete(gate, context, slot, frame, notification),
+        |connection_main|::Reply::Object { frame, object } -> blocks? stray_object(gate, context, slot, object),
+        |connection_main|::Reply::Endpoint { frame, endpoint } -> blocks? stray_endpoint(gate, context, slot, endpoint),
+        |connection_main|::Reply::Failed { code } -> blocks? control_failed(gate, context, slot, now),
+        |connection_main|::Reply::Pending -> blocks? pending(gate, context, slot, now)
+    }
+    machine control_failed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        now: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        // A broken control stream is not process death. Hold for OUTCOME_GRACE_TICKS
+        // so an exiting child's kernel outcome is reaped (returning PEER_CLOSED),
+        // while a still-live child that dropped control returns BUSY.
+        context.forwards[slot].grace_until = |time|::after(now, 20u64);
+    }
+}
+machine complete(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    frame: |connection_main|::Frame,
+    notification: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition frame.bytes == 64u64 && notification == 0u64 {
+        true -> blocks? answered(gate, context, slot, frame.payload),
+        _ -> blocks? malformed(gate, context, slot, notification)
+    }
+}
+machine malformed(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    notification: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
+    blocks? answered(gate, context, slot, |forward_reply|::error(|kernel|::IO_ERROR));
+}
+machine stray_object(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    object: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+    blocks? answered(gate, context, slot, |forward_reply|::error(|kernel|::IO_ERROR));
+}
+machine stray_endpoint(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    endpoint: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+    blocks? answered(gate, context, slot, |forward_reply|::error(|kernel|::IO_ERROR));
+}
+// Report TIMED_OUT past deadline and mark the slot late to drain the reply.
+machine pending(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    now: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let holding: bool = context.forwards[slot].purpose == |forward_protocol|::CLOSE_QUESTION && |host_probe|::HostProbe::holding_storage(context);
+    transition holding {
+        true -> extend_close(context, slot, now),
+        _ -> blocks? check_due(gate, context, slot, now)
+    }
+    machine extend_close(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        now: u64
+    )
+        requires slot <= 4u64
+    {
+        context.forwards[slot].deadline = |time|::after(now, |forward_protocol|::loss_ticks(context, slot));
+    }
+    machine check_due(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        now: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let due: bool = |time|::reached(now, context.forwards[slot].deadline);
+        transition due && !context.forwards[slot].late {
+            true -> blocks? expired(gate, context, slot),
+            _ -> done()
+        }
+    }
+}
+machine expired(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    |report|::control(gate, context.clock, context.trace_origin, 4u64, slot, context.forwards[slot].purpose);
+    context.forwards[slot].late = true;
+    blocks? settle(gate, context, slot, |forward_reply|::error(|kernel|::TIMED_OUT));
+}
+machine answered(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    words: [u64; 8]
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    transition context.forwards[slot].late {
+        true -> drained_late(gate, context, slot, words[0], words[1]),
+        _ -> blocks? responding(gate, context, slot, words)
+    }
+    machine drained_late(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        w0: u64,
+        w1: u64
+    )
+        reaches none
+        requires slot <= 4u64
+    {
+        cleared(context, slot);
+        transition |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE) {
+            true -> emit_late(gate, w0, w1),
+            _ -> done()
+        }
+    }
+    machine emit_late(
+        gate: @|kernel|::Gate,
+        w0: u64,
+        w1: u64
+    )
+        reaches none
+    {
+        let lbl: [u8; 27] = "matrix-control-late-drained";
+        |probe|::sample2(gate, @lbl[..], w0, w1);
+    }
+}
+machine responding(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    words: [u64; 8]
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let forward: |shared_state|::Forward = context.forwards[slot];
+    cleared(context, slot);
+    context.forwards[slot].late = false;
+    blocks? settled(gate, context, slot, forward, words);
+}
+// Deliver the response for the request's purpose.
+machine settle(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    words: [u64; 8]
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let forward: |shared_state|::Forward = context.forwards[slot];
+    blocks? settled(gate, context, slot, forward, words);
+}
+machine settled(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    forward: |shared_state|::Forward,
+    words: [u64; 8]
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    |forward_survey|::loss_reply(gate, context.clock, context.trace_origin, slot, forward.purpose, words);
+    let live: bool = context.slots[slot].live;
+    transition {
+        forward.purpose == |forward_protocol|::LOSS_QUESTION -> blocks? |forward_survey|::surveyed(gate, context, slot, |forward_survey|::answer_of(words)),
+        forward.purpose == |forward_protocol|::LOSS_EXITING -> blocks? |forward_survey|::surveyed_exiting(gate, context, slot, live, words),
+        forward.purpose == |forward_protocol|::CLOSE_QUESTION ->
+            blocks? |forward_close|::closed(gate, context, slot, forward, |forward_survey|::answer_of(words), words[0], words[1]),
+        forward.purpose == |forward_protocol|::UPDATE_NOTICE -> |forward_updates|::settled_update(context, slot, live, words),
+        _ -> blocks? |forward_reply|::respond_to(gate, context, forward.ticket, words)
+    }
+}
+public machine cleared(
+    context: @mutable |shared_state|::State,
+    slot: u64
+)
+    requires slot <= 4u64
+{
+    let empty: |shared_state|::Forward;
+    context.forwards[slot] = empty;
+}
+
+machine done() {
+}

@@ -1,0 +1,183 @@
+use {protocol}/main.omg;
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/server/main.omg as server_main;
+use {world}/surfaces.omg;
+use transfers/forwarded.omg;
+use presentation/retention.omg as present_retention;
+use presentation/submission.omg as present_submission;
+
+// Forward a caller-funded sealed CHDRAW1 command batch through this matrix
+// without per-ancestor pixel materialization. One-shot batches are not retained;
+// retained batches stay replayable on geometry changes until replaced or erased.
+public machine draw(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    object: u64
+) -> |present_submission|::Submission
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let words: [u64; 8] = blocks? prepare_draw(gate, context, slot, incarnation, ticket, frame, object);
+    transition context.presentation_work.active {
+        true -> (|present_submission|::Submission::Pending),
+        _ -> (|present_submission|::Submission::Answer { words: words })
+    }
+}
+machine prepare_draw(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    ticket: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    object: u64
+) -> [u64; 8]
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    blocks? |present_retention|::prune(gate, context, slot);
+    let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
+    transition !context.batches[slot].active && pages == 1u64 {
+        true -> blocks? validated(gate, context, slot, incarnation, ticket, frame, object),
+        _ -> blocks? refused(gate, context, slot, |kernel|::INVALID_ARGUMENT, object)
+    }
+    machine validated(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        object: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let preview: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, false);
+        transition preview {
+            |surfaces|::Updated::Packet { words } -> blocks? sending(gate, context, slot, ticket, frame, words, object),
+            |surfaces|::Updated::Refused { code } -> blocks? refused(gate, context, slot, code, object)
+        }
+    }
+    machine sending(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        packet: [u64; 8],
+        object: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let oneshot: bool = (frame.payload[7] & |main|::DRAW_FLAG_ONESHOT) != 0u64;
+        transition oneshot || |present_retention|::has_room(context, packet[2]) {
+            true -> blocks? deferred(gate, context, slot, ticket, frame, packet, object),
+            _ -> blocks? refused(gate, context, slot, |kernel|::NO_MEMORY, object)
+        }
+    }
+    machine deferred(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        ticket: |server_main|::Ticket,
+        frame: |connection_main|::Frame,
+        packet: [u64; 8],
+        object: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, ticket, frame, packet, object);
+        |present_submission|::error(status)
+    }
+    machine refused(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        code: u64,
+        object: u64
+    ) -> [u64; 8]
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        blocks? |present_retention|::release(gate, object);
+        |present_retention|::poisoned(context, slot, code)
+    }
+}
+public machine finish_draw(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    incarnation: u64,
+    frame: |connection_main|::Frame,
+    key: u64,
+    object: u64,
+    status: u64
+)
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let oneshot: bool = (frame.payload[7] & |main|::DRAW_FLAG_ONESHOT) != 0u64;
+    transition {
+        status == 0u64 && oneshot -> blocks? finish_oneshot(gate, context, slot, incarnation, frame, key, object),
+        status == 0u64 -> blocks? finish_retained(gate, context, slot, incarnation, frame, key, object),
+        _ -> blocks? |present_retention|::release(gate, object)
+    }
+    machine finish_oneshot(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        frame: |connection_main|::Frame,
+        key: u64,
+        object: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let committed: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, true);
+        blocks? |present_retention|::drop_image(gate, context, key);
+        blocks? |present_retention|::release(gate, object);
+    }
+    machine finish_retained(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        incarnation: u64,
+        frame: |connection_main|::Frame,
+        key: u64,
+        object: u64
+    )
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
+        let committed: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, true);
+        blocks? |present_retention|::retain(gate, context, key, object);
+    }
+}
