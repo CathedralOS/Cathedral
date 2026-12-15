@@ -431,6 +431,9 @@ including both local values after rebinding a reference.
 The [Global Lock model](source/platform/libraries/acpi/ADAPTER.md#facs-global-lock-exchange)
 tracks nested ownership and separates local contention from a pending
 firmware release. Native tests cover simulated exchanges and retries.
+The [original AML fixture](source/platform/libraries/acpi/PORT.md#global-lock-test-origin)
+checks serialization and firmware acquisition requests at both widths.
+A private mutex control executes the four acquisitions and releases.
 Concurrent execution and a live synchronization provider remain open.
 
 The [hosted adapter path test](tools/acpi-method-canary/adapter_path.omg)
