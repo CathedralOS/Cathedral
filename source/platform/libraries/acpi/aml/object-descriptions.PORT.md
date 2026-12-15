@@ -1,10 +1,8 @@
 # Direct nonbasic object type descriptions
 
-Status: **tested** at the pure description boundary. All 115 final-path
-behavior/control pairs and three constant pairs passed again with explicit
-execution-root and generated-build provenance; eleven static pinned labels
-verify. Production source is unchanged, and source/tools are frozen.
-This is a name-only component of Concatenate, not general formatting or dispatch.
+**Tested** at the pure description boundary. The original 115 behavior/control
+pairs and three constant pairs covered eleven labels. The native method suite
+also checks the FieldUnit label added after that run.
 
 `object_descriptions::describe(store, object)` returns Failure(ConversionFailure)
 or String(length, bytes[256]). Default initialization gives Failure(InvalidState).
@@ -20,6 +18,7 @@ and the pinned nested `resolve_as_string` agree on these represented labels:
 | --- | --- |
 | Uninitialized | `[Uninitialized Object]` |
 | Package | `[Package]` |
+| FieldUnit | `[Field]` |
 | BufferField | `[Buffer Field]` |
 | Device | `[Device]` |
 | Event | `[Event]` |
@@ -33,8 +32,8 @@ and the pinned nested `resolve_as_string` agree on these represented labels:
 Lengths exclude a terminator. All 256 output bytes are initialized and every
 nonlogical tail byte is zero. Labels are at most 22 bytes and cannot exhaust
 this fixed result capacity. Integer, String, Buffer, every Reference kind and
-NameReference return UnsupportedValue. The existing canonical model has no
-FieldUnit, Debug, RawDataBuffer or NativeMethod case; this adapter invents none.
+NameReference return UnsupportedValue. The canonical model has no separate
+Debug, RawDataBuffer or NativeMethod value.
 
 Only the case of an admitted slot matters. Package member lists, field backing,
 bit extents, source spans, Method flags/body, namespace names, links, byte arena
@@ -50,15 +49,12 @@ The licensed upstream component is rust-osdev/acpi
 [`src/aml/mod.rs:2176`, pin 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L2176),
 `do_concat`'s nested `resolve_as_string`, copyright 2018 Isaac Woods,
 MIT OR Apache-2.0. Exact licenses and upstream notices remain in
-licenses/rust-osdev/acpi and THIRD_PARTY_NOTICES.md. The nested formatter and
-whole Concatenate operation remain pending: basic value conversion, missing
-canonical types, reference/name behavior, operand selection, target stores,
-context contribution and retirement are outside this slice. This API makes no
-Integer-left/nonbasic-right dispatch policy decision.
+licenses/rust-osdev/acpi and THIRD_PARTY_NOTICES.md. The [method executor](../interpreter/execution/concat_execution.omg)
+handles operand conversion, target stores and retirement.
 
-Verification uses actual authored Omega bodies and changed expected-body
+The original verification used authored Omega bodies and changed expected-body
 controls; successful cases compare exact logical lengths and all 256 bytes.
-Every label is checked at slots 0, 31 and 63 with ordinary and poisoned metadata.
+The eleven original labels were checked at slots 0, 31 and 63 with ordinary and poisoned metadata.
 Basic values, six reference kinds with valid/self/invalid targets, NameReference,
 empty/oversized object counts and invalid/MAX IDs have explicit outcomes. Failure
 controls demand a different error; successful controls alter expected byte 255.

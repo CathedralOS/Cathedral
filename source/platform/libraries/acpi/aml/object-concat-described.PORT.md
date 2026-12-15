@@ -15,7 +15,7 @@ target conversion or advances execution.
 
 [ACPI 6.6 §19.6.12, Tables 19.30 and 19.31](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#concatenate-concatenate-data)
 provides the composition. Let D mean any represented description: Uninitialized,
-Package, BufferField, Device, Event, Method, Mutex, OperationRegion,
+Package, FieldUnit, BufferField, Device, Event, Method, Mutex, OperationRegion,
 PowerResource, Processor or ThermalZone. The descriptions use exact bracketed
 Table 19.31 text through `object_descriptions::describe`.
 
@@ -81,8 +81,12 @@ formats Buffer text as lossy raw UTF-8, and rejects Buffer × Package/Device.
 Those differences are retained explicitly in public opcode observations rather
 than treated as agreement. No private Rust mirror is needed or claimed.
 
-The aggregate Concatenate and formatter anchors remain pending: unresolved
-references/context, unrepresented types, target application and opcode retirement are outside this helper.
+The [native method fixture](../../../../../tools/acpi-method-canary/concat.omg)
+loads the named FieldUnit `FLD0` and Package `PKG0`. On Linux x86-64 with
+Omega `51901d1fca68`, direct descriptor conversion returned the seven bytes
+of `[Field]`. Concatenation returned `[Field][Package]` and `[Package][Field]`
+at both Integer widths. The ordinary `CFLD` method still requested a region
+read and returned `UnresolvedRegion`.
 
 Validation corpus: 472 behavior/control pairs retain 304 applicable basic cases
 and add 168 description cases. It covers every represented label on either side,
