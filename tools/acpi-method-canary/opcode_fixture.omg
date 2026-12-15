@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Adapted from rust-osdev/acpi 257aa561, tests/test_infra/mod.rs and
+// tools/aml-test-tools/src/{lib,result}.rs. Copyright (c) 2018 Isaac Woods.
+// See licenses/rust-osdev/acpi. The native loader takes a TermList without an SDT header.
+use {aml}/byte_storage.omg;
+use {integers}/integers.omg;
+use {execution}/engine.omg;
+use {pipeline}/program.omg;
+use {pipeline}/module_initialization.omg as init;
+use method_regions.omg as methods;
+use objects.omg;
+use package_length.omg as lengths;
+use pci_addresses.omg as fixture;
+
+data ExpectedResult [copy] {
+    case Integer(number: u64);
+    case String(length: u64, bytes: [u8; 256]);
+}
+
+machine result_matches(state: @|program|::Program, result: |engine|::ExecutionResult, expected: ExpectedResult) -> bool {
+    transition expected {
+        ExpectedResult::Integer { number } -> |methods|::number(result, number),
+        ExpectedResult::String { length, bytes } -> match length <= 256 {
+            true -> |objects|::bytes(state, result, |byte_storage|::ByteKind::String, @bytes[0..length]),
+            false -> false
+        }
+    }
+}
+
+// MethodOp, self-inclusive PkgLength, MAIN, MethodFlags, then the supplied opcodes.
+// Up to 1016 body bytes fit a 1024-byte TermList with a two-byte PkgLength.
+machine wrap(body: @[u8], output: @mutable [u8; 1024]) -> u64 {
+    transition body.length <= 1016 {
+        false -> 0,
+        true -> {
+            let length: |lengths|::Encoding = |lengths|::encode(body.length + 5);
+            transition length.count == 1 || length.count == 2 {
+                false -> 0,
+                true -> {
+                    let name: u64 = 1 + length.count;
+                    output[0] = 0x14;
+                    output[1] = length.octets[0];
+                    output[2] = length.octets[1];
+                    output[name] = 0x4d;
+                    output[name + 1] = 0x41;
+                    output[name + 2] = 0x49;
+                    output[name + 3] = 0x4e;
+                    output[name + 4] = 0;
+                    copy(body, output, name + 5, 0);
+                    name + 5 + body.length
+                }
+            }
+        }
+    }
+}
+machine copy(body: @[u8], output: @mutable [u8; 1024], start: u64, at: u64)
+    requires start <= 8 && at <= 1016
+    terminates by 1016 - at
+{
+    transition at < body.length && at < 1016 {
+        true -> { output[start + at] = body[at]; copy(body, output, start, at + 1) },
+        false -> {}
+    }
+}
+machine run(body: @[u8], size: |integers|::IntegerSize, expected: ExpectedResult) -> bool {
+    mutable output: [u8; 1024];
+    let count: u64 = wrap(body, @mutable output);
+    transition count > 0 && count <= 1024 {
+        false -> false,
+        true -> {
+            mutable loaded: |init|::Initialized = |fixture|::load(@output[0..count], size);
+            let result: |engine|::ExecutionResult = |methods|::call(@mutable loaded.program, size, 0x4e49414d);
+            loaded.outcome in |init|::InitializationOutcome::Loaded && result_matches(@loaded.program, result, expected)
+        }
+    }
+}
+public machine check(stray: @[u8]) -> bool {
+    |lengths|::check() && limits() && width(stray, |integers|::IntegerSize::FourBytes) && width(stray, |integers|::IntegerSize::EightBytes)
+}
+machine limits() -> bool {
+    mutable body: [u8; 1017];
+    mutable output: [u8; 1024];
+    body[1015] = 0xa3;
+    wrap(@body[0..57], @mutable output) == 64 && output[1] == 63 && output[2] == 0x4d
+        && wrap(@body[0..58], @mutable output) == 66 && output[1] == 0x41 && output[2] == 4 && output[3] == 0x4d
+        && wrap(@body[0..1016], @mutable output) == 1024 && output[1] == 0x4f && output[2] == 63 && output[1023] == 0xa3
+        && wrap(@body[..], @mutable output) == 0 && output[1023] == 0xa3
+}
+machine width(stray: @[u8], size: |integers|::IntegerSize) -> bool {
+    let zero: ExpectedResult = ExpectedResult::Integer { number: 0 };
+    mutable string: [u8; 256];
+    string[0] = 0x30;
+    let text: ExpectedResult = ExpectedResult::String { length: 1, bytes: string };
+    let digit: [u8; 4] = [0xa4, 0x0d, 0x30, 0];
+    let other: [u8; 4] = [0xa4, 0x0d, 0x31, 0];
+    let longer: [u8; 5] = [0xa4, 0x0d, 0x30, 0x30, 0];
+    let buffer: [u8; 6] = [0xa4, 0x11, 4, 0x0a, 1, 0x30];
+    mutable large: [u8; 58];
+    large[0] = 0xa4;
+    large[1] = 1;
+    run(stray, size, zero) && !run(stray, size, text) && !run(stray, size, ExpectedResult::Integer { number: 1 })
+        && run(@digit[..], size, text) && !run(@digit[..], size, zero) && !run(@buffer[..], size, text)
+        && !run(@other[..], size, text) && !run(@longer[..], size, text) && !run(@digit[0..3], size, text)
+        && run(@large[..], size, ExpectedResult::Integer { number: 1 })
+}
