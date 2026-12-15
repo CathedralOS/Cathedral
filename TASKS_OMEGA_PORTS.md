@@ -411,7 +411,7 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   physical/MMIO/I/O capabilities.
 
 ACPI-005 now checks [direct object reads](source/platform/libraries/acpi/aml/object-conversions.PORT.md#direct-object-reads)
-and the pinned Object buffer conversion in the native operator suite.
+and pinned Object buffer and integer conversions in the native operator suite.
 Type errors report the expected and actual raw kinds before reference lookup.
 
 ACPI-004 now has an opt-in [native identity](source/platform/libraries/acpi/pipeline/PORT.md#native-identity)
@@ -1058,7 +1058,9 @@ operand and target dispatch stay pending.
 adds direct ObjectStore conversion with semantic results, complete byte validation
 and named String policies. All 207 checked pairs and three const pairs pass,
 with 100 public Object calls and 66 explicit Interpreter observations. Generic
-reference/context/target integration and wider BufferFields remain pending.
+reference/context/target integration remains pending. The opt-in
+[pinned Integer rule](source/platform/libraries/acpi/aml/object-conversions.PORT.md#pinned-integer-conversion)
+also converts wide BufferFields after checking the complete field.
 
 [Detached normal Field read assembly](source/platform/libraries/acpi/field_values/PORT.md)
 constructs complete Integer/Buffer data from exactly counted numeric words after

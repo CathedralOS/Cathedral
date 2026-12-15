@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Paired direct Object and strict conversion controls.
+use {aml}/model.omg;
+use {aml}/object_conversions.omg as convert;
+use {integers}/integers.omg;
+
+const PREFIX: [u8; 13] = [0x20, 0x30, 0x58, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x31, 0x21];
+const OVERFLOW: [u8; 20] = [0x31, 0x38, 0x34, 0x34, 0x36, 0x37, 0x34, 0x34, 0x30, 0x37, 0x33, 0x37, 0x30, 0x39, 0x35, 0x35, 0x31, 0x36, 0x31, 0x36];
+const BACKING: [u8; 9] = [0xf0, 0xde, 0xbc, 0x9a, 0x78, 0x56, 0x34, 0x12, 0x0f];
+
+machine value(result: |convert|::ConversionResult, want: u64) -> bool {
+    transition result {
+        |convert|::ConversionResult::Integer { number } -> number == want,
+        _ -> false
+    }
+}
+machine failed(result: |convert|::ConversionResult, want: |convert|::ConversionFailure) -> bool {
+    transition result {
+        |convert|::ConversionResult::Failure { reason } -> reason == want,
+        _ -> false
+    }
+}
+machine load(input: @mutable [u8; 1024], data_bytes: @[u8], at: u64) -> bool
+    requires at <= data_bytes.length && data_bytes.length <= 1024
+    terminates by data_bytes.length - at {
+    transition at < data_bytes.length && at < 1024 {
+        true -> { input[at] = data_bytes[at]; load(input, data_bytes, at + 1) },
+        false -> true
+    }
+}
+machine text_span(length: u64) -> |model|::Value {
+    let span: |model|::Span = |model|::Span { unit: 1, start: 0, end: length };
+    |model|::Value::String { string_storage: |model|::StringStorage::Source { string_source: span } }
+}
+machine scalar() -> bool {
+    mutable store: |model|::ObjectStore;
+    mutable input: [u8; 1024];
+    let size: |integers|::IntegerSize = |integers|::IntegerSize::FourBytes;
+    let pin: |convert|::IntegerRule = |convert|::IntegerRule::PinnedObject;
+    store.space.object_count = 2;
+    store.space.objects[0].value = |model|::Value::Integer { number: 0x100000001 };
+    store.space.objects[1].value = |model|::Value::Reference { kind: |model|::ReferenceKind::Local, object_id: 0 };
+    let raw: bool = value(|convert|::integer_with_rule(@input, 0, 1, @store, 0, size, pin), 0x100000001)
+        && value(|convert|::to_integer(@input, 0, 1, @store, 0, size), 1)
+        && failed(|convert|::integer_with_rule(@input, 0, 1, @store, 1, size, pin), |convert|::ConversionFailure::UnsupportedValue);
+    _ = load(@mutable input, @PREFIX[..], 0);
+    store.space.objects[0].value = text_span(13);
+    let prefix: bool = value(|convert|::integer_with_rule(@input, 13, 1, @store, 0, size, pin), 0x100000001)
+        && failed(|convert|::to_integer(@input, 13, 1, @store, 0, size), |convert|::ConversionFailure::Encoding);
+    input[12] = 0xff;
+    let invalid: bool = failed(|convert|::integer_with_rule(@input, 13, 1, @store, 0, size, pin), |convert|::ConversionFailure::Encoding);
+    _ = load(@mutable input, @OVERFLOW[..], 0);
+    store.space.objects[0].value = text_span(20);
+    let overflow: bool = failed(|convert|::integer_with_rule(@input, 20, 1, @store, 0, size, pin), |convert|::ConversionFailure::Overflow);
+    store.space.objects[0].value = text_span(0);
+    raw && prefix && invalid && overflow && value(|convert|::integer_with_rule(@input, 0, 1, @store, 0, size, pin), 0)
+        && failed(|convert|::to_integer(@input, 0, 1, @store, 0, size), |convert|::ConversionFailure::Empty)
+}
+machine fields() -> bool {
+    mutable store: |model|::ObjectStore;
+    mutable input: [u8; 1024];
+    let narrow: |integers|::IntegerSize = |integers|::IntegerSize::FourBytes;
+    let wide: |integers|::IntegerSize = |integers|::IntegerSize::EightBytes;
+    let pin: |convert|::IntegerRule = |convert|::IntegerRule::PinnedObject;
+    store.space.object_count = 3;
+    store.space.objects[0].value = |model|::Value::Buffer { buffer_storage: |model|::BufferStorage::Owned { buffer_owner: 0 } };
+    store.bytes.blocks[0].initialized = true;
+    let empty: bool = value(|convert|::integer_with_rule(@input, 0, 1, @store, 0, narrow, pin), 0)
+        && failed(|convert|::to_integer(@input, 0, 1, @store, 0, narrow), |convert|::ConversionFailure::Empty);
+    _ = load(@mutable input, @BACKING[..], 0);
+    let span: |model|::Span = |model|::Span { unit: 1, start: 0, end: 9 };
+    store.space.objects[0].value = |model|::Value::Buffer { buffer_storage: |model|::BufferStorage::Source { declared_size: 9, buffer_initializer: span } };
+    store.space.objects[1].value = |model|::Value::Reference { kind: |model|::ReferenceKind::Named, object_id: 0 };
+    store.space.objects[2].value = |model|::Value::BufferField { backing_object: 1, bit_offset: 4, bit_length: 65 };
+    let full: bool = value(|convert|::integer_with_rule(@input, 9, 1, @store, 2, narrow, pin), 0x89abcdef)
+        && value(|convert|::integer_with_rule(@input, 9, 1, @store, 2, wide, pin), 0xf123456789abcdef)
+        && failed(|convert|::to_integer(@input, 9, 1, @store, 2, wide), |convert|::ConversionFailure::UnsupportedValue);
+    store.space.objects[2].value = |model|::Value::BufferField { backing_object: 1, bit_offset: 4, bit_length: 12 };
+    let short: bool = value(|convert|::integer_with_rule(@input, 9, 1, @store, 2, narrow, pin), 0xdef);
+    store.space.objects[2].value = |model|::Value::BufferField { backing_object: 1, bit_offset: 4, bit_length: 69 };
+    empty && full && short && failed(|convert|::integer_with_rule(@input, 9, 1, @store, 2, narrow, pin), |convert|::ConversionFailure::Bounds)
+}
+public machine check() -> bool {
+    scalar() && fields()
+}

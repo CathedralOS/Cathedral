@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 826
-translated, 34 omitted and 721 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 827
+translated, 34 omitted and 720 pending source anchors. The fixture inventory
 records 61 native translations, one Rust-only omission and four pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
@@ -415,8 +415,9 @@ three const pairs. Aggregate Store/conversion anchors remain pending.
 ObjectStore preflight with 207 checked pairs, three constant pairs, 100 actual
 public Object calls and 66 actual explicit Interpreter observations. The native
 operator suite also covers strict Integer, String and Buffer access and the
-direct Object buffer conversion. Wider BufferField conversion to Integer
-and generic reference/context/target integration remain separate work.
+direct Object buffer and integer conversions. The pinned Integer rule
+validates a wide BufferField before narrowing. Generic reference/context/target
+integration remains separate work.
 
 [Detached normal Field read assembly](field_values/PORT.md) recomputes geometry
 and constructs complete Integer/Buffer results from supplied numeric words. All

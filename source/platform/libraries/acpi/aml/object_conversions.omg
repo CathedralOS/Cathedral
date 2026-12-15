@@ -5,6 +5,7 @@
 use model.omg;
 use byte_storage.omg;
 use object_access.omg;
+use buffer_field_values.omg as fields;
 use {integer_helpers}/integers.omg;
 use {integer_helpers}/conversions.omg;
 use {integer_helpers}/string_numbers.omg;
@@ -30,6 +31,11 @@ public data BufferRule [copy] {
     case PinnedObjectBytes;
 }
 
+public data IntegerRule [copy] {
+    case Strict;
+    case PinnedObject;
+}
+
 // Direct source slot only. Callers resolve references explicitly before entry.
 public machine to_integer(
     input: @[u8; 1024],
@@ -39,9 +45,22 @@ public machine to_integer(
     object: u64,
     size: |integers|::IntegerSize
 ) -> ConversionResult {
+    integer_with_rule(input, length, unit, store, object, size, IntegerRule::Strict)
+}
+
+// The pinned direct Object rules are opt-in. AML opcode callers use to_integer.
+public machine integer_with_rule(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    object: u64,
+    size: |integers|::IntegerSize,
+    rule: IntegerRule
+) -> ConversionResult {
     let count: u64 = store.space.object_count;
     transition count <= 64 && object < count && object < 64 {
-        true -> selected(input, length, unit, store, object, size),
+        true -> selected(input, length, unit, store, object, size, rule),
         _ -> (ConversionResult::Failure { reason: ConversionFailure::InvalidState })
     }
     machine selected(
@@ -50,25 +69,34 @@ public machine to_integer(
         unit: u64,
         store: @|model|::ObjectStore,
         object: u64,
-        size: |integers|::IntegerSize
+        size: |integers|::IntegerSize,
+        rule: IntegerRule
     ) -> ConversionResult
         requires object < 64
     {
         let value: |model|::Value = store.space.objects[object].value;
         transition value {
-            |model|::Value::Integer { number } -> integer(number, size),
-            |model|::Value::Buffer { buffer_storage } -> bytes(input, length, unit, store, object, size, false),
-            |model|::Value::String { string_storage } -> bytes(input, length, unit, store, object, size, true),
-            |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> field(input, length, unit, store, object, size),
+            |model|::Value::Integer { number } -> integer(number, size, rule),
+            |model|::Value::Buffer { buffer_storage } -> bytes(input, length, unit, store, object, size, rule),
+            |model|::Value::String { string_storage } -> bytes(input, length, unit, store, object, size, rule),
+            |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> {
+                transition rule {
+                    IntegerRule::Strict -> field(input, length, unit, store, object, size),
+                    IntegerRule::PinnedObject -> pinned_field(|fields|::read(input, length, unit, store, object, size), size)
+                }
+            },
             _ -> (ConversionResult::Failure { reason: ConversionFailure::UnsupportedValue })
         }
     }
     machine integer(
         number: u64,
-        size: |integers|::IntegerSize
+        size: |integers|::IntegerSize,
+        rule: IntegerRule
     ) -> ConversionResult {
-        let normalized: u64 = |integers|::normalize(size, number);
-        ConversionResult::Integer { number: normalized }
+        transition rule {
+            IntegerRule::Strict -> ConversionResult::Integer { number: |integers|::normalize(size, number) },
+            IntegerRule::PinnedObject -> ConversionResult::Integer { number: number }
+        }
     }
     machine bytes(
         input: @[u8; 1024],
@@ -77,48 +105,82 @@ public machine to_integer(
         store: @|model|::ObjectStore,
         object: u64,
         size: |integers|::IntegerSize,
-        string: bool
+        rule: IntegerRule
     ) -> ConversionResult {
         let snapshot: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, store, object);
-        let failure: ConversionResult = storage_failure(snapshot.outcome);
         transition snapshot.outcome == |byte_storage|::ByteOutcome::Success {
-            true -> convert(snapshot, size, string),
-            _ -> (failure)
+            true -> convert(snapshot, size, rule),
+            _ -> storage_failure(snapshot.outcome)
         }
     }
     machine convert(
         snapshot: |byte_storage|::ByteRead,
         size: |integers|::IntegerSize,
-        string: bool
+        rule: IntegerRule
     ) -> ConversionResult {
-        let count: u64 = snapshot.length;
-        transition string {
-            true -> string_integer(snapshot, size, count),
-            _ -> buffer_integer(snapshot, size, count)
+        transition snapshot.kind {
+            |byte_storage|::ByteKind::String -> string_integer(snapshot, size, rule),
+            |byte_storage|::ByteKind::Buffer -> buffer_integer(@snapshot.bytes, snapshot.length, size, rule)
         }
     }
     machine string_integer(
         snapshot: |byte_storage|::ByteRead,
         size: |integers|::IntegerSize,
-        count: u64
+        rule: IntegerRule
     ) -> ConversionResult {
-        let result: |integers|::IntegerResult = |string_numbers|::string_to_integer(
-            size,
-            @snapshot.bytes,
-            count,
-            |string_numbers|::ParseProfile::StrictDecimalHex
-        );
-        let conversion_result: ConversionResult = numeric_result(result);
-        conversion_result
+        let profile: |string_numbers|::ParseProfile = string_profile(rule);
+        let result: |integers|::IntegerResult = |string_numbers|::string_to_integer(size, @snapshot.bytes, snapshot.length, profile);
+        numeric_result(result)
+    }
+    machine string_profile(
+        rule: IntegerRule
+    ) -> |string_numbers|::ParseProfile {
+        transition rule {
+            IntegerRule::Strict -> |string_numbers|::ParseProfile::StrictDecimalHex,
+            IntegerRule::PinnedObject -> |string_numbers|::ParseProfile::PinnedAscii
+        }
     }
     machine buffer_integer(
-        snapshot: |byte_storage|::ByteRead,
+        bytes: @[u8; 256],
+        count: u64,
         size: |integers|::IntegerSize,
-        count: u64
+        rule: IntegerRule
     ) -> ConversionResult {
-        let result: |integers|::IntegerResult = |conversions|::buffer_to_integer(size, @snapshot.bytes, count, |conversions|::EmptyPolicy::Reject);
-        let conversion_result: ConversionResult = numeric_result(result);
-        conversion_result
+        let empty: |conversions|::EmptyPolicy = empty_policy(rule);
+        let result: |integers|::IntegerResult = |conversions|::buffer_to_integer(size, bytes, count, empty);
+        numeric_result(result)
+    }
+    machine empty_policy(
+        rule: IntegerRule
+    ) -> |conversions|::EmptyPolicy {
+        transition rule {
+            IntegerRule::Strict -> |conversions|::EmptyPolicy::Reject,
+            IntegerRule::PinnedObject -> |conversions|::EmptyPolicy::PinnedZero
+        }
+    }
+    // Read and validate the entire field before narrowing a wide result.
+    machine pinned_field(
+        read: |fields|::FieldValueRead,
+        size: |integers|::IntegerSize
+    ) -> ConversionResult {
+        transition read {
+            |fields|::FieldValueRead::Integer { number } -> ConversionResult::Integer { number: number },
+            |fields|::FieldValueRead::Buffer { length, bytes } -> buffer_integer(@bytes, length, size, IntegerRule::PinnedObject),
+            |fields|::FieldValueRead::Failure { reason } -> field_failure(reason)
+        }
+    }
+    machine field_failure(
+        reason: |fields|::FieldReadFailure
+    ) -> ConversionResult {
+        transition reason {
+            |fields|::FieldReadFailure::InvalidState -> ConversionResult::Failure { reason: ConversionFailure::InvalidState },
+            |fields|::FieldReadFailure::UnsupportedValue -> ConversionResult::Failure { reason: ConversionFailure::UnsupportedValue },
+            |fields|::FieldReadFailure::Bounds -> ConversionResult::Failure { reason: ConversionFailure::Bounds },
+            |fields|::FieldReadFailure::Capacity -> ConversionResult::Failure { reason: ConversionFailure::Capacity },
+            |fields|::FieldReadFailure::Encoding -> ConversionResult::Failure { reason: ConversionFailure::Encoding },
+            |fields|::FieldReadFailure::ReferenceCycle -> ConversionResult::Failure { reason: ConversionFailure::ReferenceCycle },
+            |fields|::FieldReadFailure::WorkLimit -> ConversionResult::Failure { reason: ConversionFailure::WorkLimit }
+        }
     }
     machine field(
         input: @[u8; 1024],
