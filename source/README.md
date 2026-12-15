@@ -9,7 +9,7 @@ or start with the owner of the decision you want to change.
 | [Platform](../wiki/architecture/platform/index.md#common-platform) | How do independent programs cooperate? | [Services](../wiki/architecture/platform/index.md#service-boundaries) and [process runtime](../wiki/architecture/platform/runtime.md#omega-process-runtime) |
 | [Distribution](../wiki/architecture/distribution/index.md#desktop-composition) | Which programs run and what does each get? | [Composition](distribution/profile.json) and [Boot Matrix](../wiki/architecture/distribution/session.md#boot-matrix) |
 
-[External UEFI declarations](contracts/uefi/PORT.md) predate the three owners.
+[External UEFI declarations](../wiki/history/hardware/uefi-contracts/PORT.md) predate the three owners.
 New OS protocols belong to the kernel or platform owner of the boundary.
 
 The [navigation guide](../wiki/architecture/discoverability.md) explains provider

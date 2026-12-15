@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Reads and writes integer targets through the shared generic target helpers.
+use {aml}/model.omg;
+use execution_model.omg;
+use targets/generic_targets.omg;
+use targets/integer_target_bridge.omg;
+use fields/field_operands.omg;
+use fields/named_field_store.omg;
+use storage/indexed_store.omg;
+use operands/implicit_integer_operand.omg;
+use {aml}/storage/byte_storage.omg;
+use targets/generic_values.omg;
+public machine read_target(
+    store: @|model|::ObjectStore,
+    frame: @|execution_model|::Frame,
+    target: |execution_model|::Target
+) -> |execution_model|::SlotResult {
+    let found: |execution_model|::OperandResult = |generic_targets|::read_generic_target(store, frame, target);
+    transition found.outcome == |execution_model|::ExecutionOutcome::Success {
+        true -> scalar(store, frame, found.operand),
+        _ -> (|execution_model|::SlotResult { outcome: found.outcome, slot: |execution_model|::Slot { initialized: false, number: 0 } })
+    }
+    machine scalar(
+        store: @|model|::ObjectStore,
+        frame: @|execution_model|::Frame,
+        operand: |execution_model|::Operand
+    ) -> |execution_model|::SlotResult {
+        let result: |execution_model|::SlotResult = |generic_values|::integer_operand(store, frame.size, operand);
+        result
+    }
+}
+// Source-backed fields require the retained AML unit, in addition to the frame.
+machine read_arithmetic_target(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    target: |execution_model|::Target
+) -> |execution_model|::SlotResult {
+    transition target {
+        |execution_model|::Target::Indexed { reference, byte_field } -> {
+            let dest: |execution_model|::OperandResult = |indexed_store|::selected(store, reference, byte_field);
+            transition {
+                dest.outcome != |execution_model|::ExecutionOutcome::Success ->
+                    |execution_model|::SlotResult {
+                        outcome: dest.outcome,
+                        slot: |execution_model|::Slot { initialized: false, number: 0 }
+                    },
+                byte_field ->
+                    |execution_model|::SlotResult {
+                        outcome: |execution_model|::ExecutionOutcome::UnsupportedValue,
+                        slot: |execution_model|::Slot { initialized: false, number: 0 }
+                    },
+                _ -> |implicit_integer_operand|::convert_operand(input, frame.source_length, frame.body.unit, store, frame.size, dest.operand)
+            }
+        },
+        |execution_model|::Target::Named { object_id } ->
+            match |named_field_store|::is_field(store, object_id) {
+                true -> |field_operands|::integer(input, store, frame, object_id),
+                false -> {
+                    let read: |execution_model|::SlotResult = read_target(store, frame, target);
+                    match read.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion {
+                        true -> {
+                            frame.field_operand = |execution_model|::FieldOperand::Read { object: object_id };
+                        },
+                        false -> {}
+                    };
+                    read
+                }
+            },
+        _ -> read_target(store, frame, target)
+    }
+}
+// The final arithmetic target may truncate the write. Preserve the original
+// result until the service acknowledges the complete transfer.
+public machine store_result(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    target: |execution_model|::Target,
+    number: u64
+) -> |execution_model|::ExecutionOutcome {
+    let outcome: |execution_model|::ExecutionOutcome = store_target(input, store, frame, target, number);
+    match outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && frame.field_operand in |execution_model|::FieldOperand::Store {
+        true -> {
+            frame.field_value_resume = |execution_model|::FieldValueResume::Stored {
+                source: |execution_model|::Operand::Integer { number: number }
+            };
+        },
+        false -> {}
+    };
+    outcome
+}
+public machine store_target(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    target: |execution_model|::Target,
+    number: u64
+) -> |execution_model|::ExecutionOutcome {
+    transition target {
+        |execution_model|::Target::Indexed { reference, byte_field } ->
+            |indexed_store|::write(input, store, frame, reference, byte_field, |execution_model|::Operand::Integer { number: number }),
+        |execution_model|::Target::Named { object_id } ->
+            match |named_field_store|::is_field(store, object_id) {
+                true -> {
+                    let wrote: |byte_storage|::ByteResult = |byte_storage|::write_field_integer(
+                        input,
+                        frame.source_length,
+                        frame.body.unit,
+                        store,
+                        object_id,
+                        frame.size,
+                        number
+                    );
+                    |generic_values|::bytes_outcome(wrote.outcome)
+                },
+                false -> |integer_target_bridge|::write_integer_target(input, store, frame, target, number, false)
+            },
+        _ -> |integer_target_bridge|::write_integer_target(input, store, frame, target, number, false)
+    }
+}
+
+// Convenience wrapper for copying an integer into a target via `write_integer_target`.
+public machine copy_integer_target(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    target: |execution_model|::Target,
+    number: u64
+) -> |execution_model|::ExecutionOutcome {
+    let result: |execution_model|::ExecutionOutcome = |integer_target_bridge|::write_integer_target(input, store, frame, target, number, true);
+    result
+}

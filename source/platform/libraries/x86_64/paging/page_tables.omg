@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Modified detached PageTable operations from x86_64 cc35c876d3badb57df54a66e22f7768a52be95f2.
+// Borrowed initialized arrays reuse the existing semantic PTE schema. No table
+// placement, frame ownership, mapping, alias permission or invalidation grant.
+use {omega}/language/core/math/nat.omg;
+use {facts}/paging/x86_page_table_entry.omg;
+use paging/page_entries.omg;
+use addresses.omg;
+
+public const ENTRY_COUNT: u64 = 512;
+public machine new_table(
+) -> [|x86_page_table_entry|::X86PageTableEntry; 512] {
+    let table: [|x86_page_table_entry|::X86PageTableEntry; 512];
+    table
+}
+
+public machine read_word(
+    table: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+    index: u64
+) -> |addresses|::NumberResult {
+    transition index < 512 {
+        true -> read(table, index),
+        _ -> (|addresses|::NumberResult::Rejected)
+    }
+    machine read(
+        table: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+        index: u64
+    ) -> |addresses|::NumberResult {
+        let word: u64 = |page_entries|::encode(@table[index]);
+        |addresses|::NumberResult::Value { value: word }
+    }
+}
+public machine write_word(
+    table: @mutable [|x86_page_table_entry|::X86PageTableEntry; 512],
+    index: u64,
+    word: u64
+) -> bool {
+    transition index < 512 {
+        true -> write(table, index, word),
+        _ -> (false)
+    }
+    machine write(
+        table: @mutable [|x86_page_table_entry|::X86PageTableEntry; 512],
+        index: u64,
+        word: u64
+    ) -> bool {
+        table[index] = |page_entries|::decode(word);
+        true
+    }
+}
+public machine is_empty(
+    table: @[|x86_page_table_entry|::X86PageTableEntry; 512]
+) -> bool {
+    scan(table, 0, 512)
+}
+machine scan(
+    table: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+    index: u64,
+    end: u64
+)
+    terminates by (index, end) -> |nat|::Nat::BoundedDistance -> bool
+{
+    let empty: bool = slot_empty(table, index);
+    transition {
+        !empty -> (false),
+        index < end -> scan(table, index + 1, end),
+        _ -> (true)
+    }
+}
+machine slot_empty(
+    table: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+    index: u64
+) -> bool {
+    transition index < 512 {
+        true -> inspect(table, index),
+        _ -> (true)
+    }
+    machine inspect(
+        table: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+        index: u64
+    ) -> bool {
+        let empty: bool = |page_entries|::is_unused(@table[index]);
+        empty
+    }
+}
+public machine zero(
+    table: @mutable [|x86_page_table_entry|::X86PageTableEntry; 512]
+) {
+    clear(table, 0, 512);
+}
+machine clear(
+    table: @mutable [|x86_page_table_entry|::X86PageTableEntry; 512],
+    index: u64,
+    end: u64
+)
+    terminates by (index, end) -> |nat|::Nat::BoundedDistance
+{
+    let changed: bool = write_word(table, index, 0);
+    transition index < end {
+        true -> clear(table, index + 1, end),
+        _ -> done()
+    }
+    machine done() {
+    }
+}

@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Describe a Field's native footprint in its declared memory, port or embedded-controller space.
+use {aml}/field_layout/operation_regions.omg as regions;
+use {field_access}/model.omg as fields;
+use {field_access}/geometry.omg;
+use program.omg;
+use regions/region_field.omg;
+use {aml}/field_layout/field_model.omg;
+use {integer_helpers}/integers.omg;
+
+public data Location [copy] {
+    case InvalidState;
+    case UnsupportedField;
+    case Geometry(error: |fields|::Error);
+    case OutsideSpace;
+    case UnsupportedWidth;
+    case Unaligned;
+    case Located(region: |regions|::Descriptor, first: u64, last: u64, geometry: |fields|::Plan);
+}
+
+public machine supports(
+    space: |regions|::Space
+) -> bool {
+    space in |regions|::Space::SystemMemory || space in |regions|::Space::SystemIO || space in |regions|::Space::EmbeddedControl
+}
+public machine locate(
+    state: @|program|::Program,
+    object: u64
+) -> Location {
+    transition |region_field|::resolve(state, object) {
+        |region_field|::Binding::InvalidState -> Location::InvalidState,
+        |region_field|::Binding::UnsupportedField -> Location::UnsupportedField,
+        |region_field|::Binding::Bound { region_object, region, kind, field } -> describe(region, kind, @field, state.initial_size)
+    }
+}
+public machine describe(
+    region: |regions|::Descriptor,
+    kind: |field_model|::DeclarationKind,
+    field: @|field_model|::Field,
+    size: |integers|::IntegerSize
+) -> Location {
+    transition {
+        !supports(region.space) -> Location::UnsupportedField,
+        kind != |field_model|::DeclarationKind::Field -> Location::Geometry { error: |fields|::Error::UnsupportedKind },
+        _ -> transfer(region, field, size)
+    }
+}
+// Normal Fields and the payload of a selected BankField share the region transfer.
+public machine transfer(
+    region: |regions|::Descriptor,
+    field: @|field_model|::Field,
+    size: |integers|::IntegerSize
+) -> Location {
+    transition {
+        !supports(region.space) -> Location::UnsupportedField,
+        region.space in |regions|::Space::EmbeddedControl && field.access.kind != |field_model|::AccessType::Byte -> Location::UnsupportedWidth,
+        _ ->
+            match |geometry|::region_payload(field, region.length, size) {
+                |fields|::PlanResult::Failure { error } -> Location::Geometry { error: error },
+                |fields|::PlanResult::Ready { plan } -> address(region, plan)
+            }
+    }
+}
+machine address(
+    region: |regions|::Descriptor,
+    plan: |fields|::Plan
+) -> Location {
+    let io: bool = region.space in |regions|::Space::SystemIO;
+    let maximum: u64 = match region.space {
+        |regions|::Space::EmbeddedControl -> 0xff,
+        |regions|::Space::SystemIO -> 0xffff,
+        _ -> 0xffffffffffffffff
+    };
+    let base: u64 = region.base;
+    let length: u64 = region.length;
+    let start: u64 = plan.start;
+    let end: u64 = plan.end;
+    transition {
+        start >= end || end > length || length == 0 || end == 0 -> Location::InvalidState,
+        base > maximum || length - 1 > maximum - base -> Location::OutsideSpace,
+        io && plan.width == 8 -> Location::UnsupportedWidth,
+        plan.width == 0 || base % plan.width != 0 -> Location::Unaligned,
+        _ -> {
+            let tail: u64 = end - 1;
+            // Keep the arithmetic check at the point where relative offsets become addresses.
+            match start <= 0xffffffffffffffff - base && tail <= 0xffffffffffffffff - base {
+                true -> Location::Located {
+                        region: region,
+                        first: base + start,
+                        last: base + tail,
+                        geometry: plan
+                    },
+                false -> Location::OutsideSpace
+            }
+        }
+    }
+}

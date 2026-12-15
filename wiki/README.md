@@ -23,6 +23,7 @@ through its build plan.
 | [boot/](boot/boot_sequence.md) | End-to-end boot walkthroughs | Informative |
 | [proposals/](proposals/README.md) | Concrete candidate contract changes | Non-normative until accepted into spec |
 | [drafts/](drafts/README.md) | Temporary investigations and migration notes | Non-normative |
+| [Hardware records](history/hardware/index.md) | Source provenance, inventories and verification snapshots | Historical evidence |
 | [decisions/](decisions/0001-repository-layout.md) | Durable architectural decisions and rationale | Records why; resulting contract belongs to its owner |
 | [speculation/](speculation/future_browser.md) | Long-range explorations | Not committed design |
 

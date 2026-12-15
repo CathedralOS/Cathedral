@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A method owns the name binding. Data returned by value may outlive it.
+use {aml}/model.omg;
+use frames/control.omg;
+use sync/private_sync.omg;
+use {aml}/namespace/namespace.omg;
+use {aml}/namespace/names.omg;
+use {aml}/declarations/sync_declarations.omg;
+use execution_model.omg as execution;
+use packages/package_literals.omg;
+use names/execution_names.omg;
+
+machine declare(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    next: u64
+) -> |execution|::ExecutionOutcome {
+    let name: |model|::PathResult = |names|::declared(@input[..], frame.end, next, frame.scope);
+    transition {
+        frame.operation_count != 0 -> |execution|::ExecutionOutcome::BadEncoding,
+        name.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(name.outcome),
+        name.next >= frame.end -> |execution|::ExecutionOutcome::Truncated,
+        _ -> {
+            let context: |execution|::PackageParse = |execution|::PackageParse {
+                mode: |execution|::PackageMode::Declaration { name: name.value },
+                start: frame.pc,
+                members: name.next,
+                end: frame.end,
+                parent_end: frame.end,
+                mark: frame.package_sizes.count
+            };
+            |package_literals|::construct(input, store, frame, context)
+        }
+    }
+}
+
+machine publish(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    context: |execution|::PackageParse,
+    parsed: |model|::ValueState,
+    name: |model|::Path
+) -> |execution|::ExecutionOutcome {
+    let first: u64 = store.space.object_count;
+    transition {
+        first > 64 || parsed.object >= parsed.space.object_count || parsed.space.object_count > 64 || parsed.at <= context.members || parsed.at > context.end ->
+            |execution|::ExecutionOutcome::InvalidState,
+        _ -> {
+            mutable staged: |model|::ObjectStore = $store;
+            staged.space = parsed.space;
+            let permanent: bool = frame.declarations in |execution|::DeclarationContext::Table;
+            let admitted: |execution|::ExecutionOutcome = |package_literals|::members(
+                input,
+                @mutable staged,
+                store,
+                frame,
+                first,
+                parsed.space.object_count,
+                !permanent
+            );
+            transition admitted == |execution|::ExecutionOutcome::Success {
+                false -> admitted,
+                true -> {
+                    let bound: |model|::Outcome = bind(@mutable staged.space, frame, name, parsed.object, permanent);
+                    transition bound == |model|::Outcome::Success {
+                        true -> {
+                            $store = staged;
+                            frame.cache_count = 0;
+                            match permanent {
+                                true -> {
+                                    frame.namespace_base = staged.space.count;
+                                },
+                                false -> {}
+                            };
+                            frame.pc = parsed.at;
+                            |execution|::ExecutionOutcome::Success
+                        },
+                        false -> |execution_names|::declaration_outcome(bound)
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine bind(
+    space: @mutable |model|::Namespace,
+    frame: @|execution|::Frame,
+    name: |model|::Path,
+    object: u64,
+    permanent: bool
+) -> |model|::Outcome {
+    transition permanent {
+        true -> {
+            let bound: |model|::NamespaceResult = |namespace|::bind($space, name, object);
+            $space = bound.space;
+            bound.outcome
+        },
+        false -> {
+            let cell: |model|::Read = |namespace|::allocate_mut(
+                space,
+                |model|::Value::Reference { kind: |model|::ReferenceKind::MethodName, object_id: object }
+            );
+            match cell.outcome == |model|::Outcome::Success {
+                true -> |namespace|::bind_created(space, |control|::method_scope(frame), name, cell.value),
+                false -> cell.outcome
+            }
+        }
+    }
+}
+machine alias(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    at: u64
+) -> |execution|::ExecutionOutcome {
+    let source: |model|::PathResult = |names|::namestring(input, frame.end, at);
+    transition {
+        frame.operation_count != 0 || source.value.count == 0 && source.outcome == |model|::Outcome::Success -> |execution|::ExecutionOutcome::BadEncoding,
+        source.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(source.outcome),
+        _ -> {
+            let target: |model|::PathResult = |names|::declared(@input[..], frame.end, source.next, frame.scope);
+            let found: |model|::Lookup = |execution_names|::execution_lookup(@store.space, source.value, frame.scope);
+            transition {
+                target.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(target.outcome),
+                found.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(found.outcome),
+                _ -> {
+                    let outcome: |model|::Outcome = |namespace|::bind_method_entry(
+                        @mutable store.space,
+                        |control|::method_scope(frame),
+                        target.value,
+                        found.object,
+                        true
+                    );
+                    match outcome == |model|::Outcome::Success {
+                        true -> {
+                            frame.cache_count = 0;
+                            frame.pc = target.next;
+                        },
+                        false -> {}
+                    };
+                    |execution_names|::declaration_outcome(outcome)
+                }
+            }
+        }
+    }
+}
+
+machine synchronization_object(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    token: |model|::Read
+) -> |execution|::ExecutionOutcome {
+    transition frame.operation_count == 0 {
+        false -> |execution|::ExecutionOutcome::BadEncoding,
+        true -> {
+            let parsed: |sync_declarations|::Declaration = |sync_declarations|::read(input, frame.end, token.next, frame.scope, token.value == 0x5b01);
+            transition parsed.name.outcome == |model|::Outcome::Success {
+                false -> |execution_names|::declaration_outcome(parsed.name.outcome),
+                true -> {
+                    let id: u64 = store.space.object_count;
+                    let status: |model|::Outcome = |execution_names|::declare_value(@mutable store.space, frame, parsed.name.value, parsed.object);
+                    match status == |model|::Outcome::Success {
+                        true -> {
+                            match token.value == 0x5b01 {
+                                true -> {
+                                    |private_sync|::declare(frame, parsed.name.value, id);
+                                },
+                                false -> {}
+                            };
+                            frame.pc = parsed.name.next;
+                            frame.cache_count = 0;
+                        },
+                        false -> {}
+                    };
+                    |execution_names|::declaration_outcome(status)
+                }
+            }
+        }
+    }
+}

@@ -4,7 +4,7 @@
 
 Follow a [protocol](protocols.md) to the [process runtime](runtime.md),
 [Matrix hosting](hosting.md), [input and display](io.md) or [storage](storage.md).
-For lower layers see [drivers](drivers.md), [firmware](firmware.md) and
+For lower layers see [drivers](drivers.md), [firmware](firmware.md), [hardware paths](hardware.md) and
 [shared libraries](utilities.md).
 
 ## Common platform

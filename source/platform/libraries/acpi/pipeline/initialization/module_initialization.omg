@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Table initialization interleaves namespace declarations with bounded AML
+// statements. The caller supplies the system DSDT Integer width.
+use {aml}/encoding/bytes.omg;
+use {aml}/loader.omg;
+use {aml}/external_metadata.omg;
+use {aml}/model.omg;
+use {aml}/encoding/table_locations.omg;
+use {aml}/namespace/namespace.omg;
+use {aml}/namespace/names.omg;
+use {execution}/engine.omg;
+use {execution}/decode_execution.omg;
+use {execution}/packages/package_size_terms.omg;
+use {execution}/runtime_model.omg;
+use {execution}/frames/control.omg;
+use {execution}/execution_model.omg as execution;
+use {integer_helpers}/integers.omg;
+use initialization/package_field_initializers.omg as members;
+use program.omg;
+use tables/table_sources.omg;
+use tables/table_catalog.omg;
+use tables/module_tables.omg;
+
+public data InitializationOutcome [copy] {
+    case Loaded;
+    case NamespaceFailure(reason: |model|::Outcome);
+    case ExecutionFailure(reason: |execution|::ExecutionOutcome);
+}
+public data Initialized {
+    outcome: InitializationOutcome;
+    field_fault: |engine|::FieldFault;
+    host_request: |execution|::HostRequest;
+    offset: u64;
+    steps: u64;
+    program: |program|::Program;
+}
+data Cursor {
+    runtime: |runtime_model|::Runtime;
+    active: bool;
+    term_start: u64;
+    term_end: u64;
+    term_budget: u64;
+    load: |model|::LoadState;
+    locals: [|execution|::Binding; 8];
+    work: u64;
+    execution: |execution|::ExecutionOutcome;
+}
+public machine prepare(
+    input: [u8; 1024],
+    length: u64,
+    unit: u64,
+    size: |integers|::IntegerSize,
+    term_budget: u64,
+    value_budget: u64
+) -> Initialized {
+    prepare_with_debug_output(input, length, unit, size, term_budget, value_budget, |model|::DebugOutput::RequireService)
+}
+public machine prepare_with_debug_output(
+    input: [u8; 1024],
+    length: u64,
+    unit: u64,
+    size: |integers|::IntegerSize,
+    term_budget: u64,
+    value_budget: u64,
+    debug_output: |model|::DebugOutput
+) -> Initialized {
+    let locations: |table_locations|::Locations;
+    let catalog: |table_catalog|::Catalog;
+    prepare_seeded(input, length, unit, size, term_budget, value_budget, debug_output, |namespace|::empty(), locations, catalog)
+}
+
+public machine prepare_firmware(
+    input: [u8; 1024],
+    length: u64,
+    unit: u64,
+    size: |integers|::IntegerSize,
+    term_budget: u64,
+    value_budget: u64,
+    debug_output: |model|::DebugOutput
+) -> Initialized {
+    let locations: |table_locations|::Locations;
+    prepare_firmware_with_locations(input, length, unit, size, term_budget, value_budget, debug_output, locations)
+}
+public machine prepare_firmware_with_locations(
+    input: [u8; 1024],
+    length: u64,
+    unit: u64,
+    size: |integers|::IntegerSize,
+    term_budget: u64,
+    value_budget: u64,
+    debug_output: |model|::DebugOutput,
+    locations: |table_locations|::Locations
+) -> Initialized {
+    let catalog: |table_catalog|::Catalog;
+    prepare_firmware_with_tables(input, length, unit, size, term_budget, value_budget, debug_output, locations, catalog)
+}
+public machine prepare_firmware_with_tables(
+    input: [u8; 1024],
+    length: u64,
+    unit: u64,
+    size: |integers|::IntegerSize,
+    term_budget: u64,
+    value_budget: u64,
+    debug_output: |model|::DebugOutput,
+    locations: |table_locations|::Locations,
+    catalog: |table_catalog|::Catalog
+) -> Initialized {
+    let seeded: |model|::NamespaceResult = |namespace|::firmware_namespace();
+    transition seeded.outcome == |model|::Outcome::Success {
+        true -> prepare_seeded(input, length, unit, size, term_budget, value_budget, debug_output, seeded.space, locations, catalog),
+        false -> {
+            mutable failure: Initialized;
+            failure.outcome = InitializationOutcome::NamespaceFailure { reason: seeded.outcome };
+            failure
+        }
+    }
+}
+
+machine prepare_seeded(
+    input: [u8; 1024],
+    length: u64,
+    unit: u64,
+    size: |integers|::IntegerSize,
+    term_budget: u64,
+    value_budget: u64,
+    debug_output: |model|::DebugOutput,
+    initial: |model|::Namespace,
+    locations: |table_locations|::Locations,
+    catalog: |table_catalog|::Catalog
+) -> Initialized {
+    mutable result: Initialized;
+    transition {
+        length > 1024 || term_budget > 1024 || value_budget > 1024 -> {
+            result.outcome = InitializationOutcome::NamespaceFailure { reason: |model|::Outcome::InvalidState };
+            result
+        },
+        _ -> {
+            result.program.source = input;
+            result.program.unit = unit;
+            result.program.length = length;
+            result.program.store.space = initial;
+            result.program.store.debug_output = debug_output;
+            result.program.store.table_locations = locations;
+            result.program.catalog = catalog;
+            result.program.initialized_for_width = true;
+            result.program.initial_size = size;
+            result.program.sources = |table_sources|::first(unit, length);
+            let loaded: LoadResult = load_scoped(@mutable result.program, 0, term_budget, value_budget, |names|::root());
+            result.outcome = loaded.outcome;
+            result.field_fault = loaded.field_fault;
+            result.host_request = loaded.host_request;
+            result.steps = loaded.steps;
+            result.offset = loaded.offset;
+            transition result.outcome in InitializationOutcome::Loaded {
+                true -> {
+                    result.program.loaded = true;
+                    result
+                },
+                false -> {
+                    mutable empty: |program|::Program;
+                    result.program = empty;
+                    result
+                }
+            }
+        }
+    }
+}
+
+public data LoadResult [copy] {
+    outcome: InitializationOutcome;
+    field_fault: |engine|::FieldFault;
+    host_request: |execution|::HostRequest;
+    steps: u64;
+    offset: u64;
+}
+machine load_scoped(
+    state: @mutable |program|::Program,
+    start: u64,
+    term_budget: u64,
+    value_budget: u64,
+    scope: |model|::Path
+) -> LoadResult {
+    mutable cursor: Cursor;
+    begin(state, @mutable cursor, start, value_budget, scope);
+    let image: [u8; 1024] = state.source;
+    let status: |model|::Outcome = scan(@image, state, @mutable cursor, term_budget, term_budget);
+    transition status == |model|::Outcome::Success && cursor.execution == |execution|::ExecutionOutcome::Success && !(cursor.runtime.table_request in |runtime_model|::TableRequest::None) {
+        true -> |module_tables|::suspended(state, cursor, term_budget),
+        false -> cursor_result(state, @cursor, status, cursor.execution, cursor.load.offset, cursor.work)
+    }
+}
+machine cursor_result(
+    state: @|program|::Program,
+    cursor: @Cursor,
+    status: |model|::Outcome,
+    execution: |execution|::ExecutionOutcome,
+    offset: u64,
+    work: u64
+) -> LoadResult {
+    mutable loaded: LoadResult = result(status, execution, offset, work);
+    loaded.host_request = |engine|::pending_host(@cursor.runtime);
+    match execution == |execution|::ExecutionOutcome::UnresolvedRegion {
+        true -> {
+            loaded.field_fault = |engine|::capture_field(@state.source, @state.store, @cursor.runtime);
+        },
+        false -> {}
+    };
+    loaded
+}
+machine result(
+    status: |model|::Outcome,
+    execution: |execution|::ExecutionOutcome,
+    offset: u64,
+    work: u64
+) -> LoadResult {
+    let outcome: InitializationOutcome = match {
+        execution != |execution|::ExecutionOutcome::Success -> InitializationOutcome::ExecutionFailure { reason: execution },
+        status != |model|::Outcome::Success -> InitializationOutcome::NamespaceFailure { reason: status },
+        _ -> InitializationOutcome::Loaded
+    };
+    let empty: |engine|::FieldFault;
+    LoadResult {
+        outcome: outcome,
+        steps: work,
+        offset: offset,
+        host_request: |execution|::HostRequest::None,
+        field_fault: empty
+    }
+}
+
+machine begin(
+    state: @|program|::Program,
+    cursor: @mutable Cursor,
+    start: u64,
+    value_budget: u64,
+    scope: |model|::Path
+) {
+    cursor.load = |loader|::start_state(state.length, state.unit, state.store.space, value_budget);
+    cursor.load.scope = scope;
+    cursor.load.at = start;
+    cursor.load.offset = start;
+}
+machine scan(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor,
+    budget: u64,
+    remaining: u64
+) -> |model|::Outcome
+    terminates by remaining
+{
+    transition {
+        cursor.load.done -> capture(input, state),
+        remaining == 0 || cursor.work >= budget -> {
+            cursor.load.offset = cursor.load.at;
+            |model|::Outcome::WorkLimit
+        },
+        _ -> {
+            let available: u64 = budget - cursor.work;
+            let token: |model|::Read = |bytes|::opcode(input, cursor.load.end, cursor.load.at);
+            let executing: bool = cursor.load.at < cursor.load.end && !cursor.load.scanning_externals && token.outcome == |model|::Outcome::Success
+                && |engine|::module_opcode(token.value) && !import_block(input, cursor.load.end, token);
+            let status: |model|::Outcome = match cursor.active || executing {
+                true -> execute(input, state, cursor, available),
+                false -> declare(input, state, cursor, available)
+            };
+            transition {
+                status != |model|::Outcome::Success || cursor.execution != |execution|::ExecutionOutcome::Success || !(cursor.runtime.table_request in |runtime_model|::TableRequest::None) ->
+                    status,
+                _ -> scan(input, state, cursor, budget, remaining - 1)
+            }
+        }
+    }
+}
+
+machine declare(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor,
+    remaining: u64
+) -> |model|::Outcome {
+    let status: |model|::Outcome = load_one(input, state, @mutable cursor.load);
+    transition retry_size(input, @mutable cursor.load, status) {
+        true -> execute(input, state, cursor, remaining),
+        false -> {
+            cursor.work = cursor.work +% 1;
+            status
+        }
+    }
+}
+// Only the static parser can identify a failed size operand. All earlier
+// namespace, envelope and budget errors retain their original offsets.
+machine retry_size(
+    input: @[u8; 1024],
+    load: @mutable |model|::LoadState,
+    status: |model|::Outcome
+) -> bool {
+    let at: u64 = load.offset;
+    transition status == |model|::Outcome::UnsupportedSyntax && load.pending_size && load.done && at < load.end && at < 1024 {
+        false -> false,
+        true -> {
+            let eligible: bool = |package_size_terms|::runtime_operand(input, load.end, at);
+            match eligible {
+                true -> {
+                    load.done = false;
+                    load.pending_size = false;
+                    load.outcome = |model|::Outcome::Success;
+                    load.offset = load.at;
+                },
+                false -> {}
+            };
+            eligible
+        }
+    }
+}
+machine load_one(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    load: @mutable |model|::LoadState
+) -> |model|::Outcome {
+    load.space = state.store.space;
+    let mask: u64 = |integers|::integer_mask(state.initial_size);
+    let status: |model|::Outcome = |loader|::load_initialized_step(input, load, @mutable state.definitions, mask);
+    state.store.space = load.space;
+    status
+}
+machine execute(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor,
+    remaining: u64
+) -> |model|::Outcome {
+    transition cursor.active {
+        true -> continue_term(input, state, cursor),
+        false -> {
+            let initialized: |model|::Outcome = capture(input, state);
+            transition initialized == |model|::Outcome::Success {
+                false -> initialized,
+                true -> {
+                    cursor.term_start = cursor.load.at;
+                    cursor.term_end = cursor.load.end;
+                    cursor.term_budget = remaining;
+                    cursor.execution = |engine|::begin_in_context(
+                        input,
+                        state.length,
+                        state.unit,
+                        @state.store.space,
+                        cursor.load.scope,
+                        cursor.term_start,
+                        cursor.term_end,
+                        @cursor.locals,
+                        state.initial_size,
+                        remaining,
+                        |execution|::DeclarationContext::Table { value_budget: cursor.load.value_budget },
+                        @mutable cursor.runtime
+                    );
+                    transition cursor.execution == |execution|::ExecutionOutcome::Success {
+                        false -> {
+                            cursor.load.offset = cursor.term_start;
+                            |model|::Outcome::Success
+                        },
+                        true -> {
+                            cursor.runtime.table_service = true;
+                            cursor.runtime.catalog_service = state.catalog.supplied;
+                            continue_term(input, state, cursor)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+machine continue_term(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor
+) -> |model|::Outcome {
+    let before: u64 = cursor.runtime.steps;
+    mutable runtime: |runtime_model|::Runtime = cursor.runtime;
+    let start: u64 = cursor.term_start;
+    let end: u64 = cursor.term_end;
+    let budget: u64 = cursor.term_budget;
+    let status: |model|::Outcome = resume(input, state, cursor, @mutable runtime, start, end, budget, budget);
+    cursor.active = !(runtime.table_request in |runtime_model|::TableRequest::None);
+    cursor.work = cursor.work +% (runtime.steps -% before);
+    cursor.locals = runtime.frames[0].locals;
+    cursor.runtime = runtime;
+    status
+}
+// Pause only at a complete declaration in an executed block of the table
+// frame. The loader sees the block's exact extent and retains its definitions.
+machine resume(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor,
+    runtime: @mutable |runtime_model|::Runtime,
+    start: u64,
+    end: u64,
+    budget: u64,
+    turns: u64
+) -> |model|::Outcome
+    terminates by turns
+{
+    let fuel: u64 = match runtime.steps <= budget {
+        true -> budget - runtime.steps,
+        false -> 0
+    };
+    let term: |engine|::ModuleTerm = |engine|::resume_module_term(input, @mutable state.store, @state.definitions.entries, runtime, start, end, fuel, true);
+    cursor.load.offset = term.offset;
+    cursor.load.at = term.next;
+    cursor.execution = term.outcome;
+    transition {
+        term.outcome != |execution|::ExecutionOutcome::Success -> |model|::Outcome::Success,
+        !(runtime.table_request in |runtime_model|::TableRequest::None) -> |model|::Outcome::Success,
+        !|engine|::persistent_declaration(input, runtime) -> |model|::Outcome::Success,
+        turns == 0 || runtime.steps >= budget || runtime.steps >= 1024 -> {
+            cursor.execution = |execution|::ExecutionOutcome::WorkLimit;
+            |model|::Outcome::Success
+        },
+        _ -> {
+            let status: |model|::Outcome = declare_in_block(input, state, cursor, runtime);
+            runtime.steps = runtime.steps +% 1;
+            transition status == |model|::Outcome::Success && cursor.execution == |execution|::ExecutionOutcome::Success {
+                false -> status,
+                true -> {
+                    runtime.frames[0].cache_count = 0;
+                    runtime.frames[0].namespace_base = state.store.space.count;
+                    let initialized: |model|::Outcome = capture(input, state);
+                    transition initialized == |model|::Outcome::Success {
+                        false -> initialized,
+                        true -> resume(input, state, cursor, runtime, start, end, budget, turns - 1)
+                    }
+                }
+            }
+        }
+    }
+}
+// Borrow the table loader at the executing scope. Its outer traversal stays
+// suspended while the VM walks the newly entered namespace body.
+machine declare_in_block(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor,
+    runtime: @mutable |runtime_model|::Runtime
+) -> |model|::Outcome {
+    let outer_scope: |model|::Path = cursor.load.scope;
+    let outer_depth: u64 = cursor.load.depth;
+    let outer_end: u64 = cursor.load.end;
+    let active: u64 = |control|::active_scopes(@runtime.frames[0], 0, 0);
+    transition outer_depth <= 8 && active <= 8 - outer_depth {
+        false -> |model|::Outcome::Depth,
+        true -> {
+            let depth: u64 = outer_depth + active;
+            cursor.load.depth = depth;
+            cursor.load.scope = runtime.frames[0].scope;
+            cursor.load.end = runtime.frames[0].end;
+            let loaded: |model|::Outcome = load_one(input, state, @mutable cursor.load);
+            let status: |model|::Outcome = match retry_size(input, @mutable cursor.load, loaded) {
+                true -> {
+                    cursor.execution = |decode_execution|::decode_stored_term(input, @mutable state.store, state.unit, @mutable runtime.frames[0]);
+                    |model|::Outcome::Success
+                },
+                false -> {
+                    match loaded == |model|::Outcome::Success && cursor.load.depth > depth {
+                        true -> {
+                            cursor.execution = |control|::enter_scope(@mutable runtime.frames[0], cursor.load.scope, cursor.load.at, cursor.load.end);
+                        },
+                        false -> {
+                            runtime.frames[0].pc = cursor.load.at;
+                        }
+                    };
+                    loaded
+                }
+            };
+            cursor.load.scope = outer_scope;
+            cursor.load.depth = outer_depth;
+            cursor.load.end = outer_end;
+            status
+        }
+    }
+}
+machine capture(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program
+) -> |model|::Outcome {
+    let end: u64 = state.store.space.object_count;
+    let captured: |model|::Outcome = |members|::capture(input, state.length, state.unit, @mutable state.store, @mutable state.wide_members, 0, end);
+    transition captured == |model|::Outcome::Success {
+        false -> captured,
+        true -> {
+            let selected: |model|::Outcome = |members|::select(@mutable state.store, @state.wide_members, state.initial_size, 0);
+            state.wide_members.count = 0;
+            selected
+        }
+    }
+}
+
+// iASL encloses its External metadata in If (Zero). Keep those declarations
+// visible to the canonical loader while ordinary false branches are skipped.
+machine import_block(
+    input: @[u8; 1024],
+    end: u64,
+    token: |model|::Read
+) -> bool {
+    transition token.value == 0xa0 {
+        false -> false,
+        true -> {
+            let block: |model|::Envelope = |external_metadata|::block(@input[..], end, token.next);
+            let first: |model|::Read = |bytes|::opcode(input, block.end, block.body);
+            block.outcome == |model|::Outcome::Success && first.outcome == |model|::Outcome::Success && first.value == 0x15
+        }
+    }
+}

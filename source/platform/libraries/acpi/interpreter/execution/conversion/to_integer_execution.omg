@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Modified do_to_integer composition from rust-osdev/acpi
+// 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5, src/aml/mod.rs:2057.
+// Copyright 2018 Isaac Woods. See wiki/history/hardware/acpi/interpreter/execution/to-integer.PORT.md for primary corrections.
+use {aml}/model.omg;
+use storage/debug_store.omg;
+use {aml}/objects/object_references.omg;
+use {aml}/operators/object_conversions.omg;
+use execution_model.omg;
+use targets/generic_target_bridge.omg;
+use fields/named_field_store.omg;
+use targets/targets.omg;
+use storage/named_store.omg;
+use operands/operands.omg;
+use {integer_helpers}/integers.omg;
+
+// Prepare the complete explicit conversion before any target mutation. The
+// canonical helper owns byte admission and its StrictDecimalHex policy.
+public machine integer_conversion(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    size: |integers|::IntegerSize,
+    operand: |execution_model|::Operand
+) -> |execution_model|::SlotResult {
+    transition operand {
+        |execution_model|::Operand::Uninitialized ->
+            (|execution_model|::SlotResult {
+                outcome: |execution_model|::ExecutionOutcome::Uninitialized,
+                slot: |execution_model|::Slot { initialized: false, number: 0 }
+            }),
+        |execution_model|::Operand::Integer { number } -> scalar(number, size),
+        |execution_model|::Operand::Object { object_id } -> object(input, length, unit, store, size, object_id)
+    }
+    machine scalar(
+        number: u64,
+        size: |integers|::IntegerSize
+    ) -> |execution_model|::SlotResult {
+        let value: u64 = |integers|::normalize(size, number);
+        |execution_model|::SlotResult {
+            outcome: |execution_model|::ExecutionOutcome::Success,
+            slot: |execution_model|::Slot { initialized: true, number: value }
+        }
+    }
+    machine object(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        size: |integers|::IntegerSize,
+        id: u64
+    ) -> |execution_model|::SlotResult {
+        let found: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, id, 64);
+        transition found.outcome {
+            |model|::Outcome::Success -> resolved(input, length, unit, store, size, found.object),
+            |model|::Outcome::ReferenceCycle ->
+                (|execution_model|::SlotResult {
+                    outcome: |execution_model|::ExecutionOutcome::ReferenceCycle,
+                    slot: |execution_model|::Slot { initialized: false, number: 0 }
+                }),
+            |model|::Outcome::WorkLimit ->
+                (|execution_model|::SlotResult {
+                    outcome: |execution_model|::ExecutionOutcome::WorkLimit,
+                    slot: |execution_model|::Slot { initialized: false, number: 0 }
+                }),
+            _ ->
+                (|execution_model|::SlotResult {
+                    outcome: |execution_model|::ExecutionOutcome::InvalidState,
+                    slot: |execution_model|::Slot { initialized: false, number: 0 }
+                })
+        }
+    }
+    machine resolved(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        size: |integers|::IntegerSize,
+        id: u64
+    ) -> |execution_model|::SlotResult {
+        let converted: |object_conversions|::ConversionResult = |object_conversions|::to_integer(input, length, unit, store, id, size);
+        transition converted {
+            |object_conversions|::ConversionResult::Integer { number } ->
+                (|execution_model|::SlotResult {
+                    outcome: |execution_model|::ExecutionOutcome::Success,
+                    slot: |execution_model|::Slot { initialized: true, number: number }
+                }),
+            |object_conversions|::ConversionResult::Failure { reason } -> failed(reason),
+            _ ->
+                (|execution_model|::SlotResult {
+                    outcome: |execution_model|::ExecutionOutcome::InvalidState,
+                    slot: |execution_model|::Slot { initialized: false, number: 0 }
+                })
+        }
+    }
+    machine failed(
+        reason: |object_conversions|::ConversionFailure
+    ) -> |execution_model|::SlotResult {
+        let outcome: |execution_model|::ExecutionOutcome = |named_store|::conversion_outcome(reason);
+        |execution_model|::SlotResult {
+            outcome: outcome,
+            slot: |execution_model|::Slot { initialized: false, number: 0 }
+        }
+    }
+}
+
+public machine retire_to_integer(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    operand: |execution_model|::Operand,
+    target: |execution_model|::Target
+) -> |execution_model|::ExecutionOutcome {
+    let prepared: |execution_model|::SlotResult = integer_conversion(input, frame.source_length, frame.body.unit, store, frame.size, operand);
+    transition prepared.outcome == |execution_model|::ExecutionOutcome::Success {
+        true -> write(input, store, frame, target, prepared.slot.number),
+        _ -> (prepared.outcome)
+    }
+    machine write(
+        input: @[u8; 1024],
+        store: @mutable |model|::ObjectStore,
+        frame: @mutable |execution_model|::Frame,
+        target: |execution_model|::Target,
+        number: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        transition target {
+            |execution_model|::Target::Null -> contribute(frame, number),
+            |execution_model|::Target::Debug -> |debug_store|::integer(frame, number),
+            _ -> copy_result(input, store, frame, target, number)
+        }
+    }
+    machine copy_result(
+        input: @[u8; 1024],
+        store: @mutable |model|::ObjectStore,
+        frame: @mutable |execution_model|::Frame,
+        target: |execution_model|::Target,
+        number: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        // ACPI 6.6 19.3.5.5: explicit conversion replaces the target directly.
+        // The expression remains Integer even when the previous target was bytes.
+        let written: |execution_model|::ExecutionOutcome = match |named_field_store|::destination(store, target) {
+            true -> |targets|::store_result(input, store, frame, target, number),
+            false -> |generic_target_bridge|::write_generic_target(input, store, frame, target, |execution_model|::Operand::Integer { number: number }, true)
+        };
+        transition written == |execution_model|::ExecutionOutcome::Success {
+            true -> contribute(frame, number),
+            _ -> (written)
+        }
+    }
+    machine contribute(
+        frame: @mutable |execution_model|::Frame,
+        number: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        let result: |execution_model|::ExecutionOutcome = |operands|::contribute_integer(frame, number);
+        result
+    }
+}

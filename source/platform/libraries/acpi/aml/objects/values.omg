@@ -1,0 +1,956 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// AML translation from rust-osdev/acpi 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5.
+// Original upstream copyright 2018 Isaac Woods; bounded Omega adaptation 2026.
+// See wiki/history/hardware/acpi/aml/PORT.md and licenses/rust-osdev/acpi for provenance and changes.
+use {omega}/language/core/math/nat.omg;
+use model.omg;
+use encoding/bytes.omg;
+use declarations/static_data.omg;
+use namespace/names.omg;
+use namespace/namespace.omg;
+public machine integer(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64
+) -> |model|::Read {
+    |static_data|::integer(@input[..], end, at)
+}
+public machine atom(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    unit: u64,
+    scope: |model|::Path,
+    allow_reference: bool
+) -> |model|::ValueRead {
+    let literal: |model|::Read = integer(input, end, at);
+    transition literal.outcome == |model|::Outcome::Success {
+        true ->
+            (|model|::ValueRead { outcome: |model|::Outcome::Success, value: |model|::Value::Integer { number: literal.value }, next: literal.next, offset: 0 }),
+        _ -> other(input, end, at, unit, scope, allow_reference, literal)
+    }
+    machine other(
+        input: @[u8; 1024],
+        end: u64,
+        at: u64,
+        unit: u64,
+        scope: |model|::Path,
+        allow_reference: bool,
+        literal: |model|::Read
+    ) -> |model|::ValueRead {
+        let token: |model|::Read = |bytes|::read_le(input, end, at, 1);
+        transition token.outcome == |model|::Outcome::Success {
+            true -> choose(input, end, at, unit, scope, allow_reference, token),
+            _ -> (|model|::ValueRead { outcome: token.outcome, value: |model|::Value::Uninitialized, next: 0, offset: token.offset })
+        }
+    }
+    machine choose(
+        input: @[u8; 1024],
+        end: u64,
+        at: u64,
+        unit: u64,
+        scope: |model|::Path,
+        allow_reference: bool,
+        token: |model|::Read
+    ) -> |model|::ValueRead {
+        transition token.value {
+            13 -> string(input, end, token.next, unit),
+            17 -> |static_data|::buffer(@input[..], end, token.next, unit),
+            _ -> reference(input, end, at, scope, allow_reference)
+        }
+    }
+    machine reference(
+        input: @[u8; 1024],
+        end: u64,
+        at: u64,
+        scope: |model|::Path,
+        allow_reference: bool
+    ) -> |model|::ValueRead {
+        transition allow_reference {
+            true -> parse_reference(input, end, at, scope),
+            _ -> (|model|::ValueRead { outcome: |model|::Outcome::UnsupportedSyntax, value: |model|::Value::Uninitialized, next: 0, offset: at })
+        }
+    }
+    machine parse_reference(
+        input: @[u8; 1024],
+        end: u64,
+        at: u64,
+        scope: |model|::Path
+    ) -> |model|::ValueRead {
+        let parsed: |model|::PathResult = |names|::namestring(input, end, at);
+        transition parsed.outcome == |model|::Outcome::Success && parsed.value.count > 0 {
+            true ->
+                (|model|::ValueRead {
+                    outcome: |model|::Outcome::Success,
+                    value: |model|::Value::NameReference { name: parsed.value, scope: scope },
+                    next: parsed.next,
+                    offset: 0
+                }),
+            _ -> reference_failure(parsed)
+        }
+    }
+    machine reference_failure(
+        parsed: |model|::PathResult
+    ) -> |model|::ValueRead {
+        transition parsed.outcome == |model|::Outcome::Success {
+            true -> (|model|::ValueRead { outcome: |model|::Outcome::InvalidName, value: |model|::Value::Uninitialized, next: 0, offset: parsed.next }),
+            _ -> (|model|::ValueRead { outcome: parsed.outcome, value: |model|::Value::Uninitialized, next: 0, offset: parsed.offset })
+        }
+    }
+    machine string(
+        input: @[u8; 1024],
+        end: u64,
+        at: u64,
+        unit: u64
+    ) -> |model|::ValueRead {
+        let initial: |model|::Read = |model|::Read {
+            outcome: |model|::Outcome::Success,
+            value: 0,
+            next: at,
+            offset: 0
+        };
+        let parsed: |model|::Read = string_loop(input, end, at, initial);
+        transition parsed.outcome == |model|::Outcome::Success && parsed.value == 1 {
+            true -> string_value(at, unit, parsed),
+            _ -> string_failure(parsed)
+        }
+    }
+    machine string_failure(
+        parsed: |model|::Read
+    ) -> |model|::ValueRead {
+        transition parsed.outcome == |model|::Outcome::Success {
+            true -> (|model|::ValueRead { outcome: |model|::Outcome::Truncated, value: |model|::Value::Uninitialized, next: 0, offset: parsed.next }),
+            _ -> (|model|::ValueRead { outcome: parsed.outcome, value: |model|::Value::Uninitialized, next: 0, offset: parsed.next })
+        }
+    }
+    machine string_value(
+        at: u64,
+        unit: u64,
+        parsed: |model|::Read
+    ) -> |model|::ValueRead {
+        transition parsed.next > 0 {
+            true ->
+                (|model|::ValueRead {
+                    outcome: |model|::Outcome::Success,
+                    value: |model|::Value::String {
+                        string_storage: |model|::StringStorage::Source {
+                            string_source: |model|::Span { unit: unit, start: at, end: parsed.next - 1 }
+                        }
+                    },
+                    next: parsed.next,
+                    offset: 0
+                }),
+            _ -> (|model|::ValueRead { outcome: |model|::Outcome::BadEncoding, value: |model|::Value::Uninitialized, next: 0, offset: at })
+        }
+    }
+}
+machine string_loop(
+    input: @[u8; 1024],
+    end: u64,
+    index: u64,
+    value: |model|::Read
+) -> |model|::Read
+    terminates by (index, end) -> |nat|::Nat::BoundedDistance
+{
+    let next: |model|::Read = string_step(input, end, index, value);
+    transition index < end {
+        true -> string_loop(input, end, index + 1, next),
+        _ -> (value)
+    }
+}
+machine string_step(
+    input: @[u8; 1024],
+    end: u64,
+    index: u64,
+    value: |model|::Read
+) -> |model|::Read {
+    let byte: |model|::Read = |bytes|::read_le(input, end, index, 1);
+    transition value.value == 0 && value.outcome == |model|::Outcome::Success && byte.outcome == |model|::Outcome::Success {
+        true -> classify(byte),
+        _ -> (value)
+    }
+    machine classify(
+        byte: |model|::Read
+    ) -> |model|::Read {
+        transition byte.value {
+            0 -> (|model|::Read { outcome: |model|::Outcome::Success, value: 1, next: byte.next, offset: 0 }),
+            _ -> ascii(byte)
+        }
+    }
+    machine ascii(
+        byte: |model|::Read
+    ) -> |model|::Read {
+        transition byte.value <= 127 {
+            true -> (|model|::Read { outcome: |model|::Outcome::Success, value: 0, next: byte.next, offset: 0 }),
+            _ -> (|model|::Read { outcome: |model|::Outcome::BadEncoding, value: 0, next: byte.next, offset: 0 })
+        }
+    }
+}
+machine frame_at(
+    value: |model|::ValueState,
+    index: u64
+) -> |model|::PackageFrame {
+    transition index < 8 {
+        true -> (value.frames[index]),
+        _ -> (|model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 })
+    }
+}
+machine frame_set(
+    value: |model|::ValueState,
+    index: u64,
+    frame: |model|::PackageFrame
+) -> |model|::ValueState {
+    transition index < 8 {
+        true -> set(value, index, frame),
+        _ -> (value)
+    }
+    machine set(
+        value: |model|::ValueState,
+        index: u64,
+        frame: |model|::PackageFrame
+    ) -> |model|::ValueState
+        requires index < 8
+    {
+        mutable updated_value_state: |model|::ValueState = value;
+        updated_value_state.frames[index] = frame;
+        updated_value_state
+    }
+}
+machine fail(
+    value: |model|::ValueState,
+    outcome: |model|::Outcome,
+    offset: u64
+) -> |model|::ValueState {
+    mutable updated_value_state: |model|::ValueState = value;
+    updated_value_state.outcome = outcome;
+    updated_value_state.offset = offset;
+    updated_value_state.done = true;
+    updated_value_state
+}
+// Preserve the original syntax error for static callers. An initializing
+// Program may execute the size TermArg in the table frame.
+machine size_failure(
+    value: |model|::ValueState,
+    offset: u64
+) -> |model|::ValueState {
+    mutable stopped: |model|::ValueState = fail(value, |model|::Outcome::UnsupportedSyntax, offset);
+    stopped.pending_size = true;
+    stopped
+}
+public machine parse_value(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    unit: u64,
+    scope: |model|::Path,
+    space: |model|::Namespace,
+    allow_reference: bool,
+    budget: u64
+) -> |model|::ValueState {
+    let initial: |model|::ValueState = |model|::ValueState {
+        pending_size: false,
+        outcome: |model|::Outcome::Success,
+        offset: 0,
+        space: space,
+        at: at,
+        end: end,
+        unit: unit,
+        scope: scope,
+        depth: 0,
+        frames: [
+            |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+            |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+            |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+            |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+            |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+            |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+            |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+            |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 }
+        ],
+        done: false,
+        object: 0,
+        allow_reference: allow_reference
+    };
+    transition end <= 1024 && at <= end && budget <= 1024 {
+        true -> finish_value(input, initial, budget),
+        _ ->
+            (|model|::ValueState {
+                pending_size: false,
+                outcome: |model|::Outcome::InvalidState,
+                offset: at,
+                space: space,
+                at: 0,
+                end: 0,
+                unit: 0,
+                scope: |model|::Path {
+                    absolute: false,
+                    parents: 0,
+                    count: 0,
+                    segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                },
+                depth: 0,
+                frames: [
+                    |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+                    |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+                    |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+                    |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+                    |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+                    |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+                    |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 },
+                    |model|::PackageFrame { object: 0, end: 0, remaining: 0, first: false, last: 0 }
+                ],
+                done: true,
+                object: 0,
+                allow_reference: false
+            })
+    }
+}
+// Resume the canonical Package parser after the execution engine has retired
+// VarPackage's count TermArg. Source spans of every member stay unchanged.
+public machine parse_package_members(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    unit: u64,
+    scope: |model|::Path,
+    space: |model|::Namespace,
+    count: u64,
+    budget: u64
+) -> |model|::ValueState {
+    mutable initial: |model|::ValueState;
+    initial.outcome = |model|::Outcome::Success;
+    initial.space = space;
+    initial.at = at;
+    initial.end = end;
+    initial.unit = unit;
+    initial.scope = scope;
+    transition at <= end && end <= 1024 && budget <= 1024 {
+        true -> {
+            let extent: |model|::Envelope = |model|::Envelope { outcome: initial.outcome, body: at, end: end, offset: 0 };
+            let number: |model|::Read = |model|::Read { outcome: initial.outcome, value: count, next: at, offset: 0 };
+            let opened: |model|::ValueState = open_package(initial, extent, number);
+            variable_members(input, opened, budget)
+        },
+        false -> fail(initial, |model|::Outcome::InvalidState, at)
+    }
+}
+// Only an evaluated count can be smaller than a valid initializer list at
+// runtime. Retain its prefix and parse surplus elements in scratch storage.
+// Each value step, including the root close, consumes the same work budget.
+machine variable_members(
+    input: @[u8; 1024],
+    state: |model|::ValueState,
+    fuel: u64
+) -> |model|::ValueState
+    terminates by fuel
+{
+    transition {
+        state.done -> state,
+        fuel == 0 -> fail(state, |model|::Outcome::WorkLimit, state.at),
+        state.depth == 1 && state.frames[0].remaining == 0 && state.at < state.end -> {
+            let scratch: |model|::ValueState = extra_start(state, state.at);
+            extra_members(input, state, scratch, fuel)
+        },
+        _ -> variable_members(input, value_step(input, state), fuel - 1)
+    }
+}
+machine extra_start(
+    prefix: |model|::ValueState,
+    at: u64
+) -> |model|::ValueState {
+    mutable scratch: |model|::ValueState;
+    scratch.outcome = |model|::Outcome::Success;
+    scratch.at = at;
+    scratch.end = prefix.end;
+    scratch.unit = prefix.unit;
+    scratch.scope = prefix.scope;
+    scratch.allow_reference = true;
+    scratch
+}
+machine extra_members(
+    input: @[u8; 1024],
+    prefix: |model|::ValueState,
+    scratch: |model|::ValueState,
+    fuel: u64
+) -> |model|::ValueState
+    terminates by fuel
+{
+    transition {
+        scratch.pending_size -> size_failure(prefix, scratch.offset),
+        scratch.outcome != |model|::Outcome::Success -> fail(prefix, scratch.outcome, scratch.offset),
+        fuel == 0 -> fail(prefix, |model|::Outcome::WorkLimit, scratch.at),
+        scratch.done && scratch.at == prefix.end -> {
+            mutable committed: |model|::ValueState = prefix;
+            committed.at = prefix.end;
+            value_step(input, committed)
+        },
+        _ -> {
+            let current: |model|::ValueState = match scratch.done {
+                true -> extra_start(prefix, scratch.at),
+                false -> scratch
+            };
+            extra_members(input, prefix, value_step(input, current), fuel - 1)
+        }
+    }
+}
+machine finish_value(
+    input: @[u8; 1024],
+    initial: |model|::ValueState,
+    budget: u64
+) -> |model|::ValueState {
+    let result: |model|::ValueState = value_loop(input, initial, 0, budget);
+    transition result.done {
+        true -> result,
+        false -> fail(result, |model|::Outcome::WorkLimit, result.at)
+    }
+}
+
+machine value_loop(
+    input: @[u8; 1024],
+    value: |model|::ValueState,
+    index: u64,
+    count: u64
+) -> |model|::ValueState
+    terminates by (index, count) -> |nat|::Nat::BoundedDistance
+{
+    let next: |model|::ValueState = value_step(input, value);
+    transition index < count {
+        true -> value_loop(input, next, index + 1, count),
+        _ -> (value)
+    }
+}
+public machine value_step(
+    input: @[u8; 1024],
+    value: |model|::ValueState
+) -> |model|::ValueState {
+    transition value.done {
+        true -> (value),
+        _ -> active(input, value)
+    }
+    machine active(
+        input: @[u8; 1024],
+        value: |model|::ValueState
+    ) -> |model|::ValueState {
+        transition value.depth > 0 && value.depth <= 8 {
+            true -> package(input, value),
+            _ -> item(input, value, value.end)
+        }
+    }
+    machine package(
+        input: @[u8; 1024],
+        value: |model|::ValueState
+    ) -> |model|::ValueState
+        requires value.depth > 0
+    {
+        let frame: |model|::PackageFrame = frame_at(value, value.depth - 1);
+        transition frame.remaining == 0 {
+            true -> close(value, frame),
+            _ -> remaining(input, value, frame)
+        }
+    }
+    machine close(
+        value: |model|::ValueState,
+        frame: |model|::PackageFrame
+    ) -> |model|::ValueState
+        requires value.depth > 0
+    {
+        transition value.at == frame.end {
+            true -> pop(value, frame),
+            _ -> call_fail_0(value, |model|::Outcome::BadEncoding, value.at)
+        }
+    }
+    machine pop(
+        value: |model|::ValueState,
+        frame: |model|::PackageFrame
+    ) -> |model|::ValueState
+        requires value.depth > 0
+    {
+        mutable updated_value_state: |model|::ValueState = value;
+        updated_value_state.depth = value.depth - 1;
+        let result: |model|::ValueState = attach(updated_value_state, frame.object);
+        result
+    }
+    machine remaining(
+        input: @[u8; 1024],
+        value: |model|::ValueState,
+        frame: |model|::PackageFrame
+    ) -> |model|::ValueState {
+        transition value.at == frame.end {
+            true -> missing(value),
+            _ -> item(input, value, frame.end)
+        }
+    }
+    machine missing(
+        value: |model|::ValueState
+    ) -> |model|::ValueState {
+        let empty: |model|::Value = |model|::Value::Uninitialized;
+        let result: |model|::ValueState = store(value, empty, value.at);
+        result
+    }
+    machine item(
+        input: @[u8; 1024],
+        value: |model|::ValueState,
+        end: u64
+    ) -> |model|::ValueState {
+        let token: |model|::Read = |bytes|::read_le(input, end, value.at, 1);
+        transition token.outcome == |model|::Outcome::Success {
+            true -> classify(input, value, end, token),
+            _ -> call_fail_1(value, token.outcome, token.offset)
+        }
+    }
+    machine classify(
+        input: @[u8; 1024],
+        value: |model|::ValueState,
+        end: u64,
+        token: |model|::Read
+    ) -> |model|::ValueState {
+        transition token.value {
+            18 -> open(input, value, end, token, false),
+            19 -> open(input, value, end, token, true),
+            _ -> literal(input, value, end, token.value == 0x11)
+        }
+    }
+    machine literal(
+        input: @[u8; 1024],
+        value: |model|::ValueState,
+        end: u64,
+        buffer: bool
+    ) -> |model|::ValueState {
+        let parsed: |model|::ValueRead = atom(input, end, value.at, value.unit, value.scope, value.allow_reference || value.depth > 0);
+        transition {
+            buffer && parsed.outcome == |model|::Outcome::UnsupportedSyntax -> size_failure(value, parsed.offset),
+            parsed.outcome == |model|::Outcome::Success -> call_store_2(value, parsed.value, parsed.next),
+            _ -> call_fail_3(value, parsed.outcome, parsed.offset)
+        }
+    }
+    machine open(
+        input: @[u8; 1024],
+        value: |model|::ValueState,
+        end: u64,
+        token: |model|::Read,
+        variable: bool
+    ) -> |model|::ValueState {
+        let package: |model|::Envelope = |bytes|::envelope(input, end, token.next);
+        transition package.outcome == |model|::Outcome::Success {
+            true -> count(input, value, package, variable),
+            _ -> call_fail_4(value, package.outcome, package.offset)
+        }
+    }
+    machine count(
+        input: @[u8; 1024],
+        value: |model|::ValueState,
+        package: |model|::Envelope,
+        variable: bool
+    ) -> |model|::ValueState {
+        transition variable {
+            true -> variable_count(input, value, package),
+            _ -> fixed_count(input, value, package)
+        }
+    }
+    machine fixed_count(
+        input: @[u8; 1024],
+        value: |model|::ValueState,
+        package: |model|::Envelope
+    ) -> |model|::ValueState {
+        let count: |model|::Read = |bytes|::read_le(input, package.end, package.body, 1);
+        let result: |model|::ValueState = open_package(value, package, count);
+        result
+    }
+    machine variable_count(
+        input: @[u8; 1024],
+        value: |model|::ValueState,
+        package: |model|::Envelope
+    ) -> |model|::ValueState {
+        let count: |model|::Read = integer(input, package.end, package.body);
+        match count.outcome == |model|::Outcome::UnsupportedSyntax {
+            true -> size_failure(value, count.offset),
+            false -> open_package(value, package, count)
+        }
+    }
+
+    machine call_fail_0(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+
+    machine call_fail_1(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+
+    machine call_store_2(
+        value: |model|::ValueState,
+        object: |model|::Value,
+        next: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = store(value, object, next);
+        result
+    }
+
+    machine call_fail_3(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+
+    machine call_fail_4(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+}
+public machine open_package(
+    value: |model|::ValueState,
+    package: |model|::Envelope,
+    count: |model|::Read
+) -> |model|::ValueState {
+    transition count.outcome == |model|::Outcome::Success {
+        true -> depth(value, package, count),
+        _ -> call_fail_0(value, count.outcome, count.offset)
+    }
+    machine depth(
+        value: |model|::ValueState,
+        package: |model|::Envelope,
+        count: |model|::Read
+    ) -> |model|::ValueState {
+        transition value.depth < 8 {
+            true -> capacity(value, package, count),
+            _ -> call_fail_1(value, |model|::Outcome::Depth, value.at)
+        }
+    }
+    machine capacity(
+        value: |model|::ValueState,
+        package: |model|::Envelope,
+        count: |model|::Read
+    ) -> |model|::ValueState {
+        transition count.value < 64 {
+            true -> allocate_package(value, package, count),
+            _ -> call_fail_2(value, |model|::Outcome::Capacity, value.at)
+        }
+    }
+    machine allocate_package(
+        value: |model|::ValueState,
+        package: |model|::Envelope,
+        count: |model|::Read
+    ) -> |model|::ValueState {
+        let object: |model|::Value = |model|::Value::Package { first: 0, count: count.value };
+        let allocated: |model|::NamespaceResult = |namespace|::allocate(value.space, object);
+        transition allocated.outcome == |model|::Outcome::Success {
+            true -> push(value, package, count, allocated),
+            _ -> call_fail_3(value, allocated.outcome, value.at)
+        }
+    }
+    machine push(
+        value: |model|::ValueState,
+        package: |model|::Envelope,
+        count: |model|::Read,
+        allocated: |model|::NamespaceResult
+    ) -> |model|::ValueState {
+        let frame: |model|::PackageFrame = |model|::PackageFrame {
+            object: allocated.object,
+            end: package.end,
+            remaining: count.value,
+            first: true,
+            last: 0
+        };
+        mutable updated_value_state: |model|::ValueState = frame_set(value, value.depth, frame);
+        updated_value_state.space = allocated.space;
+        updated_value_state.depth = increment_depth(value.depth);
+        updated_value_state.at = count.next;
+        updated_value_state
+    }
+
+    machine call_fail_0(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+
+    machine call_fail_1(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+
+    machine call_fail_2(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+
+    machine call_fail_3(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+}
+machine increment_depth(
+    value: u64
+) -> u64 {
+    transition value < 8 {
+        true -> (value + 1),
+        _ -> (value)
+    }
+}
+public machine store(
+    value: |model|::ValueState,
+    object: |model|::Value,
+    next: u64
+) -> |model|::ValueState {
+    let allocated: |model|::NamespaceResult = |namespace|::allocate(value.space, object);
+    transition allocated.outcome == |model|::Outcome::Success {
+        true -> ready(value, next, allocated),
+        _ -> call_fail_0(value, allocated.outcome, value.at)
+    }
+    machine ready(
+        value: |model|::ValueState,
+        next: u64,
+        allocated: |model|::NamespaceResult
+    ) -> |model|::ValueState {
+        mutable updated_value_state: |model|::ValueState = value;
+        updated_value_state.space = allocated.space;
+        updated_value_state.at = next;
+        let result: |model|::ValueState = attach(updated_value_state, allocated.object);
+        result
+    }
+
+    machine call_fail_0(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+}
+machine attach(
+    value: |model|::ValueState,
+    object: u64
+) -> |model|::ValueState {
+    transition value.depth > 0 && value.depth <= 8 {
+        true -> package(value, object),
+        _ -> done(value, object)
+    }
+    machine done(
+        value: |model|::ValueState,
+        object: u64
+    ) -> |model|::ValueState {
+        mutable updated_value_state: |model|::ValueState = value;
+        updated_value_state.done = true;
+        updated_value_state.object = object;
+        updated_value_state
+    }
+    machine package(
+        value: |model|::ValueState,
+        object: u64
+    ) -> |model|::ValueState
+        requires value.depth > 0
+    {
+        let frame: |model|::PackageFrame = frame_at(value, value.depth - 1);
+        transition frame.remaining > 0 {
+            true -> link(value, object, frame),
+            _ -> call_fail_0(value, |model|::Outcome::BadEncoding, value.at)
+        }
+    }
+    machine link(
+        value: |model|::ValueState,
+        object: u64,
+        frame: |model|::PackageFrame
+    ) -> |model|::ValueState {
+        transition frame.first {
+            true -> first(value, object, frame),
+            _ -> next(value, object, frame)
+        }
+    }
+    machine first(
+        value: |model|::ValueState,
+        object: u64,
+        frame: |model|::PackageFrame
+    ) -> |model|::ValueState {
+        let package: |model|::Object = |namespace|::object_at(value.space, frame.object);
+        transition package.value {
+            |model|::Value::Package { first, count } -> first_update(value, object, frame, count),
+            _ -> call_fail_1(value, |model|::Outcome::InvalidState, value.at)
+        }
+    }
+    machine first_update(
+        value: |model|::ValueState,
+        object: u64,
+        frame: |model|::PackageFrame,
+        count: u64
+    ) -> |model|::ValueState {
+        mutable updated_value_state: |model|::ValueState = value;
+        let package: |model|::Object = |model|::Object {
+            value: |model|::Value::Package { first: object, count: count },
+            has_next: false,
+            next: 0
+        };
+        updated_value_state.space = |namespace|::object_set(value.space, frame.object, package);
+        let result: |model|::ValueState = advance_frame(updated_value_state, object, frame);
+        result
+    }
+    machine next(
+        value: |model|::ValueState,
+        object: u64,
+        frame: |model|::PackageFrame
+    ) -> |model|::ValueState {
+        mutable prior: |model|::Object = |namespace|::object_at(value.space, frame.last);
+        prior.has_next = true;
+        prior.next = object;
+        mutable updated_value_state: |model|::ValueState = value;
+        updated_value_state.space = |namespace|::object_set(value.space, frame.last, prior);
+        let result: |model|::ValueState = advance_frame(updated_value_state, object, frame);
+        result
+    }
+
+    machine call_fail_0(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+
+    machine call_fail_1(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+}
+machine advance_frame(
+    value: |model|::ValueState,
+    object: u64,
+    frame: |model|::PackageFrame
+) -> |model|::ValueState {
+    transition frame.remaining > 0 && value.depth > 0 {
+        true -> commit(value, object, frame),
+        _ -> call_fail_0(value, |model|::Outcome::InvalidState, value.at)
+    }
+    machine commit(
+        value: |model|::ValueState,
+        object: u64,
+        frame: |model|::PackageFrame
+    ) -> |model|::ValueState
+        requires frame.remaining > 0 && value.depth > 0
+    {
+        mutable next: |model|::PackageFrame = frame;
+        next.remaining = frame.remaining - 1;
+        next.first = false;
+        next.last = object;
+        let result: |model|::ValueState = frame_set(value, value.depth - 1, next);
+        result
+    }
+
+    machine call_fail_0(
+        value: |model|::ValueState,
+        outcome: |model|::Outcome,
+        offset: u64
+    ) -> |model|::ValueState {
+        let result: |model|::ValueState = fail(value, outcome, offset);
+        result
+    }
+}
+
+// Resolve only a complete NameString in the declaration scope. Other TermArgs
+// retain the ordinary parser's outcome and never invoke code during parsing.
+public machine declared_value(
+    input: @[u8; 1024],
+    state: @|model|::LoadState,
+    at: u64,
+    width_mask: u64
+) -> |model|::ValueState {
+    let tag: |model|::Read = |bytes|::opcode(input, state.end, at);
+    transition tag.outcome == |model|::Outcome::Success && (tag.value == 0x11 || tag.value == 0x13) {
+        true -> {
+            let body: |model|::Envelope = |bytes|::envelope(input, state.end, tag.next);
+            let first: |model|::Read = |bytes|::read_le(input, body.end, body.body, 1);
+            let named: bool = |names|::lead_char(first.value) || first.value == 0x5c || first.value == 0x5e || first.value == 0x2e || first.value == 0x2f;
+            transition body.outcome == |model|::Outcome::Success && first.outcome == |model|::Outcome::Success && named {
+                true -> sized_declaration(input, state, at, body, tag.value, width_mask),
+                false -> parse_value(input, state.end, at, state.unit, state.scope, state.space, false, state.value_budget)
+            }
+        },
+        false -> parse_value(input, state.end, at, state.unit, state.scope, state.space, false, state.value_budget)
+    }
+}
+machine sized_declaration(
+    input: @[u8; 1024],
+    state: @|model|::LoadState,
+    at: u64,
+    body: |model|::Envelope,
+    opcode: u64,
+    width_mask: u64
+) -> |model|::ValueState {
+    mutable value: |model|::ValueState;
+    value.space = state.space;
+    value.scope = state.scope;
+    value.unit = state.unit;
+    value.at = at;
+    value.end = state.end;
+    let name: |model|::PathResult = |names|::namestring(input, body.end, body.body);
+    transition {
+        state.value_budget == 0 -> fail(value, |model|::Outcome::WorkLimit, at),
+        state.value_budget > 1024 || state.end > 1024 || (width_mask != 0xffffffff && width_mask != 0xffffffffffffffff) ->
+            fail(value, |model|::Outcome::InvalidState, at),
+        name.outcome != |model|::Outcome::Success -> fail(value, name.outcome, name.offset),
+        _ -> {
+            let found: |model|::Lookup = |namespace|::search(state.space, name.value, state.scope);
+            let id: u64 = found.object;
+            transition {
+                found.outcome != |model|::Outcome::Success -> fail(value, found.outcome, body.body),
+                found.index >= state.space.count || found.index >= 32 || state.space.object_count > 64 -> fail(value, |model|::Outcome::InvalidState, body.body),
+                !state.space.entries[found.index].has_object -> fail(value, |model|::Outcome::MissingObject, body.body),
+                id >= state.space.object_count || id >= 64 -> fail(value, |model|::Outcome::InvalidState, body.body),
+                _ ->
+                    match state.space.objects[id].value {
+                        |model|::Value::Integer { number } -> {
+                            let size: u64 = number & width_mask;
+                            transition opcode == 0x13 {
+                                true -> parse_package_members(input, body.end, name.next, state.unit, state.scope, state.space, size, state.value_budget - 1),
+                                false -> {
+                                    let buffer: |model|::Value = |model|::Value::Buffer {
+                                        buffer_storage: |model|::BufferStorage::Source {
+                                            declared_size: size,
+                                            buffer_initializer: |model|::Span { unit: state.unit, start: name.next, end: body.end }
+                                        }
+                                    };
+                                    store(value, buffer, body.end)
+                                }
+                            }
+                        },
+                        _ -> size_failure(value, body.body)
+                    }
+            }
+        }
+    }
+}

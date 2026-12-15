@@ -34,7 +34,7 @@ reference workspace (`source-rs/`) has been retired. Keep F5 usable throughout.
 | Omega child admission and service offers | [Admission outcome](TASKS_RUST.md#omega-child-admission-and-service-offers) | Lent launches, brokered admission with rollback, endpoint and wait-right replies, reclamation; proven by the standalone supervisor witness |
 | Hosted Omega boot policies | [Run all eight in Psi and natively](tools/boot-harness/README.md#hosted-boot-policy-checks) | Root geometry, firmware map, x86-64 profile, table walk, path cloning, boot handoff fields, inactive table storage, and storage layout |
 | Omega kernel boot | [Current boot frontier](wiki/architecture/kernel/boot.md#boot-and-handoff) | `source/kernel/` — boots directly via `uefi_x86_64::PhysicalEntry`, activates persistent W^X page tables, loads multi-task `CATHBND1` v2 bundles, and serves all 93 userspace syscalls |
-| Translating upstream Rust OS libraries into Omega | [Omega porting queue](TASKS_OMEGA_PORTS.md) | Ports under `source/`, with verification in each port report. [Current ACPI checks](source/platform/libraries/acpi/PORT.md#verification) |
+| Translating upstream Rust OS libraries into Omega | [Omega porting queue](TASKS_OMEGA_PORTS.md) | Ports under `source/`, with verification in each port report. [Current ACPI checks](wiki/history/hardware/acpi/PORT.md#verification) |
 | Unresolved owner-level semantics or trust choices | [Owner questions](OWNER_QUESTIONS.md) | Resolve into the owning specification/contract |
 
 The porting queue preserves upstream hardware knowledge, algorithms and

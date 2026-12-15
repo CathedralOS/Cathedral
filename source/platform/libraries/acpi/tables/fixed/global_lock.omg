@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Reentrant Global Lock decisions adapted from rust-osdev/acpi 257aa561,
+// src/aml/mod.rs, copyright 2018 Isaac Woods. A provider supplies the
+// serialized local state and stable caller identity. Neither grants access.
+use fixed/facs_lock.omg;
+
+public data Ownership [copy] {
+    case Free;
+    case Held(owner: u64, depth: u64);
+    case LocalOnly(owner: u64, depth: u64);
+}
+
+// Only an outer acquisition or final release proposes a FACS exchange.
+// Act on its completion only after the full word was exchanged successfully.
+// On mismatch, retain the local state and plan again from the new word.
+public data Plan [copy] {
+    case InvalidState;
+    case Capacity;
+    case Timeout;
+    case WaitForOwner(timeout: u16);
+    case Local(next: Ownership);
+    case Compare(caller: u64, exchange: |facs_lock|::Exchange);
+}
+
+public machine acquire(
+    current: Ownership,
+    caller: u64,
+    timeout: u16,
+    observed: u32
+) -> Plan {
+    transition current {
+        Ownership::Free -> Plan::Compare { caller: caller, exchange: |facs_lock|::acquire(observed) },
+        Ownership::Held { owner, depth } -> reenter(owner, depth, caller, timeout, false),
+        Ownership::LocalOnly { .. } -> Plan::InvalidState
+    }
+}
+
+// Use only for a provider that established the platform has no FACS.
+// A failed mapping or unreadable word cannot select this path.
+public machine acquire_without_facs(
+    current: Ownership,
+    caller: u64,
+    timeout: u16
+) -> Plan {
+    transition current {
+        Ownership::Free -> Plan::Local { next: Ownership::LocalOnly { owner: caller, depth: 1 } },
+        Ownership::LocalOnly { owner, depth } -> reenter(owner, depth, caller, timeout, true),
+        Ownership::Held { .. } -> Plan::InvalidState
+    }
+}
+
+machine reenter(
+    owner: u64,
+    depth: u64,
+    caller: u64,
+    timeout: u16,
+    local_only: bool
+) -> Plan {
+    transition {
+        depth == 0 || depth > 64 -> Plan::InvalidState,
+        owner != caller && timeout == 0 -> Plan::Timeout,
+        owner != caller -> Plan::WaitForOwner { timeout: timeout },
+        depth == 64 -> Plan::Capacity,
+        local_only -> Plan::Local {
+                next: Ownership::LocalOnly { owner: owner, depth: depth + 1 }
+            },
+        _ -> Plan::Local { next: Ownership::Held { owner: owner, depth: depth + 1 } }
+    }
+}
+
+public machine release_without_facs(
+    current: Ownership,
+    caller: u64
+) -> Plan {
+    transition current {
+        Ownership::LocalOnly { owner, depth } ->
+            match {
+                owner != caller || depth == 0 || depth > 64 -> Plan::InvalidState,
+                depth == 1 -> Plan::Local { next: Ownership::Free },
+                _ -> Plan::Local {
+                        next: Ownership::LocalOnly { owner: owner, depth: depth - 1 }
+                    }
+            },
+        _ -> Plan::InvalidState
+    }
+}
+
+public machine release(
+    current: Ownership,
+    caller: u64,
+    observed: u32
+) -> Plan {
+    transition current {
+        Ownership::Free -> Plan::InvalidState,
+        Ownership::LocalOnly { .. } -> Plan::InvalidState,
+        Ownership::Held { owner, depth } -> {
+            transition {
+                owner != caller || depth == 0 || depth > 64 -> Plan::InvalidState,
+                depth > 1 -> Plan::Local { next: Ownership::Held { owner: owner, depth: depth - 1 } },
+                (observed & 2) == 0 -> Plan::InvalidState,
+                _ -> Plan::Compare { caller: caller, exchange: |facs_lock|::release(observed) }
+            }
+        }
+    }
+}
+
+public data Result [copy] {
+    case InvalidState;
+    case Retry;
+    case AwaitFirmware;
+    case Updated(next: Ownership, notify: bool);
+}
+
+// The provider keeps the local mutex across the exchange. A failed compare
+// supplies no new ownership state, even if the proposed word set Owned.
+public machine after_exchange(
+    plan: Plan,
+    matched: bool
+) -> Result {
+    transition plan {
+        Plan::Compare { caller, exchange } -> {
+            transition {
+                !matched -> Result::Retry,
+                exchange.completion == |facs_lock|::Completion::AwaitFirmware -> Result::AwaitFirmware,
+                exchange.completion == |facs_lock|::Completion::Acquired -> Result::Updated {
+                        next: Ownership::Held { owner: caller, depth: 1 },
+                        notify: false
+                    },
+                _ -> Result::Updated {
+                        next: Ownership::Free,
+                        notify: exchange.completion == |facs_lock|::Completion::NotifyFirmware
+                    }
+            }
+        },
+        _ -> Result::InvalidState
+    }
+}

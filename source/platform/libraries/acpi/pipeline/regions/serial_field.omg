@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 sections 5.5.2.4.7 and 20.2.5. Command values are byte offsets.
+use {aml}/field_layout/field_model.omg as fields;
+use {aml}/field_layout/operation_regions.omg as regions;
+
+public data Protocol [copy] {
+    case Quick;
+    case SendReceive;
+    case Byte;
+    case Word;
+    case Block;
+    case ProcessCall;
+    case BlockProcessCall;
+    case Bytes(read_length: u8);
+    case RawBytes(read_length: u8);
+    case RawProcessBytes(read_length: u8);
+}
+public data Address [copy] {
+    case NoCommand;
+    case Command(value: u8);
+}
+public data Description [copy] {
+    case Invalid;
+    case Ready(protocol: Protocol, address: Address);
+}
+
+public machine describe(
+    region: |regions|::Descriptor,
+    field: @|fields|::Field
+) -> Description {
+    let access: |fields|::Access = field.access;
+    transition {
+        !(region.space in |regions|::Space::GenericSerialBus) || region.length != 256 || field.connection in |fields|::Connection::None || access.kind != |fields|::AccessType::Buffer || field.bit_length != 8 || field.bit_offset >= 2048 || field.bit_offset % 8 != 0 ->
+            Description::Invalid,
+        access.extended && access.attribute_mode == 0 -> extended(access.attribute, access.access_length, region.base, field.bit_offset / 8),
+        access.extended -> Description::Invalid,
+        _ ->
+            match access.attribute_mode {
+                0 -> fixed(access.attribute, region.base, field.bit_offset / 8),
+                1 -> extended(11, access.attribute, region.base, field.bit_offset / 8),
+                2 -> extended(14, access.attribute, region.base, field.bit_offset / 8),
+                3 -> extended(15, access.attribute, region.base, field.bit_offset / 8),
+                _ -> Description::Invalid
+            }
+    }
+}
+// ACPI 6.6 section 13.2.3 packs the unshifted slave address and first
+// command into a Word. The extent covers the remaining virtual registers.
+public machine describe_smbus(
+    region: |regions|::Descriptor,
+    field: @|fields|::Field
+) -> Description {
+    let start: u64 = region.base & 255;
+    let access: |fields|::Access = field.access;
+    let offset: u64 = field.bit_offset / 8;
+    transition {
+        !(region.space in |regions|::Space::SmBus) || region.base > 0x7fff || region.length != 256 - start -> Description::Invalid,
+        !(field.connection in |fields|::Connection::None) || access.kind != |fields|::AccessType::Buffer || access.extended || access.attribute_mode != 0 ->
+            Description::Invalid,
+        field.bit_length != 8 || field.bit_offset % 8 != 0 || offset >= region.length -> Description::Invalid,
+        _ -> fixed(access.attribute, start, offset)
+    }
+}
+machine fixed(
+    attribute: u8,
+    base: u64,
+    offset: u64
+) -> Description {
+    transition attribute {
+        2 -> single(Protocol::Quick, base, offset),
+        4 -> single(Protocol::SendReceive, base, offset),
+        6 -> command(Protocol::Byte, base, offset),
+        8 -> command(Protocol::Word, base, offset),
+        10 -> command(Protocol::Block, base, offset),
+        12 -> command(Protocol::ProcessCall, base, offset),
+        13 -> command(Protocol::BlockProcessCall, base, offset),
+        _ -> Description::Invalid
+    }
+}
+machine extended(
+    attribute: u8,
+    length: u8,
+    base: u64,
+    offset: u64
+) -> Description {
+    transition attribute {
+        11 -> command(Protocol::Bytes { read_length: length }, base, offset),
+        14 -> Description::Ready {
+                protocol: Protocol::RawBytes { read_length: length },
+                address: Address::NoCommand
+            },
+        15 -> Description::Ready {
+                protocol: Protocol::RawProcessBytes { read_length: length },
+                address: Address::NoCommand
+            },
+        _ -> Description::Invalid
+    }
+}
+machine single(
+    protocol: Protocol,
+    base: u64,
+    offset: u64
+) -> Description {
+    transition base == 0 && offset == 0 {
+        true -> Description::Ready { protocol: protocol, address: Address::NoCommand },
+        false -> Description::Invalid
+    }
+}
+machine command(
+    protocol: Protocol,
+    base: u64,
+    offset: u64
+) -> Description {
+    transition {
+        offset > 255 -> Description::Invalid,
+        base > 255 - offset -> Description::Invalid,
+        _ -> Description::Ready {
+                protocol: protocol,
+                address: Address::Command { value: (base + offset) as u8 }
+            }
+    }
+}

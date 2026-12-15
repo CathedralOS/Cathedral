@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 §§19.6.2, 19.6.89, 19.6.117. Only mutexes declared directly
+// under an active method belong exclusively to this synchronous invocation.
+use {aml}/model.omg;
+use {aml}/namespace/namespace.omg;
+use {aml}/encoding/bytes.omg;
+use execution_model.omg as exec;
+use names/execution_names.omg;
+use runtime_model.omg;
+use operands/supername_operands.omg;
+use operands/operands.omg;
+use sync/private_sync.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    runtime: @mutable |runtime_model|::Runtime,
+    index: u64,
+    op: |exec|::Operation
+) -> |exec|::ExecutionOutcome
+    requires index < 4
+{
+    let frame: @|exec|::Frame = @runtime.frames[index];
+    // Acquire's two timeout bytes are WordData, even when they resemble opcodes.
+    let width: u64 = match op.opcode == 0x5b23 {
+        true -> 2,
+        false -> 0
+    };
+    let timeout: |model|::Read = |bytes|::read_le(input, frame.end, frame.pc, width);
+    let milliseconds: u64 = timeout.value;
+    let found: |exec|::ValueResult = |supername_operands|::object(store, op.operands[0]);
+    transition {
+        timeout.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(timeout.outcome),
+        milliseconds > 0xffff -> |exec|::ExecutionOutcome::InvalidState,
+        found.outcome != |exec|::ExecutionOutcome::Success -> found.outcome,
+        found.object >= 64 -> |exec|::ExecutionOutcome::InvalidState,
+        _ ->
+            match found.value {
+                |model|::Value::GlobalLock -> request(@mutable runtime.frames[index], |exec|::MutexTarget::FirmwareGlobal, op.opcode, milliseconds as u16),
+                |model|::Value::Mutex { sync_level } -> {
+                    let bit: u64 = 1u64 <<% found.object;
+                    let local: bool = |private_sync|::visible(runtime, bit, 0);
+                    transition {
+                        !local -> {
+                            let primary: |model|::Lookup = |namespace|::primary_name(@store.space, found.object, 0);
+                            let target: |exec|::MutexTarget = |exec|::MutexTarget::Shared {
+                                named: primary.outcome == |model|::Outcome::Success,
+                                path: primary.path,
+                                sync_level: sync_level
+                            };
+                            request(@mutable runtime.frames[index], target, op.opcode, milliseconds as u16)
+                        },
+                        op.opcode == 0x5b27 -> |private_sync|::release(@mutable runtime.locks, found.object),
+                        _ -> acquire(runtime, index, found.object, sync_level, timeout.next)
+                    }
+                },
+                _ -> |exec|::ExecutionOutcome::UnsupportedValue
+            }
+    }
+}
+
+machine request(
+    frame: @mutable |exec|::Frame,
+    target: |exec|::MutexTarget,
+    opcode: u64,
+    timeout: u16
+) -> |exec|::ExecutionOutcome {
+    frame.host_request = match opcode == 0x5b23 {
+        true -> |exec|::HostRequest::MutexAcquire { target: target, timeout: timeout },
+        false -> |exec|::HostRequest::MutexRelease { target: target }
+    };
+    |exec|::ExecutionOutcome::UnresolvedSynchronization
+}
+
+machine acquire(
+    runtime: @mutable |runtime_model|::Runtime,
+    index: u64,
+    id: u64,
+    level: u8,
+    next: u64
+) -> |exec|::ExecutionOutcome
+    requires index < 4
+{
+    mutable locks: |runtime_model|::HeldMutexes = runtime.locks;
+    let entered: |exec|::ExecutionOutcome = |private_sync|::enter(@mutable locks, id, level);
+    transition entered == |exec|::ExecutionOutcome::Success {
+        false -> entered,
+        true -> {
+            let status: |exec|::ExecutionOutcome = |operands|::contribute_integer(@mutable runtime.frames[index], 0);
+            match status == |exec|::ExecutionOutcome::Success {
+                true -> {
+                    runtime.locks = locks;
+                    runtime.frames[index].pc = next;
+                },
+                false -> {}
+            };
+            status
+        }
+    }
+}

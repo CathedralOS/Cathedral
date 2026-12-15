@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Expand a logical IndexField write through the two declared registers. The
+// outer transfer holds only offsets in the indexed space, never a bus address.
+use {execution}/fields/field_request.omg as fields;
+use {aml}/field_layout/field_model.omg;
+use {aml}/field_layout/operation_regions.omg as regions;
+use {field_access}/model.omg as geometry;
+use {field_protocol}/model.omg as protocol;
+use {field_sources}/model.omg as sources;
+use {field_writes}/transfer.omg as write;
+use {field_writes}/transfer_model.omg as tx;
+use {integer_helpers}/integers.omg;
+use fields/indirect_field_request.omg as indirect;
+use regions/linear_field_location.omg as linear;
+use fields/normal_field_read.omg as reads;
+use fields/normal_store_pass.omg as stores;
+
+public data Stage [copy] {
+    case Select;
+    case Data;
+}
+public data Pass [copy] {
+    selector: |fields|::Register;
+    data_register: |fields|::Register;
+    outer: |tx|::WriteTransfer;
+    selection: |tx|::WriteTransfer;
+    writer: |tx|::WriteTransfer;
+    reader: |reads|::Transfer;
+    failed: bool;
+    failure: |tx|::TransferFailure;
+}
+public data Start [copy] {
+    case Unsupported;
+    case InvalidGeometry;
+    case InvalidSource;
+    case SelectorOverflow;
+    case RequiresGlobalLock;
+    case End(total: u64);
+    case Ready(total: u64, pass: Pass);
+}
+public data Progress [copy] {
+    case Finished;
+    case Failed(stage: Stage, reason: |tx|::TransferFailure);
+    case Pending(stage: Stage, operation: u64, region: |regions|::Descriptor, request: |tx|::Request);
+}
+
+public machine begin(
+    request: @|fields|::Request,
+    size: |integers|::IntegerSize,
+    ordinal: u64,
+    correlation: u64
+) -> Start {
+    transition request {
+        |fields|::Request::Index { selector, data_register, field, access } ->
+            match access in |fields|::Access::Read {
+                true -> Start::Unsupported,
+                false ->
+                    match |indirect|::plan(request, size) {
+                        |protocol|::ProtocolResult::SelectorOverflow -> Start::SelectorOverflow,
+                        |protocol|::ProtocolResult::Failure { .. } -> Start::InvalidGeometry,
+                        |protocol|::ProtocolResult::Ready { recipe } ->
+                            match recipe.lock == |geometry|::LockRequirement::UnmetGlobalLock {
+                                true -> Start::RequiresGlobalLock,
+                                false ->
+                                    admit(
+                                        selector,
+                                        data_register,
+                                        field,
+                                        size,
+                                        recipe.outer.region_bytes,
+                                        |stores|::source(access, size, field.bit_length, ordinal),
+                                        correlation
+                                    )
+                            }
+                    }
+            },
+        _ -> Start::Unsupported
+    }
+}
+machine admit(
+    selector: |fields|::Register,
+    reg: |fields|::Register,
+    field: |field_model|::Field,
+    size: |integers|::IntegerSize,
+    extent: u64,
+    source: |sources|::PayloadResult,
+    correlation: u64
+) -> Start {
+    let read: |fields|::Request = |fields|::Request::Normal {
+        region: reg.region,
+        field: reg.field,
+        access: |fields|::Access::Read
+    };
+    transition |reads|::begin(@read, size, correlation) {
+        |reads|::Admission::Ready { transfer,.. } ->
+            match source {
+                |sources|::PayloadResult::Failure { .. } -> Start::InvalidSource,
+                |sources|::PayloadResult::End { total } ->
+                    match |linear|::transfer(selector.region, @selector.field, size) {
+                        |linear|::Location::Located { .. } -> Start::End { total: total },
+                        _ -> Start::InvalidGeometry
+                    },
+                |sources|::PayloadResult::Payload { total, ordinal, length, bytes } -> {
+                    mutable pass: Pass;
+                    pass.selector = selector;
+                    pass.data_register = reg;
+                    pass.reader = transfer;
+                    pass.outer = |write|::begin(|field_model|::DeclarationKind::Field, @field, extent, size, @bytes, length, correlation);
+                    prepare(@mutable pass);
+                    match !pass.failed && (pass.outer.state == |tx|::TransferState::Reading || pass.outer.state == |tx|::TransferState::Writing) {
+                        true -> Start::Ready { total: total, pass: pass },
+                        false -> Start::InvalidGeometry
+                    }
+                }
+            },
+        _ -> Start::InvalidGeometry
+    }
+}
+// Selection is repeated between a logical Preserve read and the resulting
+// write, even when both refer to the same outer offset.
+machine prepare(
+    pass: @mutable Pass
+) {
+    match |write|::progress(@pass.outer) {
+        |tx|::TransferProgress::Pending { request } -> {
+            match |stores|::register_word(pass.selector, request.offset, pass.reader.size, request.correlation) {
+                |stores|::Pass::Ready { transfer,.. } -> {
+                    pass.selection = transfer;
+                },
+                _ -> invalid(pass)
+            };
+            match request.kind {
+                |tx|::RequestKind::Read -> {
+                    pass.reader.count = 0;
+                },
+                |tx|::RequestKind::Write ->
+                    match |stores|::register_word(pass.data_register, request.value, pass.reader.size, request.correlation) {
+                        |stores|::Pass::Ready { transfer,.. } -> {
+                            pass.writer = transfer;
+                        },
+                        _ -> invalid(pass)
+                    }
+            };
+        },
+        _ -> {}
+    };
+}
+machine invalid(
+    pass: @mutable Pass
+) {
+    pass.failed = true;
+    pass.failure = |tx|::TransferFailure::InvalidState;
+}
+
+public machine progress(
+    pass: @Pass
+) -> Progress {
+    transition pass.failed {
+        true -> Progress::Failed { stage: Stage::Data, reason: pass.failure },
+        false ->
+            match |write|::progress(@pass.outer) {
+                |tx|::TransferProgress::Failure { reason,.. } -> Progress::Failed { stage: Stage::Data, reason: reason },
+                |tx|::TransferProgress::Finished { .. } -> Progress::Finished,
+                |tx|::TransferProgress::Pending { request as outer } ->
+                    match |write|::progress(@pass.selection) {
+                        |tx|::TransferProgress::Failure { reason,.. } -> Progress::Failed { stage: Stage::Select, reason: reason },
+                        |tx|::TransferProgress::Pending { request } ->
+                            Progress::Pending {
+                                stage: Stage::Select,
+                                operation: outer.serial,
+                                region: pass.selector.region,
+                                request: request
+                            },
+                        |tx|::TransferProgress::Finished { .. } -> data_progress(pass, outer)
+                    }
+            }
+    }
+}
+machine data_progress(
+    pass: @Pass,
+    outer: |tx|::Request
+) -> Progress {
+    transition outer.kind {
+        |tx|::RequestKind::Write ->
+            match |write|::progress(@pass.writer) {
+                |tx|::TransferProgress::Pending { request } ->
+                    Progress::Pending {
+                        stage: Stage::Data,
+                        operation: outer.serial,
+                        region: pass.data_register.region,
+                        request: request
+                    },
+                |tx|::TransferProgress::Failure { reason,.. } -> Progress::Failed { stage: Stage::Data, reason: reason },
+                _ -> Progress::Failed {
+                        stage: Stage::Data,
+                        reason: |tx|::TransferFailure::InvalidState
+                    }
+            },
+        |tx|::RequestKind::Read ->
+            match |reads|::step(@pass.reader) {
+                |reads|::Step::Pending { request } ->
+                    match request.address >= pass.data_register.region.base {
+                        true ->
+                            Progress::Pending {
+                                stage: Stage::Data,
+                                operation: outer.serial,
+                                region: pass.data_register.region,
+                                request: |tx|::Request {
+                                    kind: |tx|::RequestKind::Read,
+                                    correlation: request.correlation,
+                                    serial: request.index,
+                                    chunk: request.index,
+                                    offset: request.address - pass.data_register.region.base,
+                                    width: request.width,
+                                    value: 0
+                                }
+                            },
+                        false -> Progress::Failed {
+                                stage: Stage::Data,
+                                reason: |tx|::TransferFailure::InvalidState
+                            }
+                    },
+                _ -> Progress::Failed {
+                        stage: Stage::Data,
+                        reason: |tx|::TransferFailure::InvalidState
+                    }
+            }
+    }
+}
+
+public machine complete(
+    pass: @mutable Pass,
+    stage: Stage,
+    operation: u64,
+    reply: |tx|::Completion
+) -> |tx|::Acceptance {
+    transition progress(pass) {
+        Progress::Pending { stage as active, operation as serial, region, request } ->
+            match stage == active && operation == serial {
+                false -> |tx|::Acceptance::Rejected,
+                true ->
+                    match stage {
+                        Stage::Select -> |write|::complete(@mutable pass.selection, reply),
+                        Stage::Data ->
+                            match pass.outer.request.kind {
+                                |tx|::RequestKind::Read -> complete_read(pass, request, reply),
+                                |tx|::RequestKind::Write -> {
+                                    let outer: |tx|::Request = pass.outer.request;
+                                    let accepted: |tx|::Acceptance = |write|::complete(@mutable pass.writer, reply);
+                                    match accepted == |tx|::Acceptance::Accepted && pass.writer.state == |tx|::TransferState::Finished {
+                                        true -> next(pass, |tx|::Completion::Written { request: outer }),
+                                        false -> {}
+                                    };
+                                    accepted
+                                }
+                            }
+                    }
+            },
+        _ -> |tx|::Acceptance::Rejected
+    }
+}
+machine complete_read(
+    pass: @mutable Pass,
+    expected: |tx|::Request,
+    reply: |tx|::Completion
+) -> |tx|::Acceptance {
+    transition reply {
+        |tx|::Completion::Word { request, value } ->
+            match |write|::same_request(expected, request) {
+                true -> supply(pass, value),
+                false -> |tx|::Acceptance::Rejected
+            },
+        |tx|::Completion::Failure { request, cause } ->
+            match |write|::same_request(expected, request) {
+                true -> {
+                    pass.failed = true;
+                    pass.failure = |tx|::TransferFailure::Provider { cause: cause };
+                    |tx|::Acceptance::Accepted
+                },
+                false -> |tx|::Acceptance::Rejected
+            },
+        _ -> |tx|::Acceptance::Rejected
+    }
+}
+machine supply(
+    pass: @mutable Pass,
+    value: u64
+) -> |tx|::Acceptance {
+    let outer: |tx|::Request = pass.outer.request;
+    transition |reads|::step(@pass.reader) {
+        |reads|::Step::Pending { request } ->
+            match |reads|::accept(@mutable pass.reader, request, value) {
+                false -> |tx|::Acceptance::Rejected,
+                true -> {
+                    match |reads|::step(@pass.reader) {
+                        |reads|::Step::Integer { value as word } -> next(pass, |tx|::Completion::Word { request: outer, value: word }),
+                        |reads|::Step::Buffer { length, bytes } -> {
+                            let low: |integers|::IntegerResult = |reads|::low_word(@bytes, length);
+                            match low.error == 0 {
+                                true -> next(pass, |tx|::Completion::Word { request: outer, value: low.value }),
+                                false -> invalid(pass)
+                            };
+                        },
+                        |reads|::Step::Invalid -> invalid(pass),
+                        _ -> {}
+                    };
+                    |tx|::Acceptance::Accepted
+                }
+            },
+        _ -> |tx|::Acceptance::Rejected
+    }
+}
+machine next(
+    pass: @mutable Pass,
+    reply: |tx|::Completion
+) {
+    match |write|::complete(@mutable pass.outer, reply) {
+        |tx|::Acceptance::Accepted -> prepare(pass),
+        |tx|::Acceptance::Rejected -> invalid(pass)
+    };
+}

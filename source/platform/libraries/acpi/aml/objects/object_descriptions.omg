@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Modified type-label component from rust-osdev/acpi do_concat/resolve_as_string,
+// pin 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5. Copyright 2018 Isaac Woods.
+// ACPI 6.6 Table 19.31 and the separate pinned string resolver.
+use objects/object_types.omg as types;
+use objects/object_references.omg;
+use operators/object_numeric_strings.omg as numeric;
+use namespace/name_text.omg;
+use {integer_helpers}/integers.omg;
+use {integer_helpers}/string_numbers.omg;
+use {integer_helpers}/conversions.omg;
+use model.omg;
+use operators/object_conversions.omg;
+public data Description [copy] {
+    case Failure(reason: |object_conversions|::ConversionFailure);
+    case String(length: u64, bytes: [u8; 256]);
+}
+// Direct labels never inspect a payload or resolve a reference.
+public machine describe(
+    store: @|model|::ObjectStore,
+    object: u64
+) -> Description {
+    let count: u64 = store.space.object_count;
+    transition count <= 64 && object < count && object < 64 {
+        true -> describe_type(|types|::raw_type(store.space.objects[object].value)),
+        _ -> Description::Failure {
+                reason: |object_conversions|::ConversionFailure::InvalidState
+            }
+    }
+}
+public machine describe_type(
+    kind: |types|::ObjectType
+) -> Description {
+    transition kind {
+        |types|::ObjectType::Uninitialized -> label("[Uninitialized Object]"),
+        |types|::ObjectType::Package -> label("[Package]"),
+        |types|::ObjectType::FieldUnit -> label("[Field]"),
+        |types|::ObjectType::BufferField -> label("[Buffer Field]"),
+        |types|::ObjectType::Device -> label("[Device]"),
+        |types|::ObjectType::Event -> label("[Event]"),
+        |types|::ObjectType::Method -> label("[Control Method]"),
+        |types|::ObjectType::Mutex -> label("[Mutex]"),
+        |types|::ObjectType::OpRegion -> label("[Operation Region]"),
+        |types|::ObjectType::PowerResource -> label("[Power Resource]"),
+        |types|::ObjectType::Processor -> label("[Processor]"),
+        |types|::ObjectType::ThermalZone -> label("[Thermal Zone]"),
+        |types|::ObjectType::Debug -> label("[Debug Object]"),
+        |types|::ObjectType::RawDataBuffer -> label("[Raw Data Buffer]"),
+        _ -> Description::Failure {
+                reason: |object_conversions|::ConversionFailure::UnsupportedValue
+            }
+    }
+}
+machine label(
+    text: @[u8]
+) -> Description {
+    mutable output: [u8; 256];
+    transition text.length <= 256 {
+        true -> {
+            copy(text, @mutable output, 0);
+            Description::String { length: text.length, bytes: output }
+        },
+        false -> Description::Failure { reason: |object_conversions|::ConversionFailure::Capacity }
+    }
+}
+machine copy(
+    text: @[u8],
+    output: @mutable [u8; 256],
+    index: u64
+)
+    requires index <= text.length && text.length <= 256
+    terminates by text.length - index
+{
+    transition index < text.length && index < 256 {
+        true -> {
+            output[index] = text[index];
+            copy(text, output, index + 1)
+        },
+        false -> {}
+    }
+}
+
+// The pinned helper unwraps ID references but prints lexical package names
+// as written. It does not evaluate methods or read region fields.
+public machine resolve_as_string(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    object: u64
+) -> Description {
+    let resolved: |model|::ReferenceState = |object_references|::unwrap_all(@store.space, object, 64);
+    let id: u64 = resolved.object;
+    transition {
+        resolved.outcome == |model|::Outcome::ReferenceCycle -> Description::Failure {
+                reason: |object_conversions|::ConversionFailure::ReferenceCycle
+            },
+        resolved.outcome == |model|::Outcome::WorkLimit -> Description::Failure { reason: |object_conversions|::ConversionFailure::WorkLimit },
+        resolved.outcome == |model|::Outcome::Success && id < 64 && id < store.space.object_count -> {
+            let value: |model|::Value = store.space.objects[id].value;
+            transition value {
+                |model|::Value::Integer { number } -> decimal(number),
+                |model|::Value::NameReference { name, scope } -> path(name),
+                |model|::Value::String { string_storage } -> text(input, length, unit, store, id),
+                |model|::Value::Buffer { buffer_storage } -> text(input, length, unit, store, id),
+                _ -> describe_type(|types|::raw_type(value))
+            }
+        },
+        _ -> Description::Failure {
+                reason: |object_conversions|::ConversionFailure::InvalidState
+            }
+    }
+    machine decimal(
+        number: u64
+    ) -> Description {
+        transition |numeric|::from_integer(number, |integers|::IntegerSize::EightBytes, |string_numbers|::NumberFormat::Decimal) {
+            |numeric|::NumericStringResult::String { length, bytes } -> Description::String { length: length, bytes: bytes },
+            |numeric|::NumericStringResult::Failure { reason } -> Description::Failure { reason: reason }
+        }
+    }
+    machine path(
+        name: |model|::Path
+    ) -> Description {
+        transition |name_text|::format(name) {
+            |name_text|::TextResult::Text { length, bytes } -> Description::String { length: length, bytes: bytes },
+            _ -> Description::Failure { reason: |object_conversions|::ConversionFailure::Encoding }
+        }
+    }
+    machine text(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64
+    ) -> Description {
+        let result: |object_conversions|::ConversionResult = |object_conversions|::to_buffer(
+            input,
+            length,
+            unit,
+            store,
+            object,
+            |integers|::IntegerSize::EightBytes,
+            |object_conversions|::BufferRule::PinnedObjectBytes
+        );
+        transition result {
+            |object_conversions|::ConversionResult::Bytes { length as count, bytes } -> ascii(@bytes, count),
+            |object_conversions|::ConversionResult::Failure { reason } -> Description::Failure { reason: reason },
+            _ -> Description::Failure {
+                    reason: |object_conversions|::ConversionFailure::InvalidState
+                }
+        }
+    }
+    machine ascii(
+        bytes: @[u8; 256],
+        count: u64
+    ) -> Description {
+        // A prefix ending at NUL would silently discard part of a Buffer.
+        mutable output: [u8; 256];
+        let result: |integers|::IntegerResult = |conversions|::buffer_to_string(bytes, count, count, @mutable output);
+        transition result.error == 0 && result.value == count {
+            true -> Description::String { length: count, bytes: output },
+            false -> Description::Failure { reason: |object_conversions|::ConversionFailure::Encoding }
+        }
+    }
+}

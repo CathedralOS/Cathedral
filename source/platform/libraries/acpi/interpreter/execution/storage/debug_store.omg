@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Detach the scalar or byte payload while the method's local objects exist.
+use {aml}/model.omg;
+use {aml}/storage/byte_storage.omg;
+use execution_model.omg as exec;
+use targets/generic_values.omg;
+use storage/debug_package.omg;
+
+public machine integer(
+    frame: @mutable |exec|::Frame,
+    number: u64
+) -> |exec|::ExecutionOutcome {
+    frame.host_request = |exec|::HostRequest::DebugInteger { number: number };
+    |exec|::ExecutionOutcome::UnresolvedService
+}
+
+public machine capture(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |exec|::Frame,
+    operand: |exec|::Operand
+) -> |exec|::ExecutionOutcome {
+    let source: |exec|::ValueResult = |generic_values|::read_value(store, operand);
+    transition {
+        source.outcome != |exec|::ExecutionOutcome::Success -> |exec|::ExecutionOutcome::UnresolvedService,
+        _ ->
+            match source.value {
+                |model|::Value::Integer { number } -> integer(frame, number),
+                |model|::Value::Package { first, count } -> |debug_package|::capture(input, store, frame, source.object),
+                |model|::Value::String { string_storage } -> bytes(input, store, frame, source),
+                |model|::Value::Buffer { buffer_storage } -> bytes(input, store, frame, source),
+                _ -> |exec|::ExecutionOutcome::UnresolvedService
+            }
+    }
+}
+
+machine bytes(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |exec|::Frame,
+    source: |exec|::ValueResult
+) -> |exec|::ExecutionOutcome {
+    let value: |byte_storage|::ByteRead = |generic_values|::byte_snapshot(input, frame.source_length, frame.body.unit, store, source);
+    transition value.outcome == |byte_storage|::ByteOutcome::Success && value.length <= 256 {
+        true -> detached(frame, value.kind == |byte_storage|::ByteKind::String, value.length, value.bytes),
+        false -> |exec|::ExecutionOutcome::UnresolvedService
+    }
+}
+
+public machine detached(
+    frame: @mutable |exec|::Frame,
+    string: bool,
+    length: u64,
+    bytes: [u8; 256]
+) -> |exec|::ExecutionOutcome
+    requires length <= 256
+{
+    frame.host_request = |exec|::HostRequest::DebugBytes { string: string, length: length, bytes: bytes };
+    |exec|::ExecutionOutcome::UnresolvedService
+}

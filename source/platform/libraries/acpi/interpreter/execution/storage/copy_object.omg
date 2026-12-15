@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// CopyObject retains the destination identity and contributes the source.
+// Package members are detached before the staged write becomes visible.
+use {aml}/model.omg;
+use {aml}/operators/object_conversions.omg as convert;
+use {integer_helpers}/integers.omg;
+use execution_model.omg as exec;
+use targets/generic_target_bridge.omg as writer;
+use targets/generic_targets.omg as targets;
+use targets/generic_values.omg as values;
+use storage/indexed_store.omg;
+use storage/named_store.omg;
+use operands/operands.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |exec|::Frame,
+    target: |exec|::Target,
+    source: |exec|::Operand
+) -> |exec|::ExecutionOutcome {
+    let found: |exec|::ValueResult = |values|::read_value(store, source);
+    transition found.outcome == |exec|::ExecutionOutcome::Success && found.value in |model|::Value::Package {
+        true -> package(input, store, frame, target, source, found.object, source),
+        false -> {
+            let wrote: |exec|::ExecutionOutcome = |writer|::write_generic_target(input, store, frame, target, source, true);
+            transition wrote == |exec|::ExecutionOutcome::Success {
+                true -> |operands|::contribute_operand(frame, source),
+                false -> wrote
+            }
+        }
+    }
+}
+
+// Store only replaces the type of a private cell or an indexed element.
+// Named primitive destinations keep their own conversion rules.
+machine accepts_package_store(
+    store: @|model|::ObjectStore,
+    target: |exec|::Target
+) -> bool {
+    transition target {
+        |exec|::Target::Local { local_index } -> true,
+        |exec|::Target::Argument { argument_index } -> true,
+        |exec|::Target::Indexed { reference, byte_field } -> !byte_field,
+        |exec|::Target::Named { object_id } -> {
+            transition object_id < store.space.object_count && object_id < 64 {
+                true ->
+                    match store.space.objects[object_id].value {
+                        |model|::Value::Package { first, count } -> true,
+                        |model|::Value::Uninitialized -> true,
+                        _ -> false
+                    },
+                false -> false
+            }
+        },
+        _ -> false
+    }
+}
+machine package(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |exec|::Frame,
+    target: |exec|::Target,
+    source: |exec|::Operand,
+    root: u64,
+    contribution: |exec|::Operand
+) -> |exec|::ExecutionOutcome {
+    mutable staged: |model|::ObjectStore = $store;
+    mutable next: |exec|::Frame = $frame;
+    let wrote: |exec|::ExecutionOutcome = |writer|::write_generic_target(input, @mutable staged, @mutable next, target, source, true);
+    transition wrote == |exec|::ExecutionOutcome::Success {
+        false -> wrote,
+        true -> {
+            let destination: |exec|::OperandResult = match target {
+                |exec|::Target::Indexed { reference, byte_field } -> |indexed_store|::selected(store, reference, byte_field),
+                _ -> |targets|::read_generic_target(@staged, @next, target)
+            };
+            let detached: |exec|::ExecutionOutcome = detach(input, store, @mutable staged, frame, root, destination);
+            let result: |exec|::ExecutionOutcome = match detached == |exec|::ExecutionOutcome::Success {
+                true -> |operands|::contribute_operand(@mutable next, contribution),
+                false -> detached
+            };
+            transition result == |exec|::ExecutionOutcome::Success {
+                true -> {
+                    $store = staged;
+                    $frame = next;
+                    result
+                },
+                false -> result
+            }
+        }
+    }
+}
+
+// New member IDs are also the work queue. Each package reserves consecutive
+// sibling slots, so nested allocations cannot change a sibling's next link.
+data Member [copy] {
+    source: u64;
+    ancestors: u64;
+}
+machine detach(
+    input: @[u8; 1024],
+    original: @|model|::ObjectStore,
+    staged: @mutable |model|::ObjectStore,
+    frame: @|exec|::Frame,
+    root: u64,
+    destination: |exec|::OperandResult
+) -> |exec|::ExecutionOutcome {
+    transition destination.operand {
+        |exec|::Operand::Object { object_id } -> {
+            let first: u64 = staged.space.object_count;
+            mutable queue: [Member; 64];
+            transition destination.outcome == |exec|::ExecutionOutcome::Success && first <= 64 && object_id < first && object_id < 64 && root < 64 {
+                true -> {
+                    let value: |model|::Value = staged.space.objects[object_id].value;
+                    let status: |exec|::ExecutionOutcome = expand(original, staged, @mutable queue, object_id, value, (1 as u64) << root);
+                    transition status == |exec|::ExecutionOutcome::Success {
+                        true -> drain(input, original, staged, frame, @mutable queue, first),
+                        false -> status
+                    }
+                },
+                false -> |exec|::ExecutionOutcome::InvalidState
+            }
+        },
+        _ -> |exec|::ExecutionOutcome::InvalidState
+    }
+}
+
+machine drain(
+    input: @[u8; 1024],
+    original: @|model|::ObjectStore,
+    staged: @mutable |model|::ObjectStore,
+    frame: @|exec|::Frame,
+    queue: @mutable [Member; 64],
+    id: u64
+) -> |exec|::ExecutionOutcome
+    requires id <= 64
+    terminates by 64 - id
+{
+    transition {
+        id == staged.space.object_count -> |exec|::ExecutionOutcome::Success,
+        id < staged.space.object_count && id < 64 -> {
+            let item: Member = queue[id];
+            let status: |exec|::ExecutionOutcome = member(input, original, staged, frame, queue, id, item);
+            transition status == |exec|::ExecutionOutcome::Success {
+                true -> drain(input, original, staged, frame, queue, id + 1),
+                false -> status
+            }
+        },
+        _ -> |exec|::ExecutionOutcome::InvalidState
+    }
+}
+machine member(
+    input: @[u8; 1024],
+    original: @|model|::ObjectStore,
+    staged: @mutable |model|::ObjectStore,
+    frame: @|exec|::Frame,
+    queue: @mutable [Member; 64],
+    id: u64,
+    item: Member
+) -> |exec|::ExecutionOutcome
+    requires id < 64
+{
+    let src: u64 = item.source;
+    transition src < original.space.object_count && src < 64 {
+        false -> |exec|::ExecutionOutcome::InvalidState,
+        true -> {
+            let value: |model|::Value = original.space.objects[src].value;
+            let mask: u64 = (1 as u64) << src;
+            transition {
+                (item.ancestors & mask) != 0 -> |exec|::ExecutionOutcome::ReferenceCycle,
+                value in |model|::Value::Package -> expand(original, staged, queue, id, value, item.ancestors | mask),
+                value in |model|::Value::Buffer || value in |model|::Value::String ->
+                    copy_bytes(input, original, staged, frame, id, src, value in |model|::Value::String),
+                _ -> plain(original, staged, id, value)
+            }
+        }
+    }
+}
+// Object references keep their target identity. Copying them does not
+// perform a namespace lookup or a field, method or service operation.
+machine plain(
+    original: @|model|::ObjectStore,
+    staged: @mutable |model|::ObjectStore,
+    id: u64,
+    value: |model|::Value
+) -> |exec|::ExecutionOutcome
+    requires id < 64
+{
+    let status: |exec|::ExecutionOutcome = match value {
+        |model|::Value::Uninitialized -> |exec|::ExecutionOutcome::Success,
+        |model|::Value::Integer { number } -> |exec|::ExecutionOutcome::Success,
+        |model|::Value::NameReference { name, scope } -> |exec|::ExecutionOutcome::Success,
+        |model|::Value::Reference { kind, object_id } ->
+            match object_id < original.space.object_count {
+                true -> |exec|::ExecutionOutcome::Success,
+                false -> |exec|::ExecutionOutcome::InvalidState
+            },
+        _ -> |exec|::ExecutionOutcome::UnsupportedValue
+    };
+    transition status == |exec|::ExecutionOutcome::Success {
+        true -> {
+            staged.space.objects[id].value = value;
+            status
+        },
+        false -> status
+    }
+}
+machine copy_bytes(
+    input: @[u8; 1024],
+    original: @|model|::ObjectStore,
+    staged: @mutable |model|::ObjectStore,
+    frame: @|exec|::Frame,
+    id: u64,
+    src: u64,
+    string: bool
+) -> |exec|::ExecutionOutcome
+    requires id < 64
+{
+    let result: |convert|::ConversionResult = |convert|::to_buffer(
+        input,
+        frame.source_length,
+        frame.body.unit,
+        original,
+        src,
+        |integers|::IntegerSize::EightBytes,
+        |convert|::BufferRule::PinnedObjectBytes
+    );
+    transition result {
+        |convert|::ConversionResult::Bytes { length, bytes } -> {
+            let payload: |model|::Value = match string {
+                true -> |model|::Value::String {
+                        string_storage: |model|::StringStorage::Owned { string_owner: id }
+                    },
+                false -> |model|::Value::Buffer {
+                        buffer_storage: |model|::BufferStorage::Owned { buffer_owner: id }
+                    }
+            };
+            staged.space.objects[id].value = payload;
+            staged.bytes.blocks[id] = |model|::ByteBlock { initialized: true, length: length, bytes: bytes };
+            |exec|::ExecutionOutcome::Success
+        },
+        |convert|::ConversionResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
+        _ -> |exec|::ExecutionOutcome::InvalidState
+    }
+}
+machine expand(
+    original: @|model|::ObjectStore,
+    staged: @mutable |model|::ObjectStore,
+    queue: @mutable [Member; 64],
+    id: u64,
+    value: |model|::Value,
+    ancestors: u64
+) -> |exec|::ExecutionOutcome
+    requires id < 64
+{
+    transition value {
+        |model|::Value::Package { first, count } -> {
+            let start: u64 = staged.space.object_count;
+            transition {
+                start > 64 || count > 64 -> |exec|::ExecutionOutcome::InvalidState,
+                count > 64 - start -> |exec|::ExecutionOutcome::Capacity,
+                _ -> {
+                    let head: u64 = match count == 0 {
+                        true -> 0,
+                        false -> start
+                    };
+                    staged.space.objects[id].value = |model|::Value::Package { first: head, count: count };
+                    reserve(original, staged, queue, first, count, ancestors)
+                }
+            }
+        },
+        _ -> |exec|::ExecutionOutcome::InvalidState
+    }
+}
+machine reserve(
+    original: @|model|::ObjectStore,
+    staged: @mutable |model|::ObjectStore,
+    queue: @mutable [Member; 64],
+    src: u64,
+    remaining: u64,
+    ancestors: u64
+) -> |exec|::ExecutionOutcome
+    terminates by remaining
+{
+    let id: u64 = staged.space.object_count;
+    transition {
+        remaining == 0 -> |exec|::ExecutionOutcome::Success,
+        src >= original.space.object_count || src >= 64 || id >= 64 -> |exec|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let child: |model|::Object = original.space.objects[src];
+            let more: bool = remaining > 1;
+            transition child.has_next == more {
+                false -> |exec|::ExecutionOutcome::InvalidState,
+                true -> {
+                    let next: u64 = match more {
+                        true -> id + 1,
+                        false -> 0
+                    };
+                    mutable empty: |model|::ByteBlock;
+                    staged.space.objects[id] = |model|::Object {
+                        value: |model|::Value::Uninitialized,
+                        has_next: more,
+                        next: next
+                    };
+                    staged.bytes.blocks[id] = empty;
+                    queue[id] = Member { source: src, ancestors: ancestors };
+                    staged.space.object_count = id + 1;
+                    reserve(original, staged, queue, child.next, remaining - 1, ancestors)
+                }
+            }
+        }
+    }
+}

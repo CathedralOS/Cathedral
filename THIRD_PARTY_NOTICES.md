@@ -3,7 +3,7 @@
 Cathedral preserves `MIT OR Apache-2.0` for translations of the pinned
 rust-osdev projects below. Either license may be selected by recipients. This
 record describes the upstream grants and the port lane; it does not assert
-that every listed project has already been translated. Each package's `PORT.md`
+that every listed project has already been translated. Each [hardware port record](wiki/history/hardware/index.md)
 identifies the files actually derived from upstream, their modifications, and
 verification state. Independent Cathedral code and primary-specification facts
 remain distinguished from those translations.
@@ -77,7 +77,7 @@ as the following, adjusted to the actual upstream path and pin:
 SPDX-License-Identifier: MIT OR Apache-2.0
 Derived from <upstream URL>, revision <exact pin>, <upstream path>.
 Modified for Cathedral: translated from Rust to Omega; <actual deviations>.
-See PORT.md and THIRD_PARTY_NOTICES.md for provenance and license texts.
+See wiki/history/hardware/ and THIRD_PARTY_NOTICES.md for provenance and license texts.
 ```
 
 Use the target format's comment syntax. For fixtures without comments, keep the

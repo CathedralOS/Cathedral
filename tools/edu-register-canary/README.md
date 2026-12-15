@@ -886,7 +886,7 @@ page. Reading this register is a prerequisite for using a local xAPIC MMIO
 EOI on the bootstrap processor. The standalone EFI check reads selector
 `0x1b` once. It expects global enable, the bootstrap processor bit, x2APIC
 disabled and the supported q35 page at `0xfee00000`. Its EFI status is zero
-for that combination and EFI_UNSUPPORTED otherwise. [Mode check](apic-mode/main.omg) · [Register facts](../../source/platform/drivers/facts/local_apic.omg)
+for that combination and EFI_UNSUPPORTED otherwise. [Mode check](apic-mode/main.omg) · [Register facts](../../source/platform/drivers/facts/pc/local_apic.omg)
 
 ```sh
 omega --target uefi_x86_64 --build-dir build/edu-apic-mode tools/edu-register-canary/apic-mode/build.omg

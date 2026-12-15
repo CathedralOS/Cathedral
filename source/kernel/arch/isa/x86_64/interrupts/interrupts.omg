@@ -6,9 +6,9 @@
 // side from selecting one analysis class while IDT/TSS materialization writes
 // a different IST index.
 
-use {facts}/x86_exception_vectors.omg;
-use {facts}/x86_idt_gate.omg;
-use {facts}/x86_interrupt_stacks.omg;
+use {facts}/interrupts/x86_exception_vectors.omg;
+use {facts}/interrupts/x86_idt_gate.omg;
+use {facts}/interrupts/x86_interrupt_stacks.omg;
 use {std}/calling.omg;
 
 // The complete pre-timer exception floor is deliberately fatal. Later
@@ -26,7 +26,8 @@ public data X86BootstrapExceptionDisposition {
 // retains the source-authored frame category without resolving CPU-profile-
 // dependent vectors or selecting a normalization plan.
 public data X86BootstrapExceptionEntryPolicy
-requires self.vector <= 31 && self.ist_index <= 7 {
+    requires self.vector <= 31 && self.ist_index <= 7
+{
     vector: u8;
     stack: |calling|::EntryStack;
     ist_index: u8;
@@ -39,7 +40,8 @@ requires self.vector <= 31 && self.ist_index <= 7 {
 // data: `entry` and `selector` inside `gate` have not yet been vouched for by
 // the admitted-root resolver or the boot-selected code-segment fact.
 public data X86BootstrapExceptionGateCandidate
-requires 0 <= self.vector && self.vector <= 31 {
+    requires 0 <= self.vector && self.vector <= 31
+{
     vector: u8;
     gate: |x86_idt_gate|::X86IdtGate;
     delivery: |x86_exception_vectors|::X86ExceptionDeliveryShape;
@@ -76,22 +78,29 @@ public data X86BootstrapExceptionTablePolicyCheck {
 public machine x86_bootstrap_exception_entry_policy(
     vector: u8
 ) -> X86BootstrapExceptionEntryPolicy
-requires 0 <= vector && vector <= 31 {
+    requires 0 <= vector && vector <= 31
+{
     transition vector == |x86_exception_vectors|::X86_EXCEPTION_NON_MASKABLE_INTERRUPT {
         true -> dedicated(vector, |x86_interrupt_stacks|::X86_NMI_STACK),
         _ -> double_fault(vector)
     }
 
-    machine double_fault(vector: u8) -> X86BootstrapExceptionEntryPolicy
-    requires 0 <= vector && vector <= 31 {
+    machine double_fault(
+        vector: u8
+    ) -> X86BootstrapExceptionEntryPolicy
+        requires 0 <= vector && vector <= 31
+    {
         transition vector == |x86_exception_vectors|::X86_EXCEPTION_DOUBLE_FAULT {
             true -> dedicated(vector, |x86_interrupt_stacks|::X86_DOUBLE_FAULT_STACK),
             _ -> machine_check(vector)
         }
     }
 
-    machine machine_check(vector: u8) -> X86BootstrapExceptionEntryPolicy
-    requires 0 <= vector && vector <= 31 {
+    machine machine_check(
+        vector: u8
+    ) -> X86BootstrapExceptionEntryPolicy
+        requires 0 <= vector && vector <= 31
+    {
         transition vector == |x86_exception_vectors|::X86_EXCEPTION_MACHINE_CHECK {
             true -> dedicated(vector, |x86_interrupt_stacks|::X86_MACHINE_CHECK_STACK),
             _ -> current_stack(vector)
@@ -102,24 +111,28 @@ requires 0 <= vector && vector <= 31 {
         vector: u8,
         selected: |x86_interrupt_stacks|::X86IstStackClass
     ) -> X86BootstrapExceptionEntryPolicy
-    requires 0 <= vector && vector <= 31 {
+        requires 0 <= vector && vector <= 31
+    {
         X86BootstrapExceptionEntryPolicy {
             vector: vector,
             stack: |calling|::EntryStack::Dedicated { class: selected.stack_class },
             ist_index: selected.ist_index,
             delivery: |x86_exception_vectors|::x86_exception_delivery_shape(vector),
-            disposition: X86BootstrapExceptionDisposition::FatalDiagnostic,
+            disposition: X86BootstrapExceptionDisposition::FatalDiagnostic
         }
     }
 
-    machine current_stack(vector: u8) -> X86BootstrapExceptionEntryPolicy
-    requires 0 <= vector && vector <= 31 {
+    machine current_stack(
+        vector: u8
+    ) -> X86BootstrapExceptionEntryPolicy
+        requires 0 <= vector && vector <= 31
+    {
         X86BootstrapExceptionEntryPolicy {
             vector: vector,
             stack: |calling|::EntryStack::Interrupted,
             ist_index: 0,
             delivery: |x86_exception_vectors|::x86_exception_delivery_shape(vector),
-            disposition: X86BootstrapExceptionDisposition::FatalDiagnostic,
+            disposition: X86BootstrapExceptionDisposition::FatalDiagnostic
         }
     }
 }
@@ -131,12 +144,12 @@ public machine x86_validate_bootstrap_exception_gate_policy(
     expected_vector: u8,
     candidate: X86BootstrapExceptionGateCandidate
 ) -> X86BootstrapExceptionGatePolicyCheck
-requires 0 <= expected_vector && expected_vector <= 31 {
+    requires 0 <= expected_vector && expected_vector <= 31
+{
     // Derive the policy internally from the requested table slot; callers
     // cannot obtain consistency merely by supplying a matching invented
     // policy record.
-    let policy: X86BootstrapExceptionEntryPolicy =
-        x86_bootstrap_exception_entry_policy(expected_vector);
+    let policy: X86BootstrapExceptionEntryPolicy = x86_bootstrap_exception_entry_policy(expected_vector);
     transition candidate.vector == policy.vector {
         true -> check_ist(policy, candidate),
         _ -> reject()
@@ -193,12 +206,11 @@ requires 0 <= expected_vector && expected_vector <= 31 {
     machine accept(
         candidate: X86BootstrapExceptionGateCandidate
     ) -> X86BootstrapExceptionGatePolicyCheck {
-        X86BootstrapExceptionGatePolicyCheck::PolicyConsistent {
-            candidate: candidate,
-        }
+        X86BootstrapExceptionGatePolicyCheck::PolicyConsistent { candidate: candidate }
     }
 
-    machine reject() -> X86BootstrapExceptionGatePolicyCheck {
+    machine reject(
+    ) -> X86BootstrapExceptionGatePolicyCheck {
         X86BootstrapExceptionGatePolicyCheck::Rejected
     }
 }
@@ -221,24 +233,16 @@ machine x86_scan_bootstrap_exception_table_policy(
     remaining: u64,
     valid_so_far: bool
 ) -> X86BootstrapExceptionTablePolicyCheck
-requires 1 <= remaining && remaining <= 32
-terminates by remaining
+    requires 1 <= remaining && remaining <= 32
+    terminates by remaining
 {
     let expected_vector: u64 = 32 - remaining;
     let vector: u8 = expected_vector as u8;
-    let policy: X86BootstrapExceptionEntryPolicy =
-        x86_bootstrap_exception_entry_policy(vector);
-    let entry_valid: bool = x86_bootstrap_exception_gate_matches_policy(
-        @candidate.entries[expected_vector],
-        @policy
-    );
+    let policy: X86BootstrapExceptionEntryPolicy = x86_bootstrap_exception_entry_policy(vector);
+    let entry_valid: bool = x86_bootstrap_exception_gate_matches_policy(@candidate.entries[expected_vector], @policy);
     let still_valid: bool = valid_so_far && entry_valid;
     transition remaining > 1 {
-        true -> x86_scan_bootstrap_exception_table_policy(
-            candidate,
-            remaining - 1,
-            still_valid
-        ),
+        true -> x86_scan_bootstrap_exception_table_policy(candidate, remaining - 1, still_valid),
         _ -> settle_table(candidate, still_valid)
     }
 
@@ -258,7 +262,8 @@ terminates by remaining
         X86BootstrapExceptionTablePolicyCheck::PolicyConsistent { candidate: candidate }
     }
 
-    machine reject_table() -> X86BootstrapExceptionTablePolicyCheck {
+    machine reject_table(
+    ) -> X86BootstrapExceptionTablePolicyCheck {
         X86BootstrapExceptionTablePolicyCheck::Rejected
     }
 }
@@ -316,7 +321,8 @@ machine x86_bootstrap_exception_gate_matches_policy(
         entry.gate.reserved == |x86_idt_gate|::RESERVED_ZERO
     }
 
-    machine reject() -> bool {
+    machine reject(
+    ) -> bool {
         false
     }
 }
@@ -340,12 +346,13 @@ public data X86BootstrapStackClassSetPolicyCheck {
 // Author the complete role-to-class policy once. Later stack provisioning and
 // TSS materialization consume the same record rather than independently
 // pairing analysis classes with hardware IST indices.
-public machine x86_bootstrap_stack_class_set() -> X86BootstrapStackClassSet {
+public machine x86_bootstrap_stack_class_set(
+) -> X86BootstrapStackClassSet {
     X86BootstrapStackClassSet {
         double_fault: |x86_interrupt_stacks|::X86_DOUBLE_FAULT_STACK,
         nmi: |x86_interrupt_stacks|::X86_NMI_STACK,
         machine_check: |x86_interrupt_stacks|::X86_MACHINE_CHECK_STACK,
-        maskable_irq: |x86_interrupt_stacks|::X86_MASKABLE_IRQ_STACK,
+        maskable_irq: |x86_interrupt_stacks|::X86_MASKABLE_IRQ_STACK
     }
 }
 
@@ -355,15 +362,10 @@ public machine x86_validate_bootstrap_stack_class_set(
     candidate: X86BootstrapStackClassSet
 ) -> X86BootstrapStackClassSetPolicyCheck {
     let expected: X86BootstrapStackClassSet = x86_bootstrap_stack_class_set();
-    let consistent: bool =
-        candidate.double_fault.stack_class == expected.double_fault.stack_class &&
-        candidate.double_fault.ist_index == expected.double_fault.ist_index &&
-        candidate.nmi.stack_class == expected.nmi.stack_class &&
-        candidate.nmi.ist_index == expected.nmi.ist_index &&
-        candidate.machine_check.stack_class == expected.machine_check.stack_class &&
-        candidate.machine_check.ist_index == expected.machine_check.ist_index &&
-        candidate.maskable_irq.stack_class == expected.maskable_irq.stack_class &&
-        candidate.maskable_irq.ist_index == expected.maskable_irq.ist_index;
+    let consistent: bool = candidate.double_fault.stack_class == expected.double_fault.stack_class && candidate.double_fault.ist_index == expected.double_fault.ist_index
+        && candidate.nmi.stack_class == expected.nmi.stack_class && candidate.nmi.ist_index == expected.nmi.ist_index && candidate.machine_check.stack_class == expected.machine_check.stack_class
+        && candidate.machine_check.ist_index == expected.machine_check.ist_index && candidate.maskable_irq.stack_class == expected.maskable_irq.stack_class
+        && candidate.maskable_irq.ist_index == expected.maskable_irq.ist_index;
     transition consistent {
         true -> accept_stack_class_set(candidate),
         _ -> reject_stack_class_set()
@@ -372,12 +374,11 @@ public machine x86_validate_bootstrap_stack_class_set(
     machine accept_stack_class_set(
         candidate: X86BootstrapStackClassSet
     ) -> X86BootstrapStackClassSetPolicyCheck {
-        X86BootstrapStackClassSetPolicyCheck::PolicyConsistent {
-            candidate: candidate,
-        }
+        X86BootstrapStackClassSetPolicyCheck::PolicyConsistent { candidate: candidate }
     }
 
-    machine reject_stack_class_set() -> X86BootstrapStackClassSetPolicyCheck {
+    machine reject_stack_class_set(
+    ) -> X86BootstrapStackClassSetPolicyCheck {
         X86BootstrapStackClassSetPolicyCheck::Rejected
     }
 }
@@ -387,23 +388,26 @@ public data X86EntryStackAssignment {
     stack: |x86_interrupt_stacks|::X86IstStackClass;
 }
 
-public machine x86_double_fault_entry_stack() -> X86EntryStackAssignment {
+public machine x86_double_fault_entry_stack(
+) -> X86EntryStackAssignment {
     X86EntryStackAssignment {
         vector: |x86_exception_vectors|::X86_EXCEPTION_DOUBLE_FAULT,
-        stack: |x86_interrupt_stacks|::X86_DOUBLE_FAULT_STACK,
+        stack: |x86_interrupt_stacks|::X86_DOUBLE_FAULT_STACK
     }
 }
 
-public machine x86_nmi_entry_stack() -> X86EntryStackAssignment {
+public machine x86_nmi_entry_stack(
+) -> X86EntryStackAssignment {
     X86EntryStackAssignment {
         vector: |x86_exception_vectors|::X86_EXCEPTION_NON_MASKABLE_INTERRUPT,
-        stack: |x86_interrupt_stacks|::X86_NMI_STACK,
+        stack: |x86_interrupt_stacks|::X86_NMI_STACK
     }
 }
 
-public machine x86_machine_check_entry_stack() -> X86EntryStackAssignment {
+public machine x86_machine_check_entry_stack(
+) -> X86EntryStackAssignment {
     X86EntryStackAssignment {
         vector: |x86_exception_vectors|::X86_EXCEPTION_MACHINE_CHECK,
-        stack: |x86_interrupt_stacks|::X86_MACHINE_CHECK_STACK,
+        stack: |x86_interrupt_stacks|::X86_MACHINE_CHECK_STACK
     }
 }
