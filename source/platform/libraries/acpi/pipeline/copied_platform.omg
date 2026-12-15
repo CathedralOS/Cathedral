@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Bounded native adaptation of rust-osdev/acpi 257aa561, src/aml/mod.rs
+// new_from_platform and load_table, copyright 2018 Isaac Woods.
+// The caller supplies complete copies in platform order. No physical access.
+use {aml}/model.omg;
+use {integer_helpers}/integers.omg;
+use definition_blocks.omg as tables;
+use module_initialization.omg as init;
+use native_identity.omg as native;
+use program.omg;
+use secondary_tables.omg as secondary;
+
+public data Installation {
+    case Rejected(reason: |tables|::Error, index: u64);
+    case Capacity;
+    case ProfileFailure(reason: |init|::InitializationOutcome);
+    case TableFailure(index: u64, result: |init|::LoadResult);
+    case Loaded(state: |program|::Program, steps: u64);
+}
+
+// Reserve source unit 1 for the native profile. The DSDT determines the
+// Integer width for every unit, regardless of the individual SSDT revisions.
+public machine from_tables(
+    input: @[u8],
+    debug_output: |model|::DebugOutput
+) -> Installation {
+    transition |tables|::parse(input, |tables|::Mode::Installed) {
+        |tables|::Result::Rejected { reason, index } -> Installation::Rejected { reason: reason, index: index },
+        |tables|::Result::Ready { blocks } -> {
+            let count: u64 = blocks.count;
+            transition {
+                count == 0 || count >= 16 -> Installation::Capacity,
+                input.length > 1024 - |native|::IDENTITY.length + 36 * count -> Installation::Capacity,
+                _ -> {
+                    let size: |integers|::IntegerSize = |integers|::from_revision(blocks.entries[0].header.revision);
+                    mutable seeded: |init|::Initialized = |native|::prepare(1, size, debug_output);
+                    transition seeded.outcome in |init|::InitializationOutcome::Loaded {
+                        false -> Installation::ProfileFailure { reason: seeded.outcome },
+                        true -> install(input, @blocks, @mutable seeded.program, 0, 0, seeded.steps)
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine install(
+    input: @[u8],
+    blocks: @|tables|::Blocks,
+    state: @mutable |program|::Program,
+    index: u64,
+    start: u64,
+    used: u64
+) -> Installation
+    requires index <= 15
+    terminates by 15 - index
+{
+    transition {
+        used > 1024 -> Installation::Capacity,
+        index == blocks.count && start == input.length -> Installation::Loaded { state: $state, steps: used },
+        index >= blocks.count || index >= 15 -> Installation::Capacity,
+        _ -> {
+            let end: u64 = blocks.entries[index].end;
+            transition start <= end && end <= input.length && end - start >= 36 {
+                false -> Installation::Rejected { reason: |tables|::Error::InvalidTable, index: index },
+                true -> {
+                    let remaining: u64 = 1024 - used;
+                    let loaded: |init|::LoadResult = |secondary|::install_checked(state, @input[start..end], remaining);
+                    transition {
+                        !(loaded.outcome in |init|::InitializationOutcome::Loaded) -> Installation::TableFailure { index: index, result: loaded },
+                        loaded.steps > remaining -> Installation::Capacity,
+                        _ -> install(input, blocks, state, index + 1, end, used + loaded.steps)
+                    }
+                }
+            }
+        }
+    }
+}

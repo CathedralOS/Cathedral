@@ -49,6 +49,28 @@ packed TermLists, excluding every 36-byte table header.
 cat base.aml devices.aml methods.aml | build/acpi-upstream/omega-program --tables 64 '\LAST'
 ```
 
+### Loading copied platform tables with native identity
+
+Use `--native` in place of `--tables` to seed the protected Cathedral
+profile before any firmware code runs. The DSDT revision determines the
+Integer width. A conflicting width is rejected before execution.
+
+```sh
+cat base.aml devices.aml | build/acpi-upstream/omega-program --native 64 '\_OS'
+cat base.aml devices.aml | build/acpi-upstream/omega-program --native 64 --initialize-devices '\MAIN'
+```
+
+The profile occupies 25 bytes and one source unit. This permits up to
+15 input tables and 999 AML bytes. Module work shares a 1,024-turn budget
+across the profile and all input tables. Module failures report the
+zero-based input index and the packed offset including the profile.
+Only a fully loaded set reaches the query or device walk.
+
+In both table-set modes the checks cover every incoming image. A second
+byte-identical SSDT has no module effects. A different OEM revision with
+a corrected checksum makes the image distinct even with identical AML.
+[Constructor and comparison cases](../../../source/platform/libraries/acpi/pipeline/PORT.md#copied-platform-tables)
+
 ### Running device initialization
 
 Pass `--initialize-devices` after the width to run the root, system-bus and

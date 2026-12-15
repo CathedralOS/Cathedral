@@ -292,6 +292,41 @@ method returning Zero. Only `SHOW` initialized and the trace changed from
 1 to 2. Cathedral uses the reserved names directly. The profile must report
 a required `HIDE` as unavailable and leave the active identity unchanged.
 
+## Copied platform tables
+
+[`copied_platform::from_tables`](copied_platform.omg) takes the complete
+DSDT followed by zero or more SSDTs in platform order and a Debug policy.
+It adapts the pinned `new_from_platform` and its inner table loader to
+immutable copies. It accepts no physical address, FACS mapping, handler or
+register grant. The caller can start device initialization separately.
+
+Before executing any AML, the loader checks every signature, checksum,
+length and input boundary. The native profile reserves one unit and 25
+bytes, leaving 15 input blocks and 999 bytes of AML. These limits apply
+before removing duplicate images. The DSDT selects the Integer width.
+The profile and all modules share 1,024 turns. Each load receives at most
+the remaining budget. Only `Loaded` carries a Program. A table failure
+reports the zero-based input index and load diagnostic. The Rust pin logs
+some failures and continues. Cathedral discards the partial namespace.
+
+The [native suite](../../../../../tools/acpi-method-canary/copied_platform.omg)
+loads a 51-byte DSDT defining SAVE and MASK. The 76-byte SSDT stores the
+result of MASK into SAVE and defines MAIN to read it. With iASL `-oa`
+and ACPIExec 20250404, a revision 2 DSDT with a revision 1 SSDT produced
+64 one bits. Reversing the revisions produced 32 one bits. Cathedral
+matched both. A bad second checksum precedes invalid AML in the first
+table. Correcting the checksum exposes the first failure. A separate
+case identifies the second table's AML failure. Fifteen distinct empty
+images fill the source slots. A sixteenth image and a 1,000-byte TermList
+each exceed the native profile. An SSDT containing `While (One) { Noop }`
+after the same DSDT reached WorkLimit at packed offset 0x2b in table 1.
+
+Both hosted table-set modes [compare complete images](table_sources.omg).
+Two copies of a 52-byte SSDT containing `Increment (SAVE)` produce one.
+Changing only the second OEM revision and checksum produces two. These
+results match ACPIExec. The lower-level explicit-unit append API retains
+its separate retry semantics.
+
 ## Loading a definition block from an AML Buffer
 
 `secondary_tables::append_buffer` accepts a Buffer object ID, source unit
