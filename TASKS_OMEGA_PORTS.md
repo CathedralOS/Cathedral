@@ -1536,6 +1536,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
     management and service binding remain open.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
   the Omega-authored UEFI implementation.
+  The [provider trust decision](OWNER_QUESTIONS.md#where-does-the-first-omega-authored-uefi-provider-obtain-its-authority)
+  affects the board entry and initial grants. Hosted service tests remain
+  separate from the two physical boots.
 - [ ] Integrate PCI discovery, ACPI topology, VirtIO, and real device access only
   through separately reviewed Cathedral grants and lifecycle policy.
 
