@@ -15,24 +15,25 @@ use {paging}/profile.omg;
 use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
-use {omega}/language/core/types/reflect.omg as reflect;
+use {omega}/language/core/types/reflect.omg;
 use {omega}/language/core/memory/access.omg;
-domain Extent::BootVirtualDestination
-access |layout|::IssuedBy<|reflect|::callable(BootVirtualReservation::reserve)>;
+domain Extent::BootVirtualDestination access |layout|::IssuedBy<|reflect|::callable(BootVirtualReservation::reserve)>;
 
 boundary trait BootVirtualReservation {
-    machine reserve(storage: |extent|::Extent in |extent|::Extent::Granted) -> |extent|::Extent
-    reaches none
-    requires address::Bound == 18446744073709551616
-    ensures result in |extent|::Extent::Granted & BootVirtualDestination,
-        |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result));
+    machine reserve(
+        storage: |extent|::Extent in |extent|::Extent::Granted
+    ) -> |extent|::Extent
+        reaches none
+        requires address::Bound == 0x1_0000_0000_0000_0000
+        ensures result in |extent|::Extent::Granted & BootVirtualDestination, |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result));
 }
 
 BootstrapVirtualReservationProvider satisfies BootVirtualReservation {
-    machine reserve(storage: |extent|::Extent in |extent|::Extent::Granted) -> |extent|::Extent
-    requires address::Bound == 18446744073709551616
-    ensures result in |extent|::Extent::Granted,
-        |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result))
+    machine reserve(
+        storage: |extent|::Extent in |extent|::Extent::Granted
+    ) -> |extent|::Extent
+        requires address::Bound == 0x1_0000_0000_0000_0000
+        ensures result in |extent|::Extent::Granted, |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result))
     {
         // Refine the existing virtual-range grant; this provider only tags an already
         // Granted extent and cannot mint a new Granted extent from scratch.
@@ -58,93 +59,115 @@ data BootMapping {
 }
 
 boundary trait BootTranslation {
-    machine exercise(mapping: @mutable BootMapping) -> bool
-    requires address::Bound == 18446744073709551616
-    reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
-    crashes? Abort;
+    machine exercise(
+        mapping: @mutable BootMapping
+    ) -> bool
+        requires address::Bound == 0x1_0000_0000_0000_0000
+        reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
+        crashes? Abort;
 }
 
 BootstrapTranslationProvider satisfies BootTranslation {
-    machine exercise(mapping: @mutable BootMapping) -> bool
-    requires address::Bound == 18446744073709551616
-    reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
-    crashes? Abort
-    { exercise_native(mapping) }
+    machine exercise(
+        mapping: @mutable BootMapping
+    ) -> bool
+        requires address::Bound == 0x1_0000_0000_0000_0000
+        reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
+        crashes? Abort
+    {
+        exercise_native(mapping)
+    }
 }
 
-machine exercise_native(mapping: @mutable BootMapping) -> bool
-requires address::Bound == 18446744073709551616
-reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
-crashes? Abort
+machine exercise_native(
+    mapping: @mutable BootMapping
+) -> bool
+    requires address::Bound == 0x1_0000_0000_0000_0000
+    reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
+    crashes? Abort
+{
+    // No firmware calls or enabled interrupts remain after this handoff.
+    // Re-read the live CPU control registers right before switching CR3; an
+    // earlier check does not prove the CPU is still in the same paging mode now.
+    asm { cli }
+    mutable control0: u64 = 0;
+    mutable control3: u64 = 0;
+    mutable control4: u64 = 0;
+    mutable extended_features: u64 = 0;
+    mutable page_attributes: u64 = 0;
+    let extended_feature_register: u32 = 3221225600;
+    let page_attribute_register: u32 = 631;
+    asm { read_cr0 control0 }
+    asm { read_cr3 control3 }
+    asm { read_cr4 control4 }
+    asm { rdmsr extended_features, extended_feature_register }
+    asm { rdmsr page_attributes, page_attribute_register }
+    let profile: |profile|::BootstrapPagingProfile = |profile|::BootstrapPagingProfile {
+        control0: control0,
+        control4: control4,
+        extended_features: extended_features
+    };
+    let supported: bool = |profile|::supported(@profile);
+    // The new page-table entries select PAT entry 0. This check verifies PAT[0] is
+    // WB, but build admission still guarantees the effective cache type (MTRR/platform)
+    // and identity-alias compatibility of the physical pages.
+    let write_back: bool = (page_attributes & 255) == 6;
+    // Check alignment and lengths after `requires` establishes the 64-bit address
+    // bound, because a single `requires` clause cannot rely on an earlier conjunct
+    // to justify calling `offset_of` later in the same clause.
+    let root: u64 = |address_geometry|::offset_of(mapping.tables.base);
+    transition supported && write_back && (control3 & 0x000FFFFFFFFFF000) == mapping.firmware_root && mapping.tables.length == 16384 && (root & 4095u64) == 0u64
+            && root <= 0x000FFFFFFFFFC000 && mapping.source.length == |region_storage|::MAPPING_BYTE_COUNT && mapping.destination.length == |region_storage|::MAPPING_BYTE_COUNT {
+        true -> install(mapping, root, control3),
+        _ -> wrong()
+    }
+    machine install(
+        mapping: @mutable BootMapping,
+        root: u64,
+        previous: u64
+    ) -> bool
+        requires address::Bound == 0x1_0000_0000_0000_0000
+            && (root & 4095u64) == 0u64
+            && root <= 0xF_FFFF_FFFF_F000u64
+            && (previous & 4095u64) == 0u64
+            && previous <= 0xF_FFFF_FFFF_F000u64
+        crashes? Abort
     {
-        // No firmware calls or enabled interrupts remain after this handoff.
-        // Re-read the live CPU control registers right before switching CR3; an
-        // earlier check does not prove the CPU is still in the same paging mode now.
-        asm { cli }
-        mutable control0: u64 = 0;
-        mutable control3: u64 = 0;
-        mutable control4: u64 = 0;
-        mutable extended_features: u64 = 0;
-        mutable page_attributes: u64 = 0;
-        let extended_feature_register: u32 = 3221225600;
-        let page_attribute_register: u32 = 631;
-        asm { read_cr0 control0 }
-        asm { read_cr3 control3 }
-        asm { read_cr4 control4 }
-        asm { rdmsr extended_features, extended_feature_register }
-        asm { rdmsr page_attributes, page_attribute_register }
-        let profile: |profile|::BootstrapPagingProfile = |profile|::BootstrapPagingProfile {
-            control0: control0, control4: control4, extended_features: extended_features,
-        };
-        let supported: bool = |profile|::supported(@profile);
-        // The new page-table entries select PAT entry 0. This check verifies PAT[0] is
-        // WB, but build admission still guarantees the effective cache type (MTRR/platform)
-        // and identity-alias compatibility of the physical pages.
-        let write_back: bool = (page_attributes & 255) == 6;
-        // Check alignment and lengths after `requires` establishes the 64-bit address
-        // bound, because a single `requires` clause cannot rely on an earlier conjunct
-        // to justify calling `offset_of` later in the same clause.
-        let root: u64 = |address_geometry|::offset_of(mapping.tables.base);
-        transition supported && write_back &&
-            (control3 & 0x000FFFFFFFFFF000) == mapping.firmware_root &&
-            mapping.tables.length == 16384 && (root & 4095u64) == 0u64 &&
-            root <= 0x000FFFFFFFFFC000 && mapping.source.length == |region_storage|::MAPPING_BYTE_COUNT &&
-            mapping.destination.length == |region_storage|::MAPPING_BYTE_COUNT {
-            true -> install(mapping, root, control3),
+        // The selected profile has neither PGE nor PCID. MOV CR3 is the
+        // local serializing publication and complete non-global TLB flush.
+        asm { mov cr3, root }
+        mutable installed: u64 = 0;
+        asm { mov installed, cr3 }
+        transition installed == root {
+            true -> probe_mapped(mapping, previous),
             _ -> wrong()
         }
-        machine install(mapping: @mutable BootMapping, root: u64, previous: u64) -> bool
-        requires address::Bound == 18446744073709551616 &&
-            (root & 4095u64) == 0u64 && root <= 4503599627366400u64 &&
-            (previous & 4095u64) == 0u64 && previous <= 4503599627366400u64
+    }
+    machine probe_mapped(
+        mapping: @mutable BootMapping,
+        previous: u64
+    ) -> bool
+        requires (previous & 4095u64) == 0u64 && previous <= 0xF_FFFF_FFFF_F000u64
         crashes? Abort
-        {
-            // The selected profile has neither PGE nor PCID. MOV CR3 is the
-            // local serializing publication and complete non-global TLB flush.
-            asm { mov cr3, root }
-            mutable installed: u64 = 0;
-            asm { mov installed, cr3 }
-            transition installed == root {
-                true -> probe_mapped(mapping, previous),
-                _ -> wrong()
-            }
+    {
+        // Only call `probe` right after installing the replacement CR3 above. The
+        // mapped view ends when `probe` returns, even if a readback check fails.
+        let verified: bool = probe((@mutable mapping.destination) as @mutable |extent|::Extent in |extent|::Extent::Granted);
+        asm { mov cr3, previous }
+        mutable restored: u64 = 0;
+        asm { mov restored, cr3 }
+        transition restored == previous {
+            true -> verified,
+            _ -> wrong()
         }
-        machine probe_mapped(mapping: @mutable BootMapping, previous: u64) -> bool
-        requires (previous & 4095u64) == 0u64 && previous <= 4503599627366400u64
-        crashes? Abort
-        {
-            // Only call `probe` right after installing the replacement CR3 above. The
-            // mapped view ends when `probe` returns, even if a readback check fails.
-            let verified: bool = probe((@mutable mapping.destination) as @mutable |extent|::Extent in |extent|::Extent::Granted);
-            asm { mov cr3, previous }
-            mutable restored: u64 = 0;
-            asm { mov restored, cr3 }
-            transition restored == previous {
-                true -> verified,
-                _ -> wrong()
-            }
-        }
-        machine wrong() -> bool crashes Abort ensures false { crash Abort; }
+    }
+    machine wrong(
+    ) -> bool
+        crashes Abort
+        ensures false
+    {
+        crash Abort;
+    }
 }
 
 public data MappedRegionMemory {}
@@ -155,7 +178,9 @@ public boundary trait MappedRegionSupply: |layout|::ResourceProfileSupply<Mapped
 // BootMapping. No physical Stable view exists while the alias is active, and
 // every mapped view ends before CR3 is restored.
 MappedRegionProfileProvider satisfies MappedRegionSupply {
-    machine profile(storage: @|extent|::Extent in |extent|::Extent::Granted) -> |layout|::ResourceProfile {
+    machine profile(
+        storage: @|extent|::Extent in |extent|::Extent::Granted
+    ) -> |layout|::ResourceProfile {
         let services: [u64; 32];
         mutable transfers: [|layout|::TransferRule; 16];
         transfers[0] = |layout|::TransferRule { width_bits: 64, alignment_bytes: 8 };
@@ -165,43 +190,48 @@ MappedRegionProfileProvider satisfies MappedRegionSupply {
             peer: |layout|::PeerWritability::HostileShared,
             stable: |layout|::StableCapability::None,
             external: |layout|::ExternalCapability::Access {
-                read: |layout|::ExternalReadBehavior::Repeatable, write: true,
-                transfers: |layout|::TransferRules { entries: transfers, rule_count: 1 },
+                read: |layout|::ExternalReadBehavior::Repeatable,
+                write: true,
+                transfers: |layout|::TransferRules { entries: transfers, rule_count: 1 }
             },
             atomic: |layout|::AtomicCapability::None,
-            reach: |layout|::BoundaryReach { services: services, service_count: 0 },
+            reach: |layout|::BoundaryReach { services: services, service_count: 0 }
         };
         |layout|::ResourceProfile { regions: regions, region_count: 1 }
     }
 }
 
-
-
 // Internal helper for BootTranslation, not a general mapping API. Only called
 // while the replacement CR3 is active, and never returns a mapped reference.
-machine probe(destination: @mutable |extent|::Extent in |extent|::Extent::Granted) -> bool
-requires destination in BootVirtualDestination
-ensures destination in BootVirtualDestination
-reaches |layout|::ResourceProfileSupply<MappedRegionMemory>
+machine probe(
+    destination: @mutable |extent|::Extent in |extent|::Extent::Granted
+) -> bool
+    requires destination in BootVirtualDestination
+    ensures destination in BootVirtualDestination
+    reaches |layout|::ResourceProfileSupply<MappedRegionMemory>
 {
-    transition |access|::view_extent_mut::<|mapped_access|::MappedRegionView, MappedRegionMemory>(
-        destination
-    ) {
+    transition |access|::view_extent_mut::<|mapped_access|::MappedRegionView, MappedRegionMemory>(destination) {
         |layout|::AccessOutcome::Ready { view } -> page(view, 0),
         |layout|::AccessOutcome::Rejected { returned, reason } -> false
     }
-    machine page(view: @mutable |mapped_access|::MappedRegionView, next: u64) -> bool
-    requires next <= |region_storage|::MAPPING_PAGE_COUNT
-    terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
+    machine page(
+        view: @mutable |mapped_access|::MappedRegionView,
+        next: u64
+    ) -> bool
+        requires next <= |region_storage|::MAPPING_PAGE_COUNT
+        terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
     {
         transition next < |region_storage|::MAPPING_PAGE_COUNT {
             true -> observe(view, next),
             _ -> true
         }
     }
-    machine observe(view: @mutable |mapped_access|::MappedRegionView, next: u64) -> bool
-    requires next < |region_storage|::MAPPING_PAGE_COUNT
-    terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
+    machine observe(
+        view: @mutable |mapped_access|::MappedRegionView,
+        next: u64
+    ) -> bool
+        requires next < |region_storage|::MAPPING_PAGE_COUNT
+        terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
     {
         let first: u64 = view.words[next * 512];
         let last: u64 = view.words[next * 512 + 511];
@@ -210,9 +240,12 @@ reaches |layout|::ResourceProfileSupply<MappedRegionMemory>
             _ -> false
         }
     }
-    machine write(view: @mutable |mapped_access|::MappedRegionView, next: u64) -> bool
-    requires next < |region_storage|::MAPPING_PAGE_COUNT
-    terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
+    machine write(
+        view: @mutable |mapped_access|::MappedRegionView,
+        next: u64
+    ) -> bool
+        requires next < |region_storage|::MAPPING_PAGE_COUNT
+        terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
     {
         view.words[next * 512] = 73 + next;
         view.words[next * 512 + 511] = 97 + next;

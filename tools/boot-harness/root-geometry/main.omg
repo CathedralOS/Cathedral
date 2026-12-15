@@ -4,14 +4,16 @@
 use {boot_geometry}/geometry.omg;
 use {boot_geometry}/address_geometry.omg;
 
-machine address_bounds_match() -> bool {
+machine address_bounds_match(
+) -> bool {
     let first: address = 0;
-    let last: address = 18446744073709551615;
-    |address_geometry|::address_at(0u64) == first &&
-        |address_geometry|::address_at(18446744073709551615u64) == last
+    let last: address = 0xFFFF_FFFF_FFFF_FFFF;
+    |address_geometry|::address_at(0u64) == first && |address_geometry|::address_at(0xFFFF_FFFF_FFFF_FFFFu64) == last
 }
 
-machine accepted(candidate: |geometry|::BootGeometry) -> bool {
+machine accepted(
+    candidate: |geometry|::BootGeometry
+) -> bool {
     let checked: |geometry|::BootGeometryCheck = |geometry|::check(candidate);
     transition checked {
         |geometry|::BootGeometryCheck::Rejected -> (false),
@@ -19,20 +21,23 @@ machine accepted(candidate: |geometry|::BootGeometry) -> bool {
     }
 }
 
-machine partition_matches(mapped: |geometry|::BootGeometry, retained_start: u64, expected_length: u64) -> bool {
+machine partition_matches(
+    mapped: |geometry|::BootGeometry,
+    retained_start: u64,
+    expected_length: u64
+) -> bool {
     let checked: |geometry|::BootGeometryCheck = |geometry|::exclude_image_suffix(mapped, retained_start);
     transition checked {
         |geometry|::BootGeometryCheck::Rejected -> (expected_length == 0),
-        |geometry|::BootGeometryCheck::Ready { geometry } -> (
-            expected_length != 0 && geometry.image_base == mapped.image_base &&
-            geometry.image_length == expected_length &&
-            geometry.storage_base == mapped.storage_base &&
-            geometry.storage_length == mapped.storage_length
-        )
+        |geometry|::BootGeometryCheck::Ready { geometry } ->
+            (expected_length != 0 && geometry.image_base == mapped.image_base && geometry.image_length == expected_length && geometry.storage_base == mapped.storage_base
+                && geometry.storage_length == mapped.storage_length)
     }
 }
 
-machine main() crashes? Trap {
+machine main()
+    crashes? Trap
+{
     let ordered: bool = accepted(|geometry|::BootGeometry { image_base: 4096, image_length: 4096, storage_base: 16384, storage_length: 8192 });
     let reversed: bool = accepted(|geometry|::BootGeometry { image_base: 16384, image_length: 8192, storage_base: 4096, storage_length: 4096 });
     let adjacent: bool = accepted(|geometry|::BootGeometry { image_base: 4096, image_length: 4096, storage_base: 8192, storage_length: 4096 });
@@ -42,17 +47,28 @@ machine main() crashes? Trap {
     let equal: bool = accepted(|geometry|::BootGeometry { image_base: 4096, image_length: 4096, storage_base: 4096, storage_length: 4096 });
     let empty: bool = accepted(|geometry|::BootGeometry { image_base: 4096, image_length: 0, storage_base: 8192, storage_length: 4096 });
     let storage_empty: bool = accepted(|geometry|::BootGeometry { image_base: 4096, image_length: 4096, storage_base: 8192, storage_length: 0 });
-    let wrapped: bool = accepted(|geometry|::BootGeometry { image_base: 18446744073709551615, image_length: 1, storage_base: 8192, storage_length: 4096 });
-    let storage_wrapped: bool = accepted(|geometry|::BootGeometry { image_base: 4096, image_length: 4096, storage_base: 18446744073709551615, storage_length: 2 });
-    let last_endpoint: bool = accepted(|geometry|::BootGeometry { image_base: 0, image_length: 4096, storage_base: 18446744073709551614, storage_length: 1 });
-    transition address_bounds_match() && ordered && reversed && adjacent && reversed_adjacent &&
-        !overlap && !contained && !equal && !empty && !storage_empty &&
-        !wrapped && !storage_wrapped && last_endpoint {
+    let wrapped: bool = accepted(|geometry|::BootGeometry { image_base: 0xFFFF_FFFF_FFFF_FFFF, image_length: 1, storage_base: 8192, storage_length: 4096 });
+    let storage_wrapped: bool = accepted(|geometry|::BootGeometry {
+        image_base: 4096,
+        image_length: 4096,
+        storage_base: 0xFFFF_FFFF_FFFF_FFFF,
+        storage_length: 2
+    });
+    let last_endpoint: bool = accepted(|geometry|::BootGeometry { image_base: 0, image_length: 4096, storage_base: 0xFFFF_FFFF_FFFF_FFFE, storage_length: 1 });
+    transition address_bounds_match() && ordered && reversed && adjacent && reversed_adjacent && !overlap && !contained && !equal && !empty && !storage_empty
+            && !wrapped && !storage_wrapped && last_endpoint {
         true -> image_partition(),
         _ -> wrong()
     }
-    machine image_partition() crashes? Trap {
-        let mapped: |geometry|::BootGeometry = |geometry|::BootGeometry { image_base: 4096, image_length: 8192, storage_base: 16384, storage_length: 4096 };
+    machine image_partition()
+        crashes? Trap
+    {
+        let mapped: |geometry|::BootGeometry = |geometry|::BootGeometry {
+            image_base: 4096,
+            image_length: 8192,
+            storage_base: 16384,
+            storage_length: 4096
+        };
         let middle: bool = partition_matches(mapped, 8192, 4096);
         let first: bool = partition_matches(mapped, 4097, 1);
         let last: bool = partition_matches(mapped, 12287, 8191);
@@ -60,14 +76,26 @@ machine main() crashes? Trap {
         let empty: bool = partition_matches(mapped, 4096, 0);
         let end: bool = partition_matches(mapped, 12288, 0);
         let beyond: bool = partition_matches(mapped, 12289, 0);
-        let overlapping_tail: bool = partition_matches(|geometry|::BootGeometry {
-            image_base: 4096, image_length: 8192, storage_base: 8192, storage_length: 4096
-        }, 8192, 0);
+        let overlapping_tail: bool = partition_matches(
+            |geometry|::BootGeometry {
+                image_base: 4096,
+                image_length: 8192,
+                storage_base: 8192,
+                storage_length: 4096
+            },
+            8192,
+            0
+        );
         transition middle && first && last && before && empty && end && beyond && overlapping_tail {
             true -> done(),
             _ -> wrong()
         }
     }
-    machine done() {}
-    machine wrong() crashes Trap { crash Trap; }
+    machine done() {
+    }
+    machine wrong()
+        crashes Trap
+    {
+        crash Trap;
+    }
 }

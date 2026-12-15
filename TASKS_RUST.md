@@ -4,6 +4,11 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+Address bounds now spell out the exclusive 64-bit limit as `0x1_0000_0000_0000_0000`.
+Grouped hexadecimal also identifies related masks and width limits. Numeric
+values were compared before and after formatting. Source layout, boundary,
+harness, smoke and both matrix-desktop-test boots passed.
+
 [Kernel task policy](wiki/architecture/kernel/core.md#follow-a-task) now separates
 admission, capacity, device I/O, scheduling and page-object policy. With
 alpha.5, hosted session replay passed in Psi and native code. The native

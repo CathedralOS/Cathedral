@@ -10,26 +10,39 @@ use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 
-public machine exercise(endpoint: |discovery|::Endpoint, command: u16) -> bool
-requires address::Bound == 18446744073709551616
-reaches |assembly|::PortIo + |extent|::ExtentRootProvider
-invokes |extent|::ExtentRootProvider
-invokes |layout|::ResourceProfileSupply<|mmio|::Role>
-crashes? Trap crashes? Abort {
+public machine exercise(
+    endpoint: |discovery|::Endpoint,
+    command: u16
+) -> bool
+    requires address::Bound == 0x1_0000_0000_0000_0000
+    reaches |assembly|::PortIo + |extent|::ExtentRootProvider
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|mmio|::Role>
+    crashes? Trap
+    crashes? Abort
+{
     match endpoint {
-        |discovery|::Endpoint::Found {device, function, base, pin} ->
+        |discovery|::Endpoint::Found { device, function, base, pin } ->
             match device < 32 && function < 8 && base != 0 && (base & 0xfffff) == 0 {
-                true -> with_masked_command(base, device, function, command), false -> false
+                true -> with_masked_command(base, device, function, command),
+                false -> false
             },
         _ -> false
     }
 }
-machine with_masked_command(base: u32, device: u8, function: u8, command: u16) -> bool
-requires address::Bound == 18446744073709551616 && device < 32 && function < 8
-reaches |assembly|::PortIo + |extent|::ExtentRootProvider
-invokes |extent|::ExtentRootProvider
-invokes |layout|::ResourceProfileSupply<|mmio|::Role>
-crashes? Trap crashes? Abort {
+machine with_masked_command(
+    base: u32,
+    device: u8,
+    function: u8,
+    command: u16
+) -> bool
+    requires address::Bound == 0x1_0000_0000_0000_0000 && device < 32 && function < 8
+    reaches |assembly|::PortIo + |extent|::ExtentRootProvider
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|mmio|::Role>
+    crashes? Trap
+    crashes? Abort
+{
     let masked: u16 = command | |pci|::CMD_MEMORY_SPACE | |pci|::CMD_INTERRUPT_DISABLE;
     |config|::write16(0, device, function, |pci|::REG_COMMAND_STATUS, masked);
     let seen: u16 = |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS);
@@ -38,49 +51,66 @@ crashes? Trap crashes? Abort {
     ok && |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS) == command
 }
 
-machine check(base: u32, device: u8, function: u8) -> bool
-requires address::Bound == 18446744073709551616 && device < 32 && function < 8
-invokes |extent|::ExtentRootProvider
-invokes |layout|::ResourceProfileSupply<|mmio|::Role>
-crashes? Trap crashes? Abort {
-                mutable grant: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {base: base as address, length: |mmio|::BYTES}) as + |extent|::Extent::Granted;
-                let checked: bool = match |mmio|::open(@mutable grant) {
-                    |layout|::AccessOutcome::Ready {view} -> registers(view, device, function),
-                    _ -> false
-                };
-                let raw: |extent|::Extent = grant as - |extent|::Extent::Granted;
-                let {base as start, length} = raw;
-                checked
+machine check(
+    base: u32,
+    device: u8,
+    function: u8
+) -> bool
+    requires address::Bound == 0x1_0000_0000_0000_0000 && device < 32 && function < 8
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|mmio|::Role>
+    crashes? Trap
+    crashes? Abort
+{
+    mutable grant: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+        base: base as address,
+        length: |mmio|::BYTES
+    }) as + |extent|::Extent::Granted;
+    let checked: bool = match |mmio|::open(@mutable grant) {
+        |layout|::AccessOutcome::Ready { view } -> registers(view, device, function),
+        _ -> false
+    };
+    let raw: |extent|::Extent = grant as - |extent|::Extent::Granted;
+    let { base as start, length } = raw;
+    checked
 }
-machine registers(view: @mutable |c_layout|::CLayout<|mmio|::Registers> in |mmio|::Mediated, device: u8, function: u8) -> bool
+machine
+    registers(view: @mutable |c_layout|::CLayout<|mmio|::Registers> in |mmio|::Mediated, device: u8, function: u8)
+    -> bool
     requires device < 32 && function < 8
-    reaches |assembly|::PortIo {
+    reaches |assembly|::PortIo
+{
     mutable observed: u32 = 0;
     let sampled: bool = |sample|::read_id(@mutable observed, view);
     let id: |mmio|::Read = |mmio|::read(view, 0, 4);
     let alive: |mmio|::Read = |mmio|::read(view, 4, 4);
     let ready: bool = sampled && (observed & 0xffff) == 0xed && equal(id, observed);
     transition ready && !asserted(device, function) && equal(|mmio|::read(view, 0x24, 4), 0) {
-        true -> match alive {
-            |mmio|::Read::Value { bits } -> {
-                let written: bool = |mmio|::write(view, 4, 4, 0x396c08e1);
-                let inverted: bool = equal(|mmio|::read(view, 4, 4), 0xc693f71e);
-                let restored: bool = |mmio|::write(view, 4, 4, bits ^ 0xffffffff);
-                let original: bool = equal(|mmio|::read(view, 4, 4), bits);
-                let refused: bool = !|mmio|::write(view, 0x98, 4, 1) && !|mmio|::write(view, 0x60, 1, 1)
-                    && !|mmio|::write(view, 5, 4, 1) && !|mmio|::write(view, 0, 4, 1)
-                    && (|mmio|::read(view, 0x60, 4) in |mmio|::Read::Unavailable);
-                written && inverted && restored && original && refused && interrupt(view, device, function)
+        true ->
+            match alive {
+                |mmio|::Read::Value { bits } -> {
+                    let written: bool = |mmio|::write(view, 4, 4, 0x396c08e1);
+                    let inverted: bool = equal(|mmio|::read(view, 4, 4), 0xc693f71e);
+                    let restored: bool = |mmio|::write(view, 4, 4, bits ^ 0xffffffff);
+                    let original: bool = equal(|mmio|::read(view, 4, 4), bits);
+                    let refused: bool = !|mmio|::write(view, 0x98, 4, 1) && !|mmio|::write(view, 0x60, 1, 1) && !|mmio|::write(view, 5, 4, 1)
+                        && !|mmio|::write(view, 0, 4, 1) && (|mmio|::read(view, 0x60, 4) in |mmio|::Read::Unavailable);
+                    written && inverted && restored && original && refused && interrupt(view, device, function)
+                },
+                _ -> false
             },
-            _ -> false
-        },
         false -> false
     }
 }
 
-machine interrupt(view: @mutable |c_layout|::CLayout<|mmio|::Registers> in |mmio|::Mediated, device: u8, function: u8) -> bool
+machine interrupt(
+    view: @mutable |c_layout|::CLayout<|mmio|::Registers> in |mmio|::Mediated,
+    device: u8,
+    function: u8
+) -> bool
     requires device < 32 && function < 8
-    reaches |assembly|::PortIo {
+    reaches |assembly|::PortIo
+{
     let raised: bool = |mmio|::write(view, 0x60, 4, 0x21);
     let both: bool = equal(|mmio|::read(view, 0x24, 4), 0x21) && asserted(device, function);
     let ack: bool = |mmio|::write(view, 0x64, 4, 1);
@@ -91,13 +121,23 @@ machine interrupt(view: @mutable |c_layout|::CLayout<|mmio|::Registers> in |mmio
 
 // PCI Status.Interrupt Status reports the function's pending INTx condition
 // even while Command.Interrupt Disable suppresses external delivery.
-machine asserted(device: u8, function: u8) -> bool
+machine asserted(
+    device: u8,
+    function: u8
+) -> bool
     requires device < 32 && function < 8
-    reaches |assembly|::PortIo {
+    reaches |assembly|::PortIo
+{
     let word: u32 = |config|::read32(0, device, function, |pci|::REG_COMMAND_STATUS);
     ((word >> 16) & (|pci|::STATUS_INTERRUPT as u32)) != 0
 }
 
-machine equal(read: |mmio|::Read, expected: u32) -> bool {
-    match read { |mmio|::Read::Value { bits } -> bits == expected, _ -> false }
+machine equal(
+    read: |mmio|::Read,
+    expected: u32
+) -> bool {
+    match read {
+        |mmio|::Read::Value { bits } -> bits == expected,
+        _ -> false
+    }
 }

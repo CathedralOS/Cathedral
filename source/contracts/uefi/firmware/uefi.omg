@@ -17,29 +17,32 @@ use {omega}/language/core/memory/extent.omg; // ProgramStorageEntry
 use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/process/program_image.omg;
 use {omega}/language/core/memory/layout.omg;
-use {omega}/language/core/types/reflect.omg as reflect;
+use {omega}/language/core/types/reflect.omg;
 use {std}/calling.omg;
 
 // --- Scalars (UEFI spec) --------------------------------------------------
 
 // EFI_STATUS is UINTN (pointer-width). On x86-64 that is 64-bit; 0 == success,
 // high bit set == error.
-public data EfiStatus [copy] { code: u64; }
+public data EfiStatus [copy] {
+    code: u64;
+}
 
-public const EFI_SUCCESS:           EfiStatus = EfiStatus { code: 0 };
-public const EFI_UNSUPPORTED:       EfiStatus = EfiStatus { code: 0x8000_0000_0000_0003 };
+public const EFI_SUCCESS: EfiStatus = EfiStatus { code: 0 };
+public const EFI_UNSUPPORTED: EfiStatus = EfiStatus { code: 0x8000_0000_0000_0003 };
 public const EFI_INVALID_PARAMETER: EfiStatus = EfiStatus { code: 0x8000_0000_0000_0002 };
-public const EFI_BUFFER_TOO_SMALL:  EfiStatus = EfiStatus { code: 0x8000_0000_0000_0005 };
+public const EFI_BUFFER_TOO_SMALL: EfiStatus = EfiStatus { code: 0x8000_0000_0000_0005 };
 
 // EFI_HANDLE — an opaque firmware handle. We never dereference it, only hold and
 // pass it (a gated token; extern brief §12.2 case 3, opaque).
-public data EfiHandle [copy] { raw: address; }
+public data EfiHandle [copy] {
+    raw: address;
+}
 
 // The physical UEFI invocation identifies this loaded application, not an
 // arbitrary handle whose numerical bits happen to be nonzero. UEFI installs
 // LoadedImage on that handle before entry. Copying the handle grants no bytes.
-public domain EfiHandle::LoadedApplication
-access |layout|::IssuedBy<|reflect|::callable(UefiPhysicalEntry::enter)>;
+public domain EfiHandle::LoadedApplication access |layout|::IssuedBy<|reflect|::callable(UefiPhysicalEntry::enter)>;
 
 // --- Simple Text Output protocol (con_out) --------------------------------
 //
@@ -52,8 +55,8 @@ access |layout|::IssuedBy<|reflect|::callable(UefiPhysicalEntry::enter)>;
 public data TextOutputProtocol = |layout|::LayoutStorage<TextOutputFields, TextOutputProtocolX64Layout>;
 
 public data TextOutputFields {
-    reset:         address;   // EFI_TEXT_RESET (unused; present so output_string's offset is right)
-    output_string: address;   // EFI_TEXT_STRING — bound below
+    reset: address; // EFI_TEXT_RESET (unused; present so output_string's offset is right)
+    output_string: address; // EFI_TEXT_STRING — bound below
     // test_string, query_mode, set_mode, … follow (unread at milestone 1).
 }
 
@@ -66,7 +69,7 @@ public boundary trait SimpleTextOutput: |calling|::Calling<|policies|::ReceiverC
         console: @TextOutputProtocol,
         string: @[u16; 19]
     ) -> EfiStatus
-    reaches none;
+        reaches none;
 }
 
 // --- The System Table (firmware's root hand-off structure) ----------------
@@ -78,11 +81,11 @@ public boundary trait SimpleTextOutput: |calling|::Calling<|policies|::ReceiverC
 public data EfiTableHeader = |layout|::LayoutStorage<EfiTableHeaderFields, EfiTableHeaderX64Layout>;
 
 public data EfiTableHeaderFields {
-    signature:   u64;
-    revision:    u32;
+    signature: u64;
+    revision: u32;
     header_size: u32;
-    crc32:       u32;
-    reserved:    u32;
+    crc32: u32;
+    reserved: u32;
 }
 
 // Standard table identity plus the complete x86-64 prefix Cathedral reads.
@@ -98,19 +101,19 @@ public const EFI_MIN_SUPPORTED_REVISION: u32 = 0x0002_0000;
 // Every field is listed in specification order. Unread members determine the
 // offsets of the following fields. The source layout test checks this prefix.
 public data EfiSystemTable<'firmware> {
-    header:                  EfiTableHeader;
-    firmware_vendor:         address;              // CHAR16*
-    firmware_revision:       u32;
-    console_in_handle:       EfiHandle;
-    con_in:                  address;              // EFI_SIMPLE_TEXT_INPUT_PROTOCOL*
-    console_out_handle:      EfiHandle;
-    con_out:                 @'firmware TextOutputProtocol;  // milestone 1 dispatches through this
-    standard_error_handle:   EfiHandle;
-    std_err:                 address;              // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL*
-    runtime_services:        address;              // EFI_RUNTIME_SERVICES*
-    boot_services:           @'firmware |boot_services|::BootServicesTable; // milestone 2 dispatches through this (boot_services.omg)
-    number_of_table_entries: u64;               // UINTN
-    configuration_table:     address;              // EFI_CONFIGURATION_TABLE*
+    header: EfiTableHeader;
+    firmware_vendor: address; // CHAR16*
+    firmware_revision: u32;
+    console_in_handle: EfiHandle;
+    con_in: address; // EFI_SIMPLE_TEXT_INPUT_PROTOCOL*
+    console_out_handle: EfiHandle;
+    con_out: @'firmware TextOutputProtocol; // milestone 1 dispatches through this
+    standard_error_handle: EfiHandle;
+    std_err: address; // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL*
+    runtime_services: address; // EFI_RUNTIME_SERVICES*
+    boot_services: @'firmware |boot_services|::BootServicesTable; // milestone 2 dispatches through this (boot_services.omg)
+    number_of_table_entries: u64; // UINTN
+    configuration_table: address; // EFI_CONFIGURATION_TABLE*
 }
 
 // --- The firmware hand-off and semantic program-storage entry ---------------
@@ -120,24 +123,25 @@ public data EfiSystemTable<'firmware> {
 // requirement names that exact type rather than recasting an opaque target
 // table. Selecting its provider supplies code, not image/storage authority.
 public boundary trait UefiPhysicalEntry<Role> {
-    machine enter<'firmware>(handle: EfiHandle in LoadedApplication, table: @'firmware EfiSystemTable<'firmware>) -> EfiStatus
-    requires address::Bound == 18446744073709551616
-    reaches SimpleTextOutput + |loaded_image|::LoadedImageAccess + |boot_services|::BootServices + |extent|::ExtentRootProvider + |extent|::ProgramStorageEntry + |program_image|::ProgramImage + |layout|::ResourceProfileSupply<Role> + |assembly|::PortIo + |assembly|::MachineControl
-    invokes SimpleTextOutput
-    invokes |loaded_image|::LoadedImageAccess
-    invokes |boot_services|::BootServices
-    invokes |extent|::ExtentRootProvider
-    invokes |extent|::ProgramStorageEntry
-    invokes |program_image|::ProgramImage
-    invokes |layout|::ResourceProfileSupply<Role>
-    crashes? Trap crashes? Abort
-    terminates?;
+    machine enter<'firmware>(
+        handle: EfiHandle in LoadedApplication,
+        table: @'firmware EfiSystemTable<'firmware>
+    ) -> EfiStatus
+        requires address::Bound == 0x1_0000_0000_0000_0000
+        reaches SimpleTextOutput + |loaded_image|::LoadedImageAccess + |boot_services|::BootServices + |extent|::ExtentRootProvider + |extent|::ProgramStorageEntry + |program_image|::ProgramImage + |layout|::ResourceProfileSupply<Role> + |assembly|::PortIo + |assembly|::MachineControl
+        invokes SimpleTextOutput
+        invokes |loaded_image|::LoadedImageAccess
+        invokes |boot_services|::BootServices
+        invokes |extent|::ExtentRootProvider
+        invokes |extent|::ProgramStorageEntry
+        invokes |program_image|::ProgramImage
+        invokes |layout|::ResourceProfileSupply<Role>
+        crashes? Trap
+        crashes? Abort
+        terminates?;
 }
 
-public boundary trait UefiApplication<Role>:
-    |extent|::ProgramStorageEntry + UefiPhysicalEntry<Role> + |calling|::Calling<|policies|::UefiX86_64CallingPolicy>
-{
-}
+public boundary trait UefiApplication<Role>: |extent|::ProgramStorageEntry + UefiPhysicalEntry<Role> + |calling|::Calling<|policies|::UefiX86_64CallingPolicy> {}
 
 // The checked target adapter must validate physical firmware arrival and
 // provide disjoint image/storage roots before crossing ProgramStorageEntry.
@@ -145,24 +149,65 @@ public boundary trait UefiApplication<Role>:
 // declaring this schema alone neither installs it nor vouches for its inputs.
 
 public EfiTableHeaderX64Layout satisfies |layout|::FixedLayout<EfiTableHeaderFields> {
-    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
-    reaches none {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
         mutable fields: [|layout|::FieldEntry; 64];
-        fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
-        fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
-        fields[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 12 } };
-        fields[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 16 } };
-        fields[4] = |layout|::FieldEntry { key: schema.fields[4].key, representation: |layout|::FieldPlan::At { offset: 20 } };
-        |layout|::LayoutPlan { entries: fields, entry_count: 5, size_fixed: 24, size_is_dynamic: false, align: 8 }
+        fields[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        fields[1] = |layout|::FieldEntry {
+            key: schema.fields[1].key,
+            representation: |layout|::FieldPlan::At { offset: 8 }
+        };
+        fields[2] = |layout|::FieldEntry {
+            key: schema.fields[2].key,
+            representation: |layout|::FieldPlan::At { offset: 12 }
+        };
+        fields[3] = |layout|::FieldEntry {
+            key: schema.fields[3].key,
+            representation: |layout|::FieldPlan::At { offset: 16 }
+        };
+        fields[4] = |layout|::FieldEntry {
+            key: schema.fields[4].key,
+            representation: |layout|::FieldPlan::At { offset: 20 }
+        };
+        |layout|::LayoutPlan {
+            entries: fields,
+            entry_count: 5,
+            size_fixed: 24,
+            size_is_dynamic: false,
+            align: 8
+        }
     }
 }
 
 public TextOutputProtocolX64Layout satisfies |layout|::FixedLayout<TextOutputFields> {
-    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
-    reaches none {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
         mutable fields: [|layout|::FieldEntry; 64];
-        fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
-        fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
-        |layout|::LayoutPlan { entries: fields, entry_count: 2, size_fixed: 16, size_is_dynamic: false, align: 8 }
+        fields[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        fields[1] = |layout|::FieldEntry {
+            key: schema.fields[1].key,
+            representation: |layout|::FieldPlan::At { offset: 8 }
+        };
+        |layout|::LayoutPlan {
+            entries: fields,
+            entry_count: 2,
+            size_fixed: 16,
+            size_is_dynamic: false,
+            align: 8
+        }
     }
 }
