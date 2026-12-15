@@ -561,7 +561,7 @@ machine run_two_object_batch(
     desc.precond_count = 2u64;
     desc.mutation_count = 2u64;
     desc.payload_base = 144u64;
-    desc.total_bytes = 160u64;
+    desc.total_bytes = 216u64;
     desc.preconds[0u64] = |batch_wire|::BatchPrecond { object: obj0, expected_revision: rev0 };
     desc.preconds[1u64] = |batch_wire|::BatchPrecond { object: obj1, expected_revision: rev1 };
     desc.mutations[0u64] = |batch_wire|::BatchMutation {
@@ -571,22 +571,37 @@ machine run_two_object_batch(
         payload_len: 8u64
     };
     desc.mutations[1u64] = |batch_wire|::BatchMutation {
-        kind: |batch_wire|::BATCH_OP_REPLACE,
+        kind: |batch_wire|::BATCH_OP_SET_METADATA,
         target: obj1,
         payload_offset: 152u64,
-        payload_len: 8u64
+        payload_len: 64u64
     };
     mutable page: [u8; 4096];
     let enc_len: u64 = |batch_wire|::encode_descriptor(@desc, @mutable page[0..144]);
     let b0: [u8; 8] = "batch-p0";
-    let b1: [u8; 8] = "batch-p1";
+    let name: [u8; 7] = "renamed";
+    let mt: [u8; 4] = "text";
+    let b1: [u8; 64] = make_meta(@name[..], @mt[..]);
     copy_into_page(@mutable page, 144u64, @b0[..]);
     copy_into_page(@mutable page, 152u64, @b1[..]);
-    let h: u64 = blocks? seal_page(gate, @page, 160u64);
+    let h: u64 = blocks? seal_page(gate, @page, 216u64);
     transition enc_len == 144u64 && h != 0u64 {
-        true -> blocks? call_with_object(gate, c, |wire|::BATCH, 0u64, req_id, 0u64, 160u64, 0u64, 0u64, h),
+        true -> blocks? call_with_object(gate, c, |wire|::BATCH, 0u64, req_id, 0u64, 216u64, 0u64, 0u64, h),
         _ -> (ExchangeResult::Failed { code: 915u64 })
     }
+}
+
+machine mixed_batch_events(
+    reply: @PollResult,
+    delivery: u64
+) -> bool
+    reaches none
+{
+    let content: |watch_wire|::WatchEvent = reply.evs[0u64];
+    let metadata_event: |watch_wire|::WatchEvent = reply.evs[1u64];
+    reply.ok && reply.ev_count == 2u64 && content.subject == 5u64 && content.revision == 6u64 && content.kind_flags == (|watch_wire|::EV_CONTENT | |watch_wire|::EV_FLAG_CONTENT | delivery)
+        && metadata_event.subject == 8u64 && metadata_event.revision == 2u64 && metadata_event.kind_flags == (|watch_wire|::EV_METADATA | |watch_wire|::EV_FLAG_METADATA | delivery)
+        && content.commit_group == metadata_event.commit_group && content.event_id +% 1u64 == metadata_event.event_id
 }
 
 machine signal_supervisor(
@@ -885,13 +900,22 @@ machine run_boot1(
         let cl2: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 2u64, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE, 0u64, 0u64, 0u64);
         let cl3: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 3u64, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE, 0u64, 0u64, 0u64);
         let cl4: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 4u64, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE, 0u64, 0u64, 0u64);
-        // Atomic 2-object BATCH on leaf(5, rev=5) and sub2(8, rev=1):
+        // Compare the live feed with durable replay on boot 2.
+        let replay: ExchangeResult = blocks? call_inline(
+            gate,
+            c,
+            |wire|::WATCH_OPEN,
+            1u64,
+            41u64,
+            |watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_RECURSIVE,
+            32u64 << 32u64,
+            0u64,
+            0u64
+        );
         let br: ExchangeResult = blocks? run_two_object_batch(gate, c, 701u64, 5u64, 5u64, 8u64, 1u64);
         let pr_b: PollResult = blocks? poll_watch(gate, c, 1u64, 5u64, 0u64, 8u64, 0u64, 0u64);
         let ok: bool = is_err(sc_root, |abi_user|::DENIED) && !sc_poll.ok && sc_poll.status == |abi_user|::DENIED && is_err(sc_cls, |abi_user|::DENIED)
-            && is_err(sc_pol, |abi_user|::DENIED) && is_ok(cl2) && is_ok(cl3) && is_ok(cl4) && is_ok(br) && pr_b.ok && pr_b.ev_count == 2u64 && pr_b.evs[0u64].subject == 5u64
-            && pr_b.evs[0u64].revision == 6u64 && pr_b.evs[1u64].subject == 8u64 && pr_b.evs[1u64].revision == 2u64 && pr_b.evs[0u64].commit_group == pr_b.evs[1u64].commit_group
-            && pr_b.evs[0u64].event_id +% 1u64 == pr_b.evs[1u64].event_id;
+            && is_err(sc_pol, |abi_user|::DENIED) && is_ok(cl2) && is_ok(cl3) && is_ok(cl4) && is_ok(replay) && is_ok(br) && mixed_batch_events(@pr_b, 0u64);
         transition ok {
             true -> blocks? step_durable_and_stall1(gate, c),
             _ -> (16u64)
@@ -989,9 +1013,10 @@ machine run_boot2(
         0u64
     );
     let q_pol: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_POLICY, 0u64, |watch_wire|::WATCH_POLICY_QUERY, 0u64, 0u64, 0u64, 0u64);
-    let ok: bool = !dead_live.ok && dead_live.status == |wire|::MISSING && is_ok(rec_dur) && word_at(rec_dur, 1u64) == 42u64 && word_at(rec_dur, 2u64) == 0u64
-        && is_ok(q_pol) && word_at(q_pol, 1u64) == 1u64 && word_at(q_pol, 2u64) == 7u64 && word_at(q_pol, 4u64) == 4u64 && word_at(q_pol, 5u64) == 2u64
-        && word_at(q_pol, 6u64) == 0u64;
+    let replay: PollResult = blocks? poll_watch(gate, c, 41u64, 0u64, |watch_wire|::WATCH_FLAG_DURABLE, 8u64, 0u64, 0u64);
+    let ok: bool = mixed_batch_events(@replay, |watch_wire|::EV_FLAG_DURABLE) && !dead_live.ok && dead_live.status == |wire|::MISSING && is_ok(rec_dur)
+        && word_at(rec_dur, 1u64) == 42u64 && word_at(rec_dur, 2u64) == 0u64 && is_ok(q_pol) && word_at(q_pol, 1u64) == 1u64 && word_at(q_pol, 2u64) == 7u64
+        && word_at(q_pol, 4u64) == 4u64 && word_at(q_pol, 5u64) == 2u64 && word_at(q_pol, 6u64) == 0u64;
     transition ok {
         true -> blocks? step_no_collector_race(gate, c),
         _ -> (20u64)

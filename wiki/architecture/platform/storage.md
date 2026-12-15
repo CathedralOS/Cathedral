@@ -48,6 +48,12 @@ object and its watch changes together. [Store helpers](../../../source/platform/
 handle aborts. The [reply encoder](../../../source/platform/services/storage/process/reply.omg) maps recoverable errors
 to wire status codes and preserves fatal storage failures.
 
+[Batch execution](../../../source/platform/services/storage/process/batch.omg)
+pairs each resulting object with its applied operation before dispatch hands
+the transaction to watch capture. Live and durable feeds use the same change
+categories. The durable retry record still contains only the results and
+request evidence. A retry returns the saved reply without a second event.
+
 Follow the [process dependencies](../../../source/platform/services/storage/process/build.omg) for the
 [engine](#pure-omega-copy-on-write-key-value-engine), [volume](#storage-volume-envelope-and-byte-region-translation)
 and [ATA driver](#ata-pio-lba28-pure-driver-protocol). The [client](../../../source/platform/libraries/user-runtime/storage/main.omg)

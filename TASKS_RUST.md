@@ -4,6 +4,11 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The [watch workload](source/distribution/lab/watch/process/client.omg) now
+asserts exact content and metadata categories for a mixed atomic batch in
+the live feed and again after a cold boot. Both `watch-test` and `batch-test`
+passed three QEMU boots each with intact volume guards.
+
 The desktop lab gives both Notes editors room for all 30 columns. Notes
 and Matrix database tests share screenshot polling, keeping their original
 15- and 10-second limits. Replaying a saved frame accepted both notes and
