@@ -54,6 +54,7 @@ data Desktop {
     shift: bool;
     chord: u64;
     last: u64;
+    frame_motion: bool;
     capture_depth: u64;
 }
 
@@ -139,6 +140,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
     match d.down && |win|::Messages::captured() != window {
         true -> {
             let pos: u64 = d.last;
+            d.frame_motion = false;
             match |workspace|::frame_event(@mutable d.session, @mutable d.surface, false, pos & 0xffff, pos >> 16) {
                 true -> { d.down = false; },
                 false -> dispatch(d, 514, 0, pos)
@@ -230,6 +232,13 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                 },
                 false -> {}
             };
+            // Keep only the latest captured position between frames. In
+            // particular, do not relayout a guest for every queued mouse move.
+            match d.frame_motion && d.down && d.capture_depth == d.session.depth {
+                true -> |workspace|::motion(@mutable d.session, @mutable d.surface, d.last & 0xffff, d.last >> 16),
+                false -> {}
+            };
+            d.frame_motion = false;
             let ran: bool = d.picker.selected == 0 && !d.inspector.visible && d.menu.target == 0 && |workspace|::pulse(@mutable d.session, @mutable d.surface);
             match d.picker.selected == 0 && !d.down && !d.inspector.visible && d.menu.target == 0 {
                 true -> blocks? decisions(window, d),
@@ -398,6 +407,7 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
             let index: u64 = d.session.depth -| 1;
             d.down = kind == 513 && index < 3 && d.session.layers[index].window.drag != 0;
             d.capture_depth = d.session.depth;
+            d.frame_motion = false;
             d.last = physical;
             d.surface.dirty = true;
         },
@@ -694,11 +704,16 @@ machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates?
         kind == 512 && d.down && d.capture_depth == d.session.depth -> {
             let pos: u64 = |viewport|::map(d.frame, arg);
             let index: u64 = d.session.depth -| 1;
-            d.last = match index < 3 && d.session.layers[index].window.drag != 0 {
-                true -> pos,
-                false -> |workspace|::local(@d.session, pos)
+            match index < 3 && d.session.layers[index].window.drag != 0 {
+                true -> {
+                    d.last = pos;
+                    d.frame_motion = true;
+                },
+                false -> {
+                    d.last = |workspace|::local(@d.session, pos);
+                    |workspace|::motion(@mutable d.session, @mutable d.surface, pos & 0xffff, pos >> 16);
+                }
             };
-            |workspace|::motion(@mutable d.session, @mutable d.surface, pos & 0xffff, pos >> 16);
         },
         kind == 15 -> { d.surface.dirty = true; },
         kind == 513 && y >= d.surface.size.height -> {},

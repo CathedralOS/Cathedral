@@ -11,7 +11,6 @@ public data Window {
     down_x: u64;
     down_y: u64;
     original: |place|::Rectangle;
-    preview: |place|::Rectangle;
 }
 
 // Keep the requested placement across temporary changes in available space.
@@ -68,7 +67,6 @@ public machine begin(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u64
             n.down_x = px;
             n.down_y = py;
             n.original = r;
-            n.preview = r;
             n.drag = match {
                 y < r.y +| TITLE && x >= r.x +| r.width -| 44 -> |panes|::CLOSE,
                 y < r.y +| TITLE && x >= r.x +| r.width -| 88 -> |panes|::ZOOM,
@@ -86,12 +84,12 @@ public machine motion(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u6
     let r: |place|::Rectangle = n.original;
     match n.drag {
         |panes|::MOVE -> {
-            n.preview = fit(|panes|::rect(r.x +| px -| n.down_x, r.y +| py -| n.down_y, r.width, r.height), a);
+            n.normal = fit(|panes|::rect(r.x +| px -| n.down_x, r.y +| py -| n.down_y, r.width, r.height), a);
         },
         |panes|::SIZE -> {
             let w: u64 = |panes|::min(r.width +| px -| n.down_x, a.width -| r.x);
             let h: u64 = |panes|::min(r.height +| py -| n.down_y, a.height -| r.y);
-            n.preview = fit(|panes|::rect(r.x, r.y, w, h), a);
+            n.normal = fit(|panes|::rect(r.x, r.y, w, h), a);
         },
         _ -> {}
     }
@@ -109,7 +107,6 @@ public machine finish(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u6
     };
     let button: |place|::Rectangle = |panes|::rect(a.x +| r.x +| r.width -| offset, a.y +| r.y, 44, TITLE);
     transition {
-        offset == 0 && !n.maximized -> { n.normal = n.preview; 0 },
         offset == 0 -> (0),
         !|panes|::inside(button, px, py) -> (0),
         action == |panes|::ZOOM -> { n.maximized = !n.maximized; 0 },
@@ -158,30 +155,4 @@ public machine decorate(s: @mutable |screen|::Screen, n: @Window, a: |place|::Re
     };
     |ink|::round(s, x +| w -| 35, y +| 6, 26, 24, 6, 0x853e51);
     |ink|::text(s, x +| w -| 27, y +| 10, "X", 0xffeeee);
-}
-
-// Draw a reversible outline on the composed frame immediately around
-// presentation. No saved screen pixels or guest execution during drag.
-public machine outline(s: @mutable |screen|::Screen, n: @Window, a: |place|::Rectangle) terminates? {
-    transition (n.drag == |panes|::MOVE || n.drag == |panes|::SIZE) && usable(a) {
-        true -> {
-            let r: |place|::Rectangle = |panes|::local(fit(n.preview, a), a);
-            let stride: u64 = s.size.width;
-            let start: u64 = r.y *| stride +| r.x;
-            stroke(s, start, 1, r.width);
-            stroke(s, start +| (r.height -| 1) *| stride, 1, r.width);
-            stroke(s, start +| stride, stride, r.height -| 2);
-            stroke(s, start +| stride +| r.width -| 1, stride, r.height -| 2);
-        },
-        false -> {}
-    }
-    machine stroke(s: @mutable |screen|::Screen, at: u64, step: u64, left: u64) terminates? {
-        transition left > 0 && at < 9601024 && at < s.size.width *| s.size.height {
-            true -> {
-                s.pixels[at] = s.pixels[at] ^ 0xffffffu32;
-                transition { _ -> stroke(s, at +| step, step, left - 1) }
-            },
-            false -> {}
-        }
-    }
 }

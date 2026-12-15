@@ -53,7 +53,8 @@ whenever the window is large enough.
 
 Each Matrix keeps its own stacking order. **Nested** opens in a window
 above the parent's apps, with its own bar. Drag the title to move it or
-the right or bottom edge to resize it. Release to apply the outline.
+the right or bottom edge to resize it. The window follows the pointer
+and its desktop rearranges as you resize it.
 The title buttons minimize, maximize and close the subtree. The title
 stays visible when maximized. Click the overlapping rectangles between
 minimize and close to restore the previous size and position. **Ctrl+F11**
@@ -665,8 +666,8 @@ catalogue rows and short receive limits, released page
 charges and the effect of closing a launcher endpoint on nested launch.
 With both [staging arguments](STOCK.md), it also drives the interpreted
 picker and launcher, checks nested app launches and applies layout changes.
-The regular suite checks floating nested desktops, parent focus, drag
-and resize previews, small-screen fallback and draft retention. Test
+The regular suite checks floating nested desktops, parent focus, live
+drag and resize before release, small-screen fallback and draft retention. Test
 window creation, key dispatch and title-bar close separately with the GUI.
 
 ```sh

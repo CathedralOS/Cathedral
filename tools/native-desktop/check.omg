@@ -422,19 +422,32 @@ machine floating(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen)
     verify(|workspace|::frame_event(w, s, true, x, y), "FAIL: drag start");
     let epoch: u64 = w.seat.epoch;
     |workspace|::motion(w, s, x +| 25, y +| 10);
-    let pixel: u64 = (a.y +| r.y +| 10) *| size.width +| a.x +| r.x +| 25;
-    let before: u32 = w.layers[2].behind.pixels[pixel % 9601024];
-    |nesting|::outline(@mutable w.layers[2].behind, @w.layers[2].window, a);
-    let drawn: bool = w.layers[2].behind.pixels[pixel % 9601024] != before;
-    |nesting|::outline(@mutable w.layers[2].behind, @w.layers[2].window, a);
-    verify(drawn && w.layers[2].behind.pixels[pixel % 9601024] == before && w.seat.epoch == epoch, "FAIL: transient move preview");
+    let live: |rect|::Rectangle = |workspace|::view(w);
+    verify(live.x == first.x +| 25 && live.y == first.y +| 10 && w.seat.epoch == epoch
+        && live.width == s.size.width && live.height == s.size.height, "FAIL: live move changed guest resolution or stalled");
+    mutable output: |screen|::Screen;
+    |projection|::render(@w.layers[2], s, @mutable output);
+    let old: u64 = (first.y *| size.width +| first.x) % 9601024;
+    let destination: u64 = (live.y *| size.width +| live.x) % 9601024;
+    verify(output.pixels[old] == w.layers[2].behind.pixels[old] && output.pixels[destination] == s.pixels[0],
+        "FAIL: held drag did not move the actual desktop");
     verify(|workspace|::frame_event(w, s, false, x +| 25, y +| 10), "FAIL: drag finish");
     let moved: |rect|::Rectangle = |workspace|::view(w);
     verify(moved.x == first.x +| 25 && moved.y == first.y +| 10 && moved.width == first.width, "FAIL: nested move");
     let right: u64 = moved.x +| moved.width;
     let bottom: u64 = moved.y +| moved.height +| 5;
-    frame_drag(w, s, right, bottom, right +| 36, bottom +| 18);
+    verify(|workspace|::frame_event(w, s, true, right, bottom), "FAIL: resize start");
+    |workspace|::motion(w, s, right +| 18, bottom +| 9);
+    verify(s.size.width == moved.width +| 18 && s.size.height == moved.height +| 9
+        && mark(@w.levels[2], s), "FAIL: intermediate resize did not redraw the child");
+    |workspace|::motion(w, s, right +| 36, bottom +| 18);
     let sized: |rect|::Rectangle = |workspace|::view(w);
+    let resized: u64 = w.seat.epoch;
+    verify(resized > epoch && sized.width == s.size.width && sized.height == s.size.height
+        && w.levels[2].bar.view.bounds.width == sized.width && w.levels[2].bar.view.bounds.height == sized.height,
+        "FAIL: guest still waiting for resize release");
+    verify(|workspace|::frame_event(w, s, false, right +| 36, bottom +| 18) && w.seat.epoch == resized,
+        "FAIL: resize release reissued the same grant");
     |workspace|::toggle(w, true);
     pin(w, s, 2, |tasks|::NOTES, false);
     verify(sized.width == moved.width +| 36 && sized.height == moved.height +| 18
