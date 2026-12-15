@@ -8,6 +8,15 @@ use {execution}/execution_model.omg as execution;
 use {integers}/integers.omg;
 use method_regions.omg as methods;
 use module_terms.omg as terms;
+// rust-osdev/acpi 257aa561, tests/operation_region.rs:129. Copyright (c) 2018 Isaac Woods.
+// iASL 20250404 -oa, 96-byte SSDT without its header. See licenses/rust-osdev/acpi.
+const ORIGINAL: [u8; 60] = [
+    0x08, 0x41, 0x44, 0x41, 0x54, 0x11, 0x13, 0x0a, 0x10, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x5b, 0x80, 0x41, 0x30, 0x35, 0x33, 0x00, 0x83, 0x88, 0x41, 0x44,
+    0x41, 0x54, 0x0a, 0x04, 0x00, 0x0b, 0x00, 0x10, 0x5b, 0x81, 0x0e, 0x41,
+    0x30, 0x35, 0x33, 0x01, 0x00, 0x40, 0x0c, 0x41, 0x5f, 0x5f, 0x5f, 0x08
+];
 const REGION: [u8; 147] = [
     0x08, 0x42, 0x41, 0x53, 0x45, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
     0x00, 0x00, 0x08, 0x4c, 0x45, 0x4e, 0x30, 0x0a, 0x20, 0x08, 0x43, 0x4e,
@@ -60,9 +69,41 @@ machine both(size: |integers|::IntegerSize, base: u64) -> bool {
         |init|::InitializationOutcome::ExecutionFailure { reason } -> (reason == |execution|::ExecutionOutcome::Bounds),
         _ -> false
     };
-    original.outcome in |init|::InitializationOutcome::Loaded && memory && io && once && guarded
+    original.outcome in |init|::InitializationOutcome::Loaded && memory && io && once && guarded && indexed_region(size)
         && indexed.outcome in |init|::InitializationOutcome::Loaded && description(@indexed.program.store.space, |methods|::path(REG0), false, 0x38, 0x80)
         && rejected && !bad.program.loaded && bad.program.store.space.count == 0
+}
+machine indexed_region(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@ORIGINAL[..], @mutable input, 0);
+    let original: bool = check_region(input, size, 0);
+    // ADAT[4] supplies the base. Distinct adjacent bytes detect a wider read.
+    input[12] = 0x53;
+    input[13] = 0xa7;
+    input[14] = 0x8c;
+    let changed: bool = check_region(input, size, 0xa7);
+    input[39] = 16; // First index beyond the 16-byte buffer.
+    let invalid: |init|::Initialized = |init|::prepare_firmware(input, ORIGINAL.length, 1, size, 256, 128, |model|::DebugOutput::NoDebugger);
+    original && changed && !invalid.program.loaded && match invalid.outcome {
+        |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == |execution|::ExecutionOutcome::Bounds,
+        _ -> false
+    }
+}
+machine check_region(input: [u8; 1024], size: |integers|::IntegerSize, base: u64) -> bool {
+    let loaded: |init|::Initialized = |init|::prepare_firmware(input, ORIGINAL.length, 1, size, 256, 128, |model|::DebugOutput::NoDebugger);
+    let space: @|model|::Namespace = @loaded.program.store.space;
+    let path: |model|::Path = |methods|::path(0x33353041); // A053
+    let region: |model|::Lookup = |namespace|::get($space, path);
+    let member: |model|::Lookup = |namespace|::get($space, |methods|::path(0x5f5f5f41)); // A
+    loaded.outcome in |init|::InitializationOutcome::Loaded && description(space, path, false, base, 4096)
+        && region.outcome == |model|::Outcome::Success && member.outcome == |model|::Outcome::Success
+        && match |namespace|::object_at($space, member.object).value {
+            |model|::Value::FieldUnit { binding, declaration, field } -> field.bit_offset == 192 && field.bit_length == 8 && match binding {
+                |model|::FieldBinding::Region { region_object } -> region_object == region.object,
+                _ -> false
+            },
+            _ -> false
+        }
 }
 machine description(space: @|model|::Namespace, path: |model|::Path, io: bool, base: u64, length: u64) -> bool {
     let found: |model|::Lookup = |namespace|::locate($space, path);

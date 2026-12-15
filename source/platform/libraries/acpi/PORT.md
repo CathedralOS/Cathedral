@@ -2,9 +2,10 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 820
-translated, 21 omitted and 740 pending source anchors. The fixture inventory
-records a native translation for 61 of 66 Rust tests and compiled AML from
+The pinned corpus contains 52 Rust files. Its current source map records 822
+translated, 34 omitted and 725 pending source anchors. The fixture inventory
+records 61 native translations, one Rust-only omission and four pending
+cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
@@ -204,6 +205,13 @@ infinite-wait timeout 0xffff. The pin documents that balanced method-exit mutex
 release is not enforced. These assumptions require a Cathedral ownership/work
 model; copying Rust marker traits cannot establish it.
 
+The [physical mapping test](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/lib.rs#L763-L770)
+passed at the pin. Despite its name, the generic bound checks only `Send`.
+The test never calls the helper, constructs a mapping or transfers it.
+The inventory omits this compile-time Rust check and Rust test-module
+declarations. Physical mapping and transfer still require the
+[adapter's ownership and lifetime checks](ADAPTER.md).
+
 `MAX_NAME_PATH_INDIRECTIONS = 8` bounds one name-resolution chain, not all AML
 work. Loops, recursion, namespace growth, object allocation and returned data
 require separate budgets, now supplied by the bounded Program profile
@@ -221,9 +229,22 @@ subject to adapter review.
 The 66 Rust test records include unit bit-copy/conversion/resource tests,
 namespace lookup, fields/index/bank access, operation-region mocks, global-lock
 concurrency, packages/references, malformed opcode handling and host helper
-checks. Three are explicitly ignored upstream: reference rebind semantics,
-increment/decrement behavior, and buffer-field implicit conversion. Ignored
-means unexecuted coverage, not a passing compatibility guarantee.
+checks. The default upstream run ignores three tests. Each was selected
+individually with `cargo test --test <suite> <name> -- --ignored --exact`
+at 257aa561 with iASL 20250404. The inventory retains the ignore flags.
+
+| Test | Pinned Rust result | Cathedral observation |
+| --- | --- | --- |
+| `test_buffer_field_implicit_conv` | Passed | A053 base 0, length 4096, field A at byte 24 |
+| `reference_rebind_semantics` | InvalidOperationOnObject at Store on a Reference | Local0 remains 123 and Local1 becomes 321 |
+| `increment_decrement` | ObjectNotOfExpectedType, expected Integer and got Reference | Stops at offset 10 |
+
+The [region fixture](../../../../tools/acpi-method-canary/module_regions.omg)
+retains the entire TermList of the 96-byte SSDT. At both AML widths,
+changing ADAT[4] to 0xa7 changes the base to 0xa7 even with nonzero
+neighbors. Index 16 fails with Bounds. The field binds to A053 without
+reading memory. The Rust handler expects only mutex construction, which
+the bounded loader replaces with an inert Global Lock object.
 
 ASL scenarios cover buffers/strings, integer conversions, methods/scopes,
 packages, field creation, control flow, thermal/power objects and multi-table
