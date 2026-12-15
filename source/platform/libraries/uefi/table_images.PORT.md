@@ -70,6 +70,30 @@ exit. The bundled UEFI target's `integrity::validate_table`, used by
 published bytes on Omega `51901d1fca68` and `7c4e09cba19`. The test supplies
 ordinary bytes. No address is resolved or service invoked by this check.
 
+### Map generation and exit
+
+[map_services.omg](map_services.omg) implements the provider-side data
+operations for slots 4 and 26 (UEFI 2.11 §§7.2.3 and 7.4.6). Start with a
+fresh zeroed State, set its image identifier, publish its System Table and
+install a complete nonempty version-1 map. Each accepted replacement copies
+the original order and extensions, advances the key without wrapping and
+invalidates the previous snapshot. Invalid replacements leave the current
+generation intact. Only a successful read exposes the current key. Small
+buffers receive EFI_BUFFER_TOO_SMALL and the exact required size.
+
+Exit checks the image and issued generation before detaching boot services.
+Stale keys return EFI_INVALID_PARAMETER. A fresh snapshot allows retry.
+Success ends all three operations. Unavailable represents a local refusal,
+including calls after exit and a damaged System Table. This bounded producer
+has no allocator, event notifications or live firmware callbacks. Its
+caller-owned state cannot replace the target's linear boot session.
+
+The [hosted cases](../../../../tools/uefi-data-canary/exit.omg) passed with
+Omega 51901d1fca68 and 7c4e09cba19 using the [memory map commands](memory_maps.PORT.md#verification).
+They include Cathedral's 16 KiB to 64 KiB retry, a one-byte-short buffer,
+descriptor decoding, extension-only changes, key exhaustion, wrong image,
+corruption, stale and unissued keys, retry and repeated exit.
+
 ## Native x86-64 check
 
 The [hosted fixture](../../../../tools/uefi-table-image-canary/main.omg)

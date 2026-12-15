@@ -1499,7 +1499,10 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [Publish x64 headers and detach boot services](source/platform/libraries/uefi/table_images.PORT.md#publishing-x64-tables)
     on caller-initialized tables. The boot target's byte validator checks
     all three images and the post-exit System Table.
-    Firmware entry and service binding remain open.
+  - [x] [GetMemoryMap and ExitBootServices state](source/platform/libraries/uefi/table_images.PORT.md#map-generation-and-exit)
+    supports buffer negotiation, stale keys, retry and one successful
+    transition on a caller-provided map. Firmware entry, live memory
+    management and service binding remain open.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
   the Omega-authored UEFI implementation.
 - [ ] Integrate PCI discovery, ACPI topology, VirtIO, and real device access only
