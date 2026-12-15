@@ -6,6 +6,8 @@ use screen.omg;
 use stock.omg;
 use viewport.omg;
 use {matrix}/children/configuration/placement.omg as place;
+use projection.omg;
+use nesting.omg;
 
 public machine requested() -> bool {
     mutable flag: [u8; 16];
@@ -95,9 +97,38 @@ machine consistent(w: @|workspace|::Session, s: @|screen|::Screen) -> bool {
     let view: |viewport|::Size = s.size;
     let r: |place|::Rectangle = |workspace|::view(w, view);
     let origin: u64 = |workspace|::local(w, view, r.x | ((r.y & 0xffff) << 16));
+    let error: u64 = (r.width *| view.height -| r.height *| view.width)
+        +| (r.height *| view.width -| r.width *| view.height);
     w.depth > 0 && index < 3 && !w.io.failed && origin == 0 && r.y >= 36 && r.width < view.width
+        && r.width > 0 && r.height > 0 && error <= view.width +| view.height
+        && leased(@w.layers[index], view, r)
         && w.levels[index].bar.view.bounds.x == 0 && w.levels[index].bar.view.bounds.y == 0
         && w.levels[index].bar.view.bounds.width == view.width && w.levels[index].bar.view.bounds.height == view.height
+}
+machine leased(layer: @|projection|::Layer, size: |viewport|::Size, picture: |place|::Rectangle) -> bool {
+    let area: |place|::Rectangle = |projection|::area(layer, size);
+    let outer: |place|::Rectangle = |nesting|::frame(@layer.window, area);
+    inside(layer.parent, area) && inside(area, picture) && drag_limits(area)
+        && outer.x +| outer.width <= area.width && outer.y +| outer.height <= area.height
+    machine inside(parent: |place|::Rectangle, child: |place|::Rectangle) -> bool {
+        child.x >= parent.x && child.y >= parent.y && child.x +| child.width <= parent.x +| parent.width
+            && child.y +| child.height <= parent.y +| parent.height
+    }
+    machine drag_limits(area: |place|::Rectangle) -> bool {
+        mutable window: |nesting|::Window;
+        let frame: |place|::Rectangle = |nesting|::frame(@window, area);
+        transition |nesting|::usable(area) {
+            true -> {
+                let x: u64 = area.x +| frame.x +| 32;
+                let y: u64 = area.y +| frame.y +| 12;
+                let started: bool = |nesting|::begin(@mutable window, area, x, y);
+                _ = |nesting|::finish(@mutable window, area, 8192, 8192);
+                let moved: |place|::Rectangle = |nesting|::frame(@window, area);
+                started && moved.x +| moved.width == area.width && moved.y +| moved.height == area.height
+            },
+            false -> (true)
+        }
+    }
 }
 machine back(path: @mutable |branches|::Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, remaining: u64) -> bool terminates? {
     transition {

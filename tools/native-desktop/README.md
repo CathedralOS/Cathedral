@@ -61,9 +61,10 @@ also switches between maximized and windowed.
 
 Click outside the child or press **F7** to return. **F11** reopens
 the child in the same place. Its frame position lasts for this session.
-When the next frame would have less than 616 × 456 pixels to work
-with, new windows cascade in the last usable area. The preview keeps
-the previous desktop in place behind them.
+The window stays inside its immediate parent's work area. Its monitor
+keeps its aspect ratio; any unused strips are outside the guest's input
+area. When the lease is too small for the title controls, only the
+monitor is shown within it. **F7** still returns to the parent.
 
 | Shortcut | What opens |
 | --- | --- |
@@ -556,8 +557,10 @@ World assigns local group and channel names and captures a press for the
 original child. Windows capture keeps releases outside the window visible.
 Each owner delegates a local monitor through World with the inherited
 input restrictions. The [host compositor](projection.omg) retains the
-parent image, scales the live display into the [frame](nesting.omg)
-and maps pointer events back into monitor coordinates. Moving, resizing
+parent image, fits the live display into the [frame](nesting.omg)
+and maps pointer events back through that same fitted rectangle.
+Only the visible work area inside that picture is available for a
+further lease. Moving, resizing
 or maximizing a child changes only that projection. The host uses the
 same composition rule when it parks a group of desktops.
 [Task management](tasks.omg)

@@ -15,46 +15,51 @@ public data Layer {
     work: |place|::Rectangle;
 }
 
+// Pixels sample floor(offset * source / destination). Project both
+// lease endpoints with the inverse ceiling so even the first and last
+// pixels correspond to the parent's work area, never adjacent chrome.
 public machine scale(r: |place|::Rectangle, from: |viewport|::Size, into: |place|::Rectangle) -> |place|::Rectangle {
-    transition from.width > 0 && from.height > 0 {
-        true -> |panes|::rect(into.x +| (r.x *| into.width) / from.width,
-            into.y +| (r.y *| into.height) / from.height, (r.width *| into.width) / from.width,
-            (r.height *| into.height) / from.height),
-        false -> (into)
+    let left: u64 = edge(r.x, from.width, into.width);
+    let top: u64 = edge(r.y, from.height, into.height);
+    let right: u64 = edge(r.x +| r.width, from.width, into.width);
+    let bottom: u64 = edge(r.y +| r.height, from.height, into.height);
+    |panes|::rect(into.x +| left, into.y +| top, right -| left, bottom -| top)
+    machine edge(offset: u64, extent: u64, pixels: u64) -> u64 {
+        transition extent > 0 {
+            true -> |panes|::min(pixels, (offset *| pixels +| (extent - 1)) / extent),
+            false -> (0)
+        }
+    }
+}
+
+// Use the same aspect fit for the live monitor and a frozen parent
+// captured before a host resize. Padding belongs to the compositor.
+machine picture(bounds: |place|::Rectangle, size: |viewport|::Size) -> |place|::Rectangle {
+    transition bounds.width <= 4096 && bounds.height <= 4096 {
+        true -> {
+            let frame: |viewport|::Frame = |viewport|::fit(bounds.width as i32, bounds.height as i32, size);
+            transition { _ -> |panes|::rect(bounds.x +| frame.left, bounds.y +| frame.top, frame.width, frame.height) }
+        },
+        false -> |panes|::rect(bounds.x, bounds.y, 0, 0)
     }
 }
 public machine area(layer: @Layer, size: |viewport|::Size) -> |place|::Rectangle {
-    let full: |place|::Rectangle = |settings|::full(size);
-    let r: |place|::Rectangle = scale(layer.work, layer.behind.size, full);
-    match |nesting|::usable(r) { true -> r, false -> full }
+    scale(layer.work, layer.behind.size, picture(|settings|::full(size), layer.behind.size))
 }
 public machine client(layer: @Layer, size: |viewport|::Size) -> |place|::Rectangle {
-    |nesting|::client(@layer.window, area(layer, size))
+    picture(|nesting|::client(@layer.window, area(layer, size)), size)
 }
 public machine coordinates(r: |place|::Rectangle, size: |viewport|::Size, raw: u64) -> u64 {
     |viewport|::map(|viewport|::Frame { left: r.x, top: r.y, width: r.width, height: r.height, source: size }, raw)
 }
 
-// When the next work area becomes too small, cascade windows in the
-// last usable area. Keep the composed parent at its current scale.
+// Only the immediate parent's visible monitor can supply a lease.
 public machine capture(layer: @mutable Layer, previous: @Layer, source: @|screen|::Screen,
     work: |place|::Rectangle) terminates? {
     let size: |viewport|::Size = source.size;
     let view: |place|::Rectangle = client(previous, size);
-    let r: |place|::Rectangle = scale(work, size, view);
     layer.parent = view;
-    layer.work = match |nesting|::usable(r) { true -> r, false -> area(previous, size) };
-    match !|nesting|::usable(r) && layer.window.normal.width == 0 && !layer.window.maximized {
-        true -> {
-            let a: |place|::Rectangle = layer.work;
-            let prior: |place|::Rectangle = |nesting|::frame(@previous.window, a);
-            let next: |place|::Rectangle = |nesting|::frame(@layer.window, a);
-            let x: u64 = match prior.x +| next.width +| 24 <= a.width { true -> prior.x +| 24, false -> 0 };
-            let y: u64 = match prior.y +| next.height +| 24 <= a.height { true -> prior.y +| 24, false -> 0 };
-            layer.window.normal = |panes|::rect(x, y, next.width, next.height);
-        },
-        false -> {}
-    };
+    layer.work = scale(work, size, view);
     transition { _ -> render(previous, source, @mutable layer.behind) }
 }
 public machine first(layer: @mutable Layer, source: @|screen|::Screen, work: |place|::Rectangle) {
@@ -67,13 +72,25 @@ public machine render(layer: @Layer, source: @|screen|::Screen, output: @mutable
     let size: |viewport|::Size = source.size;
     let a: |place|::Rectangle = area(layer, size);
     output.size = size;
-    stretch(@layer.behind, output, |settings|::full(size));
-    |nesting|::decorate(output, @layer.window, a);
-    stretch(source, output, |nesting|::client(@layer.window, a));
+    let full: |place|::Rectangle = |settings|::full(size);
+    paint(@layer.behind, output, full);
+    match |nesting|::usable(a) {
+        true -> |nesting|::decorate(output, @layer.window, a),
+        false -> {}
+    };
+    paint(source, output, |nesting|::client(@layer.window, a));
     transition { _ -> |nesting|::outline(output, @layer.window, a) }
 }
 
-machine stretch(source: @|screen|::Screen, output: @mutable |screen|::Screen, r: |place|::Rectangle) terminates? {
+machine paint(source: @|screen|::Screen, output: @mutable |screen|::Screen, bounds: |place|::Rectangle) terminates? {
+    let r: |place|::Rectangle = picture(bounds, source.size);
+    match r.width != bounds.width || r.height != bounds.height {
+        true -> {
+            output.area = bounds;
+            |screen|::fill(output, 0, 0, bounds.width, bounds.height, 0x101827);
+        },
+        false -> {}
+    };
     let width: u64 = source.size.width;
     let height: u64 = source.size.height;
     transition {
