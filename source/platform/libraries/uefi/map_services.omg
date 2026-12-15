@@ -1,10 +1,11 @@
 // UEFI 2.11 §§7.2.3 and 7.4.6. Producer-side data and state only.
-// The provider sets image and publishes system in a fresh zeroed State.
+// The provider sets image and publishes linked tables in a fresh zeroed State.
 // Neither a copied key nor an image identifier conveys firmware authority.
 use {cathedral_uefi_raw}/status.omg;
 use {cathedral_uefi_raw}/scalars.omg;
 use memory_maps.omg as maps;
 use firmware_tables.omg;
+use provider_tables.omg;
 
 public data Phase [copy] {
     case Active;
@@ -14,11 +15,17 @@ public data Phase [copy] {
 
 public data State {
     image: |scalars|::Handle;
-    system: [u8; 120];
+    tables: |provider_tables|::Images;
     descriptors: [u8; 65536];
     current: |maps|::Metadata;
     issued: bool;
     phase: Phase;
+}
+
+machine available(
+    state: @State
+) -> bool {
+    !(state.phase in Phase::Exited) && state.image.raw != 0 && |provider_tables|::ready(@state.tables)
 }
 
 // Install a complete map generation or leave the previous one untouched.
@@ -65,7 +72,7 @@ public machine get_memory_map(
     let meta: |maps|::Metadata = state.current;
     let size: u64 = meta.size;
     transition {
-        state.phase in Phase::Exited || meta.key == 0 || size == 0 || size > 65536 -> Read::Unavailable,
+        !available(state) || meta.key == 0 || size == 0 || size > 65536 -> Read::Unavailable,
         !(|maps|::inspect(meta) in |maps|::Shape::Valid) -> Read::Unavailable,
         output.length < size -> Read::TooSmall { status: |status|::STATUS_BUFFER_TOO_SMALL, required: size },
         _ -> {
@@ -92,9 +99,10 @@ public machine exit_boot_services(
         _ -> {
             state.phase = Phase::ExitRetry;
             transition {
+                !available(state) -> Exit::Unavailable,
                 image.raw == 0 || image.raw != state.image.raw || key == 0 || key != state.current.key || !state.issued ->
                     Exit::Retry { status: |status|::STATUS_INVALID_PARAMETER },
-                !|firmware_tables|::detach_boot_services(@mutable state.system[..]) -> Exit::Unavailable,
+                !|firmware_tables|::detach_boot_services(@mutable state.tables.system[..]) -> Exit::Unavailable,
                 _ -> {
                     state.phase = Phase::Exited;
                     state.issued = false;

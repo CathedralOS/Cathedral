@@ -70,11 +70,33 @@ exit. The bundled UEFI target's `integrity::validate_table`, used by
 published bytes on Omega `51901d1fca68` and `7c4e09cba19`. The test supplies
 ordinary bytes. No address is resolved or service invoked by this check.
 
+### Publishing linked service tables
+
+[provider_tables.omg](provider_tables.omg) links the three x64 images at
+aligned, disjoint locations in a hosted model. Initialize the bodies first.
+Boot slots 4, 16, 26 and 37 must be populated for the four modeled services
+and reserved slot 17 must be zero. Publication checks these inputs before
+writing either link, then seals all three tables at one revision.
+
+Map reads, exit and protocol discovery recheck the links, complete headers,
+CRCs and required slots. The Loaded Image record uses the same System Table
+location. These are producer consistency checks. They do not confer memory
+access, establish callable bindings or change Cathedral's minimum
+[consumer admission rules](../../../../wiki/spec/boot/uefi_boot_services.md#table-admission).
+
+The [linked cases](../../../../tools/uefi-table-image-canary/published.omg)
+passed with Omega 51901d1fca68 and 7c4e09cba19. The target validator accepted
+all three images, including a link at 4 GiB. A separately valid Boot
+Services table at another revision failed the combined check. Other controls
+covered overlapping, unaligned, zero and wrapping locations, a missing service,
+a reserved slot and a changed link with a recomputed CRC. The hosted data
+suite also checks refusal before publication and after table corruption.
+
 ### Map generation and exit
 
 [map_services.omg](map_services.omg) implements the provider-side data
 operations for slots 4 and 26 (UEFI 2.11 §§7.2.3 and 7.4.6). Start with a
-fresh State, select Active, set its image identifier, publish its System Table and
+fresh State, select Active, set its image identifier, publish linked tables and
 install a complete nonempty version-1 map. Each accepted replacement copies
 the original order and extensions, advances the key without wrapping and
 invalidates the previous snapshot. Invalid replacements leave the current

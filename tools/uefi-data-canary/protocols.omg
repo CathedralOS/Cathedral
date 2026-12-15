@@ -1,26 +1,27 @@
 use {uefi}/protocols.omg as protocol;
 use {uefi}/map_services.omg as boot;
-use {uefi}/firmware_tables.omg as table;
+use linked.omg;
 use {raw}/scalars.omg;
 use {raw}/loaded_image.omg;
 use {raw}/storage.omg;
 use {raw}/console.omg;
-use {raw}/revision.omg;
+
 
 machine check() -> bool {
     mutable p: |protocol|::Provider;
     let image: |scalars|::Handle = |scalars|::Handle { raw: 1 };
     p.services.image = image;
     p.services.phase = |boot|::Phase::Active;
-    p.services.system[96] = 8;
-    p.system_table = 0x1000;
     p.image_base = 0x123456789000;
     p.image_size = 0x5000;
     p.device = |scalars|::Handle { raw: 0x23 };
-    let absent: bool = failed(|protocol|::locate_protocol(@p, |console|::GRAPHICS_OUTPUT_PROTOCOL_GUID), 14);
+    let absent: bool = unavailable(@p) && |linked|::prepare(@mutable p.services.tables)
+        && failed(|protocol|::locate_protocol(@p, |console|::GRAPHICS_OUTPUT_PROTOCOL_GUID), 14);
     p.display = |scalars|::Handle { raw: 3 };
-    let active: bool = |table|::publish(@mutable p.services.system[..], |table|::Kind::System, |revision|::REVISION_EFI_2_100)
-        && loaded(@p) && display(@p) && failures(@p);
+    p.services.tables.runtime[135] = 1;
+    let damaged: bool = unavailable(@p);
+    p.services.tables.runtime[135] = 0;
+    let active: bool = damaged && loaded(@p) && display(@p) && failures(@p);
     p.image_base = 0xfffffffffffff000;
     let wrapping: bool = |protocol|::locate_protocol(@p, |loaded_image|::LOADED_IMAGE_PROTOCOL_GUID) in |protocol|::Lookup::Unavailable;
     p.image_base = 0x123456789000;
@@ -33,11 +34,11 @@ machine check() -> bool {
         && |boot|::get_memory_map(@mutable p.services, @mutable output[..]) in |boot|::Read::Snapshot
         && |boot|::replace_map(@mutable p.services, @map[..], 40, 1)
         && loaded(@p) && |boot|::exit_boot_services(@mutable p.services, image, 1) in |boot|::Exit::Retry;
-    absent && active && wrapping && stale && unavailable(@p) && p.services.system[96] == 8
+    absent && active && wrapping && stale && unavailable(@p) && p.services.tables.system[96] == 8
         && |boot|::get_memory_map(@mutable p.services, @mutable output[..]) in |boot|::Read::Snapshot
         && unavailable(@p)
         && |boot|::exit_boot_services(@mutable p.services, image, 2) in |boot|::Exit::Success
-        && unavailable(@p) && p.services.system[96] == 0
+        && unavailable(@p) && p.services.tables.system[96] == 0
 }
 
 machine unavailable(p: @|protocol|::Provider) -> bool {
