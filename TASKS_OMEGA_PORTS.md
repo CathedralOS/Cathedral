@@ -410,6 +410,9 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+ACPI-004 and ACPI-005 now [check the entire installed table set](source/platform/libraries/acpi/PORT.md#checked-definition-blocks)
+before running the first module in the hosted runner.
+
 ACPI-005 now checks [direct object reads](source/platform/libraries/acpi/aml/object-conversions.PORT.md#direct-object-reads)
 and pinned Object buffer and integer conversions in the native operator suite.
 Type errors report the expected and actual raw kinds before reference lookup.

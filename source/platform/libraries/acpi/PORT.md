@@ -2,13 +2,28 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 827
-translated, 34 omitted and 720 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 834
+translated, 34 omitted and 713 pending source anchors. The fixture inventory
 records 61 native translations, one Rust-only omission and four pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
+
+### Checked definition blocks
+
+The [table index](pipeline/definition_blocks.omg) adapts
+[`tools/aml-test-tools/src/tables.rs`](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tools/aml-test-tools/src/tables.rs).
+Each entry pairs a decoded SDT header with its content range in the immutable
+input. The [hosted runner](../../../../tools/acpi-method-canary/upstream/README.md#loading-a-dsdt-with-its-ssdts)
+requires a nonempty sequence, valid signatures and checksums. It rejects a
+declared length past the end of the input before taking a slice. Installed
+tables share a 1,024-byte AML budget across 16 slots. Catalogs and located
+SDTs use their own admission checks after the first DSDT.
+
+The [native checks](../../../../tools/acpi-method-canary/block_checks.omg)
+exercise both limits, malformed trailing data, bad lengths and checksums,
+standalone SSDTs, table order and content offsets.
 
 ### Raw opcode tests
 
