@@ -17,7 +17,7 @@ build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 matrix
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
 ```
 
-A warm `--boot` verifies the UEFI image against the compiler and builder executables, the kernel’s local package sources, and the bundled Omega library sources and registry. Changing an input or replacing the EFI triggers a rebuild, caching the intermediate `--emit-psi` + `OMGINST1` assumption stage in `psi.inputs` so an interrupted native UEFI build resumes directly at `--build-efi`. The harness also rebuilds when it cannot measure those inputs.
+A warm `--boot` verifies the UEFI image against the compiler and builder executables, the kernel’s local package sources, and the bundled Omega library sources and registry. Changing an input or replacing the EFI triggers a rebuild, caching the intermediate `--emit-psi` + `OMGINST2` assumption stage in `psi.inputs` so an interrupted native UEFI build resumes directly at `--build-efi`. The harness also rebuilds when it cannot measure those inputs.
 
 For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
 
@@ -46,12 +46,14 @@ Use the [command line](#choosing-a-test) for automated tests and hosted
 checks. The kernel smoke test has no data disk. Guest tests use their own
 directories. Hosted checks run in the terminal with simulated services.
 
-Use an up-to-date Omega compiler with a matching `../Omega/source/library`
-or set `OMEGA_LIBRARY_ROOT` to the absolute path of that library. The Windows
+Use an up-to-date Omega compiler and its matching library. The Windows
 launches use PowerShell and prefer `build/omega-compiler/release/omega.exe`
-if present. To build that local compiler from a sibling Omega checkout,
-run `cargo build --locked --release -p omega --bin omega --target-dir ../Cathedral/build/omega-compiler`
-from the Omega repository. Other installs can use `omega` on PATH.
+over `omega` on PATH. For both F5 profiles, an explicit `OMEGA_LIBRARY_ROOT`
+overrides the default. Otherwise the harness looks for `lib/omega/library`
+under the selected compiler's installation root before falling back to
+`../Omega/source/library`. Update the executable and bundled library together.
+The same lookup applies to `--boot`, `--stock-apps` and `--build-cxe` when
+given the absolute compiler path and no library override.
 For guests, install QEMU x86-64, OVMF and LLVM. Windows also searches
 `%ProgramFiles%\qemu`. Use `OVMF` and `LLVM_BIN` to override discovery.
 

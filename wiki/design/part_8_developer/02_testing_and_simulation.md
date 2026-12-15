@@ -136,7 +136,7 @@ separate compilation, staging and guest time. If guest execution dominates,
 compare QEMU's software translator (TCG) with KVM on a Linux x86-64 host
 that exposes hardware virtualization.
 The [launch arguments](../../../tools/boot-harness-rs/harness/boot.omg) select
-Q35, Haswell, one CPU and TCG. The [assumption encoder](../../../tools/boot-harness-rs/omega-kernel/omginst1.omg)
+Q35, Haswell, one CPU and TCG. The [assumption encoder](../../../tools/boot-harness-rs/omega-kernel/omginst2.omg)
 hashes a specific QEMU, firmware, CPU, memory and accelerator description.
 Review the CPU and interrupt assumptions and generate distinct records and
 cached outputs for the new profile. Confirm the selected accelerator actually
