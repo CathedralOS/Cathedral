@@ -11,11 +11,12 @@ public data BootGeometry [copy] {
 // Match the map walker's representable one-past endpoint policy. Adjacency is
 // valid; an empty root, an overflowing endpoint or any overlap is not.
 public data SeparatedBootGeometry [copy]
-requires self.image_length > 0 && self.storage_length > 0 &&
-    self.image_base <= 18446744073709551615 - self.image_length &&
-    self.storage_base <= 18446744073709551615 - self.storage_length &&
-    (self.image_base + self.image_length <= self.storage_base ||
-     self.storage_base + self.storage_length <= self.image_base) {
+    requires self.image_length > 0
+        && self.storage_length > 0
+        && self.image_base <= 0xFFFF_FFFF_FFFF_FFFF - self.image_length
+        && self.storage_base <= 0xFFFF_FFFF_FFFF_FFFF - self.storage_length
+        && (self.image_base + self.image_length <= self.storage_base || self.storage_base + self.storage_length <= self.image_base)
+{
     image_base: u64;
     image_length: u64;
     storage_base: u64;
@@ -27,26 +28,35 @@ public data BootGeometryCheck {
     case Ready(geometry: SeparatedBootGeometry);
 }
 
-public machine check(geometry: BootGeometry) -> BootGeometryCheck {
-    transition geometry.image_length > 0 && geometry.storage_length > 0 &&
-        geometry.image_base <= 18446744073709551615 - geometry.image_length &&
-        geometry.storage_base <= 18446744073709551615 - geometry.storage_length {
+public machine check(
+    geometry: BootGeometry
+) -> BootGeometryCheck {
+    transition geometry.image_length > 0 && geometry.storage_length > 0 && geometry.image_base <= 0xFFFF_FFFF_FFFF_FFFF - geometry.image_length
+            && geometry.storage_base <= 0xFFFF_FFFF_FFFF_FFFF - geometry.storage_length {
         true -> separate(geometry),
         _ -> BootGeometryCheck::Rejected
     }
 
-    machine separate(geometry: BootGeometry) -> BootGeometryCheck
-    requires geometry.image_length > 0 && geometry.storage_length > 0 &&
-        geometry.image_base <= 18446744073709551615 - geometry.image_length &&
-        geometry.storage_base <= 18446744073709551615 - geometry.storage_length
+    machine separate(
+        geometry: BootGeometry
+    ) -> BootGeometryCheck
+        requires geometry.image_length > 0
+            && geometry.storage_length > 0
+            && geometry.image_base <= 0xFFFF_FFFF_FFFF_FFFF - geometry.image_length
+            && geometry.storage_base <= 0xFFFF_FFFF_FFFF_FFFF - geometry.storage_length
     {
         let image_end: u64 = geometry.image_base + geometry.image_length;
         let storage_end: u64 = geometry.storage_base + geometry.storage_length;
         transition image_end <= geometry.storage_base || storage_end <= geometry.image_base {
-            true -> BootGeometryCheck::Ready { geometry: SeparatedBootGeometry {
-                image_base: geometry.image_base, image_length: geometry.image_length,
-                storage_base: geometry.storage_base, storage_length: geometry.storage_length,
-            } },
+            true ->
+                BootGeometryCheck::Ready {
+                    geometry: SeparatedBootGeometry {
+                        image_base: geometry.image_base,
+                        image_length: geometry.image_length,
+                        storage_base: geometry.storage_base,
+                        storage_length: geometry.storage_length
+                    }
+                },
             _ -> BootGeometryCheck::Rejected
         }
     }
@@ -56,29 +66,38 @@ public machine check(geometry: BootGeometry) -> BootGeometryCheck {
 // Checking only the remaining prefix could allow initial storage to overlap the
 // live stack or other retained image memory. This checks raw numbers only; the
 // caller is responsible for ensuring the addresses came from a valid boot map.
-public machine exclude_image_suffix(mapped: BootGeometry, retained_start: u64) -> BootGeometryCheck {
+public machine exclude_image_suffix(
+    mapped: BootGeometry,
+    retained_start: u64
+) -> BootGeometryCheck {
     let checked: BootGeometryCheck = check(mapped);
     transition checked {
         BootGeometryCheck::Ready { geometry } -> locate(geometry, retained_start),
         BootGeometryCheck::Rejected -> BootGeometryCheck::Rejected
     }
 
-    machine locate(mapped: SeparatedBootGeometry, retained_start: u64) -> BootGeometryCheck {
+    machine locate(
+        mapped: SeparatedBootGeometry,
+        retained_start: u64
+    ) -> BootGeometryCheck {
         transition retained_start > mapped.image_base {
             true -> partition(mapped, retained_start),
             _ -> BootGeometryCheck::Rejected
         }
     }
 
-    machine partition(mapped: SeparatedBootGeometry, retained_start: u64) -> BootGeometryCheck
-    requires retained_start > mapped.image_base
+    machine partition(
+        mapped: SeparatedBootGeometry,
+        retained_start: u64
+    ) -> BootGeometryCheck
+        requires retained_start > mapped.image_base
     {
         let prefix: u64 = retained_start - mapped.image_base;
         let residual: BootGeometry = BootGeometry {
             image_base: mapped.image_base,
             image_length: prefix,
             storage_base: mapped.storage_base,
-            storage_length: mapped.storage_length,
+            storage_length: mapped.storage_length
         };
         transition prefix < mapped.image_length {
             true -> (check(residual)),
