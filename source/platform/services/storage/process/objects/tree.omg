@@ -1,0 +1,855 @@
+use {omega}/language/core/math/nat.omg;
+use {wire}/metadata.omg;
+use {db}/error.omg;
+use {db}/records.omg;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+use crypto_keys.omg as ckeys;
+
+const COPY_LIMIT: u64 = |records|::COPY_LIMIT;
+
+public machine store_copy_tree(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    source: u64,
+    expected: u64,
+    parent: u64
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let empty: [u8; 0] = [];
+    blocks? store_copy_tree_named(engine, gate, clock, vol, root, source, expected, parent, @empty[..])
+}
+
+public machine store_copy_tree_named(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    source: u64,
+    expected: u64,
+    parent: u64,
+    name: @[u8]
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let empty_media: [u8; 0] = [];
+    let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media[..]);
+    transition parsed {
+        |metadata|::MetadataOutcome::Invalid -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
+        |metadata|::MetadataOutcome::Valid { value } -> blocks? begin_tx(engine, gate, clock, vol, root, source, expected, parent, value.name)
+    }
+    machine begin_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        expected: u64,
+        parent: u64,
+        copy_name: [u8; 32]
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
+            |eng|::TxOutcome::Ok -> blocks? check_src(engine, gate, clock, vol, root, source, expected, parent, copy_name)
+        }
+    }
+    machine check_src(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        expected: u64,
+        parent: u64,
+        copy_name: [u8; 32]
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let object_head_outcome: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, source);
+        transition object_head_outcome {
+            |records|::HeadOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |records|::HeadOutcome::Valid { head } -> blocks? verify_src(engine, gate, clock, vol, root, source, expected, parent, copy_name, @head)
+        }
+    }
+    machine verify_src(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        expected: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition src.revision != expected {
+            true -> |ops|::abort_obj(engine, vol, |error|::StoreError::Conflict),
+            _ -> blocks? check_p(engine, gate, clock, vol, root, source, parent, copy_name, src)
+        }
+    }
+    machine check_p(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let chk: |ops|::UnitOutcome = blocks? |ops|::check_parent(engine, gate, clock, vol, root, parent);
+        transition chk {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> blocks? check_self_copy(engine, gate, clock, vol, root, source, parent, copy_name, src)
+        }
+    }
+    machine check_self_copy(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let w: |ops|::BoolOutcome = blocks? |ops|::within_ancestry(engine, gate, clock, vol, root, parent, source);
+        transition w {
+            |ops|::BoolOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::BoolOutcome::Ok { value } -> blocks? guard_self(engine, gate, clock, vol, root, source, parent, copy_name, src, value)
+        }
+    }
+    machine guard_self(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head,
+        inside: bool
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition inside {
+            true -> |ops|::abort_obj(engine, vol, |error|::StoreError::Invalid),
+            _ -> blocks? enumerate_tree(engine, gate, clock, vol, root, source, parent, copy_name, src)
+        }
+    }
+    machine enumerate_tree(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable src_ids: [u64; COPY_LIMIT];
+        mutable src_heads: [|records|::Head; COPY_LIMIT];
+        src_ids[0] = source;
+        src_heads[0] = src;
+        let count_res: |ops|::U64Outcome = blocks? bfs_loop(engine, gate, clock, vol, root, @mutable src_ids, @mutable src_heads, 0u64, 1u64);
+        transition count_res {
+            |ops|::U64Outcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::U64Outcome::Ok { value } -> blocks? copy_all(engine, gate, clock, vol, root, source, parent, copy_name, @src_ids, @src_heads, value)
+        }
+    }
+    machine bfs_loop(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ids: @mutable [u64; COPY_LIMIT],
+        src_heads: @mutable [|records|::Head; COPY_LIMIT],
+        idx: u64,
+        len: u64
+    ) -> |ops|::U64Outcome
+        requires idx <= len && len >= 1u64 && len <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition idx < len {
+            true -> blocks? bfs_expand(engine, gate, clock, vol, root, src_ids, src_heads, idx, len),
+            _ -> (|ops|::U64Outcome::Ok { value: len })
+        }
+    }
+    machine bfs_expand(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ids: @mutable [u64; COPY_LIMIT],
+        src_heads: @mutable [|records|::Head; COPY_LIMIT],
+        idx: u64,
+        len: u64
+    ) -> |ops|::U64Outcome
+        requires idx < len && len <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        let node_id: u64 = src_ids[idx];
+        let next_len: |ops|::U64Outcome = blocks? expand_one_node(engine, gate, clock, vol, root, src_ids, src_heads, node_id, len);
+        transition next_len {
+            |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+            |ops|::U64Outcome::Ok { value } -> blocks? continue_bfs(engine, gate, clock, vol, root, src_ids, src_heads, idx + 1u64, value)
+        }
+    }
+    machine continue_bfs(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ids: @mutable [u64; COPY_LIMIT],
+        src_heads: @mutable [|records|::Head; COPY_LIMIT],
+        next_idx: u64,
+        next_len: u64
+    ) -> |ops|::U64Outcome
+        requires next_idx <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition next_idx <= next_len && next_len >= 1u64 && next_len <= COPY_LIMIT {
+            true -> blocks? bfs_loop(engine, gate, clock, vol, root, src_ids, src_heads, next_idx, next_len),
+            _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
+        }
+    }
+    machine expand_one_node(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ids: @mutable [u64; COPY_LIMIT],
+        src_heads: @mutable [|records|::Head; COPY_LIMIT],
+        node_id: u64,
+        len: u64
+    ) -> |ops|::U64Outcome
+        requires len <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable found: [u64; COPY_LIMIT];
+        let listed: |ops|::U64Outcome = blocks? |ops|::list_children(engine, gate, clock, vol, root, node_id, 0u64, @mutable found[..]);
+        transition listed {
+            |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+            |ops|::U64Outcome::Ok { value } -> blocks? start_push(engine, gate, clock, vol, root, src_ids, src_heads, len, @found, value)
+        }
+    }
+    machine start_push(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ids: @mutable [u64; COPY_LIMIT],
+        src_heads: @mutable [|records|::Head; COPY_LIMIT],
+        len: u64,
+        found: @[u64; COPY_LIMIT],
+        c: u64
+    ) -> |ops|::U64Outcome
+        requires len <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition c <= COPY_LIMIT {
+            true -> blocks? push_children(engine, gate, clock, vol, root, src_ids, src_heads, len, found, 0u64, c),
+            _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
+        }
+    }
+    machine push_children(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ids: @mutable [u64; COPY_LIMIT],
+        src_heads: @mutable [|records|::Head; COPY_LIMIT],
+        len: u64,
+        found: @[u64; COPY_LIMIT],
+        ci: u64,
+        c: u64
+    ) -> |ops|::U64Outcome
+        requires len <= COPY_LIMIT && ci <= c && c <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition ci < c {
+            true -> blocks? push_one(engine, gate, clock, vol, root, src_ids, src_heads, len, found, ci, c),
+            _ -> (|ops|::U64Outcome::Ok { value: len })
+        }
+    }
+    machine push_one(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ids: @mutable [u64; COPY_LIMIT],
+        src_heads: @mutable [|records|::Head; COPY_LIMIT],
+        len: u64,
+        found: @[u64; COPY_LIMIT],
+        ci: u64,
+        c: u64
+    ) -> |ops|::U64Outcome
+        requires len <= COPY_LIMIT && ci < c && c <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition len == COPY_LIMIT {
+            true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Capacity }),
+            _ -> blocks? fetch_child_head(engine, gate, clock, vol, root, src_ids, src_heads, len, found, ci, c)
+        }
+    }
+    machine fetch_child_head(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ids: @mutable [u64; COPY_LIMIT],
+        src_heads: @mutable [|records|::Head; COPY_LIMIT],
+        len: u64,
+        found: @[u64; COPY_LIMIT],
+        ci: u64,
+        c: u64
+    ) -> |ops|::U64Outcome
+        requires len < COPY_LIMIT && ci < c && c <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        let child_id: u64 = found[ci];
+        let object_head_outcome: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, child_id);
+        transition object_head_outcome {
+            |records|::HeadOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+            |records|::HeadOutcome::Valid { head } ->
+                blocks? store_child(engine, gate, clock, vol, root, src_ids, src_heads, len, found, ci, c, child_id, @head)
+        }
+    }
+    machine store_child(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ids: @mutable [u64; COPY_LIMIT],
+        src_heads: @mutable [|records|::Head; COPY_LIMIT],
+        len: u64,
+        found: @[u64; COPY_LIMIT],
+        ci: u64,
+        c: u64,
+        child_id: u64,
+        head: @|records|::Head
+    ) -> |ops|::U64Outcome
+        requires len < COPY_LIMIT && ci < c && c <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        src_ids[len] = child_id;
+        src_heads[len] = head;
+        blocks? push_children(engine, gate, clock, vol, root, src_ids, src_heads, len + 1u64, found, ci + 1u64, c)
+    }
+
+    machine find_copy_parent(
+        src_ids: @[u64; COPY_LIMIT],
+        copy_ids: @[u64; COPY_LIMIT],
+        target_parent: u64,
+        filled: u64
+    ) -> |ops|::U64Outcome
+        requires filled <= COPY_LIMIT
+        reaches none
+    {
+        scan(src_ids, copy_ids, target_parent, 0u64, filled)
+        machine scan(
+            src_ids: @[u64; COPY_LIMIT],
+            copy_ids: @[u64; COPY_LIMIT],
+            target: u64,
+            i: u64,
+            filled: u64
+        ) -> |ops|::U64Outcome
+            requires i <= filled && filled <= COPY_LIMIT
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(filled)
+        {
+            transition i < filled {
+                true -> check(src_ids, copy_ids, target, i, filled),
+                _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
+            }
+        }
+        machine check(
+            src_ids: @[u64; COPY_LIMIT],
+            copy_ids: @[u64; COPY_LIMIT],
+            target: u64,
+            i: u64,
+            filled: u64
+        ) -> |ops|::U64Outcome
+            requires i < filled && filled <= COPY_LIMIT
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(filled)
+        {
+            transition src_ids[i] == target {
+                true -> (|ops|::U64Outcome::Ok { value: copy_ids[i] }),
+                _ -> scan(src_ids, copy_ids, target, i + 1u64, filled)
+            }
+        }
+    }
+
+    machine copy_one_node(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src_ids: @[u64; COPY_LIMIT],
+        copy_ids: @[u64; COPY_LIMIT],
+        idx: u64,
+        node_id: u64,
+        node_head: @|records|::Head,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        requires idx < COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition node_id == source {
+            true -> blocks? check_manifest_and_place(engine, gate, clock, vol, root, source, copy_name, node_id, node_head, parent, charged),
+            _ -> blocks? lookup_parent(engine, gate, clock, vol, root, source, copy_name, src_ids, copy_ids, idx, node_id, node_head, charged)
+        }
+    }
+    machine lookup_parent(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        copy_name: [u8; 32],
+        src_ids: @[u64; COPY_LIMIT],
+        copy_ids: @[u64; COPY_LIMIT],
+        idx: u64,
+        node_id: u64,
+        node_head: @|records|::Head,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        requires idx < COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p: |ops|::U64Outcome = find_copy_parent(src_ids, copy_ids, node_head.parent, idx);
+        transition p {
+            |ops|::U64Outcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+            |ops|::U64Outcome::Ok { value } ->
+                blocks? check_manifest_and_place(engine, gate, clock, vol, root, source, copy_name, node_id, node_head, value, charged)
+        }
+    }
+    machine check_manifest_and_place(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        copy_name: [u8; 32],
+        node_id: u64,
+        node_head: @|records|::Head,
+        new_parent: u64,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @node_head.manifest);
+        let gm: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, @mk[..]);
+        transition gm {
+            |eng|::GetOutcome::NotFound -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Corrupt }),
+            |eng|::GetOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::Found { len } ->
+                blocks? do_place_node(engine, gate, clock, vol, root, source, copy_name, node_id, node_head, new_parent, charged)
+        }
+    }
+    machine do_place_node(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        copy_name: [u8; 32],
+        node_id: u64,
+        node_head: @|records|::Head,
+        new_parent: u64,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let pr: |ops|::ObjectOutcome = blocks? |ckeys|::place_copied_object(engine, gate, clock, vol, root, node_id, node_head, new_parent, charged);
+        transition pr {
+            |ops|::ObjectOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+            |ops|::ObjectOutcome::Ok { object } ->
+                blocks? copy_node_meta(engine, gate, clock, vol, root, source, copy_name, node_id, node_head, object, charged)
+        }
+    }
+    machine copy_node_meta(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        copy_name: [u8; 32],
+        node_id: u64,
+        node_head: @|records|::Head,
+        object: |ops|::ObjectSummary,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mr: |ops|::MetaReadOutcome = blocks? |ops|::read_entry_meta(engine, gate, clock, vol, root, node_id, node_head.parent);
+        transition mr {
+            |ops|::MetaReadOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+            |ops|::MetaReadOutcome::Ok { metadata } ->
+                blocks? write_node_meta(engine, gate, clock, vol, root, source, copy_name, node_id, object, @metadata, charged)
+        }
+    }
+    machine write_node_meta(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        copy_name: [u8; 32],
+        node_id: u64,
+        object: |ops|::ObjectSummary,
+        src_meta: @|metadata|::Metadata,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let eff_name: [u8; 32] = pick_name(node_id == source, copy_name, src_meta.name);
+        let new_meta: |metadata|::Metadata = |metadata|::Metadata { name: eff_name, media_type: src_meta.media_type };
+        let wr: |ops|::UnitOutcome = blocks? |ops|::write_entry_meta(engine, gate, clock, vol, root, object.id, object.parent, @new_meta, charged);
+        transition wr {
+            |ops|::UnitOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+            |ops|::UnitOutcome::Ok -> (|ops|::ObjectOutcome::Ok { object: object })
+        }
+    }
+    machine pick_name(
+        is_root: bool,
+        override_name: [u8; 32],
+        orig_name: [u8; 32]
+    ) -> [u8; 32]
+        reaches none
+    {
+        transition is_root {
+            true -> (override_name),
+            _ -> (orig_name)
+        }
+    }
+
+    machine copy_all(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src_ids: @[u64; COPY_LIMIT],
+        src_heads: @[|records|::Head; COPY_LIMIT],
+        total: u64
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition total >= 1u64 && total <= COPY_LIMIT {
+            true -> blocks? load_q(engine, gate, clock, vol, root, source, parent, copy_name, src_ids, src_heads, total),
+            _ -> |ops|::abort_obj(engine, vol, |error|::StoreError::Corrupt)
+        }
+    }
+    machine load_q(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src_ids: @[u64; COPY_LIMIT],
+        src_heads: @[|records|::Head; COPY_LIMIT],
+        total: u64
+    ) -> |ops|::ObjectOutcome
+        requires total >= 1u64 && total <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        let quota_read_outcome: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
+        transition quota_read_outcome {
+            |ops|::U64Outcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::U64Outcome::Ok { value } -> blocks? run_copy(engine, gate, clock, vol, root, source, parent, copy_name, src_ids, src_heads, total, value)
+        }
+    }
+    machine run_copy(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src_ids: @[u64; COPY_LIMIT],
+        src_heads: @[|records|::Head; COPY_LIMIT],
+        total: u64,
+        q: u64
+    ) -> |ops|::ObjectOutcome
+        requires total >= 1u64 && total <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
+        mutable copy_ids: [u64; COPY_LIMIT];
+        let dummy_obj: |ops|::ObjectSummary = |ops|::ObjectSummary { id: 0u64, revision: 0u64, len: 0u64, parent: 0u64 };
+        let subtree_copy_outcome: |ops|::ObjectOutcome = blocks? copy_loop(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            source,
+            parent,
+            copy_name,
+            src_ids,
+            src_heads,
+            @mutable copy_ids,
+            0u64,
+            total,
+            dummy_obj,
+            @mutable charged
+        );
+        transition subtree_copy_outcome {
+            |ops|::ObjectOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::ObjectOutcome::Ok { object } -> blocks? commit_copy(engine, gate, clock, vol, root, object, charged.bytes)
+        }
+    }
+    machine copy_loop(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src_ids: @[u64; COPY_LIMIT],
+        src_heads: @[|records|::Head; COPY_LIMIT],
+        copy_ids: @mutable [u64; COPY_LIMIT],
+        idx: u64,
+        total: u64,
+        first: |ops|::ObjectSummary,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        requires idx <= total && total >= 1u64 && total <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition idx < total {
+            true -> blocks? step_copy(engine, gate, clock, vol, root, source, parent, copy_name, src_ids, src_heads, copy_ids, idx, total, first, charged),
+            _ -> (|ops|::ObjectOutcome::Ok { object: first })
+        }
+    }
+    machine step_copy(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src_ids: @[u64; COPY_LIMIT],
+        src_heads: @[|records|::Head; COPY_LIMIT],
+        copy_ids: @mutable [u64; COPY_LIMIT],
+        idx: u64,
+        total: u64,
+        first: |ops|::ObjectSummary,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        requires idx < total && total >= 1u64 && total <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        let node_copy_outcome: |ops|::ObjectOutcome = blocks? copy_one_node(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            source,
+            parent,
+            copy_name,
+            src_ids,
+            copy_ids,
+            idx,
+            src_ids[idx],
+            @src_heads[idx],
+            charged
+        );
+        transition node_copy_outcome {
+            |ops|::ObjectOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+            |ops|::ObjectOutcome::Ok { object } ->
+                blocks? record_and_next(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    source,
+                    parent,
+                    copy_name,
+                    src_ids,
+                    src_heads,
+                    copy_ids,
+                    idx,
+                    total,
+                    first,
+                    object,
+                    charged
+                )
+        }
+    }
+    machine record_and_next(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src_ids: @[u64; COPY_LIMIT],
+        src_heads: @[|records|::Head; COPY_LIMIT],
+        copy_ids: @mutable [u64; COPY_LIMIT],
+        idx: u64,
+        total: u64,
+        first: |ops|::ObjectSummary,
+        cur: |ops|::ObjectSummary,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        requires idx < total && total >= 1u64 && total <= COPY_LIMIT
+        reaches none
+        blocks?
+        terminates?
+    {
+        copy_ids[idx] = cur.id;
+        let next_first: |ops|::ObjectSummary = pick_first(idx == 0u64, cur, first);
+        blocks? copy_loop(engine, gate, clock, vol, root, source, parent, copy_name, src_ids, src_heads, copy_ids, idx + 1u64, total, next_first, charged)
+    }
+    machine pick_first(
+        is_zero: bool,
+        cur: |ops|::ObjectSummary,
+        prev: |ops|::ObjectSummary
+    ) -> |ops|::ObjectSummary
+        reaches none
+    {
+        transition is_zero {
+            true -> (cur),
+            _ -> (prev)
+        }
+    }
+    machine commit_copy(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        object: |ops|::ObjectSummary,
+        final_q: u64
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rq: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition rq {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> (|ops|::ObjectOutcome::Ok { object: object })
+        }
+    }
+}

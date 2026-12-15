@@ -1,0 +1,181 @@
+use {db}/error.omg;
+use {db}/records.omg;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+
+public machine store_delete(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64
+) -> |ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+    transition tx {
+        |eng|::TxOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
+        |eng|::TxOutcome::Ok -> blocks? in_tx(engine, gate, clock, vol, root, id, expected)
+    }
+    machine in_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        expected: u64
+    ) -> |ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let object_head_outcome: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, id);
+        transition object_head_outcome {
+            |records|::HeadOutcome::Err { error } -> |ops|::abort_unit(engine, vol, error),
+            |records|::HeadOutcome::Valid { head } -> blocks? check_del(engine, gate, clock, vol, root, id, expected, @head)
+        }
+    }
+    machine check_del(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        expected: u64,
+        head: @|records|::Head
+    ) -> |ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition head.revision != expected {
+            true -> |ops|::abort_unit(engine, vol, |error|::StoreError::Conflict),
+            _ -> blocks? check_empty(engine, gate, clock, vol, root, id, head)
+        }
+    }
+    machine check_empty(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        head: @|records|::Head
+    ) -> |ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable one: [u64; 1];
+        let listed: |ops|::U64Outcome = blocks? |ops|::list_children(engine, gate, clock, vol, root, id, 0u64, @mutable one[..]);
+        transition listed {
+            |ops|::U64Outcome::Err { error } -> |ops|::abort_unit(engine, vol, error),
+            |ops|::U64Outcome::Ok { value } -> blocks? guard_empty(engine, gate, clock, vol, root, id, head, value)
+        }
+    }
+    machine guard_empty(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        head: @|records|::Head,
+        child_count: u64
+    ) -> |ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition child_count != 0u64 {
+            true -> |ops|::abort_unit(engine, vol, |error|::StoreError::NotEmpty),
+            _ -> blocks? load_q(engine, gate, clock, vol, root, id, head)
+        }
+    }
+    machine load_q(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        head: @|records|::Head
+    ) -> |ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let quota_read_outcome: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
+        transition quota_read_outcome {
+            |ops|::U64Outcome::Err { error } -> |ops|::abort_unit(engine, vol, error),
+            |ops|::U64Outcome::Ok { value } -> blocks? remove_records(engine, gate, clock, vol, root, id, head, value)
+        }
+    }
+    machine remove_records(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        head: @|records|::Head,
+        q: u64
+    ) -> |ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
+        let c: |ops|::UnitOutcome = blocks? |ops|::clear_entry_meta(engine, gate, clock, vol, root, id, head.parent, @mutable charged);
+        transition c {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_unit(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> blocks? remove_head(engine, gate, clock, vol, root, id, @mutable charged)
+        }
+    }
+    machine remove_head(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hk: [u8; 10] = |records|::head_key(root, id);
+        let rh: |ops|::UnitOutcome = blocks? |ops|::remove_if_present(engine, gate, clock, vol, @hk[..], charged);
+        transition rh {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_unit(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> blocks? write_q(engine, gate, clock, vol, root, charged.bytes)
+        }
+    }
+    machine write_q(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        final_q: u64
+    ) -> |ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rq: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition rq {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_unit(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> blocks? |ops|::commit_unit(engine, gate, clock, vol)
+        }
+    }
+}

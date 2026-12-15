@@ -1,0 +1,404 @@
+// Stage chunks, head, metadata, and quota together. Return the summary with
+// the transaction open so dispatch can capture the change for watchers.
+use {wire}/metadata.omg;
+use {db}/records.omg;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+use crypto_keys.omg as ckeys;
+use objects/manifest.omg as object_manifest;
+use objects/publication/plan.omg as object_plan;
+use objects/publication/chunks.omg as object_chunks;
+
+public machine write_chunks_and_meta(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    expected: u64,
+    is_new: bool,
+    eff_parent: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @[u8; 16689],
+    mlen: u64,
+    cc: u64,
+    manifest_digest: [u8; 32],
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES
+        && payload_offset <= 64u64
+        && expected < 0xffffffffffffffffu64
+        && mlen <= |records|::MAX_MANIFEST_BYTES
+        && cc <= 521u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable chunk_scratch: [u8; 4032];
+    let chunk_write_outcome: |ops|::UnitOutcome = blocks? |object_chunks|::write_chunks_loop(
+        engine,
+        gate,
+        clock,
+        vol,
+        root,
+        obj_handle,
+        payload_offset,
+        blen,
+        plan,
+        manifest_buf,
+        0u64,
+        cc,
+        charged,
+        @mutable chunk_scratch
+    );
+    transition chunk_write_outcome {
+        |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |ops|::UnitOutcome::Ok ->
+            blocks? write_manifest_and_head(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                obj_id,
+                expected + 1u64,
+                is_new,
+                eff_parent,
+                blen,
+                has_meta,
+                meta,
+                plan,
+                manifest_buf,
+                mlen,
+                manifest_digest,
+                charged
+            )
+    }
+}
+machine write_manifest_and_head(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    new_rev: u64,
+    is_new: bool,
+    eff_parent: u64,
+    blen: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @[u8; 16689],
+    mlen: u64,
+    manifest_digest: [u8; 32],
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    requires mlen <= |records|::MAX_MANIFEST_BYTES
+    reaches none
+    blocks?
+    terminates?
+{
+    let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @manifest_digest);
+    let rm: |ops|::UnitOutcome = blocks? |object_manifest|::retain_manifest(engine, gate, clock, vol, @mk[..], @manifest_buf[0..mlen], charged);
+    transition rm {
+        |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |ops|::UnitOutcome::Ok ->
+            blocks? write_event_head_edge(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                obj_id,
+                |records|::Head {
+                    revision: new_rev,
+                    manifest: manifest_digest,
+                    len: blen,
+                    parent: eff_parent
+                },
+                is_new,
+                has_meta,
+                meta,
+                plan,
+                charged
+            )
+    }
+}
+machine write_event_head_edge(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    is_new: bool,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let hbytes: [u8; 56] = |records|::encode_head(head);
+    let ek: [u8; 18] = |records|::event_key(root, obj_id, head.revision);
+    let r1: |ops|::UnitOutcome = blocks? |ops|::retain_small(engine, gate, clock, vol, @ek[..], @hbytes[..], charged);
+    transition r1 {
+        |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |ops|::UnitOutcome::Ok -> blocks? write_h(engine, gate, clock, vol, root, obj_id, head, @hbytes, is_new, has_meta, meta, plan, charged)
+    }
+}
+machine write_h(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    hbytes: @[u8; 56],
+    is_new: bool,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let hk: [u8; 10] = |records|::head_key(root, obj_id);
+    let r2: |ops|::UnitOutcome = blocks? |ops|::ensure_record(engine, gate, clock, vol, @hk[..], @hbytes[..], charged);
+    transition r2 {
+        |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |ops|::UnitOutcome::Ok -> blocks? maybe_edge(engine, gate, clock, vol, root, obj_id, head, is_new, has_meta, meta, plan, charged)
+    }
+}
+machine maybe_edge(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    is_new: bool,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    transition is_new {
+        true -> blocks? write_e(engine, gate, clock, vol, root, obj_id, head, has_meta, meta, plan, charged),
+        _ -> blocks? maybe_meta(engine, gate, clock, vol, root, obj_id, head, has_meta, meta, plan, charged)
+    }
+}
+machine write_e(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let tk: [u8; 18] = |records|::edge_key(root, head.parent, obj_id);
+    let empty: [u8; 0] = [];
+    let r3: |ops|::UnitOutcome = blocks? |ops|::ensure_record(engine, gate, clock, vol, @tk[..], @empty[..], charged);
+    transition r3 {
+        |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |ops|::UnitOutcome::Ok -> blocks? maybe_meta(engine, gate, clock, vol, root, obj_id, head, has_meta, meta, plan, charged)
+    }
+}
+machine maybe_meta(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    transition has_meta {
+        true -> blocks? write_m(engine, gate, clock, vol, root, obj_id, head, meta, plan, charged),
+        _ -> blocks? maybe_store_key(engine, gate, clock, vol, root, obj_id, head, plan, charged)
+    }
+}
+machine write_m(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let r4: |ops|::UnitOutcome = blocks? |ops|::write_entry_meta(engine, gate, clock, vol, root, obj_id, head.parent, meta, charged);
+    transition r4 {
+        |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |ops|::UnitOutcome::Ok -> blocks? maybe_store_key(engine, gate, clock, vol, root, obj_id, head, plan, charged)
+    }
+}
+machine maybe_store_key(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    plan: @|object_plan|::PublishKeyPlan,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        plan.is_new_key -> blocks? do_store_key(engine, gate, clock, vol, root, obj_id, head, plan, charged),
+        plan.active -> blocks? do_bump_water(engine, gate, clock, vol, root, obj_id, head, charged),
+        _ -> blocks? charge_quota_key(engine, gate, clock, vol, root, obj_id, head, charged)
+    }
+}
+machine do_store_key(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    plan: @|object_plan|::PublishKeyPlan,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let rk: |ops|::UnitOutcome = blocks? |ckeys|::store_ref_key_tx(engine, gate, clock, vol, root, obj_id, @plan.record, charged);
+    transition rk {
+        |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |ops|::UnitOutcome::Ok -> blocks? do_bump_water(engine, gate, clock, vol, root, obj_id, head, charged)
+    }
+}
+machine do_bump_water(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let bw: |ops|::UnitOutcome = blocks? |ckeys|::bump_scrub_water_tx(engine, gate, clock, vol);
+    transition bw {
+        |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |ops|::UnitOutcome::Ok -> blocks? charge_quota_key(engine, gate, clock, vol, root, obj_id, head, charged)
+    }
+}
+machine charge_quota_key(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    charged: @mutable |ops|::Charged
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let qk: [u8; 2] = |records|::quota_key(root);
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, @qk[..]);
+    transition g {
+        |eng|::GetOutcome::Err { error } -> |ops|::abort_obj(engine, vol, |ops|::map_engine_err(error)),
+        |eng|::GetOutcome::Found { len } -> blocks? finish_quota(engine, gate, clock, vol, root, obj_id, head, charged.bytes),
+        |eng|::GetOutcome::NotFound -> blocks? add_q_bytes(engine, gate, clock, vol, root, obj_id, head, charged.bytes)
+    }
+}
+machine add_q_bytes(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    q: u64
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let next_q: |records|::QuotaOutcome = |records|::charge_quota(q, 10u64);
+    transition next_q {
+        |records|::QuotaOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |records|::QuotaOutcome::Updated { charged } -> blocks? finish_quota(engine, gate, clock, vol, root, obj_id, head, charged)
+    }
+}
+machine finish_quota(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_id: u64,
+    head: @|records|::Head,
+    final_q: u64
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let rw: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
+    transition rw {
+        |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+        |ops|::UnitOutcome::Ok ->
+            (|ops|::ObjectOutcome::Ok { object: |ops|::ObjectSummary { id: obj_id, revision: head.revision, len: head.len, parent: head.parent } })
+    }
+}

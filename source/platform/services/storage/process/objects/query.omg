@@ -1,0 +1,225 @@
+use {wire}/metadata.omg;
+use {wire}/entry.omg;
+use {db}/error.omg;
+use {db}/records.omg;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+
+public machine store_head(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64
+) -> |records|::HeadOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? |ops|::head_of(engine, gate, clock, vol, root, id)
+}
+
+public machine store_within(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    object: u64,
+    scope: u64
+) -> |ops|::BoolOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? |ops|::within_ancestry(engine, gate, clock, vol, root, object, scope)
+}
+
+public machine store_list(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    parent: u64,
+    after: u64,
+    out: @mutable [u64]
+) -> |ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let chk: |ops|::UnitOutcome = blocks? |ops|::check_parent(engine, gate, clock, vol, root, parent);
+    transition chk {
+        |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+        |ops|::UnitOutcome::Ok -> (blocks? |ops|::list_children(engine, gate, clock, vol, root, parent, after, out))
+    }
+}
+
+public machine store_entries(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    parent: u64,
+    after: u64,
+    out: @mutable [|entry|::Entry]
+) -> |ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let chk: |ops|::UnitOutcome = blocks? |ops|::check_parent(engine, gate, clock, vol, root, parent);
+    transition chk {
+        |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+        |ops|::UnitOutcome::Ok -> blocks? gather(engine, gate, clock, vol, root, parent, after, out)
+    }
+    machine gather(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        parent: u64,
+        after: u64,
+        out: @mutable [|entry|::Entry]
+    ) -> |ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable ids: [u64; 51];
+        let limit: u64 = min_entries(out.length, |entry|::ENTRIES_PER_PAGE);
+        let listed: |ops|::U64Outcome = blocks? |ops|::list_children(engine, gate, clock, vol, root, parent, after, @mutable ids[0..limit]);
+        transition listed {
+            |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+            |ops|::U64Outcome::Ok { value } -> blocks? populate(engine, gate, clock, vol, root, @ids, value, out)
+        }
+    }
+    machine min_entries(
+        a: u64,
+        b: u64
+    ) -> u64
+        ensures result <= a && result <= b
+        reaches none
+    {
+        transition a < b {
+            true -> (a),
+            _ -> (b)
+        }
+    }
+    machine populate(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        ids: @[u64; 51],
+        count: u64,
+        out: @mutable [|entry|::Entry]
+    ) -> |ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition count <= 51u64 && count <= out.length {
+            true -> blocks? loop_fill(engine, gate, clock, vol, root, ids, 0u64, count, out),
+            _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
+        }
+    }
+    machine loop_fill(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        ids: @[u64; 51],
+        idx: u64,
+        count: u64,
+        out: @mutable [|entry|::Entry]
+    ) -> |ops|::U64Outcome
+        requires idx <= count && count <= 51u64 && count <= out.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition idx < count {
+            true -> blocks? fill_one(engine, gate, clock, vol, root, ids, idx, count, out),
+            _ -> (|ops|::U64Outcome::Ok { value: count })
+        }
+    }
+    machine fill_one(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        ids: @[u64; 51],
+        idx: u64,
+        count: u64,
+        out: @mutable [|entry|::Entry]
+    ) -> |ops|::U64Outcome
+        requires idx < count && count <= 51u64 && count <= out.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        let id: u64 = ids[idx];
+        let object_head_outcome: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, id);
+        transition object_head_outcome {
+            |records|::HeadOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+            |records|::HeadOutcome::Valid { head } -> blocks? fill_meta(engine, gate, clock, vol, root, ids, idx, count, id, head.parent, head.revision, out)
+        }
+    }
+    machine fill_meta(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        ids: @[u64; 51],
+        idx: u64,
+        count: u64,
+        id: u64,
+        parent: u64,
+        rev: u64,
+        out: @mutable [|entry|::Entry]
+    ) -> |ops|::U64Outcome
+        requires idx < count && count <= 51u64 && count <= out.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mr: |ops|::MetaReadOutcome = blocks? |ops|::read_entry_meta(engine, gate, clock, vol, root, id, parent);
+        transition mr {
+            |ops|::MetaReadOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+            |ops|::MetaReadOutcome::Ok { metadata } -> blocks? store_slot(engine, gate, clock, vol, root, ids, idx, count, id, rev, @metadata, out)
+        }
+    }
+    machine store_slot(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        ids: @[u64; 51],
+        idx: u64,
+        count: u64,
+        id: u64,
+        rev: u64,
+        meta: @|metadata|::Metadata,
+        out: @mutable [|entry|::Entry]
+    ) -> |ops|::U64Outcome
+        requires idx < count && count <= 51u64 && count <= out.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        out[idx] = |entry|::Entry { object: id, revision: rev, metadata: |ops|::copy_meta(meta) };
+        blocks? loop_fill(engine, gate, clock, vol, root, ids, idx + 1u64, count, out)
+    }
+}

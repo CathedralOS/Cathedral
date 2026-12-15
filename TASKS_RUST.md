@@ -1,5 +1,10 @@
 # Cathedral OS tasks and handoff
 
+The [storage request guide](wiki/architecture/platform/storage.md#follow-a-storage-request)
+traces publication through watch capture and commit. The alpha.5 native build,
+batch-test, deletion-test, watch-test and matrix-storage-test passed, including
+the three cold-boot recovery sequences and deletion disk inspection.
+
 Follow the [Matrix turn](source/distribution/matrix/process/program/turn.omg)
 from the [installed Matrix guide](wiki/architecture/distribution/workspace.md).
 The native Matrix build and startup quota comparison passed with alpha.5.
