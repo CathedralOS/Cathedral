@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Adapted from rust-osdev/acpi 257aa561 tests/test_infra/mod.rs and
+// tools/aml-test-tools/src/lib.rs, copyright 2018 Isaac Woods.
+// Use precompiled TermLists. Keep the same Program for post-MAIN assertions.
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {integers}/integers.omg;
+use {pipeline}/device_initialization.omg as devices;
+use {pipeline}/evaluation.omg as eval;
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/native_identity.omg as native;
+use {pipeline}/program.omg;
+use {pipeline}/secondary_tables.omg as tables;
+use method_regions.omg as methods;
+
+data Test {
+    case Failed;
+    case Passed(state: |program|::Program);
+}
+
+machine run_aml_test(terms: @[u8], revision: u8) -> Test {
+    mutable host: |init|::Initialized = |native|::from_revision(revision, |model|::DebugOutput::NoDebugger);
+    let state: @mutable |program|::Program = @mutable host.program;
+    transition host.outcome in |init|::InitializationOutcome::Loaded {
+        false -> Test::Failed,
+        true -> {
+            let load: |init|::LoadResult = |tables|::load_table(state, terms, 1024);
+            transition load.outcome in |init|::InitializationOutcome::Loaded {
+                false -> Test::Failed,
+                true -> {
+                    let size: |integers|::IntegerSize = state.initial_size;
+                    let args: [|model|::Value; 7];
+                    let main: |eval|::Evaluation = |eval|::evaluate_if_present(state, |methods|::path(0x4e49414d), @args, 0, size, 1024);
+                    match main in |eval|::Evaluation::Absent || number(state, main, 0) {
+                        true -> Test::Passed { state: $state },
+                        false -> Test::Failed
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine evaluate(state: @mutable |program|::Program, path: |model|::Path) -> |eval|::Evaluation {
+    let args: [|model|::Value; 7];
+    let size: |integers|::IntegerSize = state.initial_size;
+    |eval|::evaluate(state, path, @args, 0, size, 1024)
+}
+
+machine number(state: @|program|::Program, value: |eval|::Evaluation, expected: u64) -> bool {
+    transition value {
+        |eval|::Evaluation::Method { result } -> |methods|::number(result, expected),
+        |eval|::Evaluation::Object { object_id } ->
+            match |namespace|::object_at(state.store.space, object_id).value {
+                |model|::Value::Integer { number } -> number == expected,
+                _ -> false
+            },
+        _ -> false
+    }
+}
+
+// iASL -oa. MAIN increments CNTR, READ returns it, MASK returns Ones.
+// BUMP is a second module consisting of External(CNTR, IntObj) and Increment(CNTR).
+const RAW: [u8; 41] = [
+    0x08, 0x43, 0x4e, 0x54, 0x52, 0x00, 0x14, 0x0d, 0x4d, 0x41, 0x49, 0x4e,
+    0x00, 0x75, 0x43, 0x4e, 0x54, 0x52, 0xa4, 0x00, 0x14, 0x0b, 0x52, 0x45,
+    0x41, 0x44, 0x00, 0xa4, 0x43, 0x4e, 0x54, 0x52, 0x14, 0x08, 0x4d, 0x41,
+    0x53, 0x4b, 0x00, 0xa4, 0xff
+];
+const BUMP: [u8; 16] = [
+    0xa0, 0x0a, 0x00, 0x15, 0x5c, 0x43, 0x4e, 0x54, 0x52, 0x01, 0x00, 0x75,
+    0x43, 0x4e, 0x54, 0x52
+];
+
+public machine check() -> bool {
+    let zero: [u8; 6] = [0x08, 0x4d, 0x41, 0x49, 0x4e, 0];
+    let text: [u8; 8] = [0x08, 0x4d, 0x41, 0x49, 0x4e, 0x0d, 0x30, 0];
+    mutable nonzero: [u8; 41] = RAW;
+    nonzero[19] = 1;
+    width(1, 0xffffffff) && width(2, 0xffffffffffffffff)
+        && run_aml_test(@RAW[0..6], 2) in Test::Passed
+        && run_aml_test(@zero[..], 2) in Test::Passed
+        && run_aml_test(@text[..], 2) in Test::Failed
+        && run_aml_test(@nonzero[..], 2) in Test::Failed
+        && run_aml_test(@RAW[0..5], 2) in Test::Failed
+}
+
+machine width(revision: u8, mask: u64) -> bool {
+    transition run_aml_test(@RAW[..], revision) {
+        Test::Passed { state } -> {
+            mutable current: |program|::Program = state;
+            lifecycle(@mutable current, mask)
+        },
+        _ -> false
+    }
+}
+
+machine lifecycle(state: @mutable |program|::Program, mask: u64) -> bool {
+    let size: |integers|::IntegerSize = state.initial_size;
+    let counter: |eval|::Evaluation = evaluate(state, |methods|::path(0x52544e43));
+    let ones: |eval|::Evaluation = evaluate(state, |methods|::path(0x4b53414d));
+    let main: bool = state.sources.count == 2 && number(state, counter, 1) && number(state, ones, mask);
+    let short: |init|::LoadResult = |tables|::load_table(state, @BUMP[..], 0);
+    let unchanged: bool = !(short.outcome in |init|::InitializationOutcome::Loaded) && state.sources.count == 2 && number(state, counter, 1);
+    let first: |init|::LoadResult = |tables|::load_table(state, @BUMP[..], 128);
+    let read: |eval|::Evaluation = evaluate(state, |methods|::path(0x44414552));
+    let second: |init|::LoadResult = |tables|::load_table(state, @BUMP[..], 128);
+    let walk: |devices|::Progress = |devices|::initialize(state, size, 128);
+    let late: |init|::LoadResult = |tables|::load_table(state, @BUMP[..], 128);
+    let final_value: |eval|::Evaluation = evaluate(state, |methods|::path(0x44414552));
+    main && unchanged && first.outcome in |init|::InitializationOutcome::Loaded && number(state, read, 2)
+        && second.outcome in |init|::InitializationOutcome::Loaded && state.sources.count == 4
+        && state.sources.ranges[2].unit != state.sources.ranges[3].unit && walk.outcome in |devices|::Outcome::Complete
+        && number(state, final_value, 3) && match late.outcome {
+            |init|::InitializationOutcome::NamespaceFailure { reason } -> reason == |model|::Outcome::InvalidState,
+            _ -> false
+        }
+}

@@ -315,6 +315,37 @@ method returning Zero. Only `SHOW` initialized and the trace changed from
 1 to 2. Cathedral uses the reserved names directly. The profile must report
 a required `HIDE` as unavailable and leave the active identity unchanged.
 
+## Headerless table loading
+
+The tested [native constructor](native_identity.omg) takes a DSDT revision
+and a Debug policy. It installs only the host profile. Width follows the
+revision even when later streams have no header. This adapts the pin's
+BaseInterpreter and new. The [Program](program.omg) owns retained bytes,
+definitions and namespace state, with exclusive mutation during each call.
+It holds no FACS mapping, hardware registers or callable region handlers.
+
+For the pin's load_table, pass a headerless AML TermList to
+[load_table](secondary_tables.omg). Each call allocates a fresh source
+identity within the 16-unit, 1,024-byte limit and stages all changes.
+Repeated raw calls execute again. Use append with an explicit unit to
+retry an installation, or the checked table API to recognize duplicate
+images. As in the pin's initialize_namespace contract, finish loading
+before starting device initialization. Hotplug is outside this profile.
+
+The [test helper](../../../../../tools/acpi-method-canary/test_infra.omg)
+adapts tests/test_infra/mod.rs. It accepts iASL output with the SDT header
+removed, runs an optional MAIN and retains the Program on success. The
+default expected result is Integer zero. String "0", a nonzero return and
+a truncated declaration fail. Further queries accept parsed absolute
+paths with no arguments. Object identities stay with the Program.
+
+iASL 20250404 with `-oa` produced RAWTEST and BUMPTEST. MAIN increments
+CNTR and returns zero. Loading the increment module once and executing
+MAIN gives READ = 2 in ACPIExec 20250404. The native tests run MAIN
+first, verify 1, reject a zero-budget append, then observe 2 and 3
+after two loads. They check both Integer widths and a late load refusal
+after a successful device walk.
+
 ## Copied platform tables
 
 [`copied_platform::from_tables`](copied_platform.omg) takes the complete

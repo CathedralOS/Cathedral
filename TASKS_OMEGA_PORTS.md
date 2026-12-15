@@ -410,6 +410,11 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+The [headerless loader](source/platform/libraries/acpi/pipeline/PORT.md#headerless-table-loading)
+constructs an interpreter from a DSDT revision. Raw table calls allocate
+distinct source units before device initialization. The test helper checks
+an optional MAIN and retains the resulting namespace for assertions.
+
 The [PCI_Config word protocol](source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-field-locations)
 now covers one-, two- and four-byte accesses including a partial Preserve
 write spanning two words. The interpreter still needs a provider to
