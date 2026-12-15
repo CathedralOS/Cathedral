@@ -413,7 +413,9 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
 The [method and table frame checks](source/platform/libraries/acpi/interpreter/execution/PORT.md#method-and-table-frames)
 cover argument binding, span limits, nested operations, scope restoration
 and loop reentry. Table entry rejects a method context before changing the
-runtime. ACPI-004 and ACPI-005 remain open.
+runtime. [Pending operations](source/platform/libraries/acpi/interpreter/execution/PORT.md#pending-operations)
+share one constructor. Seven-argument calls and variable Package sizes match
+ACPIExec at both widths. ACPI-004 and ACPI-005 remain open.
 
 ACPI-004 and ACPI-005 now [check the entire installed table set](source/platform/libraries/acpi/PORT.md#checked-definition-blocks)
 before running the first module in the hosted runner.

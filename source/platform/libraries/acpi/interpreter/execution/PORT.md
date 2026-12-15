@@ -40,6 +40,47 @@ without losing the current continuation. The Rust `retire_op` trace is
 omitted. The engine still pops completed operations and dispatches them
 to [execution](retire.omg) or method invocation.
 
+### Pending operations
+
+The [operation constructor](operands.omg) starts each opcode with empty
+value and target slots. [Fixed arities](operator_specs.omg) describe the
+arguments still to decode. An internal method call records its identity,
+flags and span separately so all seven arguments fit. A branch or sized
+object records the source window and enclosing end. For Fatal, the
+[decoder](decode_execution.omg) admits a ByteData and DWordData before
+its final TermArg. The native check stops before retirement. It checks
+truncation, little-endian order and a clean Divide in the same stack slot.
+
+Packages use [constructor state](package_literals.omg) and
+[size expressions](package_size_terms.omg). Their members consume the
+object budget independently of the seven method arguments. Names in
+declarations can be reread from checked offsets in the retained unit.
+These choices adapt the pin's four OpInFlight constructors. Resolution
+of individual operand roles is tracked separately.
+
+iASL 20250404 with `-oa` produced the following 82-byte TermList after
+header removal. ACPIExec 20250404 and the native method tests at both
+widths return 0x35 for MAIN and 3 for PSIZ.
+
+```asl
+DefinitionBlock ("", "DSDT", 2, "CTHDRL", "OPERANDS", 1) {
+    Method (SEVN, 7) {
+        If (LEqual (Arg0, Zero)) {
+            Return (Add (Arg1, Add (Arg2, Add (Arg3, Add (Arg4, Add (Arg5, Arg6))))))
+        }
+        Return (Ones)
+    }
+    Method (MAIN, 0) {
+        Return (Add (0x20, SEVN (Zero, One, 2, 3, 4, 5, 6)))
+    }
+    Method (PSIZ, 0) {
+        Local0 = 3
+        Local1 = Package (Local0) { 0x22, 0x33 }
+        Return (SizeOf (Local1))
+    }
+}
+```
+
 ## Historical integer milestone: scope and status
 
 `cathedral-acpi-execution` executes a bounded integer subset of real AML method
