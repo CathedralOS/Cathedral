@@ -43,20 +43,20 @@ including a name conflict, unsupported transfer or stale selection.
 
 ### Build and test
 
-From the repository root with the [Omega and LLVM tools](../../../../tools/omega-user/README.md)
+From the repository root with the [Omega and LLVM tools](../../../tools/packaging/programs.md)
 installed on Linux x86-64, run
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
-build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/files/native
+omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+build/host/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/files/native
 omega build --target linux_x86_64 --build-dir build/files-view-check source/distribution/applications/files/check/build.omg
 build/files-view-check/omega-program
 ```
 
-For the [Windows build](../../../../tools/omega-user/README.md#build-a-cathedral-executable)
+For the [Windows build](../../../tools/packaging/programs.md#build-a-cathedral-executable)
 use `distribution/applications/files/native` as the source directory.
 Both hosts produce `build/omega-cxe/distribution/applications/files/native/program.cxe`.
-The [CINE process check](../../../../tools/hosted-folio/README.md#files)
+The [CINE process check](../../../tools/hosted/folio.md#files)
 runs that executable against a simulated owner.
 
 ### Code path

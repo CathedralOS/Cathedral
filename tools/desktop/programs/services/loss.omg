@@ -1,0 +1,84 @@
+// Only explicit close requests run guest surveys. A clean answer has
+// scope for this one decision. Keep the conservative flags intact so
+// cancelling an unrelated prompt never suppresses a later loss check.
+use workspace/workspace.omg;
+use workspace/desk.omg;
+use workspace/launcher/launcher.omg;
+use programs/services/tasks.omg;
+use {engine}/process.omg as runner;
+
+public machine branch(
+    w: @mutable |workspace|::Session,
+    first: u64
+) -> bool
+    terminates?
+{
+    transition {
+        w.deeper_pending -> (false),
+        first >= w.live -> (true),
+        first >= 3 -> (false),
+        |launcher|::pending(@w.levels[first].bar) -> (false),
+        level(@mutable w.levels[first]) -> branch(w, first + 1),
+        _ -> (false)
+    }
+    machine level(
+        l: @mutable |desk|::Level
+    ) -> bool
+        terminates?
+    {
+        let ok: bool = (!l.bar.owner.stock_pending[0] || clean(l, 2)) && (!l.bar.owner.stock_pending[1] || clean(l, 3)) && (!l.bar.owner.uncertain[0]
+            || clean(l, 5)) && (!l.bar.owner.uncertain[1] || clean(l, 6)) && programs(l, 0);
+        |tasks|::safe_with_clients(@l.bar.owner, ok)
+    }
+}
+
+machine programs(
+    l: @mutable |desk|::Level,
+    k: u64
+) -> bool
+    terminates?
+{
+    transition {
+        k >= 8 -> (true),
+        l.bar.owner.dynamic_pending[k] && !clean(l, 11 + k) -> (false),
+        _ -> programs(l, k +| 1)
+    }
+}
+
+public machine clean(
+    l: @mutable |desk|::Level,
+    id: u64
+) -> bool
+    terminates?
+{
+    let k: u64 = id -| 5;
+    let stock: u64 = id -| 2;
+    transition {
+        |tasks|::ticket(@l.bar.owner, id) == 0 -> (false),
+        id >= 11 && id <= 18 -> (|runner|::survey(@mutable l.programs[id - 11]) in |runner|::Loss::Clean),
+        id >= 5 && k < 2 -> (|runner|::survey(@mutable l.guests[k]) in |runner|::Loss::Clean),
+        id >= 2 && stock < 2 && l.use_stock && l.stock.apps[stock].session.storage.enabled ->
+            (|runner|::survey(@mutable l.stock.apps[stock]) in |runner|::Loss::Clean),
+        _ -> (false)
+    }
+}
+
+// The launcher may have requested the close of its nested instance
+// during input dispatch. Recheck the instance before retiring anything.
+public machine child(
+    w: @mutable |workspace|::Session,
+    i: u64
+) -> bool
+    requires i < 3
+    terminates?
+{
+    let expected: u64 = w.levels[i].bar.owner.review_child;
+    w.levels[i].bar.owner.review_child = 0;
+    transition expected != 0 && i + 1 < w.live && |tasks|::active(@w.levels[i].bar.owner) == |tasks|::MATRIX && |tasks|::ticket(
+            @w.levels[i].bar.owner,
+            |tasks|::MATRIX
+        ) == expected && branch(w, i + 1) {
+        true -> |tasks|::retire(@mutable w.levels[i].bar.owner, |tasks|::MATRIX),
+        false -> (false)
+    }
+}

@@ -2,7 +2,7 @@
 
 [Distribution guide](../index.md) · [Specification](../../../spec/README.md)
 
-For runnable commands use the [Omega test selector](../../../../tools/boot-harness-rs/README.md#choosing-a-test).
+For runnable commands use the [Omega test selector](../../../tools/boot/harness.md#choosing-a-test).
 
 ## Standalone Omega process witness
 
@@ -34,7 +34,7 @@ Userspace decides when to launch, communicate, cancel and collect children.
 
 ### One boot for several scenarios
 
-The [upstream profile](../../../../tools/boot-harness-rs/profiles/omega-matrix-upstream.json)
+The [upstream profile](../../../../tools/boot/profiles/omega-matrix-upstream.json)
 boots [a separate supervisor](../../../../source/distribution/lab/supervision/matrix/build.omg). Its [Matrix suite](../../../../source/distribution/lab/supervision/process/scenarios/matrix.omg)
 selects the launch and loans for each case, sends the selector as the second
 startup word and checks the fixture's completion value. The supervisor and

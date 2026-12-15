@@ -78,9 +78,9 @@ updates the catalogue and chrome management target independently of World's
 per-group keyboard routing. App names and nesting depth have no role in
 placement.
 
-Run `omega run --psi-work-budget 100000000 tools/omega-user/matrix-policy-test/build.omg`
+Run `omega run --psi-work-budget 100000000 tools/hosted/matrix/policy/build.omg`
 from the repo root for placement, sparse slots, bounds and wire syntax.
-The [desktop workload](../../../tools/boot-harness-rs/desktop-runner/workloads_core.omg)
+The [desktop workload](../../../tools/boot/desktop/runner/workloads_core.omg)
 checks three live Notes drafts, an edit to the middle pane and Single mode
 retaining the focused draft.
 

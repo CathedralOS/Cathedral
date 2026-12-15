@@ -14,7 +14,7 @@ not another scene slot or a privileged input source.
 
 ```text
 python tools/boot-harness-rs/run.py --session-test --release --pressure --timeout 60
-python tools/boot-harness-rs/run.py --profile tools/boot-harness-rs/profiles/session.json --release --pressure --window
+python tools/boot-harness-rs/run.py --profile tools/boot/profiles/session.json --release --pressure --window
 ```
 
 The display says `PRESSURE ACTIVE`. The normal controls remain available. The

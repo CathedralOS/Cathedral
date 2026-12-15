@@ -85,7 +85,7 @@ The public program executor contributes an admitted String or Buffer as an
 object operand. It publishes the source-backed object and advances the frame
 cursor only after the parent accepts the operand. A discarded literal advances
 the cursor after preflight and consumes no object slot. The
-[native method canary](../../../../../../tools/acpi-method-canary/README.md)
+[native method canary](../../../../../tools/checks/acpi/method.md)
 checks the returned bytes and the failure paths.
 
 ## Revision in method operands
@@ -99,4 +99,4 @@ and package element at both integer widths. The expected sequence is 2, 2,
 for the three revision reads and 0x20250405 for the addition. The DSDT
 header revision continues to select the integer width independently.
 [AML RevisionOp encoding](https://uefi.org/specs/ACPI/6.6/20_AML_Specification.html#revisionop)
-and [method fixture](../../../../../../tools/acpi-method-canary/revision.omg)
+and [method fixture](../../../../../../tools/checks/acpi/method/namespace/revision.omg)

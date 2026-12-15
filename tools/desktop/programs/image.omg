@@ -1,0 +1,169 @@
+// A private data backing for one admitted program image. No host code is
+// entered and no supplied byte is treated as a Windows address or handle.
+use {user_tasks}/admission/program.omg as decoder;
+use {user_tasks}/admission/geometry.omg;
+use programs/requirements.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Region [copy] {
+    start: u64;
+    length: u64;
+    initialized: u64;
+    executable: bool;
+    writable: bool;
+}
+public data Program {
+    requirements: |requirements|::Requirements;
+    geometry: |geometry|::ProgramImage;
+    entry: u64;
+    stack_pages: u64;
+    count: u64;
+    regions: [Region; 8];
+    bytes: [u8; 2097152];
+}
+public data Result [copy] {
+    case Empty;
+    case Loaded;
+    case Unavailable;
+    case InvalidLength;
+    case BadHeader;
+    case Unsupported;
+    case InvalidRegion;
+    case InvalidEntry;
+    case InvalidDeclaration;
+}
+public machine load(
+    out: @mutable Program,
+    bytes: @[u8]
+) -> Result
+    terminates?
+{
+    transition |decoder|::parse(bytes, false) {
+        |geometry|::ImageOutcome::Err { err } -> reason(err),
+        |geometry|::ImageOutcome::Ok { image } -> prepare(out, bytes, @image)
+    }
+}
+machine reason(
+    error: |geometry|::ImageError
+) -> Result {
+    transition error {
+        |geometry|::ImageError::Header -> (Result::BadHeader),
+        |geometry|::ImageError::Bounds -> (Result::InvalidLength),
+        |geometry|::ImageError::Unsupported -> (Result::Unsupported),
+        |geometry|::ImageError::Segments -> (Result::InvalidRegion),
+        |geometry|::ImageError::Entry -> (Result::InvalidEntry)
+    }
+}
+// Keep the decoder's file offsets out of the published representation.
+// All possible rejections precede any change to an existing image.
+machine prepare(
+    out: @mutable Program,
+    bytes: @[u8],
+    image: @|geometry|::ProgramImage
+) -> Result
+    terminates?
+{
+    transition image.count > 0 && image.count <= 8 && image.file_len == bytes.length && image.stack_pages > 0 && image.stack_pages <= |geometry|::MAX_STACK_PAGES
+            && fits(image, 0) {
+        true -> {
+            mutable metadata: |requirements|::Requirements;
+            transition |requirements|::scan(@mutable metadata, bytes) {
+                true -> {
+                    clear(out, 0);
+                    out.requirements = metadata;
+                    out.geometry = $image;
+                    out.entry = image.entry;
+                    out.stack_pages = image.stack_pages;
+                    out.count = image.count;
+                    populate(out, bytes, image, 0);
+                    Result::Loaded
+                },
+                false -> (Result::InvalidDeclaration)
+            }
+        },
+        false -> (Result::InvalidRegion)
+    }
+}
+machine fits(
+    image: @|geometry|::ProgramImage,
+    i: u64
+) -> bool
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+{
+    transition i < image.count && i < 8 {
+        true -> {
+            let seg: |geometry|::UserSegment = image.segments[i];
+            transition seg.address >= |geometry|::USER_CODE && seg.address < |geometry|::USER_IMAGE_END && seg.memory_size <= |geometry|::USER_IMAGE_END -| seg.address
+                    && seg.file_size <= seg.memory_size && seg.file_offset <= image.file_len && seg.file_size <= image.file_len -| seg.file_offset {
+                true -> fits(image, i + 1),
+                false -> (false)
+            }
+        },
+        false -> (i == image.count)
+    }
+}
+machine clear(
+    out: @mutable Program,
+    i: u64
+)
+    terminates?
+{
+    transition i < 2097152 {
+        true -> {
+            out.bytes[i] = 0;
+            transition {
+                _ -> clear(out, i + 1)
+            }
+        },
+        false -> {
+            let none: [Region; 8];
+            out.regions = none;
+        }
+    }
+}
+machine populate(
+    out: @mutable Program,
+    bytes: @[u8],
+    image: @|geometry|::ProgramImage,
+    i: u64
+)
+    terminates?
+{
+    transition i < image.count && i < 8 {
+        true -> {
+            let seg: |geometry|::UserSegment = image.segments[i];
+            out.geometry.segments[i].file_offset = seg.address -| |geometry|::USER_CODE;
+            out.regions[i] = Region {
+                start: seg.address,
+                length: seg.memory_size,
+                initialized: seg.file_size,
+                executable: seg.executable,
+                writable: seg.writable
+            };
+            copy_bytes(out, bytes, seg.file_offset, seg.address -| |geometry|::USER_CODE, seg.file_size);
+            transition {
+                _ -> populate(out, bytes, image, i + 1)
+            }
+        },
+        false -> {}
+    }
+}
+machine copy_bytes(
+    out: @mutable Program,
+    bytes: @[u8],
+    at: u64,
+    to: u64,
+    n: u64
+)
+    terminates?
+{
+    transition n > 0 && at < bytes.length && to < 2097152 {
+        true -> {
+            out.bytes[to] = bytes[at];
+            transition {
+                _ -> copy_bytes(out, bytes, at + 1, to + 1, n - 1)
+            }
+        },
+        false -> {}
+    }
+}

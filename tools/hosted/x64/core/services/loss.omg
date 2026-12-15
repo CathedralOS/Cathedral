@@ -1,0 +1,126 @@
+// Run one shared.v4 owner LOSS exchange on a private copy of the
+// parked CPU. The probe receives neither the live queue nor its storage
+// or presentation providers. Throw away every mutation, even on success.
+use {contracts}/user.omg;
+use {protocol}/main.omg as protocol;
+use state.omg as cpu;
+use bridge.omg;
+use services/owner.omg;
+use services/mail.omg;
+use cpu/execute.omg;
+use {omega}/language/core/math/nat.omg;
+
+const UNKNOWN: u64 = 2;
+const STEPS: u64 = 65536;
+const TRAPS: u64 = 128;
+
+public machine eligible(
+    m: @|cpu|::Cpu,
+    s: @|bridge|::Session
+) -> bool {
+    // The live owner channel has only completed its handshake. Every
+    // probe forks from this point, so its first request and reply are 1.
+    !s.chooser && s.request.id == 0 && s.step == |owner|::READY && s.issued && !s.closing && s.object.pending == 0 && s.storage.scope.grant == 0
+        && |bridge|::waiting(m, s) && m.regs[6] == 3 && empty(m, 0, 0) && empty(m, 1, 0)
+}
+
+machine empty(
+    m: @|cpu|::Cpu,
+    slot: u64,
+    i: u64
+) -> bool
+    terminates by i -> |nat|::Nat::IncreasingTo(13u64)
+{
+    transition {
+        i >= 13 -> (true),
+        |cpu|::word(m, slot, i) == 0 -> empty(m, slot, i + 1),
+        _ -> (false)
+    }
+}
+
+public machine probe(
+    source: @|cpu|::Cpu,
+    tick: u64
+) -> u64
+    terminates?
+{
+    mutable m: |cpu|::Cpu;
+    mutable s: |bridge|::Session;
+    m.regs = source.regs;
+    m.flags = source.flags;
+    m.pc = source.pc;
+    m.next = source.next;
+    m.status = source.status;
+    m.address = source.address;
+    m.mxcsr = source.mxcsr;
+    m.image = source.image;
+    m.low = source.low;
+    m.text_end = source.text_end;
+    // Retain only the two control mappings. Steps, decode cache,
+    // staging allocation and all other connections start empty.
+    m.active = source.active & 3;
+    m.ram = source.ram;
+    s.acquired = true;
+    s.step = |owner|::READY;
+    s.tick = tick;
+    s.owner_bell = true;
+    let words: [u64; 8] = [|protocol|::LOSS, 0, 0, 0, 0, 0, 0, 0];
+    // The owner acknowledges no reply until the guest publishes one.
+    |mail|::publish(@mutable m, 1, 1, 0, 1, 0, @words);
+    transition {
+        _ -> turn(@mutable m, @mutable s, TRAPS, false)
+    }
+}
+
+machine turn(
+    m: @mutable |cpu|::Cpu,
+    s: @mutable |bridge|::Session,
+    left: u64,
+    acked: bool
+) -> u64
+    terminates?
+{
+    let remaining: u64 = match left == 0 {
+        true -> 0,
+        false -> STEPS -| m.steps
+    };
+    |execute|::run(m, remaining);
+    transition {
+        left == 0 || m.status != |cpu|::TRAP || |bridge|::waiting(m, s) -> (UNKNOWN),
+        m.regs[0] == |user|::NOTIFY_SIGNAL && m.regs[7] == |owner|::SIGNAL && m.regs[6] == 0 && m.regs[2] == 0 && !s.owner_bell -> {
+            // The runtime may signal once after copying the request.
+            // Stop at the first reply. Subsequent work such as polling
+            // the Matrix is outside this inquiry.
+            transition !acked && |cpu|::word(m, 0, 0) == 0 && |cpu|::word(m, 0, 1) == 1 && empty(m, 0, 2) && |execute|::reply(m, 0) {
+                true -> turn(m, s, left -| 1, true),
+                false -> response(m)
+            }
+        },
+        allowed(m) && |bridge|::handle(m, s) -> turn(m, s, left -| 1, acked),
+        _ -> (UNKNOWN)
+    }
+}
+
+machine allowed(
+    m: @|cpu|::Cpu
+) -> bool {
+    let op: u64 = m.regs[0];
+    let a: u64 = m.regs[7];
+    // Let the bridge answer clock requests, including the usual
+    // INVALID_ARGUMENT for an unsupported 24-byte diagnostic stamp.
+    op == |user|::CLOCK_READ || op == |user|::EVENT_WAIT || (op == |user|::NOTIFY_WAIT && m.regs[2] == 1 && (a == |owner|::WAIT || a == |bridge|::WAKE))
+        || (op == |user|::MEMORY_SHARE_MUTABLE && a == |owner|::WRITER) || ((op == |user|::MEMORY_PAGES || op == |user|::MEMORY_MAP_SHARED) && (a == |owner|::WRITER
+        || a == |owner|::READER))
+}
+
+// Check both directions of the exchange and the full eight-word
+// payload. Only a literal all-zero payload is a clean response.
+public machine response(
+    m: @|cpu|::Cpu
+) -> u64 {
+    transition |cpu|::word(m, 0, 0) == 1 && |cpu|::word(m, 0, 1) == 1 && |cpu|::word(m, 0, 2) == 80 && |cpu|::word(m, 0, 3) == 1 && |cpu|::word(m, 0, 4) == 0
+            && |cpu|::word(m, 0, 5) == 0 && |cpu|::word(m, 0, 6) <= 1 && empty(m, 0, 7) {
+        true -> |cpu|::word(m, 0, 6),
+        false -> (UNKNOWN)
+    }
+}

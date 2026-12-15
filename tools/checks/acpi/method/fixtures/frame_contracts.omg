@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Native MethodContext and Block checks against the bounded executor.
+use {aml}/model.omg;
+use {aml}/namespace/names.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/engine.omg;
+use {execution}/runtime_model.omg;
+use {execution}/frames/frames.omg;
+use {execution}/frames/control.omg;
+use {execution}/operands/operands.omg;
+use {integers}/integers.omg;
+use fields/regions/method_regions.omg as methods;
+use {execution}/decode_execution.omg as decode;
+use {pipeline}/program.omg;
+use namespace/module/module_terms.omg as terms;
+
+// iASL 20250404 -oa. See execution/PORT.md for the ASL and oracle results.
+const CALLS: [u8; 82] = [
+    0x14,
+    0x1e,
+    0x53,
+    0x45,
+    0x56,
+    0x4e,
+    0x07,
+    0xa0,
+    0x15,
+    0x93,
+    0x68,
+    0x00,
+    0xa4,
+    0x72,
+    0x69,
+    0x72,
+    0x6a,
+    0x72,
+    0x6b,
+    0x72,
+    0x6c,
+    0x72,
+    0x6d,
+    0x6e,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0xa4,
+    0xff,
+    0x14,
+    0x1b,
+    0x4d,
+    0x41,
+    0x49,
+    0x4e,
+    0x00,
+    0xa4,
+    0x72,
+    0x0a,
+    0x20,
+    0x53,
+    0x45,
+    0x56,
+    0x4e,
+    0x00,
+    0x01,
+    0x0a,
+    0x02,
+    0x0a,
+    0x03,
+    0x0a,
+    0x04,
+    0x0a,
+    0x05,
+    0x0a,
+    0x06,
+    0x00,
+    0x14,
+    0x16,
+    0x50,
+    0x53,
+    0x49,
+    0x5a,
+    0x00,
+    0x70,
+    0x0a,
+    0x03,
+    0x60,
+    0x70,
+    0x13,
+    0x06,
+    0x60,
+    0x0a,
+    0x22,
+    0x0a,
+    0x33,
+    0x61,
+    0xa4,
+    0x87,
+    0x61
+];
+
+public machine check(
+) -> bool {
+    tables() && method(|integers|::IntegerSize::FourBytes, 1) && method(|integers|::IntegerSize::EightBytes, 0x100000001) && blocks () && operations()
+        && immediates() && calls(|integers|::IntegerSize::FourBytes) && calls(|integers|::IntegerSize::EightBytes)
+}
+
+machine tables(
+) -> bool {
+    mutable input: [u8; 1024];
+    // Store (One, Local7) in an interior span.
+    input[4] = 0x70;
+    input[5] = 1;
+    input[6] = 0x67;
+    mutable store: |model|::ObjectStore;
+    mutable definitions: [|model|::MethodDefinition; 64];
+    mutable runtime: |runtime_model|::Runtime;
+    mutable locals: [|exec|::Binding; 8];
+    runtime.steps = 17;
+    runtime.frames[0].operation_count = 1;
+    runtime.frames[0].arguments[0] = |exec|::Binding::Shared { shared_id: 12 };
+    let width: |integers|::IntegerSize = |integers|::IntegerSize::EightBytes;
+    let rejected: bool = |engine|::begin_in_context(
+        @input,
+        9,
+        12,
+        @store.space,
+        |names|::root(),
+        4,
+        7,
+        @locals,
+        width,
+        20,
+        |exec|::DeclarationContext::Method,
+        @mutable runtime
+    ) == |exec|::ExecutionOutcome::InvalidState && runtime.steps == 17 && runtime.frames[0].operation_count == 1;
+    let started: bool = |engine|::begin_in_context(
+        @input,
+        9,
+        12,
+        @store.space,
+        |names|::root(),
+        4,
+        7,
+        @locals,
+        width,
+        20,
+        |exec|::DeclarationContext::Table { value_budget: 3 },
+        @mutable runtime
+    ) == |exec|::ExecutionOutcome::Success && runtime.steps == 0 && runtime.count == 1 && runtime.unit == 12 && runtime.length == 9 && runtime.frames[0].pc == 4
+        && runtime.frames[0].end == 7 && runtime.frames[0].body.start == 4 && runtime.frames[0].body.unit == 12 && runtime.frames[0].source_length == 9
+        && runtime.frames[0].scope.absolute && runtime.frames[0].scope.count == 0 && runtime.frames[0].declarations in |exec|::DeclarationContext::Table
+        && runtime.frames[0].arguments[0] in |exec|::Binding::Uninitialized && runtime.frames[0].locals[7] in |exec|::Binding::Uninitialized && empty(@runtime.frames[0]);
+    let term: |engine|::ModuleTerm = |engine|::resume_module_term(@input, @mutable store, @definitions, @mutable runtime, 4, 7, 20, true);
+    locals = runtime.frames[0].locals;
+    rejected && started && term.outcome == |exec|::ExecutionOutcome::Success && term.next == 7 && scalar(locals[7], 1) && |engine|::begin_module_term(
+        @input,
+        9,
+        12,
+        @store.space,
+        |names|::root(),
+        4,
+        7,
+        @locals,
+        width,
+        20,
+        @mutable runtime
+    ) == |exec|::ExecutionOutcome::Success && scalar(runtime.frames[0].locals[7], 1) && empty(@runtime.frames[0])
+}
+
+machine empty(
+    frame: @|exec|::Frame
+) -> bool {
+    frame.operation_count == 0 && frame.block_count == 0 && frame.cache_count == 0 && !frame.returned && !frame.has_return_value && frame.private_package in |exec|::Operand::Uninitialized
+        && frame.host_request in |exec|::HostRequest::None
+}
+machine scalar(
+    binding: |exec|::Binding,
+    expected: u64
+) -> bool {
+    transition binding {
+        |exec|::Binding::Integer { number } -> number == expected,
+        _ -> false
+    }
+}
+machine method(
+    size: |integers|::IntegerSize,
+    expected: u64
+) -> bool {
+    mutable definitions: [|model|::MethodDefinition; 64];
+    mutable args: [|exec|::Operand; 7];
+    args[0] = |exec|::Operand::Integer { number: 0x100000001 };
+    args[6] = |exec|::Operand::Object { object_id: 9 };
+    let span: |model|::Span = |model|::Span { unit: 4, start: 8, end: 12 };
+    let value: |model|::Value = |model|::Value::Method { body: span, flags: 7 };
+    let scope: |model|::Path = |methods|::path(0x4e49414d);
+    definitions[3] = |model|::MethodDefinition {
+        present: true,
+        object_id: 3,
+        scope: scope,
+        body: span,
+        flags: 7
+    };
+    let result: |exec|::FrameResult = |frames|::observed_frame(value, 3, @definitions, @args, 7, size, 4, 12);
+    let shared: bool = match result.frame.arguments[6] {
+        |exec|::Binding::Shared { shared_id } -> shared_id == 9,
+        _ -> false
+    };
+    definitions[3].body.end = 11;
+    result.outcome == |exec|::ExecutionOutcome::Success && empty(@result.frame) && shared && scalar(result.frame.arguments[0], expected) && result.frame.arguments[1] in |exec|::Binding::Uninitialized
+        && result.frame.locals[0] in |exec|::Binding::Uninitialized && result.frame.locals[7] in |exec|::Binding::Uninitialized && result.frame.scope.count == 1
+        && result.frame.scope.segments[0] == 0x4e49414d && result.frame.pc == 8 && result.frame.end == 12 && result.frame.declarations in |exec|::DeclarationContext::Method
+        && |frames|::observed_frame(value, 3, @definitions, @args, 7, size, 4, 12).outcome == |exec|::ExecutionOutcome::MethodDefinition && |frames|::new_frame(
+        value,
+        scope,
+        @args,
+        6,
+        size,
+        4,
+        12
+    ).outcome == |exec|::ExecutionOutcome::ArgumentCount && |frames|::new_frame(value, scope, @args, 7, size, 4, 11).outcome == |exec|::ExecutionOutcome::Truncated
+        && |frames|::new_frame(value, scope, @args, 7, size, 3, 12).outcome == |exec|::ExecutionOutcome::SourceUnit && |frames|::new_frame(
+        |model|::Value::Uninitialized,
+        scope,
+        @args,
+        7,
+        size,
+        4,
+        12
+    ).outcome == |exec|::ExecutionOutcome::UnsupportedValue
+}
+
+machine
+    blocks ()
+    -> bool
+{
+    mutable frame: |exec|::Frame;
+    frame.scope = |names|::root();
+    frame.body = |model|::Span { unit: 3, start: 2, end: 32 };
+    frame.pc = 2;
+    frame.end = 32;
+    let entered: bool = |control|::enter_block(@mutable frame, 6, 26, 28, true, 2) == |exec|::ExecutionOutcome::Success && |control|::enter_scope(
+        @mutable frame,
+        |methods|::path(0x30425553),
+        9,
+        24
+    ) == |exec|::ExecutionOutcome::Success && frame.block_count == 2 && frame.scope.count == 1 && frame.pc == 9 && frame.end == 24;
+    frame.pc = 24;
+    let restored: bool = |control|::finish_block(@mutable frame) == |exec|::ExecutionOutcome::Success && frame.scope.absolute && frame.scope.count == 0
+        && frame.pc == 24 && frame.end == 26 && frame.block_count == 1;
+    frame.pc = 26;
+    let looped: bool = |control|::finish_block(@mutable frame) == |exec|::ExecutionOutcome::Success && frame.pc == 2 && frame.end == 32 && frame.block_count == 0;
+    let skipped: bool = |control|::enter_block(@mutable frame, 5, 8, 11, false, 0) == |exec|::ExecutionOutcome::Success;
+    frame.pc = 8;
+    let resumed: bool = |control|::finish_block(@mutable frame) == |exec|::ExecutionOutcome::Success && frame.pc == 11 && frame.end == 32 && |control|::enter_block(
+        @mutable frame,
+        12,
+        33,
+        33,
+        false,
+        0
+    ) == |exec|::ExecutionOutcome::InvalidState && frame.block_count == 0;
+    frame.block_count = 7;
+    entered && restored && looped && skipped && resumed && |control|::enter_block(@mutable frame, 12, 20, 21, false, 0) == |exec|::ExecutionOutcome::Success
+        && |control|::enter_block(@mutable frame, 13, 18, 18, false, 0) == |exec|::ExecutionOutcome::Depth && frame.pc == 12 && frame.end == 20
+        && frame.block_count == 8 && frame.blocks[7].after == 21
+}
+
+machine operations(
+) -> bool {
+    mutable frame: |exec|::Frame;
+    mutable divide: |exec|::Operation;
+    divide.opcode = 0x78;
+    divide.value_arity = 2;
+    divide.target_arity = 2;
+    let target: |exec|::Target = |exec|::Target::Local { local_index: 1 };
+    let started: bool = |operands|::contribute_integer(@mutable frame, 3) == |exec|::ExecutionOutcome::Success && frame.operation_count == 0 && |operands|::push_operation(
+        @mutable frame,
+        divide
+    ) == |exec|::ExecutionOutcome::Success && |operands|::contribute_integer(@mutable frame, 9) == |exec|::ExecutionOutcome::Success && |operands|::contribute_target(
+        @mutable frame,
+        target
+    ) == |exec|::ExecutionOutcome::InvalidState && frame.operations[0].count == 1;
+    mutable inner: |exec|::Operation;
+    inner.opcode = 0x92;
+    inner.value_arity = 1;
+    let nested: bool = |operands|::push_operation(@mutable frame, inner) == |exec|::ExecutionOutcome::Success && |operands|::contribute_integer(
+        @mutable frame,
+        0
+    ) == |exec|::ExecutionOutcome::Success && frame.operations[1].count == 1 && frame.operations[0].count == 1 && |operands|::pop_operation(@mutable frame) == |exec|::ExecutionOutcome::Success
+        && frame.operation_count == 1;
+    let complete: bool = |operands|::contribute_integer(@mutable frame, 1) == |exec|::ExecutionOutcome::Success && |operands|::contribute_integer(
+        @mutable frame,
+        0
+    ) == |exec|::ExecutionOutcome::InvalidState && |operands|::contribute_target(@mutable frame, target) == |exec|::ExecutionOutcome::Success
+        && |operands|::contribute_target(@mutable frame, |exec|::Target::Debug) == |exec|::ExecutionOutcome::Success && |operands|::contribute_target(
+        @mutable frame,
+        target
+    ) == |exec|::ExecutionOutcome::InvalidState;
+    let current: |exec|::Operation = |operands|::current_operation(@frame);
+    frame.operation_count = 15;
+    started && nested && complete && current.opcode == 0x78 && current.count == 4 && current.first_target in |exec|::Target::Local && current.second_target in |exec|::Target::Debug
+        && |operands|::push_operation(@mutable frame, inner) == |exec|::ExecutionOutcome::Success && |operands|::push_operation(@mutable frame, divide) == |exec|::ExecutionOutcome::Depth
+        && frame.operation_count == 16 && frame.operations[15].opcode == 0x92
+}
+
+machine calls(
+    size: |integers|::IntegerSize
+) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@CALLS[..], @mutable input, 0);
+    mutable loaded: |program|::Prepared = |program|::prepare_program(input, CALLS.length, 1, 128, 128);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    loaded.outcome == |model|::Outcome::Success && |methods|::number(|methods|::call(state, size, 0x4e49414d), 0x35) && |methods|::number(
+        |methods|::call(state, size, 0x5a495350),
+        3
+    )
+}
+machine integer(
+    value: |exec|::Operand,
+    expected: u64
+) -> bool {
+    transition value {
+        |exec|::Operand::Integer { number } -> number == expected,
+        _ -> false
+    }
+}
+// Decode only. Fatal embeds a byte and a little-endian dword before its
+// single evaluated term. A following Divide must start with empty slots.
+machine immediates(
+) -> bool {
+    mutable input: [u8; 1024];
+    input[0] = 0x5b;
+    input[1] = 0x32;
+    input[2] = 0x23;
+    input[3] = 0x78;
+    input[4] = 0x56;
+    input[5] = 0x34;
+    input[6] = 0x12;
+    input[7] = 1;
+    input[8] = 0x78;
+    mutable store: |model|::ObjectStore;
+    mutable frame: |exec|::Frame;
+    frame.source_length = 9;
+    frame.end = 6;
+    frame.body.end = 9;
+    let short: bool = |decode|::decode_term(@input, @store, @mutable frame) == |exec|::ExecutionOutcome::Truncated && frame.operation_count == 0
+        && frame.pc == 0;
+    frame.end = 9;
+    let header: bool = |decode|::decode_term(@input, @store, @mutable frame) == |exec|::ExecutionOutcome::Success && frame.pc == 7 && frame.operation_count == 1;
+    let op: |exec|::Operation = |operands|::current_operation(@frame);
+    let argument: bool = |decode|::decode_term(@input, @store, @mutable frame) == |exec|::ExecutionOutcome::Success && frame.pc == 8 && frame.operations[0].count == 3
+        && integer(frame.operations[0].operands[2], 1);
+    let next: bool = |operands|::pop_operation(@mutable frame) == |exec|::ExecutionOutcome::Success && |decode|::decode_term(@input, @store, @mutable frame) == |exec|::ExecutionOutcome::Success
+        && frame.pc == 9;
+    let div: |exec|::Operation = |operands|::current_operation(@frame);
+    short && header && argument && next && op.opcode == 0x5b32 && op.value_arity == 3 && op.count == 2 && integer(op.operands[0], 0x23) && integer(
+        op.operands[1],
+        0x12345678
+    ) && div.opcode == 0x78 && div.value_arity == 2 && div.target_arity == 2 && div.count == 0 && div.operands[0] in |exec|::Operand::Uninitialized
+        && div.operands[2] in |exec|::Operand::Uninitialized && div.first_target in |exec|::Target::Null && div.second_target in |exec|::Target::Null
+}

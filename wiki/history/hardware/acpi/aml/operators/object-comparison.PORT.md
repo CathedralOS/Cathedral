@@ -8,7 +8,7 @@ retain their full unsigned 64 bits, Strings compare lexically and Buffers
 compare by length with byte ordering for ties. Unsupported pairs return
 UnsupportedValue. Reference targets and fields are never read.
 
-The [native operator checks](../../../../../../tools/acpi-operator-canary/pinned_comparison.omg)
+The [native operator checks](../../../../../../tools/checks/acpi/operator/pinned/pinned_comparison.omg)
 compare the one-byte Buffer `5a` with `41 42`. The pinned method orders
 the shorter Buffer first. The primary AML rule gives precedence to the
 first differing byte, so it orders `41 42` first. Other controls cover

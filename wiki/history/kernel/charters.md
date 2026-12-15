@@ -121,7 +121,7 @@ The boot and interrupt builds import the memory and timing packages independentl
 Core has no package dependency on firmware, ISA, board or distribution code.
 Numeric geometry is not backing authority. The boot build selects the root
 provider and remains responsible for firmware provenance and successful handoff.
-The [timer wake canary](../../../tools/timer-root-work-canary/README.md) checks
+The [timer wake canary](../../tools/checks/canaries.md#timer-ownership-and-wake-delivery) checks
 publication, coalescing, and consumption on the host. The [boot qualification](../../boot/omega_uefi_qualification.md) records installed interrupt delivery separately.
 
 Current Omega refuses the memory package at `CathedralExtentRootProvider::grant`
@@ -129,7 +129,7 @@ because the checker cannot establish `Extent::Granted` on the returned value.
 On Omega `115110a7f27762f672e95686aca36d03cfb464f6`, reproduce from the
 Cathedral root with `omega packages update --project source/kernel/core/memory --target uefi_x86_64`.
 The same adapter fails in an application that explicitly selects and admits the
-provider. The [older extent canary](../../../tools/extent-root-canary/README.md)
+provider. The [older extent canary](../../tools/checks/canaries.md#memory-and-firmware)
 records the receipt evidence required at this boundary.
 
 CPU translation encoding, interrupt ABI/stack policy and fatal exception records

@@ -43,7 +43,7 @@ components automatically for every consumer, checks their pure images, and links
 the original relative code/data layout into a normal application ELF. Its
 `Frame` API describes arbitrary views; `Presenter` publishes app-selected regions
 through a supplied scoped interaction binding. See Cathedral's
-`tools/omega-ui/README.md` and the parsed example in its library `lib.rs`.
+`wiki/tools/hosted/ui.md` and the parsed example in its library `lib.rs`.
 
 An optimized compiler containing the pure ELF and zero-frame contribution repairs
 (`16a35ba7f429`) is required. Packaging keeps source/compiler/export hashes in the

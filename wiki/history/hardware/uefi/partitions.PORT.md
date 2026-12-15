@@ -1,7 +1,7 @@
 # Partition information
 
 Status is **tested** on Linux x86-64. [partitions.omg](../../../../source/platform/libraries/uefi/paths/partitions.omg)
-and [native cases](../../../../tools/uefi-data-canary/partitions.omg)
+and [native cases](../../../../tools/checks/uefi/data/partitions.omg)
 are modified translations from [rust-osdev/uefi-rs](https://github.com/rust-osdev/uefi-rs/blob/c0facddf9ba42b74906a37fca2869e6cdbc8da6a/uefi/src/proto/media/partition.rs)
 at `c0facddf9ba42b74906a37fca2869e6cdbc8da6a`. Copyright (c) The uefi-rs
 contributors. [MIT OR Apache-2.0](../../../../licenses/rust-osdev/uefi-rs/uefi).
@@ -33,7 +33,7 @@ single-block and overflow limits, and the shared table-image suite.
 
 ```sh
 echo '45c660acdc6726a6abdf7e4165d92c3b520a86a82efbaa6b556a959eb531a4ab  reference_code/rust-osdev/uefi-rs/uefi/src/proto/media/partition.rs' | sha256sum --check
-omega build --target linux_x86_64 --build-dir build/uefi-data tools/uefi-data-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/uefi-data tools/checks/uefi/data/build.omg
 build/uefi-data/omega-program
 cd reference_code/rust-osdev/uefi-rs
 cargo test -p uefi --locked --lib --features alloc -- proto::media::partition::

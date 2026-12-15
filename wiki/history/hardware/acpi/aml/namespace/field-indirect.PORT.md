@@ -133,4 +133,4 @@ both report two calls and ObjectType 5 for the conditional field. ACPIExec
 20250404 reports five calls and the same type. Cathedral stores the first
 selector as 0x23 at 32 bits and 0x100000023 at 64 bits. Invalid flags discard
 the table, including the counter updates.
-[Native fixture](../../../../../../tools/acpi-method-canary/module_bank_fields.omg)
+[Native fixture](../../../../../../tools/checks/acpi/method/namespace/module/module_bank_fields.omg)

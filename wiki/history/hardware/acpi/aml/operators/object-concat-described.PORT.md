@@ -81,7 +81,7 @@ formats Buffer text as lossy raw UTF-8, and rejects Buffer × Package/Device.
 Those differences are retained explicitly in public opcode observations rather
 than treated as agreement. No private Rust mirror is needed or claimed.
 
-The [native method fixture](../../../../../../tools/acpi-method-canary/concat.omg)
+The [native method fixture](../../../../../../tools/checks/acpi/method/operators/concat.omg)
 loads the named FieldUnit `FLD0` and Package `PKG0`. On Linux x86-64 with
 Omega `51901d1fca68`, direct descriptor conversion returned the seven bytes
 of `[Field]`. Concatenation returned `[Field][Package]` and `[Package][Field]`

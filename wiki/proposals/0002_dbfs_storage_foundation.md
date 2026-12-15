@@ -5,7 +5,7 @@
 | Proposed | Engine and layout study; no accepted disk format or production API |
 | Specification owner | [Realms and objects](../spec/storage/realms_and_objects.md) accepts independent copies, persisted paths, and queryable hierarchy metadata; engine and layout remain proposed |
 | Existing evidence | [Object store](https://github.com/CathedralOS/Cathedral/blob/3235c7f4b867909c5d921512aed8fdf9ec120c65/source-rs/platform/libraries/database-objects/README.md): numbered objects, shared content, copies, pins, and bounded collection behind private roots |
-| New evidence | [Host layout lab](../../tools/storage-lab/README.md): flat/tree chunk refs, inline contents, range reads, batched edits, and retained versions |
+| New evidence | [Host layout lab](../tools/storage/lab.md): flat/tree chunk refs, inline contents, range reads, batched edits, and retained versions |
 
 ## Direction and boundaries
 

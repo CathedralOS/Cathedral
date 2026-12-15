@@ -1,0 +1,208 @@
+// Run the hosted fixtures independently so the first failure keeps its diagnostics.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/time.omg;
+use {system}/time_host.omg;
+use projects/hosted_cache.omg as cache;
+use timing.omg;
+use projects/tools.omg as reg;
+use util.omg as u;
+
+machine folder(
+    name: @[u8]
+) -> @[u8] {
+    transition {
+        |u|::bytes_eq(name, "policy") -> "hosted/matrix/bridge",
+        |u|::bytes_eq(name, "session") -> "hosted/session",
+        |u|::bytes_eq(name, "colors") -> "hosted/apps/colors",
+        |u|::bytes_eq(name, "notes") -> "hosted/apps/notes",
+        |u|::bytes_eq(name, "chooser") -> "hosted/apps/chooser",
+        _ -> ""
+    }
+}
+
+machine valid_backend(
+    name: @[u8]
+) -> bool {
+    |u|::bytes_eq(name, "psi") || |u|::bytes_eq(name, "native") || |u|::bytes_eq(name, "both") || |u|::bytes_eq(name, "cached")
+}
+
+machine valid_target(
+    target: @[u8]
+) -> bool {
+    |u|::bytes_eq(target, "linux_x86_64") || |u|::bytes_eq(target, "windows_x86_64") || |u|::bytes_eq(target, "macos_arm64")
+}
+
+public machine self_test(
+) -> bool {
+    |u|::bytes_eq(folder("colors"), "hosted/apps/colors") && folder("../colors").length == 0 && |u|::bytes_eq(folder("chooser"), "hosted/apps/chooser")
+        && valid_target("windows_x86_64") && valid_target("macos_arm64") && valid_target("linux_x86_64") && !valid_target("../other") && |cache|::self_test()
+        && valid_backend("both") && valid_backend("cached") && !valid_backend("other")
+}
+
+public machine dispatch(
+) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments + |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable root: |u|::PathBuf;
+    mutable omega: |u|::PathBuf;
+    mutable suite: |u|::PathBuf;
+    mutable backend: |u|::PathBuf;
+    mutable library: |u|::PathBuf;
+    mutable host: |u|::PathBuf;
+    mutable extra: |u|::PathBuf;
+    // Preserve the original Linux CLI when the host target is omitted.
+    let host_ok: bool = match |u|::read_arg(7, @mutable host) {
+        0 -> |u|::p_set(@mutable host, "linux_x86_64"),
+        1 -> true,
+        _ -> false
+    };
+    let valid: bool = |u|::read_arg(2, @mutable root) == 1 && |u|::read_arg(3, @mutable omega) == 1 && |u|::read_arg(4, @mutable suite) == 1 && |u|::read_arg(
+        5,
+        @mutable backend
+    ) == 1 && |u|::read_arg(6, @mutable library) != 2 && host_ok && |u|::read_arg(8, @mutable extra) == 0;
+    let target: @[u8] = |u|::pslice(@host);
+    let repo: @[u8] = |u|::pslice(@root);
+    let compiler: @[u8] = |u|::pslice(@omega);
+    mutable sweep: |cache|::Sweep;
+    let name: @[u8] = |u|::pslice(@suite);
+    let mode: @[u8] = |u|::pslice(@backend);
+    transition {
+        !valid || repo.length == 0 || compiler.length == 0 -> |u|::fail("hosted: expected repo, compiler, suite and backend"),
+        !valid_target(target) -> |u|::fail("hosted: unsupported host target"),
+        !valid_backend(mode) -> |u|::fail("hosted: choose psi, native, cached or both"),
+        |u|::bytes_eq(name, "all") -> {
+            let lib: @[u8] = |u|::pslice(@library);
+            transition {
+                (blocks? run(repo, compiler, target, "policy", mode, lib, @mutable sweep)) != 0 -> 1,
+                (blocks? run(repo, compiler, target, "session", mode, lib, @mutable sweep)) != 0 -> 1,
+                (blocks? run(repo, compiler, target, "colors", mode, lib, @mutable sweep)) != 0 -> 1,
+                (blocks? run(repo, compiler, target, "notes", mode, lib, @mutable sweep)) != 0 -> 1,
+                (blocks? run(repo, compiler, target, "chooser", mode, lib, @mutable sweep)) != 0 -> 1,
+                _ -> blocks? |cache|::finish(repo, compiler, @sweep)
+            }
+        },
+        folder(name).length == 0 -> |u|::fail("hosted: choose policy, session, colors, notes, chooser or all"),
+        _ -> blocks? run(repo, compiler, target, name, mode, |u|::pslice(@library), @mutable sweep)
+    }
+}
+
+machine run(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    name: @[u8],
+    mode: @[u8],
+    lib_root: @[u8],
+    sweep: @mutable |cache|::Sweep
+) -> i32
+    blocks?
+    terminates?
+    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable env: |u|::PathBuf;
+    mutable plan: |u|::PathBuf;
+    mutable output: |u|::PathBuf;
+    mutable executable: |u|::PathBuf;
+    let cached: bool = |u|::bytes_eq(mode, "cached");
+    mutable check: |cache|::Check;
+    let paths: bool = |u|::build_lib_env(repo, lib_root, @mutable env) && |u|::p_join4(repo, "tools", folder(name), "build.omg", @mutable plan)
+        && |u|::p_join3(repo, "build/host/replay", name, @mutable output) && |u|::p_join(
+        |u|::pslice(@output),
+        |reg|::binary_name_for_target(target),
+        @mutable executable
+    );
+    |u|::info(folder(name));
+    let lib: @[u8] = |u|::pslice(@env);
+    let source: @[u8] = |u|::pslice(@plan);
+    let dir: @[u8] = |u|::pslice(@output);
+    let bin: @[u8] = |u|::pslice(@executable);
+    transition {
+        !paths -> |u|::fail("hosted: path too long"),
+        !cached && !|u|::bytes_eq(mode, "native") && (blocks? interpret(repo, compiler, target, source, lib)) != 0 -> |u|::fail("hosted: Psi run failed"),
+        |u|::bytes_eq(mode, "psi") -> 0,
+        !(blocks? |u|::ensure_dir(dir)) -> |u|::fail("hosted: cannot create output directory"),
+        cached && (blocks? |cache|::hit(repo, compiler, target, lib_root, folder(name), dir, bin, @mutable check, sweep)) -> {
+            |u|::info("hosted: verified native build");
+            blocks? execute(repo, bin)
+        },
+        check.changed -> |u|::fail("hosted: compiler changed or became unreadable before rebuilding"),
+        (blocks? compile(repo, compiler, target, source, lib, dir)) != 0 || !(blocks? |u|::is_regular_file(bin)) -> |u|::fail("hosted: native build failed"),
+        _ -> {
+            match cached {
+                true -> {
+                    blocks? |cache|::save(repo, compiler, bin, @check);
+                },
+                false -> {}
+            };
+            blocks? execute(repo, bin)
+        }
+    }
+}
+
+machine execute(
+    repo: @[u8],
+    bin: @[u8]
+) -> i32
+    blocks?
+    terminates?
+    reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
+    let empty: [@[u8]; 0] = [];
+    let start: |time|::Instant = |time|::instant_now();
+    let code: i32 = blocks? |u|::spawn_inherit(bin, @empty[..], repo, @empty[..]);
+    |timing|::elapsed_us("hosted native_run_us=", start);
+    match code == 0 {
+        true -> 0,
+        false -> |u|::fail("hosted: native run failed")
+    }
+}
+
+machine interpret<'a>(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @'a[u8],
+    source: @'a[u8],
+    lib: @'a[u8]
+) -> i32
+    blocks?
+    terminates?
+    reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
+    let env: [@'a[u8]; 1] = [lib];
+    let args: [@'a[u8]; 6] = [
+        "run",
+        "--psi-work-budget",
+        "1000000000",
+        "--target",
+        target,
+        source
+    ];
+    let start: |time|::Instant = |time|::instant_now();
+    let code: i32 = blocks? |u|::spawn_inherit(compiler, @args[..], repo, @env[..]);
+    |timing|::elapsed("hosted psi_ms=", start);
+    code
+}
+
+machine compile<'a>(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @'a[u8],
+    source: @'a[u8],
+    lib: @'a[u8],
+    dir: @'a[u8]
+) -> i32
+    blocks?
+    terminates?
+    reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
+    let env: [@'a[u8]; 1] = [lib];
+    let args: [@'a[u8]; 6] = ["build", "--target", target, "--build-dir", dir, source];
+    let start: |time|::Instant = |time|::instant_now();
+    let code: i32 = blocks? |u|::spawn_inherit(compiler, @args[..], repo, @env[..]);
+    |timing|::elapsed("hosted native_build_ms=", start);
+    code
+}

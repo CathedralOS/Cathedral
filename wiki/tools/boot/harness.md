@@ -1,0 +1,514 @@
+# Cathedral boot harness
+
+[Tools](../index.md) · [Source](../../../tools/boot/harness/)
+
+The Cathedral host harness and every supporting tool under `tools/boot/`
+are written in pure Omega (zero Python, zero Rust). Build and run
+[harness/build.omg](../../../tools/boot/harness/build.omg):
+
+```sh
+omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+build/host/harness/omega-program --self-test
+build/host/harness/omega-program --format-check "$PWD" "$OMEGA_BIN" origin/main
+build/host/harness/omega-program --source-layout "$PWD" "$OMEGA_BIN" linux_x86_64
+build/host/harness/omega-program --check-boundary "$PWD" "$OMEGA_BIN" linux_x86_64
+build/host/harness/omega-program --self-test-all "$PWD" "$OMEGA_BIN" linux_x86_64
+build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" all both
+build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 smoke 120000 256 /usr/bin/qemu-system-x86_64 -
+build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 matrix-desktop-test 120000 256 /usr/bin/qemu-system-x86_64 -
+build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
+```
+
+A warm `--boot` verifies the UEFI image against the compiler and builder executables, the kernel’s local package sources, and the bundled Omega library sources and registry. Changing an input or replacing the EFI triggers a rebuild, caching the intermediate `--emit-psi` + `OMGINST2` assumption stage in `psi.inputs` so an interrupted native UEFI build resumes directly at `--build-efi`. The harness also rebuilds when it cannot measure those inputs.
+
+For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
+
+## VS Code launches
+
+Select **QEMU** or **Windows** in [Run and Debug](../../../.vscode/launch.json).
+Press **F5** and choose **Fresh install** (the default) or **Saved install**.
+Close the previous window before starting another run.
+
+**Windows** opens the [native workspace](../desktop/overview.md).
+Fresh sessions live in memory. Saved sessions use `build/native-workspace.bin`.
+With `clang.exe` and `ld.lld.exe` in `LLVM_BIN` or `C:\Program Files\LLVM\bin`,
+F5 also prepares Notes, Colors, Background and Chooser for CINE. Without LLVM it launches
+the built-in versions. See [stock application builds](#stock-application-builds).
+
+**QEMU** runs the full distribution with AC'97 audio. Windows starts QEMU
+from the harness. On Linux and macOS the terminal launches the staged
+`qemu.args` with the host's graphics and audio settings.
+
+| QEMU choice | Windows mode | Linux and macOS mode | Disk under `build/boot-harness-rs/` |
+| --- | --- | --- | --- |
+| Fresh install | `interactive-fresh` | `interactive-fresh-stage` | Replaces only `<mode>/guest.raw` on each run. |
+| Saved install | `interactive` | `interactive-stage` | Creates or updates `cathedral-storage.raw`. |
+
+Use the [command line](#choosing-a-test) for automated tests and hosted
+checks. The kernel smoke test has no data disk. Guest tests use their own
+directories. Hosted checks run in the terminal with simulated services.
+
+Use an up-to-date Omega compiler and its matching library. The Windows
+launches use PowerShell and prefer `build/omega-compiler/release/omega.exe`
+over `omega` on PATH. For both F5 profiles, an explicit `OMEGA_LIBRARY_ROOT`
+overrides the default. Otherwise the harness looks for `lib/omega/library`
+under the selected compiler's installation root before falling back to
+`../Omega/source/library`. Update the executable and bundled library together.
+The same lookup applies to `--boot`, `--stock-apps` and `--build-cxe` when
+given the absolute compiler path and no library override.
+For guests, install QEMU x86-64, OVMF and LLVM. Windows also searches
+`%ProgramFiles%\qemu`. Use `OVMF` and `LLVM_BIN` to override discovery.
+
+### Stock application builds
+
+Interactive QEMU builds link the shipped desktop apps directly as
+[Cathedral executables](../packaging/programs.md#build-a-cathedral-executable).
+The installer takes the decorated files in `<mode>/programs/`. Startup
+components, Matrix, drivers, services and the automated probe modes
+keep their existing ELF path. Both installers use the same title and
+artwork packaging. Chooser has the stock title `LAUNCHER`.
+
+To stage the six files for the native desktop, run
+
+```sh
+build/host/harness/omega-program --stock-apps "$PWD" "$OMEGA_BIN" linux_x86_64
+```
+
+Use the host target and executable for your system. Optional final arguments
+are the Omega library directory (or `-` for the default) and the LLVM binary
+directory. The first run builds any missing host tools. Later runs check
+the cached build inputs. No QEMU, firmware or disk is required.
+
+A successful build writes six files in `build/apps/`. The last line of
+output contains three space-separated options. Each contains two BLAKE3
+digests of the packaged files, each encoded as 64 lowercase hex digits.
+
+| Option | First digest | Second digest |
+| --- | --- | --- |
+| `--stock=` | `Notes.cxe` | `Colors.cxe` |
+| `--shell=` | `Background.cxe` | `Chooser.cxe` |
+| `--files=` | `Files.cxe` | `Folio.cxe` |
+
+Windows F5 validates all three options together, then passes them as separate
+arguments to the native desktop for this launch only. This pins the
+bytes from a trusted local build. A filename or a title alone cannot
+select that role. Missing LLVM skips staging and produces no launch arguments.
+If staging fails after LLVM is found, F5 stops with the build error. The next launch cannot pick up old files by accident.
+
+### Optional QEMU modes
+
+For hardware acceleration or a custom app, use the harness from the
+terminal. Substitute one of these modes in the [fresh Linux command](../../../README.md#run-cathedral)
+in both the `--boot` arguments and the directory containing `qemu.args`.
+On Windows, use the example below. All three modes use disposable disks.
+
+| Purpose | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| Accelerated desktop | `interactive-hardware` | `interactive-hardware-stage` | Unavailable |
+| Preview an app | `interactive-app` | `interactive-app-stage` | `interactive-app-stage` |
+| Accelerated preview | `interactive-app-hardware` | `interactive-app-hardware-stage` | Unavailable |
+
+Acceleration requires Windows Hypervisor Platform on x86-64 Windows
+(`qemu-system-x86_64 -accel help` should list `whpx`) or access to
+`/dev/kvm` on x86-64 Linux. If unavailable, use the software modes.
+
+## Try an independently built app
+
+[Build one app with `--build-cxe`](../packaging/programs.md#build-a-cathedral-executable)
+and copy its `program.cxe` to `build/preview.cxe`. An app such as
+[Folio](../../architecture/distribution/apps/folio.md#build-and-run)
+already includes its title and icon. For an unlabelled app you can also
+[decorate the copy](../packaging/elf-trim.md#build-a-cathedral-image).
+The harness checks the app and stages the entire file, including both
+display records. Use a fresh full build the first time so the kernel
+and Matrix both understand the new format.
+
+Only if the file is missing does the harness try `build/preview.cth`
+and then `build/preview.elf`. A malformed preferred file stops staging.
+For a local example copy `build/apps/Colors.cxe` from a
+[stock application build](#stock-application-builds) to `build/preview.cxe`. Use one of the [preview modes](#optional-qemu-modes).
+For example, on Windows with Omega and QEMU on PATH, run
+
+```powershell
+omega build --target windows_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+build/host/harness/omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 interactive-app 120000 256 (Get-Command qemu-system-x86_64.exe).Source -
+```
+
+Create a user and enter that workspace. Use the arrow at
+the right edge of the last app tile to page through the catalogue. Open
+the app's title on the second page, next to Tone. An ELF is labeled **Preview**. For Colors, click inside
+the app before pressing Enter to toggle its background. Pressing Enter
+with the launcher focused can open a second instance.
+Replace the file between runs to try a different program.
+
+### Replace just the app
+
+After a full preview run, close QEMU. Replace `build/preview.cxe`
+and run the same mode with `reuse-preview` in the compiler position as
+shown below. This skips Omega and LLVM. For example, try
+`build/apps/Notes.cxe` after Colors. Open the second-page Notes tile,
+focus the editor, type a note, press F1, close just the app
+and reopen it. The note lasts until the end of that guest session.
+
+Each full preview build records its installation plan in
+`build/boot-harness-rs/<mode>/preview-plan.tsv` after building the disk.
+The first line of a new plan is `CXE\t1` with a tab separator. An older
+plan without this marker retains its numbered `.elf` paths.
+The replacement launch reuses that plan, EFI image, bundle, numbered
+programs, migration labels and host tools. It validates the app on every
+run and trims legacy ELF files. The first replacement installs a fresh guarded volume.
+The [disk check](../../../tools/boot/harness/image/preview_disk.omg) records BLAKE3 digests of
+the installation inputs and the finished disk. A later launch checks
+the plan, trimmed app, numbered programs, labels and whole disk before
+reusing it. A changed input, damaged disk or missing record triggers a
+fresh install. An invalid app stops the launch.
+
+QEMU writes to a temporary overlay. The base disk stays clean after closing
+the guest. Neither path updates `guest.raw`, the saved desktop disk or
+the native workspace. Run the full launch after changing the OS, profile,
+labels or tools. This check detects changes within a trusted build
+directory. It skips source freshness checks and cannot authenticate a
+download. Close a running guest before restarting it.
+
+From the command line, pass `reuse-preview` in the compiler position of
+`--boot` for one of the four preview modes. For example, on Windows with
+QEMU on PATH and automatic firmware discovery, run
+
+```powershell
+build/host/harness/omega-program.exe --boot "$PWD" reuse-preview windows_x86_64 interactive-app 120000 256 (Get-Command qemu-system-x86_64.exe).Source -
+```
+
+### Guest admission
+
+Only the preview modes of the boot harness read that file. The installer
+preserves a CXE byte for byte and assigns a display title to a trimmed ELF.
+It installs the app under `Preview` in the user template. The
+guest's ordinary Matrix and kernel admission paths handle the executable
+and its declared imports. An app must support the services of the stock
+desktop. A missing or untrimmable file stops staging. A guest can still
+refuse a structurally valid executable or an unsatisfied service request.
+
+This tests an installed app in the full QEMU guest. In the
+[native Windows inspector](../desktop/overview.md#inspect-a-running-workspace-or-a-local-program)
+F6 then F7 loads the same file as data and reports its memory layout.
+F5 in the inspector explicitly starts the [interpreted preview](../desktop/overview.md#run-an-independent-program).
+Use F5 for Interaction without storage or F9 to offer a private in-memory
+store as well. Try Notes for typing or Background for paint. Colors
+requires storage, so use F9 or the full guest for it.
+
+## Choosing a test
+
+Use `--hosted` to run the shipping app or kernel code
+with controlled inputs. Use `--boot` to test installed programs. A parent
+can supply services and run [several cases in one boot](../../architecture/distribution/labs/tasks.md#one-boot-for-several-scenarios).
+Each child still gets its own [kernel-issued gate](../../spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution).
+
+| What changed | Start with | What the next check adds |
+| --- | --- | --- |
+| App decisions or rendering commands | Hosted `policy` | `omega-apps-test` runs ten cases across Colors, Notes and Background with native startup, IPC and cleanup. |
+| Queue, wake, deadline or endpoint transfer | Hosted `session` | `ipc-test` exercises installed tasks, channels, endpoint transfer and admission. |
+| Colors or Notes save, lost reply or owner query | Hosted `colors` or `notes` | `omega-apps-test` checks installed retries. [`desktop-colors`](#comparing-colors-with-the-desktop) and `notes-recovery-test` check pixels and persistence across reboots. |
+| Picker rows, continuation or launch requests | Hosted `chooser` | `omega-chooser-test` runs six installed cases with the same catalogue inputs. |
+| Parent grants, replacement or cancellation | Boot `omega-matrix-upstream-test` | Compare `omega-matrix-test` with the independent Matrix as the top-level program. |
+| Firmware, initial grants or kernel startup | Boot `smoke` | Boot the affected profile from scratch for its actual handoff and grants. Use hardware for claims about a particular board or device. |
+
+For a Notes edit, start with the first command below. Run the second for
+changes to process behavior or the shared runtime. Run the third for
+display, provider replacement or recovery from disk. Keep the log and
+exit status of each run. Changes to the ABI or boot profile also need
+the affected guest tests.
+
+Set `OMEGA_BIN` and `QEMU` to absolute executable paths. Supply `OVMF`,
+`OMEGA_LIBRARY_ROOT` and `LLVM_BIN` if the defaults do not find your tools.
+
+```sh
+build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" notes cached "${OMEGA_LIBRARY_ROOT:--}"
+build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-apps-test 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}"
+build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 notes-recovery-test 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}"
+```
+
+Use [`both`](#choosing-a-hosted-check) to run the same assertions in Psi
+and native Omega. For repeated checks, [`all cached`](#reusing-a-hosted-build)
+verifies the builds and reruns all five suites. See the [measurements](../hosted/measurements.md)
+for the costs of compilation, staging and guest execution.
+
+### Choosing a hosted check
+
+Give `--hosted` the absolute repository and compiler paths, a suite, and
+`psi`, `native`, `cached` or `both`. The optional last two arguments are
+the library root (`-` for the sibling checkout) and host target. The target
+defaults to `linux_x86_64`. Use `- windows_x86_64` or `- macos_arm64` on
+those hosts.
+
+| Suite | Coverage |
+| --- | --- |
+| [policy](../hosted/policy.md) | App decisions including rejected and uncertain Colors writes |
+| [session](../hosted/session.md) | Kernel waits, deadlines, channel closure and endpoint transfer |
+| [colors](../hosted/colors.md) | Process driver, storage, owner queries and display submissions |
+| [notes](../hosted/notes.md) | Short note recovery and nested Matrix close decisions |
+| [chooser](../hosted/chooser.md) | Picker acquisition, catalogue validation, continuation, selection and launch receipt |
+| `all` | The five suites above in order, stopping on the first failure |
+
+```sh
+build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors both
+build/host/replay/colors/omega-program
+```
+
+The first command runs the assertions in Psi, then builds and runs them
+natively. The second runs the last native build again without checking the
+sources. The harness prints the suite directory and leaves child output
+visible. Save stdout and stderr together to associate the times with each
+suite. `psi_ms` includes compilation and interpretation. `native_build_ms`
+measures compilation. `native_run_us` includes starting the child and waiting
+for it to exit. Only count a successful command. The same assertions run
+on each backend. The harness does not compare console output or boot a guest.
+
+### Reusing a hosted build
+
+Use `cached` for repeated native checks in a trusted local checkout.
+Every invocation runs the assertions. Only compilation can be skipped.
+
+```sh
+build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors cached
+build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" all cached
+```
+
+The first run builds the measurement tools if needed, compiles the test and
+writes a record beside the executable. On a hit, look for
+`hosted: verified native build`. Each suite has its own record.
+`native_check_ms` covers tool preparation, input checks and verification
+of any saved executable. A miss also reports `native_build_ms` and
+`native_record_ms`. The latter includes checking inputs again. A failed
+initial measurement forces a build. A failed build stops the run.
+
+For `all cached`, the harness hashes the compiler when checking the first
+suite and checks it again before reporting success. Every suite still
+checks its packages, helpers, bundled library and executable. A miss checks
+the compiler again before rebuilding and measures the inputs after the
+build before publishing a record. If the compiler changes or disappears
+at a recheck, the command fails even if individual suites printed PASS.
+Use the command exit status and keep `compiler_recheck_ms` in timing
+comparisons. A single-suite hit reads the compiler once.
+
+The first cached run after the change rebuilds each requested suite.
+The new `linux_x86_64.v2.inputs` records keep the compiler path and content
+digests separate from the local package list. See the
+[five-suite measurements](../hosted/measurements.md#checking-the-compiler-across-five-suites).
+
+The [cache](../../../tools/boot/harness/projects/hosted_cache.omg) uses the same
+[content records](../../../tools/boot/harness/projects/build_record.omg) as the kernel image.
+It covers the current suites' local Omega packages under `source/` and
+`tools/`, the compiler and measuring executables, the bundled Omega
+sources, `packages.tsv` and the test binary. The packager follows literal
+`location:` paths in `build.omg`. Use a fresh `native` or `both` run for
+new dependency mechanisms or changes to the external toolchain or host
+environment. Keep one writer per output directory. Keep the compiler
+fixed during a run. A change reversed between measurements can go
+undetected. Local build records provide no assurance against malicious
+changes to the checkout.
+
+### Comparing Colors with the desktop
+
+Capture one [hosted Colors](../hosted/colors.md) run and one
+`desktop-colors` run from the same revision. On Linux x86-64, for example,
+use these commands from the repository root with the usual compiler,
+QEMU and firmware paths.
+
+```sh
+build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors cached "${OMEGA_LIBRARY_ROOT:--}" >build/colors-host.log 2>&1
+build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop-colors 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}" >build/colors-guest.log 2>&1
+build/host/harness/omega-program --compare-colors build/colors-host.log build/colors-guest.log
+```
+
+Check each command's exit status. The [comparison](../../../tools/boot/harness/workloads/colors.omg)
+works on failed runs too. It only compares the shared trace, so a match
+cannot establish a clean exit, a successful reboot or intact disk guards.
+Keep each log below 128 KiB. Choose `psi`, `native` or `cached` for the
+host. A `both` log contains two runs and is rejected as ambiguous.
+
+The host records the submitted background at (13, 18). The guest checks
+the same pixel on QEMU's virtual display. After the first
+boot sets up the disk, the second must open amber (`d18b35`), turn blue
+(`315ca8`) on Enter and reopen blue. The third boot independently checks
+that blue survived. Only the second boot emits `COLORS_GUEST` lines.
+
+If the guest opens blue, the runner stops before sending Enter. If a
+transition times out, it reports the failing operation, row and observed
+pixel and saves `display.png`. Compare the logs before rerunning. For
+example, withholding Enter leaves the guest amber and reports
+
+```text
+Colors first difference at toggle  host=315ca8  guest=d18b35  expected=315ca8
+```
+
+`missing` means the run stopped before that observation. `invalid`
+indicates malformed, repeated, out-of-order or wrong-side trace data.
+Unrelated output can appear between observations.
+
+### Reading boot times
+
+See the [host and guest comparison](../hosted/measurements.md) for example
+runs, input identities and the effect of speeding up receipt hashing.
+
+Save stderr with the run log. Every `boot` timing line uses a monotonic
+clock. The harness reports `host_tools_ms` for the kernel builder and QEMU
+runner, `kernel_image_ms` for checking or building the EFI image and
+`esp_and_profile_ms` for staging the ESP, programs and disk. Cold runs
+include compilation in the phase that requests the artifact. A warm run
+still checks the inputs.
+
+If a profile fails during staging, stderr includes the planner's reason,
+the failed step and the profile path. Use the same [planner](../../../tools/boot/image/budgets/main.omg)
+to check a profile without booting. From the Cathedral root after the first
+harness build of the staging tools, run both steps in order.
+
+```sh
+build/host/resource-budgets/omega-program --plan-startup tools/boot/profiles/omega-chooser.json
+build/host/resource-budgets/omega-program --plan-entries tools/boot/profiles/omega-chooser.json
+```
+
+Startup checks the budgets, including the combined seven-grant limit for
+catalogue executables and static launches. Entry planning resolves package
+directories. An executable entry must end with `/main.omg`.
+
+For `smoke`, `launch_to_marker_ms` measures spawning the guest through the
+successful serial check. For QMP tests each boot emits three measurements.
+`launch_to_qmp_ms` covers process launch and QMP connection,
+`qmp_to_marker_ms` ends when the runner observes the serial ready marker,
+and `scenario_and_shutdown_ms` includes exercising and closing the guest.
+Keep all three sets for `desktop-colors` in order. They describe fixture
+setup, toggle and reopen, then cold verification. The last boot overwrites
+`boot-timing.json`. The log retains each observation.
+
+Time the outer command too. Mode-specific tool checks, reporting and final
+disk verification can fall outside these intervals. Reject failed runs
+from a timing sample and retain their diagnostics. The serial, pixel and
+disk assertions still determine success.
+
+Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-files`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
+
+The `matrix-desktop-test` profile installs the nested Matrix and Colors probe in storage and runs a fresh boot followed by a cold boot on the same disk. `matrix-desktop-pressure-test` installs the spinner under the same nested Matrix and checks focus and scanout under its CPU ceiling. `matrix-database-test` checks both private data roots against the seeded image. `database-recovery-test` injects provider stalls and lost replies in the guest.
+
+Individual native pure-Omega engines live beside `harness/`:
+[omega-kernel](../../../tools/boot/image/kernel/build.omg), [qemu-runner](../../../tools/boot/qemu/build.omg),
+[desktop-runner](../../../tools/boot/desktop/runner/build.omg), [desktop-composition](../../../tools/boot/desktop/composition/build.omg),
+[desktop-timing](../../../tools/boot/timing/desktop/build.omg), [desktop-soak](../../../tools/boot/desktop/soak/build.omg),
+[bundle-v2](../../../tools/boot/image/bundle/build.omg), [disk-image](../../../tools/boot/image/disk/build.omg),
+[artifact-capture](../../../tools/boot/image/artifacts/build.omg), [elf-limits](../../../tools/boot/image/elf-limits/build.omg),
+[probe-programs](../../../tools/boot/image/probes/build.omg), [resource-budgets](../../../tools/boot/image/budgets/build.omg),
+[timing-report](../../../tools/boot/timing/report/build.omg), [control-timing](../../../tools/boot/timing/control/build.omg),
+and [trace-timing](../../../tools/boot/timing/trace/build.omg).
+
+Click **NEW USER** to create a user, click its avatar to enter, then click **Notes**, **Colors**, or **Split** and click the app to focus it. Notes: type, F1 save/check, F2 reload. Colors: Enter changes color. Both apps have an **X** button (Notes asks Save / Discard / Cancel for unsaved drafts, or Discard / Cancel without storage). Entering a user replaces the boot picker with the full display and bottom taskbar; restart QEMU to switch users. The picker lists users horizontally; the user's launcher shows app tiles. Default QEMU input uses an absolute virtual mouse with PS/2 fallback. The taskbar's SETTINGS saves bar height and outer spacing and applies them immediately without closing apps; Cancel discards local edits, and SAVED; RESTART means live apply failed after commit (retry Save or restart). Build logs and serial output appear in the integrated terminal; close QEMU or press Ctrl+C to stop.
+
+Close any running QEMU before starting F5. The installer and QEMU enforce file locks on the saved storage extent.
+
+The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. The logical root quota is 8 MiB, including installed code and nested snapshots. Label migration upgrades recognized stock launchers so old Notes/Colors keep data while gaining labels; customized programs stay untouched. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each packaged program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before replacing the locked saved disk. Errors leave the original disk intact before replacement. A repeat install can still compact the volume and create a backup when it reports zero updated root programs. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
+
+Full-image replacement is offline maintenance, not a power-loss-atomic commit. Errors attempt rollback; an interruption mid-copy requires restoring the content-named backup. Standalone migration commands keep their older per-stage backups. Extent and root caps remain lab limits, and maintenance errors abort without formatting.
+
+If installation rejects an older saved disk, choose **Fresh install**
+to boot independently while keeping the saved image for recovery.
+
+## Desktop and recovery suites
+
+- `cathedral-harness --boot ... desktop` tests the default image with physical input, repeated launches, draft checks, cold-boot persistence, and host `storage-lab verify-desktop` on a disposable disk. See [Distribution navigation](../../architecture/distribution/index.md#desktop-composition).
+- `cathedral-harness --boot ... omega-desktop` composes and runs the desktop with the [standalone Omega stock matrix](../../architecture/distribution/workspace.md#matrix-process) as root and user template under `shell`, checking startup, user creation/login, self-configuration, Colors launch/paint/checker image through both matrices, QMP cursor tracking, focus click, and Enter color save.
+- `cathedral-harness --boot ... interactive-stage` emits NUL-delimited `qemu.args` in the mode directory. F5 launches that command from the host terminal with its graphics and audio environment.
+- `cathedral-harness --boot ... desktop-audio` boots the ordinary F5 profile, creates a user and launches Tone through the chooser. The runner clicks Tone’s stop button and checks that its process returns successfully. It records five AC97 WAV files for open, mute, unmute, close and reopen, and checks for the 375 Hz stereo pattern in the three playing phases. In each playing capture at least a quarter of the frames must sustain that cadence. Each quiet phase must contain at least 4,096 frames, lack the tone and have no more than 1% of frames at or above 32 PCM counts on either channel.
+- `cathedral-harness --boot ... desktop-lock` runs two cold boots on the ordinary F5 profile exercising [session locking](../../spec/human_surface/compositor_and_seat.md#session-locking) across both execution policies: signs in via the ordinary picker, opens Notes, types an unsaved draft (`keep`), locks with `F9` (interactive seat gating without suspension) and `F10` (interactive seat gating + kernel `TASK_SUSPEND`/`TASK_RESUME` subtree suspension), verifies the protected outer `SESSION LOCKED`/`UNLOCK` screen in slot 0 hides Notes pixels, absorbs credential/probe input (`bad`/`xyz`/`F1` and clicks over Notes) without leaking to slot 1 or allowing child `SLOT_SUSPEND`/`SEAT_LOCK` access, unlocks via both `Enter` and pointer click on `UNLOCK`, confirms exact unsaved draft retention, edits and saves (`keep ok`) through existing storage grants without redistribution, verifies persistence across cold reboot, and checks `volume-cli verify-guards`.
+- `cathedral-harness --boot ... desktop-live-recovery` runs five QEMU boots. It replaces physical input and the display compositor independently while Notes holds a draft, saves, and checks persistence after each cold boot. The final case kills the user session with Tone and Notes open. It checks the display and input reconnection markers, the account and warning at sign-in, and a fresh Notes draft. AC97 recordings check for Tone before the crash, silence at sign-in and playback after re-entry. A second failure must show the protected restart screen. Each case verifies the disk guards.
+- `cathedral-harness --boot ... desktop-colors` establishes a 1-user desktop disk on the ordinary F5 profile (saving amber `d18b35`) and runs two cold boots via `qemu-runner --run-colors-test`: toggles Colors back from amber (`d18b35`) to blue (`315ca8`), verifies clean close/reopen persistence, confirms saved blue survives cold reboot, and checks `volume-cli verify-guards`.
+- `cathedral-harness --boot ... desktop-settings` runs three cold boots on the ordinary F5 profile via `qemu-runner --run-settings-test`: creates User 1, verifies SETTINGS Cancel and live Save (`bar=96`, `margin=24`) without closing Colors, verifies dirty Notes drafts survive two live layout resizes and UNSAVED NOTE close protection, verifies cold-boot persistence for User 1, creates User 2 verifying per-user default isolation (`bar=80`, `margin=8`), and checks `volume-cli verify-guards`.
+- `cathedral-harness --boot ... desktop-hierarchy` establishes a 1-user desktop disk and verifies two realm-hierarchy mutations via `volume-cli configure-fixture` and `qemu-runner --run-hierarchy-test` (`renamed`: renames `Desktop` → `Workspace`, updates `Matrix` config to `./Workspace`, adds a `Fake.exe` `text/plain` object and verifies Colors works while `Fake.exe` does not occupy a launcher tile; `missing`: configures `./Missing` and verifies `user-start-refused` restores the user picker without panicking), checking `volume-cli verify-guards` after both boots.
+- `cathedral-harness --boot ... uart-test` runs the leased COM2 loopback driver in ring 3. Its supervisor verifies normal release, a driver fault, cancellation during an IRQ wait and fresh authority across five launches.
+- `cathedral-harness --boot ... desktop-startup` runs three cold boots on the ordinary F5 profile via `volume-cli startup-path-fixture` / `failure-fixture` and `qemu-runner --run-startup-test` (`missing-login`, `missing-users`, and `bad-login`), verifying the visible `SIGN-IN UNAVAILABLE` / `TRY AGAIN` recovery screen, three explicit pointer/keyboard retries without unsolicited retry loops or panics, `volume-cli verify-unchanged` on every boot, and `volume-cli verify-guards`.
+- `cathedral-harness --boot ... desktop-lifecycle` establishes a 1-user desktop disk, builds pure-Omega fault probes (`notes/probes/startup-fault`, `notes/probes/admitted-fault`, `matrix/probes/startup-fault`), and verifies all four fault-containment scenarios via `volume-cli failure-fixture`, `qemu-runner --run-lifecycle-test`, and `volume-cli verify-guards` (`bad-program`, `early-fault`, `app-fault`, and `user-fault`: repeated admission refusals, startup/post-admission app panics leaving the launcher usable for Colors saves, and user-startup death restoring the picker).
+- `cathedral-harness --boot ... desktop-launcher-recovery` establishes a 1-user desktop disk, builds pure-Omega chooser probes (`chooser/probes/recovery`, `chooser/probes/launcher-startup-fault`), and verifies configured launcher recovery across `recover` (2 cold boots: launcher crash while Notes holds an unsaved draft, automatic recovery, draft save, and cold persistence), `clean` (clean launcher exit), and `startup` (launcher startup crash with fallback recovery), checking `volume-cli verify-guards` after every scenario.
+- `cathedral-harness --boot ... desktop-management` establishes a 1-user desktop disk, builds pure-Omega `notes/probes/management` and `chooser/probes/recovery`, and verifies hung-app termination through the F5 taskbar launcher across both `original` (2 cold boots) and `recovered` (2 cold boots: post-launcher-recovery management authority, both Cancel actions, stale/ungranted refusal, replacement apps, cold persistence, and `volume-cli verify-guards`).
+- `cathedral-harness --boot ... desktop-provider-startup` establishes a 1-user desktop disk on the ordinary F5 profile and verifies all six storage-provider startup failure/recovery modes via `qemu-runner --run-provider-startup-test` (`bad-volume`, `crash-once`, `bad-ready-once`, `bad-setup-once`, `stall-once`, and `repeat-crash`), repacking `BUNDLE.BIN` with pure-Omega `shell/probes/storage-startup-*` and `storage/native-probes`, confirming `volume-cli compare-exact` on pre-open failures (`bad-volume`, `repeat-crash`) and `volume-cli verify-guards` on recovered boots.
+- `cathedral-harness --boot ... desktop-provider-live`, `desktop-provider-live-offline`, and `desktop-provider-live-nested` establish a 1-user desktop disk on the ordinary F5 profile and verify all six live storage-provider failure/reconciliation modes across 2 cold boots per mode via `qemu-runner --run-provider-live-test` (`desktop-provider-live`: `precommit`, `postcommit`; `desktop-provider-live-offline`: `exhausted`, `readiness-stall`; `desktop-provider-live-nested`: `nested`, `deep`), repacking `BUNDLE.BIN` with pure-Omega `shell/probes/storage-live-*` and `storage/native-probes`, confirming draft retention, close protection, cold persistence, and `volume-cli verify-guards`.
+- `cathedral-harness --boot ... desktop-bootstrap` (plus per-stage `desktop-bootstrap-display`, `desktop-bootstrap-input`, and `desktop-bootstrap-root`) establishes a 1-user desktop disk on the ordinary F5 profile and verifies bootstrap rollback, bounded retry, resource reclamation, and terminal diagnostics via `qemu-runner --run-bootstrap-test` (`desktop-bootstrap`: 6 cross-stage cases covering `display`, `input`, and `root` across all 5 failure modes and both `once` recovery and `repeat` exhaustion; per-stage modes cover all 10 cases for each stage = 30 total), checking `volume-cli compare-exact` on persistent failures and `volume-cli verify-guards` on recovered boots.
+- `cathedral-harness --boot ... desktop-omega-ui` exercises the installed Omega UI application (`native-trace`) across cold reboot.
+- [`cathedral-harness --boot ... desktop-files`](../../../tools/boot/desktop/runner/workloads_files.omg) uses the interactive CXEs. It opens Files through Apps, creates a named document, opens it in Folio and verifies that declining a save preserves the draft. It approves a second save and checks the text after a cold boot.
+  The [test image](../../../tools/boot/harness/image/bundle.omg) also places a copy of Notes under `Applications/Scratch` in the outer template. Its executable still has the title `NOTES`. Files must find it by object name and start it as a sibling. In a nested Matrix, **F** in Apps opens the local Files role. The same search must return no matches there. The test launches the child's own Notes and checks that the two drafts survive separately. The [Matrix](../../architecture/distribution/workspace.md#files-and-named-documents-in-the-installed-matrix) resolves each object in its own scope.
+- `cathedral-harness --boot ... desktop-split` and `desktop-split-deep` exercise the independent **Split** matrix (two persistent Notes instances with separate realms, dirty-close, live resize, repeated subtree reclamation, and cold reboot).
+- `cathedral-harness --boot ... desktop-nested` exercises recursive nested desktops (depth 3, protected close, saved Notes/Colors, repeated subtree reclamation, and isolation across cold reboot).
+- `cathedral-harness --boot ... desktop-service-imports` and `desktop-service-imports-incompatible` patch `CTHIMP03` on Notes to verify scoped service acquisition (`undeclared` / `incompatible` storage refusal while Colors retains its own binding).
+- `cathedral-harness --boot ... desktop-storage-capacity` establishes a 1-user desktop disk, fills root quota via `volume-cli capacity-fixture`, verifies saves refuse and drafts survive across two cold boots, and confirms `volume-cli verify-unchanged`.
+- `cathedral-harness --boot ... desktop-storage-latency` runs the recursive latency workload with storage tracing enabled in the provider and stock matrices. The fresh trace is saved as `first-boot-serial.log` and the cold trace as `serial.log`, alongside both per-step timing JSON reports in `build/boot-harness-rs/desktop-storage-latency/`.
+- `cathedral-harness --boot ... desktop-latency` and `desktop-soak` run recursive latency and multi-cycle soak workloads with `desktop-timing` / `desktop-soak` summary reports.
+- All twelve specialized QMP suites inside [qemu-runner](../../../tools/boot/qemu/build.omg) (`--run-colors-test`, `--run-hierarchy-test`, `--run-startup-test`, `--run-bootstrap-test`, `--run-matrix-db-test`, `--run-notes-db-test`, `--run-lifecycle-test`, `--run-provider-startup-test`, `--run-settings-test`, `--run-provider-live-test`, `--run-launcher-recovery-test`, and `--run-management-test`) are wired directly into `cathedral-harness --boot` (`desktop-colors`, `desktop-hierarchy`, `desktop-startup`, `desktop-bootstrap*`, `matrix-database-test`, `notes-test`/`notes-recovery-test`, `desktop-lifecycle`, `desktop-provider-startup`, `desktop-settings`, `desktop-provider-live*`, `desktop-launcher-recovery`, and `desktop-management`).
+
+## Storage, matrix, compositor, and kernel lab suites
+
+- `omega-apps-test` runs the [installed app scenarios](../../architecture/distribution/labs/apps.md#installed-app-scenarios)
+  in one guest with controlled providers. The runner requires the Colors,
+  Notes and Background pass lines in order and a clean supervisor exit.
+  Diagnostic lines may appear between app results.
+- `omega-chooser-test` runs six [installed picker scenarios](../../architecture/distribution/labs/apps.md#chooser-catalogue)
+  in a separate guest. It checks one launch from a paginated catalogue,
+  refusal of five malformed pages, owner replies and image transfers.
+
+- `cathedral-harness --boot ... smoke`: verifies the UEFI boot path, persistent W^X enforcement, hardware timer wakes, and Ring-3 syscall/fault containment ([kernel architecture guide](../../architecture/kernel/machines.md#machine-mechanisms)).
+- `cathedral-harness --boot ... minimal`: boots [profiles/minimal.json](../../../tools/boot/profiles/minimal.json) running a bare separately compiled Omega `hello` user ELF.
+- `cathedral-harness --boot ... volume-test`: runs [profiles/volume.json](../../../tools/boot/profiles/volume.json) across three cold boots on a 4 MiB guarded lab volume (`flushed` → `reopened` with corrupted header copy 0 → `refused` with both header copies corrupted), verifying bit-for-bit `volume-cli compare-exact` after every boot, `verify-guards`, and `volume-cli open`.
+- `cathedral-harness --boot ... database-test`: runs [profiles/database.json](../../../tools/boot/profiles/database.json) on a 4 MiB guarded CoW volume across two abrupt cold boots (explicit heap funding, exhaustion/fault reclamation, live commit, QEMU kill, cold recovery, and `volume-cli verify-guest`).
+- `cathedral-harness --boot ... objects-test` and `objects-retention-test`: run [profiles/objects.json](../../../tools/boot/profiles/objects.json) / [profiles/objects-retention.json](../../../tools/boot/profiles/objects-retention.json) on a 32 MiB guarded CoW volume across abrupt cold boots with `volume-cli verify-objects` / `verify-retention`.
+- `cathedral-harness --boot ... batch-test`: runs [profiles/batch.json](../../../tools/boot/profiles/batch.json) across three cold boots on a 32 MiB guarded CoW volume exercising explicit atomic storage batches (`BATCH` / `BATCH_STATUS`), N-prerequisite / M-mutation atomicity, scope isolation, FaultGate crash-before-commit and lost-reply recovery, BLAKE3 digest reconciliation, and `volume-cli verify-guards`.
+- `cathedral-harness --boot ... deletion-test`: runs [profiles/deletion.json](../../../tools/boot/profiles/deletion.json) across three cold boots on a 32 MiB guarded CoW volume exercising policy-aware reference deletion (`DELETE` / `DELETE_STATUS`), pre-mutation `UNSUPPORTED_POLICY` refusal on unencrypted objects, retained-pin `BUSY` protection, ordinary vs no-history vs per-reference cryptographic erasure (`CREATE_FLAG_CRYPTO_ERASABLE`, BLAKE3-CTR encryption at rest, independent re-keyed `COPY`, atomic `KIND_REF_KEY` destruction, post-commit dual-superblock mirroring & unallocated-page zeroization), mandatory deletion audit, scope isolation, FaultGate crash-before-commit and lost-reply recovery, `volume-cli verify-guards`, and offline 32 MiB forensic `volume-cli verify-erasure`.
+- `cathedral-harness --boot ... watch-test`: runs [profiles/watch.json](../../../tools/boot/profiles/watch.json) across three cold boots on a 32 MiB guarded CoW volume exercising object-rooted live watches (`WATCH_OPEN` / `WATCH_POLL` / `WATCH_ACK`), before/after `REPARENT` matching and parent scrubbing, live overflow + `RESYNC`, atomic `BATCH` commit grouping, durable subscriptions, cold-recovered mandatory always-on audit (`WATCH_POLICY`) with fail-closed capacity refusal and retention beyond acknowledgement, FaultGate crash-before-commit and crash-after-commit recovery, and `volume-cli verify-guards`.
+- `cathedral-harness --boot ... cursor-test`: runs [profiles/cursor.json](../../../tools/boot/profiles/cursor.json) across live Display Compositor ← Root Matrix ← Nested Matrix ← Leaf App exercising zero-copy 1-page sealed cursor asset forwarding (`CURSOR_ASSET` / `MATRIX_POINTER_ASSET`) with hotspot alignment, 20 zero-leaf-redraw pointer moves with measured motion-to-scanout latency, drag-capture persistence and release restoration, hide and hover-leave restoration, generation replacement, physical vs synthetic channel zero-provenance equivalence, hostile/malformed control refusal, and child-exit custody reclamation.
+- `cathedral-harness --boot ... drawing-test`: runs [profiles/drawing.json](../../../tools/boot/profiles/drawing.json) across live Display Compositor ← Root Matrix ← Nested Matrix ← Leaf Apps + Destination-Side Remote Host Proxy exercising caller-funded sealed `CHDRAW1` drawing command batches (`FILL_RECT`, `STROKE_RECT`, `GLYPH_RUN`, `IMAGE`, `PUSH_CLIP`, `POP_CLIP`) and bounded 16-slot registered image resources with zero per-ancestor pixel materialization, missing-image omission with prior-frame erasure and per-submission reporting, stale-generation refusal and reacquire, cross-client namespace isolation and `STOP` incarnation retirement, hostile/malformed/mutation-race/non-control refusals, one-shot vs retained backing custody, and destination-side remote upload/reuse/replacement.
+- `cathedral-harness --boot ... audio-test`: runs [profiles/audio.json](../../../tools/boot/profiles/audio.json) across 7 live processes (leased Intel 82801AA AC'97 userspace driver, platform audio service, policy-only Root Matrix and Nested Matrix, dual independently funded `CTHAUD1` clients, and reserved OS system stream) over QEMU `-audiodev wav -device ac97,audiodev=snd0`, verifying zero per-ancestor sample copies, hierarchical ancestor attenuation/mute and system-stream immunity, 6/6 unauthorized cross-stream/control/hardware refusals, hostile rollback/overrun/concurrent-mutation/stalled-producer isolation, abrupt producer death custody, scoped subtree revocation, policy-only vs genuine non-linear combined-bus DSP timing comparison, halt-before-unpin stale-DMA custody, and host RIFF/WAVE PCM verification (`harness/audio_wav.omg`).
+- `cathedral-harness --boot ... budget-test`: runs [profiles/memory-budgets.json](../../../tools/boot/profiles/memory-budgets.json) across 5 live multi-process phases exercising `source/platform/libraries/ordinary-backing/` linear `Extent in OrdinaryBacking` allocation/zeroing/rounding/recycling/local carving and hardware Ring-3 NX `#PF(21)` enforcement, conserved hierarchical delegation with sibling survival and live `task::grow`, substituted allocator provider with `private_pages=0` anti-bypass and exclusive writable kernel transfer/revocation, retained external readers + unread queued grants + slot re-launch + subtree death without premature refund or account-reuse escape, and separate induced-metadata ceilings establishing a total-memory bound.
+- `cathedral-harness --boot ... shared-ipc-test`: runs [profiles/shared-ipc.json](../../../tools/boot/profiles/shared-ipc.json) across 5 live multi-process phases exercising cross-process shared-memory + `signal_and_wait` ping-pong, mapping isolation, early request/reply pending memory, pre-signal vs post-signal failure distinction, notification coalescing, `signal_all` waking 2 parked waiters without leftover entitlement, local drop vs `close_object`/`revoke_waits`/`cancel_waits`, denied foreign/wrong-right/retired handles, hostile-writer mailbox validation on `user-runtime/connection/` plus retained sealed-object/notification custody across producer death, real multi-process scoped self-coordination via `source/platform/libraries/coordination/` with direct P2P surviving discovery revocation and stale-incarnation rejection, and exact budget/notification/slot reconciliation.
+- `cathedral-harness --boot ... suspension-test`: runs [profiles/suspension.json](../../../tools/boot/profiles/suspension.json) across 6 live multi-process phases on an ordinary non-Matrix hierarchy (`P -> C -> G` plus independent sibling service `S`) exercising kernel `TASK_SUSPEND` (95) and `TASK_RESUME` (96) for non-cooperative subtree blocking, idempotency, unauthorized/invalid ticket rejection, independent external service progress, blocked notification wakes during suspension with immediate wake on resume, independent descendant gates surviving parent resume, parked-parent child eligibility, preserved CPU accounting and held IPC/memory custody without reviving closed grants, cancelling a suspended subtree, reaped/consumed/stale ticket rejection, unsuspended slot reuse, and exact budget/notification/slot reconciliation.
+- `cathedral-harness --boot ... bootstrap-test`: runs [profiles/matrix-bootstrap.json](../../../tools/boot/profiles/matrix-bootstrap.json) across 5 live multi-process phases exercising kernel `TASK_MATRIX_INSTALL` (93) and `TASK_MATRIX_CONNECTOR` (94), `source/platform/contracts/bootstrap/`, and `source/platform/libraries/bootstrap/` for zero-private-page first-allocator acquisition, unidirectional ring isolation, singleton connector lookup, manifest/owner ceiling enforcement and friendly-name hijack refusal, post-close subsystem survival, bounded 8-slot `OfferQueue` concurrency/races/settlement/partial-acceptance cleanup, one-shot immutable typed handoff, and pre-spawn idle launch release with exact budget/notification/pool reconciliation.
+- `cathedral-harness --boot ... omega-matrix-test`: runs [profiles/omega-matrix.json](../../../tools/boot/profiles/omega-matrix.json) exercising the standalone Independent Omega Matrix (`source/distribution/lab/matrix-composition/`) with three admitted peers over launch-established Matrix connectors (`endpoint_count = 0`), scoped service acquisition, interrupted handoffs, exact `BUSY`/`NO_MEMORY` budget rollback probes across 16 rounds, and subtree reclamation.
+- `cathedral-harness --boot ... omega-matrix-upstream-test` runs [the upstream profile](../../../tools/boot/profiles/omega-matrix-upstream.json). The [supervisor](../../architecture/distribution/labs/tasks.md#one-boot-for-several-scenarios) runs standard, compact, stalled and restored environments in one boot. [Restart checks](../../architecture/distribution/labs/matrix.md#testing-in-one-boot) retry retired handles while each replacement is live. Success requires all four reclamation messages in order and a clean supervisor exit.
+- `cathedral-harness --boot ... database-recovery-test`: runs [profiles/matrix-database-recovery.json](../../../tools/boot/profiles/matrix-database-recovery.json) on a 32 MiB guarded CoW volume exercising live stall-watchdog grant restoration, uncertain `CREATE` reconciliation without duplication, precommit and lost-reply storage replacement with live interactive sibling survival, and exact revision verification.
+- `notes-test` and `notes-recovery-test` each run two boots on a guarded
+  32 MiB CoW volume. The [Notes profile](../../../tools/boot/profiles/notes.json) checks typing,
+  F1 save, F2 reload, focus isolation and exact bitmap glyphs. The
+  [recovery profile](../../../tools/boot/profiles/notes-recovery.json) also requires live
+  storage replacement and lost-reply reconciliation. Both check disk guards,
+  the two private notes, exact text, final revisions 4 and 2, history and quota.
+  The [Notes driver](../../../tools/boot/qemu/desktop/qmp_matrix_lifecycle.omg) waits up to 15
+  seconds per frame for both text and status. On timeout, inspect
+  `display.png` and the reported row. Operation 0 checks glyphs and
+  operation 1 checks the status color. An invalid query, unreadable font
+  or scanout read failure stops the test immediately.
+- `cathedral-harness --boot ... update-test`: runs [profiles/update.json](../../../tools/boot/profiles/update.json) across two cold boots on a 32 MiB guarded CoW volume with two separately compiled native app ELFs (`native-v1`, `native-v2`) exercising failed candidate admission refusal, immutable v2 installation and atomic `CHBATCH1` `LaunchRef`/`ReleaseMeta` publication while v1 runs, unauthorized child `UPDATE_NOTIFY`/`UPDATE_STATUS` refusal, owner-authorized non-blocking `UPDATE_NOTIFY`/`UPDATE_PREPARE`/`UPDATE_STATUS` with checkpoint-and-restart vs explicit deferral, non-blocking timeout + late-reply drain + forged reply rejection + exit-on-prepare preservation + empty-slot `PEER_CLOSED`, nested Matrix subtree teardown, cold-reboot persistence, and `volume-cli verify-guards`.
+- `cathedral-harness --boot ... ipc-test`: runs [profiles/channels.json](../../../tools/boot/profiles/channels.json) (channels, endpoint transfers, atomic initial-bundle rejection, ancestor CPU cap, sponsored channels, and recursive supervisor budgets).
+- `cathedral-harness --boot ... admission-test`: runs [profiles/admission.json](../../../tools/boot/profiles/admission.json) (recursive executable pools, load rollback, account funding, sibling survival).
+- `cathedral-harness --boot ... matrix-test`: runs [profiles/matrix.json](../../../tools/boot/profiles/matrix.json) with `qemu-runner --verify-matrix matrix` (two matrix instances and two leaf apps checking local views, clamped capture, attenuated keys, ancestor revoke, resize, and replacement).
+- `cathedral-harness --boot ... matrix-storage-test`: runs [profiles/matrix-storage.json](../../../tools/boot/profiles/matrix-storage.json) with `qemu-runner --verify-matrix matrix-storage` (two-level catalog delegation, stale binding refusal, revocation, and tree/provider replacement).
+- `cathedral-harness --boot ... compositor-test`: runs [profiles/compositor.json](../../../tools/boot/profiles/compositor.json) with exact 1024x768 scanout pixel checks ([lab guide](../../architecture/distribution/labs/compositor.md#retained-compositor-experiment)).
+- `cathedral-harness --boot ... pointer-test`: runs [profiles/pointer.json](../../../tools/boot/profiles/pointer.json) driving PS/2 mouse input over QMP and verifying exact scanout pixels ([pointer lab](../../architecture/distribution/labs/compositor.md#logical-pointer-experiment)).
+- `cathedral-harness --boot ... session-test`: runs [profiles/session.json](../../../tools/boot/profiles/session.json) verifying waits, input regions, key masks, compositor/host/input-source replacement, 120 drag reports, and exact scanout pixels ([session guide](../../architecture/distribution/labs/compositor.md#persistent-input-and-hosting-experiment)).
+- `cathedral-harness --boot ... matrix-desktop-test`: runs [profiles/matrix-desktop.json](../../../tools/boot/profiles/matrix-desktop.json) across both cold boots checking clipping, focus isolation, subtree replacement, and nested key-to-scanout timing.
+- `cathedral-harness --boot ... interactive`: opens QEMU interactively against `build/boot-harness-rs/cathedral-storage.raw` (Ctrl+C stops; serial output writes to `serial.log`).
+
+## Composition, resource limits, and timing analysis
+
+`source/distribution/profile.json` selects the boot package, target, and user programs while keeping kernel code in `source/kernel/` and drivers in `source/platform/drivers/`. `startup.initial` and `startup.launches` accept `cpu_budget_us` in `0..100000` and `ipc_channels` in `0..20` (default 4, at most 32 total), validated by [resource-budgets](../../../tools/boot/image/budgets/build.omg) and kernel admission. Storage profiles may list `startup.programs` and `startup.realm_programs`, installed under root 0 via [storage-lab](../../../tools/storage/lab/build.omg) with a 2 MiB limit per installed program, including title and artwork.
+
+[artifact-capture](../../../tools/boot/image/artifacts/build.omg) captures compiled roles into content-hashed loadable ELF artifacts. The [rendering fixture](../../architecture/distribution/labs/rendering.md#rendering-lease-investigation) runs host pixel benchmarks via pure-Omega `source/distribution/lab/rendering/host/build.omg`, and `tools/hosted/boot/harness-cli/` runs standalone UEFI kernel policy and boot checks.
+
+Timing and trace analyzers run directly in pure Omega:
+- `build/host/desktop-timing/omega-program report <artifact-dir>` summarizes `boot-N-latency.json` and `boot-N-boot-timing.json`.
+- `build/host/desktop-soak/omega-program report-dir <artifact-dir>` validates soak heap headroom (`>= 32 KiB`), accounting floors, and cold reopen summaries.
+- `build/host/control-timing/omega-program <serial.log>` breaks `Matrix t:` intervals into elapsed, charged CPU, and off-CPU time.
+- `build/host/trace-timing/omega-program hop-latency <serial.log>` and `startup-timeline <serial.log> [INDEX]` analyze stage hop latency and matrix startup request timelines.
+
+Runs default to QEMU TCG (`-machine q35 -cpu Haswell -accel tcg -smp 1`); compare timing numbers only within the same accelerator.
+
+
+The `notes-test` and `notes-recovery-test` profiles install Matrix at the
+first root object and Notes beneath it. The running desktop receives its
+initial services from the bundle and reads both program images from storage.
+The root sibling starts with storage withheld and then receives its own
+provider. The nested editor receives its program subtree. Both profiles keep
+`notes-seed.raw` from immediately after installation for the exact cold-volume
+verification.

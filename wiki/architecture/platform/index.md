@@ -43,7 +43,7 @@ desktop connections and handles provider replacement.
 | Connect two lab endpoints | [Network](../../../source/platform/contracts/network/channel.omg) | [Broker](../../../source/platform/services/network/service.omg) → [grants](../../../source/platform/services/network/grants.omg) |
 
 For a native entry open its sibling `build.omg` to see the selected provider.
-The [network lab](../../../tools/network-lab/README.md) supplies its own
+The [network lab](../../tools/network/lab.md) supplies its own
 compositions. A broker library alone does not start a service.
 
 ## Platform libraries

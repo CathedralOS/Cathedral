@@ -1,0 +1,346 @@
+// A host overlay, outside every Matrix and independent of the saved file.
+// The desktop remains intact while the owner inspects a candidate program.
+use programs/image.omg;
+use programs/packages.omg;
+use workspace/selection.omg;
+use programs/requirements.omg;
+use {services}/types.omg;
+use windows/screen.omg;
+use workspace/controls.omg;
+use programs/acquisition.omg;
+use workspace/workspace.omg;
+use {matrix}/children/configuration/placement.omg;
+
+public data Inspector {
+    source: |packages|::Source;
+    page: u64;
+    visible: bool;
+    status: |image|::Result;
+    program: |image|::Program;
+    path: |selection|::Path;
+    dialog_error: bool;
+}
+
+const WHITE: u64 = 0xe5eef9;
+const BLUE: u64 = 0x83cfef;
+const MUTED: u64 = 0xa9bdd5;
+const GREEN: u64 = 0x76e0bb;
+const GOLD: u64 = 0xffbb59;
+
+public machine draw(
+    s: @mutable |screen|::Screen,
+    state: @Inspector,
+    w: @|workspace|::Session
+)
+    terminates?
+{
+    s.area = |placement|::Rectangle { x: 0, y: 0, width: 800, height: 640 };
+    |screen|::fill(s, 0, 0, 800, 600, 0x101827);
+    |screen|::fill(s, 0, 600, 800, 40, 0x19283c);
+    |controls|::text_at(s, 28, 26, "CATHEDRAL  /  HOST INSPECTOR", WHITE);
+    |controls|::text_at(s, 558, 26, "WORKSPACE PAUSED", BLUE);
+    |screen|::fill(s, 28, 66, 744, 84, 0x1c2c42);
+    |controls|::text_at(s, 48, 82, "USER", MUTED);
+    |controls|::text_at(s, 130, 82, "MATRIX", MUTED);
+    |controls|::text_at(s, 242, 82, "IPC REPLIES", MUTED);
+    |controls|::text_at(s, 420, 82, "OBJECTS SENT", MUTED);
+    |controls|::text_at(s, 600, 82, "KERNEL TURNS", MUTED);
+    number(s, 48, 114, w.user, 10);
+    number(s, 130, 114, w.base_depth +| w.depth, 10);
+    number(s, 242, 114, w.io.exchanges, 10);
+    number(s, 420, 114, w.io.attachments, 10);
+    number(s, 600, 114, w.io.tick, 10);
+    match state.path.named {
+        true -> |controls|::text_at(s, 28, 184, "F8 OPEN  /  SELECTED FILE", BLUE),
+        false -> |controls|::text_at(s, 28, 184, "F8 OPEN  /  BUILD/PREVIEW.CXE", BLUE)
+    };
+    match state.dialog_error {
+        true -> |controls|::text_at(s, 28, 220, "FILE DIALOG FAILED  /  F7 TO RETRY LAST PATH", GOLD),
+        false -> status(s, state.status)
+    };
+    match {
+        state.program.count != 0 && state.page == 0 -> {
+            |controls|::text_at(s, 564, 184, "F2 SHOW SERVICES", BLUE);
+            details(s, @state.program);
+        },
+        state.program.count != 0 && state.page == 3 -> {
+            |controls|::text_at(s, 564, 184, "F2 SHOW REGIONS", BLUE);
+            |controls|::text_at(s, 28, 287, "RUNNING APPS IN THIS WORKSPACE", WHITE);
+            live(s, w);
+        },
+        state.program.count != 0 -> services(s, @state.program.requirements, state.page == 1),
+        _ -> {
+            |controls|::text_at(s, 28, 287, "F8 CHOOSES A CATHEDRAL PROGRAM", WHITE);
+            |controls|::text_at(s, 28, 321, "F7 READS IT AGAIN AFTER A BUILD", MUTED);
+            live(s, w);
+        }
+    };
+    match w.depth == 0 {
+        true -> |controls|::text_at(s, 28, 555, "ENTER A WORKSPACE TO TEST RESTRICTED SERVICES", MUTED),
+        false -> {
+            grant(s, 28, w.depth, w.read_only_at, "WRITES");
+            grant(s, 412, w.depth, w.seat.withheld_at, "KEYS");
+            child_offer(s, w);
+            |controls|::text_at(s, 237, 614, "F3  WRITES", BLUE);
+            |controls|::text_at(s, 424, 614, "F4  KEYS", BLUE);
+        }
+    };
+    |controls|::text_at(s, 28, 614, "F7  LOAD IMAGE", BLUE);
+    |controls|::text_at(s, 610, 614, "F6 OR ESC BACK", WHITE);
+}
+
+machine live(
+    s: @mutable |screen|::Screen,
+    w: @|workspace|::Session
+)
+    terminates?
+{
+    |controls|::text_at(s, 515, 287, "ENDPOINTS SENT", MUTED);
+    number(s, 515, 321, w.io.delegated, 10);
+    |controls|::text_at(s, 700, 287, "WAKES", MUTED);
+    number(s, 700, 321, w.io.wakes, 10);
+    |controls|::text_at(s, 28, 370, "CURRENT SERVICES", BLUE);
+    |controls|::text_at(s, 260, 370, "INTERACTION", MUTED);
+    |controls|::text_at(s, 515, 370, "STORAGE", MUTED);
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 3 {
+        true -> {
+            row(s, 406, "CHOOSER", @w.levels[i].bar.rights);
+            row(s, 438, "COLORS", @w.levels[i].colors.rights);
+            row(s, 470, "NOTES", @w.levels[i].notes.rights);
+            row(s, 502, "BACKGROUND", @w.levels[i].background.rights);
+        },
+        false -> row(s, 406, "PICKER", @w.picker.rights)
+    }
+    machine row(
+        s: @mutable |screen|::Screen,
+        y: u64,
+        name: @[u8],
+        r: @|acquisition|::Rights
+    )
+        terminates?
+    {
+        |controls|::text_at(s, 28, y, name, WHITE);
+        transition |acquisition|::interaction(r) {
+            true -> {
+                |controls|::text_at(s, 260, y, "WAIT RIGHT", GREEN);
+                transition {
+                    |acquisition|::storage(r) -> |controls|::text_at(s, 515, y, "2 ENDPOINTS", GREEN),
+                    r.last_refusal != 0 -> |controls|::text_at(s, 515, y, "UNAVAILABLE", GOLD),
+                    _ -> |controls|::text_at(s, 515, y, "PENDING", MUTED)
+                }
+            },
+            false -> |controls|::text_at(s, 260, y, "NOT RUNNING", MUTED)
+        }
+    }
+}
+
+machine child_offer(
+    s: @mutable |screen|::Screen,
+    w: @|workspace|::Session
+)
+    terminates?
+{
+    let i: u64 = w.depth -| 1;
+    transition w.depth > 0 && i < 3 {
+        true -> {
+            transition {
+                w.levels[i].bar.owner.no_app_storage -> |controls|::text_at(s, 28, 580, "APP STORAGE WITHHELD BY PARENT", GOLD),
+                w.levels[i].omit_child_storage -> |controls|::text_at(s, 28, 580, "F1  NEXT CHILD APP STORAGE  OFF", GOLD),
+                _ -> |controls|::text_at(s, 28, 580, "F1  NEXT CHILD APP STORAGE  ON", BLUE)
+            }
+        },
+        false -> {}
+    }
+}
+machine grant(
+    s: @mutable |screen|::Screen,
+    x: u64,
+    depth: u64,
+    cutoff: u64,
+    name: @[u8]
+)
+    terminates?
+{
+    |controls|::text_at(s, x, 555, name, MUTED);
+    transition {
+        cutoff == 0 -> |controls|::text_at(s, x +| 96, 555, "ALLOWED", GREEN),
+        cutoff == depth -> |controls|::text_at(s, x +| 96, 555, "DENIED HERE", GOLD),
+        _ -> |controls|::text_at(s, x +| 96, 555, "DENIED BY PARENT", GOLD)
+    }
+}
+machine status(
+    s: @mutable |screen|::Screen,
+    result: |image|::Result
+)
+    terminates?
+{
+    transition result {
+        |image|::Result::Empty -> |controls|::text_at(s, 28, 220, "NO FILE READ", MUTED),
+        |image|::Result::Loaded -> {
+            |controls|::text_at(s, 28, 220, "IMAGE LOADED", GREEN);
+            |controls|::text_at(s, 268, 220, "F5 NO STORAGE", GREEN);
+            |controls|::text_at(s, 502, 220, "F9 MEMORY STORAGE", GREEN);
+        },
+        |image|::Result::Unavailable -> |controls|::text_at(s, 28, 220, "FILE MISSING OR UNREADABLE", GOLD),
+        |image|::Result::InvalidLength -> |controls|::text_at(s, 28, 220, "INVALID FILE SIZE OR SEGMENT RANGE", GOLD),
+        |image|::Result::BadHeader -> |controls|::text_at(s, 28, 220, "BAD HEADER OR WRONG TARGET", GOLD),
+        |image|::Result::Unsupported -> |controls|::text_at(s, 28, 220, "UNSUPPORTED IMAGE FEATURES", GOLD),
+        |image|::Result::InvalidRegion -> |controls|::text_at(s, 28, 220, "INVALID PROGRAM REGION", GOLD),
+        |image|::Result::InvalidEntry -> |controls|::text_at(s, 28, 220, "INVALID ENTRY ADDRESS", GOLD),
+        |image|::Result::InvalidDeclaration -> |controls|::text_at(s, 28, 220, "INVALID SERVICE DECLARATION", GOLD)
+    }
+}
+machine details(
+    s: @mutable |screen|::Screen,
+    p: @|image|::Program
+)
+    terminates?
+{
+    |controls|::text_at(s, 28, 262, "LAST LOADED ENTRY", MUTED);
+    number(s, 254, 262, p.entry, 16);
+    |controls|::text_at(s, 488, 262, "STACK PAGES", MUTED);
+    number(s, 640, 262, p.stack_pages, 10);
+    |controls|::text_at(s, 28, 307, "ACCESS", BLUE);
+    |controls|::text_at(s, 184, 307, "ADDRESS IN HEX", BLUE);
+    |controls|::text_at(s, 442, 307, "FILE BYTES", BLUE);
+    |controls|::text_at(s, 622, 307, "RAM BYTES", BLUE);
+    transition {
+        _ -> regions(s, p, 0)
+    }
+}
+machine regions(
+    s: @mutable |screen|::Screen,
+    p: @|image|::Program,
+    i: u64
+)
+    terminates?
+{
+    transition i < p.count && i < 8 {
+        true -> {
+            let r: |image|::Region = p.regions[i];
+            let y: u64 = 336 + i * 24;
+            match {
+                r.executable -> |controls|::text_at(s, 28, y, "RX", WHITE),
+                r.writable -> |controls|::text_at(s, 28, y, "RW", WHITE),
+                _ -> |controls|::text_at(s, 28, y, "R", WHITE)
+            };
+            number(s, 184, y, r.start, 16);
+            number(s, 442, y, r.initialized, 10);
+            number(s, 622, y, r.length, 10);
+            transition {
+                _ -> regions(s, p, i + 1)
+            }
+        },
+        false -> {}
+    }
+}
+machine number(
+    s: @mutable |screen|::Screen,
+    x: u64,
+    y: u64,
+    value: u64,
+    base: u64
+)
+    requires base == 10 || base == 16
+    terminates?
+{
+    mutable buffer: [u8; 20];
+    let first: u64 = digits(@mutable buffer, value, base, 19);
+    transition first < 20 {
+        true -> |controls|::text_at(s, x, y, @buffer[first..20], WHITE),
+        false -> {}
+    }
+}
+machine digits(
+    buffer: @mutable [u8; 20],
+    value: u64,
+    base: u64,
+    i: u64
+) -> u64
+    requires (base == 10 || base == 16) && i < 20
+    terminates by i
+{
+    let digit: u64 = value % base;
+    buffer[i] = match digit < 10 {
+        true -> (48 +| digit) as u8,
+        false -> (55 +| digit) as u8
+    };
+    transition value >= base && i > 0 {
+        true -> digits(buffer, value / base, base, i - 1),
+        false -> (i)
+    }
+}
+
+// Show the last accepted program even when a replacement was rejected.
+machine services(
+    s: @mutable |screen|::Screen,
+    r: @|requirements|::Requirements,
+    storage: bool
+)
+    terminates?
+{
+    match storage {
+        true -> |controls|::text_at(s, 564, 184, "F2 NO STORAGE", BLUE),
+        false -> |controls|::text_at(s, 564, 184, "F2 LIVE APPS", BLUE)
+    };
+    transition r.declared {
+        false -> |controls|::text_at(s, 28, 287, "NO SERVICE DECLARATION IN LAST IMAGE", MUTED),
+        true -> {
+            let result: |types|::Binding = |requirements|::resolve(r, storage);
+            match storage {
+                true -> |controls|::text_at(s, 28, 260, "OFFER  INTERACTION AND STORAGE", BLUE),
+                false -> |controls|::text_at(s, 28, 260, "OFFER  INTERACTION ONLY", BLUE)
+            };
+            match result.status {
+                0 -> |controls|::text_at(s, 502, 260, "IMPORTS MATCH", GREEN),
+                |types|::MISSING -> |controls|::text_at(s, 502, 260, "MISSING SERVICE", GOLD),
+                |types|::VERSION -> |controls|::text_at(s, 502, 260, "VERSION MISMATCH", GOLD),
+                _ -> |controls|::text_at(s, 502, 260, "UNSUPPORTED", GOLD)
+            };
+            |controls|::text_at(s, 28, 300, "DECLARED SERVICE", MUTED);
+            |controls|::text_at(s, 254, 300, "MIN VERSION", MUTED);
+            |controls|::text_at(s, 522, 300, "MAX VERSION", MUTED);
+            entry_at(s, @r.declaration, result, 0);
+            |controls|::text_at(s, 28, 510, "PREVIEW ONLY  /  NO GRANTS ISSUED", MUTED);
+        }
+    }
+}
+machine entry_at(
+    s: @mutable |screen|::Screen,
+    d: @|types|::Declaration,
+    result: |types|::Binding,
+    i: u64
+)
+    terminates?
+{
+    transition i < 4 && i < d.count {
+        true -> {
+            let row: |types|::Import = d.entries[i];
+            let y: u64 = 330 + i * 44;
+            let color: u64 = match row.contract == result.contract && result.status != 0 {
+                true -> GOLD,
+                false -> WHITE
+            };
+            match row.contract {
+                |types|::INTERACTION -> |controls|::text_at(s, 28, y, "INTERACTION", color),
+                |types|::STORAGE -> |controls|::text_at(s, 28, y, "STORAGE", color),
+                |types|::INPUT_PRODUCER -> |controls|::text_at(s, 28, y, "INPUT PRODUCER", color),
+                |types|::AUDIO_PLAYBACK -> |controls|::text_at(s, 28, y, "AUDIO PLAYBACK", color),
+                |types|::CAPTURE -> |controls|::text_at(s, 28, y, "CAPTURE", color),
+                |types|::CONSOLE_STREAMS -> |controls|::text_at(s, 28, y, "CONSOLE STREAMS", color),
+                _ -> |controls|::text_at(s, 28, y, "UNKNOWN", color)
+            };
+            match row.required {
+                true -> |controls|::text_at(s, 28, y + 18, "REQUIRED", MUTED),
+                false -> |controls|::text_at(s, 28, y + 18, "OPTIONAL", MUTED)
+            };
+            number(s, 254, y, row.minimum, 10);
+            number(s, 522, y, row.maximum, 10);
+            transition {
+                _ -> entry_at(s, d, result, i + 1)
+            }
+        },
+        false -> {}
+    }
+}

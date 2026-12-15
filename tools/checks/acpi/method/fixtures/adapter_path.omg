@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Host fixture adapted from rust-osdev/acpi 257aa561,
+// tools/uacpi-test-adapter/src/main.rs, Martin Hughes.
+// Only construct a sibling name. No search, filesystem or process access.
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use objects/objects.omg;
+
+data Result [copy] {
+    case Invalid;
+    case Capacity;
+    case Path(bytes: [u8; 256], length: u64);
+}
+
+machine change_exec_name(
+    path: @[u8]
+) -> Result {
+    transition {
+        path.length > 256 -> Result::Capacity,
+        path.length == 0 || !|bytes|::valid_utf8(path) || !|bytes|::no_nul(path) -> Result::Invalid,
+        _ -> scan(path, 0, 0, path.length)
+    }
+}
+
+// A leading dot belongs to the filename. A final dot removes the extension.
+machine scan(
+    path: @[u8],
+    at: u64,
+    start: u64,
+    suffix: u64
+) -> Result
+    requires at <= path.length && path.length <= 256
+    terminates by path.length - at
+{
+    transition {
+        at == path.length -> render(path, start, suffix),
+        path[at] == 47 || path[at] == 92 -> scan(path, at + 1, at + 1, path.length),
+        path[at] == 46 && at > start -> {
+            let dot: u64 = match at + 1 == path.length {
+                true -> path.length,
+                false -> at
+            };
+            scan(path, at + 1, start, dot)
+        },
+        _ -> scan(path, at + 1, start, suffix)
+    }
+}
+
+machine render(
+    path: @[u8],
+    start: u64,
+    suffix: u64
+) -> Result {
+    transition {
+        start >= path.length || suffix < start || suffix > path.length -> Result::Invalid,
+        path[start] == 46 && path.length - start == 1 -> Result::Invalid,
+        path.length - start == 2 && path[start] == 46 && path[start + 1] == 46 -> Result::Invalid,
+        start > 246 || path.length - suffix > 246 - start -> Result::Capacity,
+        _ -> {
+            mutable out: [u8; 256];
+            let prefix: u64 = append(@mutable out, 0, @path[0..start], 0);
+            let stem: u64 = append(@mutable out, prefix, "aml-tester", 0);
+            let end: u64 = append(@mutable out, stem, @path[suffix..path.length], 0);
+            Result::Path { bytes: out, length: end }
+        }
+    }
+}
+
+machine append(
+    out: @mutable [u8; 256],
+    used: u64,
+    input: @[u8],
+    at: u64
+) -> u64
+    requires at <= input.length
+    terminates by input.length - at
+{
+    transition at < input.length && used < 256 {
+        true -> {
+            out[used] = input[at];
+            append(out, used + 1, input, at + 1)
+        },
+        false -> used
+    }
+}
+
+machine expect(
+    path: @[u8],
+    expected: @[u8]
+) -> bool {
+    match change_exec_name(path) {
+        Result::Path { bytes, length } -> length == expected.length && |objects|::equal(@bytes, expected, 0),
+        _ -> false
+    }
+}
+
+public machine check(
+) -> bool {
+    let invalid: [u8; 3] = [65, 0, 66];
+    let malformed: [u8; 2] = [0xc3, 0x28];
+    expect("/a/b/c/uacpi-test-adapter.ext", "/a/b/c/aml-tester.ext") && expect("C:\\bin\\adapter.debug.exe", "C:\\bin\\aml-tester.exe") && expect(
+        "release.1/adapter",
+        "release.1/aml-tester"
+    ) && expect(".adapter", "aml-tester") && expect("adapter.old.", "aml-tester") && change_exec_name("") in Result::Invalid && change_exec_name("dir/") in Result::Invalid
+        && change_exec_name(".") in Result::Invalid && change_exec_name("dir/..") in Result::Invalid && change_exec_name(@invalid[..]) in Result::Invalid
+        && change_exec_name(@malformed[..]) in Result::Invalid && limits()
+}
+
+machine fill(
+    path: @mutable [u8; 257],
+    at: u64
+)
+    requires at <= 257
+    terminates by 257 - at
+{
+    transition at < 257 {
+        true -> {
+            path[at] = 65;
+            fill(path, at + 1)
+        },
+        false -> {}
+    }
+}
+
+machine limits(
+) -> bool {
+    mutable path: [u8; 257];
+    fill(@mutable path, 0);
+    path[245] = 47;
+    let exact: bool = match change_exec_name(@path[0..247]) {
+        Result::Path { bytes, length } -> length == 256 && bytes[245] == 47 && bytes[246] == 97 && bytes[255] == 114,
+        _ -> false
+    };
+    path[246] = 47;
+    exact && change_exec_name(@path[0..248]) in Result::Capacity && change_exec_name(@path[..]) in Result::Capacity
+}

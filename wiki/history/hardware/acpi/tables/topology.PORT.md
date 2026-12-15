@@ -34,7 +34,7 @@ first-processor inference are omitted. Unobserved, Missing and Found
 distinguish absence of an observation, an unmatched ID and a unique match.
 The result cannot authorize CPU startup or interrupt delivery.
 
-The pin has no unit tests in this file. [Native synthetic cases](../../../../../tools/acpi-apic-canary/main.omg)
+The pin has no unit tests in this file. [Native synthetic cases](../../../../../tools/checks/acpi/apic/main.omg)
 passed with Omega 51901d1fca68 and 7c4e09cba19. They include a later
 x2APIC boot CPU, a disabled first CPU, a 64-bit override, checksum and
 structural failures, and a full 4096-byte table with 2022 extension records.
@@ -46,10 +46,10 @@ classification of extensions while enforcing the EDU fixture's specific
 CPU and controller requirements. A checksummed GIC distributor or I/O
 SAPIC after both required matches now fails the board check. An unknown
 two-byte extension still passes. Neither case supplies a boot CPU
-observation. See [the guest results](../../../../../tools/edu-register-canary/README.md#delivery-to-the-local-apic).
+observation. See [the guest results](../../../../tools/checks/devices/edu-register.md#delivery-to-the-local-apic).
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/apic-model tools/acpi-apic-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/apic-model tools/checks/acpi/apic/build.omg
 build/apic-model/omega-program
 ```
 

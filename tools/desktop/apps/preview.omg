@@ -1,0 +1,129 @@
+// Explicit host-only read of a local preview. No child controls the path.
+// Read one complete snapshot from a single handle with concurrent writers
+// excluded. The decoder and image builder consume that same byte slice.
+use programs/services/storage.omg;
+use workspace/selection.omg;
+use programs/image.omg;
+use programs/packages.omg;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+
+public boundary trait File {
+    machine open(
+        path: @[u16; 32768],
+        access: u32,
+        sharing: u32,
+        security: u64,
+        disposition: u32,
+        flags: u32,
+        template: u64
+    ) -> i64
+        requires access == 0x80000000 && security == 0 && template == 0 && sharing == 1 && disposition == 3
+        reaches |fs|::FilesystemContentRead
+        blocks?;
+    machine error(
+    ) -> u32
+        reaches |fs|::FilesystemContentRead;
+    machine read(
+        file: i64,
+        bytes: @mutable [u8; 4194304],
+        count: u32,
+        done: @mutable u32,
+        async_ptr: u64
+    ) -> i32
+        requires count <= 4194304 && async_ptr == 0
+        reaches |fs|::FilesystemContentRead
+        blocks?;
+}
+
+public machine reload(
+    path: @|selection|::Path,
+    program: @mutable |image|::Program,
+    source: @mutable |packages|::Source
+) -> |image|::Result
+    blocks?
+    terminates?
+{
+    source.length = 0;
+    transition path.valid {
+        true -> blocks? open(@path.wide, program, source, !path.named),
+        false -> (|image|::Result::Unavailable)
+    }
+}
+machine open(
+    path: @[u16; 32768],
+    program: @mutable |image|::Program,
+    source: @mutable |packages|::Source,
+    fallback: bool
+) -> |image|::Result
+    blocks?
+    terminates?
+{
+    let first: i64 = blocks? File::open(path, 0x80000000, 1, 0, 3, 0x00200080, 0);
+    // Only ERROR_FILE_NOT_FOUND permits the compatibility path.
+    // A damaged or inaccessible image must never launch stale code.
+    let file: i64 = match first == -1 && fallback && File::error() == 2 {
+        true -> {
+            mutable legacy: |selection|::Path;
+            |selection|::legacy(@mutable legacy, false);
+            let old: i64 = blocks? File::open(@legacy.wide, 0x80000000, 1, 0, 3, 0x00200080, 0);
+            match old == -1 && File::error() == 2 {
+                true -> {
+                    |selection|::legacy(@mutable legacy, true);
+                    blocks? File::open(@legacy.wide, 0x80000000, 1, 0, 3, 0x00200080, 0)
+                },
+                false -> old
+            }
+        },
+        false -> first
+    };
+    transition file != -1 {
+        true -> {
+            let status: |image|::Result = blocks? snapshot(file, program, source);
+            _ = blocks? |storage|::Disk::close(file);
+            status
+        },
+        false -> (|image|::Result::Unavailable)
+    }
+}
+machine snapshot(
+    file: i64,
+    program: @mutable |image|::Program,
+    source: @mutable |packages|::Source
+) -> |image|::Result
+    blocks?
+    terminates?
+{
+    mutable n: i64;
+    let ok: i32 = blocks? |storage|::Disk::length(file, @mutable n);
+    transition {
+        ok == 0 -> (|image|::Result::Unavailable),
+        n >= 64 && n <= 4194304 -> blocks? read(file, program, source, n as u32),
+        _ -> (|image|::Result::InvalidLength)
+    }
+}
+machine read(
+    file: i64,
+    program: @mutable |image|::Program,
+    source: @mutable |packages|::Source,
+    n: u32
+) -> |image|::Result
+    requires n <= 4194304
+    blocks?
+    terminates?
+{
+    mutable done: u32;
+    let ok: i32 = blocks? File::read(file, @mutable source.bytes, n, @mutable done, 0);
+    transition ok != 0 && done == n {
+        true -> {
+            let result: |image|::Result = |image|::load(program, @source.bytes[0..(n as u64)]);
+            match result in |image|::Result::Loaded {
+                true -> {
+                    source.length = n as u64;
+                },
+                false -> {}
+            };
+            result
+        },
+        false -> (|image|::Result::Unavailable)
+    }
+}

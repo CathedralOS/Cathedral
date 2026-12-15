@@ -17,7 +17,7 @@ Folio has its own
 its instance. It has no host path picker, authority to enumerate another
 app's private store or access to the owner's Files window.
 
-On Windows press **Ctrl+D** to see published Notes. [Open a copy](../../../../tools/native-desktop/UTILITIES.md#open-a-copy)
+On Windows press **Ctrl+D** to see published Notes. [Open a copy](../../../tools/desktop/utilities.md#open-a-copy)
 can start a closed Folio with one saved note. The received text
 starts in a new draft. Save creates a file in Folio's own collection.
 The original stays in Notes. Leave one of the eight file slots free.
@@ -91,25 +91,25 @@ is selected or the current draft is blank.
 
 ### Build and run
 
-From the repository root, with the [Omega user prerequisites](../../../../tools/omega-user/README.md)
+From the repository root, with the [Omega user prerequisites](../../../tools/packaging/programs.md)
 available on Linux x86-64, run
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
-build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/folio/native
+omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+build/host/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/folio/native
 ```
 
-On Windows use the [Windows instructions](../../../../tools/omega-user/README.md#build-a-cathedral-executable)
+On Windows use the [Windows instructions](../../../tools/packaging/programs.md#build-a-cathedral-executable)
 with `distribution/applications/folio/native` as the source directory.
 The linker takes the title and mint folder icon from
 [presentation.json](../../../../source/distribution/applications/folio/native/presentation.json). See the
-[manifest rules](../../../../tools/omega-user/README.md#app-title-and-icon)
+[manifest rules](../../../tools/packaging/programs.md#app-title-and-icon)
 to try different artwork.
 
-To install manually, press **Insert** in [CINE](../../../../tools/native-desktop/README.md#install-a-cathedral-app)
+To install manually, press **Insert** in [CINE](../../../tools/desktop/overview.md#install-a-cathedral-app)
 and select `build/omega-cxe/distribution/applications/folio/native/program.cxe`.
 Click the new **Folio** tile. For a
-[QEMU app preview](../../../../tools/boot-harness-rs/README.md#try-an-independently-built-app),
+[QEMU app preview](../../../tools/boot/harness.md#try-an-independently-built-app),
 keep any existing preview elsewhere and copy the same file to `build/preview.cxe`.
 
 ### Implementation and model check
@@ -135,7 +135,7 @@ keep any existing preview elsewhere and copy the same file to `build/preview.cxe
   undo across saves, history reset and raster bounds.
   [Shared-save checks](../../../../source/distribution/applications/folio/check/write_back.omg) exercise incomplete uploads,
   replay, denial, conflict, revocation and continued typing during review.
-- [CINE process check](../../../../tools/hosted-folio/README.md) exercises
+- [CINE process check](../../../tools/hosted/folio.md) exercises
   the built executable, including loss surveys with and without Storage.
 
 ```sh

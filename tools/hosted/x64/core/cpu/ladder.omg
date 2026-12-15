@@ -1,0 +1,116 @@
+// Omega frequently lowers integer switches to consecutive register
+// comparisons, each followed by a conditional jump. No instruction
+// between these compares can read an earlier compare's flags except
+// its own JE, so only the last comparison needs to calculate flags.
+use state.omg as cpu;
+use cpu/operands.omg as op;
+use cpu/arithmetic.omg as alu;
+use {omega}/language/core/math/nat.omg;
+
+// The caller has fetched 83 /7 with a register destination, and any
+// REX. m.next is the address of the ModR/M byte. One instruction is
+// always possible, with exactly the same FETCH fault as normal decode.
+public machine compare(
+    m: @mutable |cpu|::Cpu,
+    rex: u64,
+    selector: u64,
+    width: u64,
+    fuel: u64
+) -> u64 {
+    let index: u64 = (selector & 7) | ((rex & 1) << 3);
+    let x: u64 = m.regs[index & 15] & |op|::mask(width);
+    let offset: u64 = m.next -% |cpu|::BASE;
+    m.next = m.next +% 1;
+    let value: u64 = |cpu|::take(m, 1);
+    let first: u64 = |op|::extend(value, 1);
+    transition fuel >= 2 && m.status == |cpu|::RUN && offset <= 2097144 && 6 <= m.text_end -| m.next && near_equal(m, offset) {
+        true -> jump(m, rex, selector, width, x, value, first, fuel / 2),
+        false -> {
+            _ = |alu|::calculate(@mutable m.flags, 7, x, first, width);
+            1
+        }
+    }
+}
+
+machine near_equal(
+    m: @|cpu|::Cpu,
+    offset: u64
+) -> bool
+    requires offset <= 2097144
+{
+    m.ram[offset + 2] == 0x0f && m.ram[offset + 3] == 0x84
+}
+
+// n is the number of complete CMP/JE pairs we may execute. A single
+// remaining instruction will be dispatched on the next turn normally.
+machine jump(
+    m: @mutable |cpu|::Cpu,
+    rex: u64,
+    selector: u64,
+    width: u64,
+    x: u64,
+    value: u64,
+    first: u64,
+    n: u64
+) -> u64 {
+    let stride: u64 = match rex == 0 {
+        true -> 9,
+        false -> 10
+    };
+    let slot: u64 = (m.pc >> 3) & 15;
+    let count: u64 = match m.ladders[slot].pc == m.pc {
+        true -> m.ladders[slot].count,
+        false -> {
+            let found: u64 = scan(m, rex, selector, value, m.pc +| stride, stride, 1);
+            m.ladders[slot] = |cpu|::Ladder { pc: m.pc, count: found };
+            found
+        }
+    };
+    let available: u64 = match count < n {
+        true -> count,
+        false -> n
+    };
+    let distance: u64 = (x -% first) & |op|::mask(width);
+    let index: u64 = match distance < available {
+        true -> distance,
+        false -> available -| 1
+    };
+    _ = |alu|::calculate(@mutable m.flags, 7, x, first +% index, width);
+    m.pc = m.next +% (index *% stride);
+    m.next = m.pc +% 2;
+    // As for an ordinary JE, the target must pass FETCH on the next turn.
+    let delta: u64 = |op|::extend(|cpu|::take(m, 4), 4);
+    match m.flags.zero {
+        true -> {
+            m.next = m.next +% delta;
+        },
+        false -> {}
+    };
+    2 *| (index +| 1)
+}
+
+// Only inspect complete pairs in the same immutable RX mapping. Stop
+// at the sign change of the imm8 sequence. A lookahead miss is never a
+// fault, and this bounded scan neither branches nor changes guest state.
+machine scan(
+    m: @|cpu|::Cpu,
+    rex: u64,
+    selector: u64,
+    value: u64,
+    pc: u64,
+    stride: u64,
+    i: u64
+) -> u64
+    terminates by i -> |nat|::Nat::IncreasingTo(128u64)
+{
+    let begin: u64 = pc -% |cpu|::BASE;
+    let at: u64 = match rex == 0 {
+        true -> begin,
+        false -> begin +| 1
+    };
+    transition i < 128 && i < 128 -| (value & 127) && stride <= m.text_end -| pc && begin < 2097152 && at <= 2097143 && (rex == 0 || (m.ram[begin] as u64) == rex)
+            && m.ram[at] == 0x83 && (m.ram[at + 1] as u64) == selector && (m.ram[at + 2] as u64) == value +| i && m.ram[at + 3] == 0x0f && m.ram[at + 4] == 0x84 {
+        true -> scan(m, rex, selector, value, pc +| stride, stride, i + 1),
+        false -> (i)
+    }
+}

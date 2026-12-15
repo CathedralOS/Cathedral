@@ -1,0 +1,148 @@
+// Owner-only choice of recipient. The picker never authorizes a read.
+// Its caller confirms the selected slot separately against the same review.
+use {matrix}/children/configuration/placement.omg as place;
+use {delivery}/browser.omg as files;
+use workspace/workspace.omg;
+use programs/broker.omg;
+use windows/screen.omg;
+use windows/panes.omg;
+use apps/ink.omg;
+use apps/utility_ui.omg as ui;
+use workspace/launcher/launcher.omg;
+
+public const WAIT: u64 = 3;
+public data Picker {
+    selected: u64;
+    review: |broker|::Review;
+}
+public machine bounds(
+    a: |place|::Rectangle
+) -> |place|::Rectangle {
+    let w: u64 = |panes|::min(368, a.width);
+    let h: u64 = |panes|::min(152, a.height);
+    |panes|::rect(a.x +| (a.width -| w) / 2, a.y +| (a.height -| h) / 2, w, h)
+}
+machine row(
+    r: |place|::Rectangle,
+    id: u64
+) -> |place|::Rectangle {
+    |panes|::rect(
+        r.x +| 12,
+        r.y +| match id == 1 {
+            true -> 44,
+            false -> 94
+        },
+        r.width -| 24,
+        44
+    )
+}
+public machine pick(
+    r: |place|::Rectangle,
+    x: u64,
+    y: u64
+) -> u64 {
+    match {
+        !|panes|::inside(r, x, y) -> 0,
+        |panes|::inside(row(r, 1), x, y) -> 1,
+        |panes|::inside(row(r, 2), x, y) -> 2,
+        x +| 44 >= r.x +| r.width && y -| r.y < 44 -> 0,
+        _ -> WAIT
+    }
+}
+// Use only a fresh key-down. In particular, a held Enter left over
+// from requesting Open must never select a row.
+public machine key(
+    p: @mutable Picker,
+    code: u64,
+    fresh: bool
+) -> u64 {
+    transition {
+        !fresh -> (WAIT),
+        code == 27 -> (0),
+        code == 13 -> (p.selected),
+        code == 49 || code == 50 -> (code -| 48),
+        code == 38 || code == 40 || code == 9 -> {
+            p.selected = 3 -| p.selected;
+            WAIT
+        },
+        _ -> (WAIT)
+    }
+}
+public machine cancel(
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen,
+    p: @mutable Picker
+)
+    terminates?
+{
+    match p.selected != 0 {
+        true -> {
+            p.selected = 0;
+            _ = |broker|::resolve(w, s, @p.review, 0);
+            s.dirty = true;
+        },
+        false -> {}
+    }
+}
+public machine draw(
+    w: @|workspace|::Session,
+    s: @mutable |screen|::Screen,
+    p: @Picker
+)
+    terminates?
+{
+    let i: u64 = w.depth -| 1;
+    transition p.selected > 0 && i < 3 && w.depth == p.review.depth && w.user == p.review.user {
+        true -> {
+            s.area = w.levels[i].bar.view.bounds;
+            let r: |place|::Rectangle = bounds(|panes|::rect(0, 0, s.area.width, s.area.height));
+            let item: |files|::Entry = |files|::find(@w.levels[i].files.process.session.browser.catalogue, p.review.document);
+            let n: u64 = item.length;
+            |ink|::shadow(s, r.x, r.y, r.width, r.height, 14);
+            |ink|::round(s, r.x, r.y, r.width, r.height, 14, 0x60959f);
+            |ink|::round(s, r.x +| 1, r.y +| 1, r.width -| 2, r.height -| 2, 13, 0x132237);
+            |ink|::text(s, r.x +| 20, r.y +| 15, "Open with", 0x81f1d8);
+            match n > 0 && n <= 24 {
+                true -> |ink|::text(s, r.x +| 112, r.y +| 15, @item.name[0..n], 0xdceafa),
+                false -> {}
+            };
+            |ink|::text(s, r.x +| r.width -| 26, r.y +| 14, "X", 0xa9bdd5);
+            app(s, @w.levels[i].bar, r, 1, p.selected == 1);
+            transition {
+                _ -> app(s, @w.levels[i].bar, r, 2, p.selected == 2)
+            }
+        },
+        false -> {}
+    }
+    machine app(
+        s: @mutable |screen|::Screen,
+        bar: @|launcher|::Launcher,
+        r: |place|::Rectangle,
+        id: u64,
+        selected: bool
+    )
+        terminates?
+    {
+        let cell: |place|::Rectangle = row(r, id);
+        let bg: u64 = match selected {
+            true -> 0x204858,
+            false -> 0x1c3048
+        };
+        |ink|::round(s, cell.x, cell.y, cell.width, cell.height, 9, bg);
+        |ink|::text(
+            s,
+            cell.x +| 16,
+            cell.y +| 14,
+            match id == 1 {
+                true -> "1",
+                false -> "2"
+            },
+            0xa9bdd5
+        );
+        |ui|::app(s, bar, id +| 4, cell.x +| 48, cell.y +| 14, bg);
+        transition selected {
+            true -> |ink|::text(s, cell.x +| cell.width -| 26, cell.y +| 14, ">", 0x81f1d8),
+            false -> {}
+        }
+    }
+}

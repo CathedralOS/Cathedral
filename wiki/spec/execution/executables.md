@@ -104,9 +104,9 @@ and can be ignored. A file must end there. A kernel code object can
 also have exactly the final page's allocation padding. The decoder
 uses the logical file length in either case.
 
-The [Omega user linker](../../../tools/omega-user/README.md#build-a-cathedral-executable)
+The [Omega user linker](../../tools/packaging/programs.md#build-a-cathedral-executable)
 can produce this layout directly from the entry, component and imports.
-The [packager](../../../tools/elf-trim/README.md#build-a-cathedral-image)
+The [packager](../../tools/packaging/elf-trim.md#build-a-cathedral-image)
 checks that both initialized regions retain their original addresses and
 contents. It generates no executable instructions. A successful conversion
 supplies neither a signature nor proof of program behavior. The installed

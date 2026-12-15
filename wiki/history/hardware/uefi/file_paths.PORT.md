@@ -1,7 +1,7 @@
 # UEFI file paths
 
 Status is **tested** on Linux x86-64. [file_paths.omg](../../../../source/platform/libraries/uefi/paths/file_paths.omg)
-and the [hosted cases](../../../../tools/uefi-data-canary/file_paths.omg)
+and the [hosted cases](../../../../tools/checks/uefi/data/file_paths.omg)
 are modified translations of [rust-osdev/uefi-rs, uefi/src/fs/path](https://github.com/rust-osdev/uefi-rs/tree/c0facddf9ba42b74906a37fca2869e6cdbc8da6a/uefi/src/fs/path)
 at `c0facddf9ba42b74906a37fca2869e6cdbc8da6a`. Copyright (c) The uefi-rs
 contributors. [MIT OR Apache-2.0](../../../../licenses/rust-osdev/uefi-rs/uefi).
@@ -36,7 +36,7 @@ equivalent. Additional cases cover every denied character, root joining,
 invalid text and unchanged output on capacity failure.
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/uefi-data tools/uefi-data-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/uefi-data tools/checks/uefi/data/build.omg
 build/uefi-data/omega-program
 cd reference_code/rust-osdev/uefi-rs
 cargo test -p uefi --locked --lib --features alloc

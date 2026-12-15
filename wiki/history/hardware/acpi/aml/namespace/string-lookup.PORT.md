@@ -26,7 +26,7 @@ The interpreter uses the same `read_name` byte and text admission, then
 searches from the running method with its existing execution-scope resolver.
 Method scopes can exist without a declared namespace level. The standalone
 `lookup` API continues to search from a declared level. The [native method
-fixture](../../../../../../tools/acpi-method-canary/README.md#derefof) exercises
+fixture](../../../../../tools/checks/acpi/method.md#derefof) exercises
 both nearest and absolute execution-scope lookup and explicit reference reads.
 
 Validation order is explicit. Staged unsigned namespace/object counts and source

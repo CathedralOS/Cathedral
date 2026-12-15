@@ -141,7 +141,7 @@ method can own a temporary region and its fields. A repeat visit to the same
 Field source span in one invocation reuses the existing descriptor. Field names
 that collide with another declaration fail without replacing the earlier
 binding. The static loader retains its existing rebinding behavior. Field
-reads and writes still require a region service. [Execution fixture](../../../../../../tools/acpi-method-canary/method_regions.omg)
+reads and writes still require a region service. [Execution fixture](../../../../../../tools/checks/acpi/method/fields/regions/method_regions.omg)
 
 ## FieldList controls and field kinds
 
@@ -159,7 +159,7 @@ The 168-byte GPIO table uses a named connection followed by an inline
 descriptors. Pinned Rust leaves ConnectField unfinished. ACPICA 20250404 and
 Cathedral returned FieldUnit type code 5 for all four methods across the two
 tables. These queries inspect metadata without reading device registers.
-[Executable fixtures](../../../../../../tools/acpi-method-canary/field_list_controls.omg)
+[Executable fixtures](../../../../../../tools/checks/acpi/method/fields/field_list_controls.omg)
 
 ## Connection buffers at the Field service boundary
 
@@ -181,7 +181,7 @@ A nested method's private connection survives as copied data after both
 invocations retire their names. These bytes describe the AML operand. A
 consumer must validate the resource and its relationship to the region
 before using it to plan a transfer.
-[Native checks](../../../../../../tools/acpi-method-canary/connected_fields.omg) · [ACPI 6.6 Connection](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#connection-declare-field-connection-attributes)
+[Native checks](../../../../../../tools/checks/acpi/method/fields/controllers/connected_fields.omg) · [ACPI 6.6 Connection](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#connection-declare-field-connection-attributes)
 
 ## Pins selected by a GPIO Field
 
@@ -203,7 +203,7 @@ selects all three pins. A Store of 5 selects the same three pins as its read.
 The native suite checks the ranges at both integer widths. The public runner
 also checks the selected pin numbers with the controller and fields split
 across a DSDT and SSDT, plus mismatched bit counts, invalid access width and
-region-length failures. [Native cases](../../../../../../tools/acpi-method-canary/gpio_pins.omg)
+region-length failures. [Native cases](../../../../../../tools/checks/acpi/method/fields/controllers/gpio_pins.omg)
 
 ACPICA 20250404 accepted the table and returned the original connection
 Buffer. Its simulated region handler reported a starting address of 0 for

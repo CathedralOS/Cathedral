@@ -1,6 +1,6 @@
 # Can a portable app reduce CINE latency?
 
-The [Colors test module](../../tools/portable-colors/README.md) ran the
+The [Colors test module](../tools/hosted/portable-colors.md) ran the
 real driver under WebAssembly interpretation. It matched the hosted
 driver's three color observations and recovery after a lost reply.
 Desktop latency remains unmeasured. This experiment reserves no encoding,
@@ -8,14 +8,14 @@ ABI, compiler trust or runtime dependency.
 
 [CXE](../spec/execution/executables.md#experimental-x86-64-encoding)
 currently carries x86-64 instructions, fixed addresses and gate ABI 1.
-[CINE](../../tools/hosted-x64/README.md) already interprets those bytes.
+[CINE](../tools/hosted/x64.md) already interprets those bytes.
 Keep the same CXE for QEMU. Build any experimental payload separately
 from source. The experiment needs no loader, installer or suffix change.
 
 | Option | Role in the comparison |
 | --- | --- |
 | CINE and a linked native driver | CINE measures the current independent app. The linked driver estimates the cost of app logic and provider calls alone. |
-| [Omega Psi](https://github.com/CathedralOS/Omega/blob/a2c7dfc721a77409a721909b6d34be5057ead6bd/wiki/spec/build/embedding.md#standalone-interpretation) | Reuse the [hosted checks](../../tools/hosted-colors/README.md) for behavior. The standalone interpreter gives the product a writable working directory by default. Embedding would need scoped bindings, resource limits and resumable execution. |
+| [Omega Psi](https://github.com/CathedralOS/Omega/blob/a2c7dfc721a77409a721909b6d34be5057ead6bd/wiki/spec/build/embedding.md#standalone-interpretation) | Reuse the [hosted checks](../tools/hosted/colors.md) for behavior. The standalone interpreter gives the product a writable working directory by default. Embedding would need scoped bindings, resource limits and resumable execution. |
 | [`wasm32_freestanding`](https://github.com/CathedralOS/Omega/blob/a2c7dfc721a77409a721909b6d34be5057ead6bd/wiki/spec/build/configuration.md#webassembly-targets) | Omega already emits core modules with explicit imports. A bounded interpreter still needs a Cathedral adapter. Start with 32-bit linear memory and retain 64-bit protocol fields. |
 | Custom bytecode | Defer the compiler backend, verifier and runtime until a measured bottleneck justifies all three. |
 
@@ -39,7 +39,7 @@ therefore uses a separate WebAssembly entry.
 Omega `a2c7dfc721a` produced a 22,573-byte core module in 5.14 seconds
 on a shared Linux x86-64 builder. WABT 1.0.36 validated it and reported
 18 initial linear memory pages and no imports. Its interpreter ran the
-[fixture](../../tools/portable-colors/trial.omg) without JIT or WASI.
+[fixture](../../tools/hosted/apps/portable-colors/trial.omg) without JIT or WASI.
 The module supplies scripted peers internally. It has no host effects.
 
 | Input | Observation |
@@ -49,7 +49,7 @@ The module supplies scripted peers internally. It has no host effects.
 | Withhold storage | Driver exits |
 | Toggle 100 times in one process | Every frame and write checked, revision 27 → 127 |
 
-The [runner](../../tools/portable-colors/measure/main.omg) alternated
+The [runner](../../tools/hosted/apps/portable-colors/measure/main.omg) alternated
 30 pairs of interpreter launches on the same machine. It checked the
 complete output of each invocation. Timing includes child startup,
 module loading, execution and exit.
@@ -61,7 +61,7 @@ module loading, execution and exit.
 
 The overlapping tails show how noisy this process measurement is.
 Subtracting these medians would give no reliable per-input latency.
-The [native hosted run](../../tools/hosted-colors/README.md) also passed.
+The [native hosted run](../tools/hosted/colors.md) also passed.
 It exercises kernel transport, so the two paths have different costs.
 
 ## Remaining experiment

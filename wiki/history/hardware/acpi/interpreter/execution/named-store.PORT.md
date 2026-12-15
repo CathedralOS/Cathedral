@@ -62,7 +62,7 @@ write are not rolled back by a later failure.
 
 The [named Store rules](../../../../../spec/boot/firmware_compatibility.md#store-into-an-ordinary-named-buffer)
 cover unequal Buffer lengths and empty Strings. The
-[method tests](../../../../../../tools/acpi-method-canary/named_buffer_store.omg)
+[method tests](../../../../../../tools/checks/acpi/method/objects/named_buffer_store.omg)
 exercise these cases through the interpreter.
 [Package Store](generic.PORT.md#store-into-a-package) now copies contained
 data into independent slots. A named Package destination keeps its object

@@ -28,7 +28,7 @@ their initial values in the existing arena. A fixed field wider than 32 bits
 and at most 64 bits uses two extra object slots for the Buffer and Integer
 representations. Its member retains both IDs in a table bounded by the
 64-object limit. Selecting a width on later calls allocates no slots.
-[Preparation and capacity checks](../../../../../tools/acpi-method-canary/static_field_members.omg)
+[Preparation and capacity checks](../../../../../tools/checks/acpi/method/fields/buffers/static_field_members.omg)
 
 Objects are not reclaimed: repeated calls eventually return Capacity at 64
 allocated slots. Current Package copies retain bounded child IDs and do not
@@ -84,7 +84,7 @@ and each overlong header selector using a shared six-call counter. ACPICA
 20250404 reported AE_AML_STRING_LIMIT for the seven-character OEM ID and
 nine-character table ID. It returned zero for a five-character signature.
 Cathedral applies the four-character signature limit in the specification.
-[LoadTable fixture](../../../../../tools/acpi-method-canary/load_table.omg)
+[LoadTable fixture](../../../../../tools/checks/acpi/method/tables/load_table.omg)
 
 Firmware preparation reserves eight namespace entries and two object slots for the root, standard scopes, predefined revision and Global Lock identity. [Starting namespace](PORT.md#initial-firmware-namespace)
 

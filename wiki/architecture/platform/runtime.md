@@ -12,7 +12,7 @@ the executable's syscall table to the program, as in [x86-64 entry](../../../sou
 A parent can select synthetic providers behind the connector and virtualize
 kernel operations at launch. An isolated foreign runtime may supply the ABI
 itself. A hosted test can also drive application logic through a
-[separate adapter](../../../tools/hosted-colors/README.md).
+[separate adapter](../../tools/hosted/colors.md).
 
 [spawn_virtual](../../../source/platform/libraries/user-runtime/task/main.omg) uses the same 176-byte tree spawn and the
 same native gate as [ordinary launches](../../../source/platform/libraries/user-runtime/task/main.omg). Word 7 is either a
@@ -79,7 +79,7 @@ The x86-64 implementation lives under [calling.omg](../../../source/platform/lib
 
 This runtime replaces the Rust app host for chooser, Background, Colors, and Notes, with no general allocator. Owner-control transport works while apps own their policy and event loops. Copied IPC is for setup and grants only, never a fallback for shared desktop rendering. Child admission and offers are tested by the [admission witness](../distribution/labs/tasks.md#child-admission) and used by the standalone Omega stock matrix; normal F5 keeps the Rust matrix until parity finishes. Only x86-64 is qualified.
 
-The [process witness](../distribution/labs/tasks.md#standalone-omega-process-witness) tests these calls on the real kernel. [The builder](../../../tools/omega-user/README.md) links the Omega component with this native adapter without Rust, using `linux_x86_64` output only as a SysV container without Linux entry or runtime code.
+The [process witness](../distribution/labs/tasks.md#standalone-omega-process-witness) tests these calls on the real kernel. [The builder](../../tools/packaging/programs.md) links the Omega component with this native adapter without Rust, using `linux_x86_64` output only as a SysV container without Linux entry or runtime code.
 
 Shared reads/writes copy one to eight aligned words through authenticated handles without exposing raw addresses, verifying full bounds and (for writes) live mutable producer rights so forged reader handles fail. Each word uses x86 acquire/release ordering; multiword consistency belongs to the mailbox protocol. Because the current kernel runs one thread per task, local unmap cannot race; a threaded runtime will need explicit mapping pinning.
 

@@ -1,0 +1,124 @@
+// The stock Background app checks its storage refusal before it paints.
+// Wake it only when the visible view changes. It never receives input.
+use {background}/main.omg as app;
+use {background}/model.omg;
+use workspace/appearance/scenery.omg;
+use {protocol}/services.omg;
+use programs/acquisition.omg;
+use windows/screen.omg;
+use {transport}/bus.omg;
+use programs/services/presentation.omg;
+
+public data Task {
+    app: |model|::Session;
+    rights: |acquisition|::Rights;
+    pair: u64;
+    epoch: u64;
+    painted: u64;
+}
+
+public machine show(
+    b: @mutable |bus|::Bus,
+    t: @mutable Task,
+    s: @mutable |screen|::Screen
+)
+    terminates?
+{
+    transition |bus|::enter(b, t.pair) {
+        true -> {
+            let next: |model|::Event = match t.epoch == 0 {
+                true -> |model|::Event::Complete,
+                false -> |model|::Event::Wake
+            };
+            t.epoch = t.epoch +| 1;
+            drive(b, t, s, next, 12);
+            |bus|::leave(b);
+        },
+        false -> {}
+    }
+}
+machine drive(
+    b: @mutable |bus|::Bus,
+    t: @mutable Task,
+    s: @mutable |screen|::Screen,
+    event: |model|::Event,
+    remaining: u64
+)
+    terminates?
+{
+    let cmd: |model|::Command = |app|::advance(@mutable t.app, event);
+    transition {
+        cmd in |model|::Command::Wait -> {},
+        b.failed || remaining == 0 || cmd in |model|::Command::Fail || cmd in |model|::Command::Exit -> {
+            b.failed = true;
+        },
+        _ -> {
+            let next: |model|::Event = execute(b, t, s, cmd);
+            transition {
+                _ -> drive(b, t, s, next, remaining -| 1)
+            }
+        }
+    }
+}
+machine execute(
+    b: @mutable |bus|::Bus,
+    t: @mutable Task,
+    s: @mutable |screen|::Screen,
+    cmd: |model|::Command
+) -> |model|::Event
+    terminates?
+{
+    transition cmd {
+        |model|::Command::AcquireInteraction -> {
+            let status: u64 = |acquisition|::acquire(b, @mutable t.rights, false, false, 1, 1);
+            transition status == 0 {
+                true -> (|model|::Event::Complete),
+                false -> (|model|::Event::Failed { failure: |model|::Failure::Transport { code: status } })
+            }
+        },
+        |model|::Command::ProbeStorage -> {
+            let status: u64 = |acquisition|::acquire(b, @mutable t.rights, true, false, 1, 1);
+            transition status == |services|::UNAVAILABLE {
+                true -> (|model|::Event::StorageDenied),
+                false -> (|model|::Event::Failed { failure: |model|::Failure::UnexpectedStorageGrant })
+            }
+        },
+        |model|::Command::ReportScope -> (|model|::Event::Complete),
+        |model|::Command::Poll -> {
+            let idle: |screen|::Event;
+            let words: [u64; 8] = |presentation|::view(b, s, t.epoch, idle, true);
+            transition words[0] == 0 {
+                true -> (|model|::Event::View { view: |model|::View { epoch: words[1], width: words[2], height: words[3] } }),
+                false -> (|model|::Event::NoView)
+            }
+        },
+        |model|::Command::CreateSurface { epoch } -> {
+            let words: [u64; 8] = |presentation|::create(b, t.epoch, epoch, 0);
+            transition words[0] == 0 {
+                true -> (|model|::Event::Surface { handle: words[1] }),
+                false -> (|model|::Event::Failed { failure: |model|::Failure::Provider { code: words[0] } })
+            }
+        },
+        |model|::Command::Paint { view, surface, color } -> {
+            let words: [u64; 8] = |presentation|::paint(b, s, t.epoch, view.epoch, surface, view.width, view.height, color);
+            transition words[0] == 0 {
+                true -> {
+                    t.painted = view.epoch;
+                    |model|::Event::Complete
+                },
+                false -> (|model|::Event::Failed { failure: |model|::Failure::Provider { code: words[0] } })
+            }
+        },
+        _ -> (|model|::Event::Failed { failure: |model|::Failure::UnexpectedReply })
+    }
+}
+
+// The linked presentation adapter rasterizes the stock idle scene after
+// Background's paint succeeds. Restrict writes to the current empty pane.
+public machine landscape(
+    s: @mutable |screen|::Screen
+)
+    terminates?
+{
+    |scenery|::draw(s)
+}

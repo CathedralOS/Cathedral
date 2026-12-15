@@ -1,0 +1,608 @@
+// Bounded userspace interpreter. There is no host syscall dispatch here.
+// A slice ends before servicing any guest request. Only an explicit reply
+// advances the instruction pointer past INT 80.
+use state.omg as cpu;
+use cpu/operands.omg as op;
+use cpu/arithmetic.omg as alu;
+use cpu/control.omg;
+use cpu/wide.omg;
+use cpu/ladder.omg;
+use cpu/saturating.omg;
+
+public machine run(
+    m: @mutable |cpu|::Cpu,
+    fuel: u64
+)
+    terminates?
+{
+    transition fuel > 0 && m.status == |cpu|::RUN {
+        true -> {
+            m.next = m.pc;
+            let cost: u64 = decode(m, fuel);
+            m.steps = m.steps +| cost;
+            match m.status == |cpu|::RUN {
+                true -> {
+                    m.pc = m.next;
+                },
+                false -> {}
+            };
+            transition {
+                _ -> run(m, fuel -| cost)
+            }
+        },
+        false -> {}
+    }
+}
+
+public machine reply(
+    m: @mutable |cpu|::Cpu,
+    value: u64
+) -> bool {
+    transition m.status == |cpu|::TRAP {
+        true -> {
+            m.regs[0] = value;
+            m.pc = m.next;
+            m.status = |cpu|::RUN;
+            m.address = 0;
+            true
+        },
+        false -> (false)
+    }
+}
+
+// The hot path reads an optional REX, opcode and register selector
+// under one RX check. Never speculate across the end of the mapping.
+// Special prefixes, short tails and secondary RX ranges use take().
+machine decode(
+    m: @mutable |cpu|::Cpu,
+    fuel: u64
+) -> u64 {
+    let offset: u64 = m.pc -% |cpu|::BASE;
+    transition offset <= 2097149 && 3 <= m.text_end -| m.pc {
+        true -> window(m, offset, fuel),
+        false -> {
+            prefixes(m);
+            1
+        }
+    }
+}
+
+machine window(
+    m: @mutable |cpu|::Cpu,
+    offset: u64,
+    fuel: u64
+) -> u64
+    requires offset <= 2097149
+{
+    let first: u64 = m.ram[offset] as u64;
+    transition {
+        // Common unprefixed calls in widget code. Keep the usual stack
+        // and displacement checks, including the one-step fault path.
+        first == 0xc3 -> {
+            let target: u64 = |op|::pop(m);
+            m.next = target;
+            1
+        },
+        first == 0xe8 -> {
+            m.next = m.pc +% 1;
+            |control|::relative(m);
+            1
+        },
+        first == 0xe9 -> {
+            m.next = m.pc +% 1;
+            |control|::branch(m, 4, true);
+            1
+        },
+        first == 0xf3 -> repeat(m, offset, fuel),
+        first == 0x66 -> {
+            prefixes(m);
+            1
+        },
+        _ -> {
+            let rex: u64 = match first >= 0x40 && first <= 0x4f {
+                true -> first,
+                false -> 0
+            };
+            let second: u64 = m.ram[offset + 1] as u64;
+            let code: u64 = match rex != 0 {
+                true -> second,
+                false -> first
+            };
+            let selector: u64 = match rex != 0 {
+                true -> m.ram[offset + 2] as u64,
+                false -> second
+            };
+            let n: u64 = match (rex & 8) != 0 {
+                true -> 8,
+                false -> 4
+            };
+            m.next = match rex != 0 {
+                true -> m.pc +% 2,
+                false -> m.pc +% 1
+            };
+            let group: u64 = match rex >= 0x48 && selector >= 0xc0 && (code == 0x89 || code == 0x39) {
+                true -> |saturating|::run(m, offset, rex, code, selector, fuel),
+                false -> 0
+            };
+            transition {
+                group > 0 -> (group),
+                code == 0x63 && n == 8 && selector >= 0xc0 -> {
+                    let src: u64 = (selector & 7) | ((rex & 1) << 3);
+                    let dst: u64 = ((selector >> 3) & 7) | ((rex & 4) << 1);
+                    m.regs[dst & 15] = |op|::extend(m.regs[src & 15], 4);
+                    m.next = m.next +% 1;
+                    1
+                },
+                code == 0x83 && selector >= 0xf8 -> |ladder|::compare(m, rex, selector, n, fuel),
+                selector >= 0xc0 && (code == 0x89 || code == 0x8b || code == 0x85 || (code < 0x40 && (code & 5) == 1)) -> {
+                    registers(m, rex, code, selector, n);
+                    1
+                },
+                selector < 0xc0 && (code == 0x89 || code == 0x8b || code == 0x8d) -> {
+                    |op|::memory_move(m, rex, code, selector, n);
+                    1
+                },
+                code >= 0x70 && code <= 0x7f -> {
+                    let take: bool = |alu|::condition(@m.flags, code);
+                    let delta: u64 = match take {
+                        true -> |op|::extend(selector, 1),
+                        false -> 0
+                    };
+                    m.next = m.next +% 1 +% delta;
+                    1
+                },
+                // CMOVcc is frequent in signed layout and clipping. Only
+                // register sources can skip the ordinary operand fetch.
+                code == 0x0f && selector >= 0x40 && selector <= 0x4f && offset <= 2097148 && 4 <= m.text_end -| m.pc && m.ram[offset + 2 + ((rex != 0) as u64)] >= 0xc0 -> {
+                    let modrm: u64 = m.ram[offset + 2 + ((rex != 0) as u64)] as u64;
+                    let src: u64 = (modrm & 7) | ((rex & 1) << 3);
+                    let dst: u64 = ((modrm >> 3) & 7) | ((rex & 4) << 1);
+                    let value: u64 = match |alu|::condition(@m.flags, selector) {
+                        true -> m.regs[src & 15],
+                        false -> m.regs[dst & 15]
+                    };
+                    m.regs[dst & 15] = value & |op|::mask(n);
+                    m.next = m.next +% 2;
+                    1
+                },
+                code == 0x0f && selector >= 0x80 && selector <= 0x8f -> {
+                    let take: bool = |alu|::condition(@m.flags, selector);
+                    m.next = m.next +% 1;
+                    |control|::branch(m, 4, take);
+                    1
+                },
+                code >= 0xb8 && code <= 0xbf -> {
+                    let index: u64 = (code & 7) | ((rex & 1) << 3);
+                    let v: u64 = |cpu|::take(m, n);
+                    match m.status == |cpu|::RUN {
+                        true -> {
+                            m.regs[index & 15] = v;
+                        },
+                        false -> {}
+                    };
+                    1
+                },
+                _ -> {
+                    dispatch(m, false, false, rex, code, n);
+                    1
+                }
+            }
+        }
+    }
+}
+
+machine repeat(
+    m: @mutable |cpu|::Cpu,
+    offset: u64,
+    fuel: u64
+) -> u64
+    requires offset <= 2097149
+{
+    let second: u64 = m.ram[offset + 1] as u64;
+    let rex: bool = second >= 0x40 && second <= 0x4f;
+    let code: u64 = match rex {
+        true -> m.ram[offset + 2] as u64,
+        false -> second
+    };
+    transition code == 0xa4 || code == 0xa5 || code == 0xaa || code == 0xab {
+        true -> {
+            let width: u64 = match {
+                (code & 1) == 0 -> 1,
+                rex && (second & 8) != 0 -> 8,
+                _ -> 4
+            };
+            m.next = match rex {
+                true -> m.pc +% 3,
+                false -> m.pc +% 2
+            };
+            transition {
+                _ -> |control|::repeated(m, code, width, fuel)
+            }
+        },
+        false -> {
+            prefixes(m);
+            1
+        }
+    }
+}
+
+// Full-width register operands need no memory addressing or partial
+// writes. A 32-bit destination always clears the upper half.
+machine
+    registers(m: @mutable |cpu|::Cpu, rex: u64, code: u64, selector: u64, n: u64)
+{
+    let r: u64 = ((selector >> 3) & 7) | ((rex & 4) << 1);
+    let rm: u64 = (selector & 7) | ((rex & 1) << 3);
+    let src: u64 = match (code & 2) == 0 {
+        true -> r,
+        false -> rm
+    };
+    let dst: u64 = match (code & 2) == 0 {
+        true -> rm,
+        false -> r
+    };
+    let right: u64 = m.regs[src & 15];
+    m.next = m.next +% 1;
+    transition {
+        code == 0x89 || code == 0x8b -> {
+            m.regs[dst & 15] = right & |op|::mask(n);
+        },
+        _ -> {
+            let left: u64 = m.regs[dst & 15];
+            let action: u64 = match code == 0x85 {
+                true -> 4,
+                false -> (code >> 3) & 7
+            };
+            let value: u64 = |alu|::calculate(@mutable m.flags, action, left, right, n);
+            match code != 0x85 && action != 7 {
+                true -> {
+                    m.regs[dst & 15] = value;
+                },
+                false -> {}
+            };
+        }
+    }
+}
+
+machine prefixes(
+    m: @mutable |cpu|::Cpu
+) {
+    let first: u64 = |cpu|::take(m, 1);
+    let repeated: bool = first == 0xf3;
+    let half: bool = first == 0x66;
+    let lead: u64 = match repeated || half {
+        true -> |cpu|::take(m, 1),
+        false -> first
+    };
+    let rex: u64 = match lead >= 0x40 && lead <= 0x4f {
+        true -> lead,
+        false -> 0
+    };
+    let code: u64 = match rex != 0 {
+        true -> |cpu|::take(m, 1),
+        false -> lead
+    };
+    let n: u64 = match {
+        (rex & 8) != 0 -> 8,
+        half -> 2,
+        _ -> 4
+    };
+    dispatch(m, repeated, half, rex, code, n)
+}
+
+machine dispatch(
+    m: @mutable |cpu|::Cpu,
+    repeated: bool,
+    half: bool,
+    rex: u64,
+    code: u64,
+    n: u64
+) {
+    let narrow: u64 = match (code & 1) == 0 {
+        true -> 1,
+        false -> n
+    };
+    let idx: u64 = (code & 7) | ((rex & 1) << 3);
+    transition {
+        m.status != |cpu|::RUN -> {},
+        code == 0x90 && (rex & 1) == 0 -> {},
+        code == 0xa4 || code == 0xa5 || code == 0xaa || code == 0xab -> |control|::string(m, code, narrow, repeated),
+        repeated -> |cpu|::unsupported(m),
+        code == 0x0f -> extended(m, rex, n),
+        code < 0x40 && (code & 7) <= 5 -> binary(m, code, rex, narrow),
+        code >= 0x50 && code <= 0x57 && !half -> {
+            let v: u64 = m.regs[idx & 15];
+            |op|::push(m, v);
+        },
+        code >= 0x58 && code <= 0x5f && !half -> {
+            let v: u64 = |op|::pop(m);
+            |op|::put(m, |op|::reg(idx, false, rex), 8, v);
+        },
+        code == 0x63 && n == 8 -> widen(m, rex, 8, 4, true),
+        (code == 0x69 || code == 0x6b) && n == 8 -> {
+            let p: |op|::Pair = |op|::decode(m, rex, 8, 8);
+            // Consume the signed immediate before resolving a RIP-relative source.
+            let bytes: u64 = match code == 0x6b {
+                true -> 1,
+                false -> 4
+            };
+            let factor: u64 = |op|::extend(|cpu|::take(m, bytes), bytes);
+            |wide|::multiply_immediate(m, p, factor);
+        },
+        code >= 0x70 && code <= 0x7f -> {
+            let take: bool = |alu|::condition(@m.flags, code);
+            |control|::branch(m, 1, take);
+        },
+        code == 0x80 || code == 0x81 || code == 0x83 -> {
+            let p: |op|::Pair = |op|::decode(m, rex, narrow, narrow);
+            let v: u64 = match code == 0x83 {
+                true -> |op|::extend(|cpu|::take(m, 1), 1),
+                false -> |op|::immediate(m, narrow)
+            };
+            |alu|::binary(m, p.rm, narrow, p.extension, v);
+        },
+        code == 0x84 || code == 0x85 -> {
+            let p: |op|::Pair = |op|::decode(m, rex, narrow, narrow);
+            let v: u64 = |op|::get(m, p.reg, narrow);
+            test(m, p.rm, narrow, v);
+        },
+        code >= 0x88 && code <= 0x8b -> {
+            let p: |op|::Pair = |op|::decode(m, rex, narrow, narrow);
+            let reverse: bool = (code & 2) != 0;
+            let v: u64 = |op|::get(
+                m,
+                match reverse {
+                    true -> p.rm,
+                    false -> p.reg
+                },
+                narrow
+            );
+            |op|::put(
+                m,
+                match reverse {
+                    true -> p.reg,
+                    false -> p.rm
+                },
+                narrow,
+                v
+            );
+        },
+        code == 0x8d -> {
+            let p: |op|::Pair = |op|::decode(m, rex, n, n);
+            let a: u64 = |op|::location(m, p.rm);
+            transition p.rm.memory {
+                true -> |op|::put(m, p.reg, n, a),
+                false -> |cpu|::unsupported(m)
+            }
+        },
+        code == 0x99 && n == 8 -> {
+            m.regs[2] = 0u64 -% (m.regs[0] >> 63);
+        },
+        code == 0xa8 || code == 0xa9 -> {
+            let v: u64 = |op|::immediate(m, narrow);
+            test(m, |op|::reg(0, false, rex), narrow, v);
+        },
+        code >= 0xb0 && code <= 0xbf -> {
+            let size: u64 = match code < 0xb8 {
+                true -> 1,
+                false -> n
+            };
+            let v: u64 = |cpu|::take(m, size);
+            |op|::put(m, |op|::reg(idx, size == 1, rex), size, v);
+        },
+        code == 0xc0 || code == 0xc1 || code == 0xd0 || code == 0xd1 || code == 0xd2 || code == 0xd3 -> {
+            let p: |op|::Pair = |op|::decode(m, rex, narrow, narrow);
+            let count: u64 = match {
+                code < 0xd0 -> |cpu|::take(m, 1),
+                code < 0xd2 -> 1,
+                _ -> m.regs[1]
+            };
+            |alu|::shift(m, p, narrow, count);
+        },
+        code == 0xc4 && rex == 0 && !half -> |wide|::shift(m),
+        code == 0xc3 && !half -> {
+            let target: u64 = |op|::pop(m);
+            m.next = target;
+        },
+        code == 0xc6 || code == 0xc7 -> {
+            let p: |op|::Pair = |op|::decode(m, rex, narrow, narrow);
+            let v: u64 = |op|::immediate(m, narrow);
+            transition p.extension == 0 {
+                true -> |op|::put(m, p.rm, narrow, v),
+                false -> |cpu|::unsupported(m)
+            }
+        },
+        code == 0xcd -> {
+            let vector: u64 = |cpu|::take(m, 1);
+            let at: u64 = m.pc;
+            transition vector == 0x80 {
+                true -> |cpu|::stop(m, |cpu|::TRAP, at),
+                false -> |cpu|::unsupported(m)
+            }
+        },
+        code == 0xe8 -> |control|::relative(m),
+        code == 0xe9 || code == 0xeb ->
+            |control|::branch(
+                m,
+                match code == 0xeb {
+                    true -> 1,
+                    false -> 4
+                },
+                true
+            ),
+        code == 0xf6 || code == 0xf7 -> unary(m, rex, narrow),
+        code == 0xfc -> {},
+        code == 0xfe || code == 0xff -> |control|::indirect(m, rex, narrow),
+        _ -> |cpu|::unsupported(m)
+    }
+}
+
+machine binary(
+    m: @mutable |cpu|::Cpu,
+    code: u64,
+    rex: u64,
+    n: u64
+) {
+    let action: u64 = (code >> 3) & 7;
+    transition (code & 4) != 0 {
+        true -> {
+            let v: u64 = |op|::immediate(m, n);
+            |alu|::binary(m, |op|::reg(0, false, rex), n, action, v);
+        },
+        false -> {
+            let p: |op|::Pair = |op|::decode(m, rex, n, n);
+            let reverse: bool = (code & 2) != 0;
+            let v: u64 = |op|::get(
+                m,
+                match reverse {
+                    true -> p.rm,
+                    false -> p.reg
+                },
+                n
+            );
+            |alu|::binary(
+                m,
+                match reverse {
+                    true -> p.reg,
+                    false -> p.rm
+                },
+                n,
+                action,
+                v
+            );
+        }
+    }
+}
+
+machine test(
+    m: @mutable |cpu|::Cpu,
+    dst: |op|::Operand,
+    n: u64,
+    v: u64
+) {
+    let x: u64 = |op|::get(m, dst, n);
+    _ = |alu|::calculate(@mutable m.flags, 4, x, v, n);
+}
+machine unary(
+    m: @mutable |cpu|::Cpu,
+    rex: u64,
+    n: u64
+) {
+    let p: |op|::Pair = |op|::decode(m, rex, n, n);
+    transition {
+        (p.extension == 4 || p.extension == 5) && n == 8 -> |wide|::multiply(m, p, p.extension == 5, true),
+        (p.extension == 6 || p.extension == 7) && n == 8 -> |wide|::divide(m, p, p.extension == 7),
+        p.extension == 0 -> {
+            let v: u64 = |op|::immediate(m, n);
+            test(m, p.rm, n, v);
+        },
+        p.extension == 2 -> {
+            let x: u64 = |op|::get(m, p.rm, n);
+            |op|::put(m, p.rm, n, 0xffffffffffffffff ^ x);
+        },
+        p.extension == 3 -> {
+            let x: u64 = |op|::get(m, p.rm, n);
+            let v: u64 = |alu|::calculate(@mutable m.flags, 5, 0, x, n);
+            |op|::put(m, p.rm, n, v);
+        },
+        _ -> |cpu|::unsupported(m)
+    }
+}
+
+// Read exactly the source width, including AH..BH in byte encodings
+// without a REX prefix. put() handles the destination's partial write.
+machine widen(
+    m: @mutable |cpu|::Cpu,
+    rex: u64,
+    n: u64,
+    source: u64,
+    signed: bool
+) {
+    let p: |op|::Pair = |op|::decode(m, rex, n, source);
+    let x: u64 = |op|::get(m, p.rm, source);
+    |op|::put(
+        m,
+        p.reg,
+        n,
+        match signed {
+            true -> |op|::extend(x, source),
+            false -> x
+        }
+    )
+}
+
+machine extended(
+    m: @mutable |cpu|::Cpu,
+    rex: u64,
+    n: u64
+) {
+    let code: u64 = |cpu|::take(m, 1);
+    let take: bool = |alu|::condition(@m.flags, code);
+    transition {
+        code == 0x1f -> {
+            _ = |op|::decode(m, rex, n, n);
+        },
+        code >= 0x40 && code < 0x50 -> {
+            let p: |op|::Pair = |op|::decode(m, rex, n, n);
+            let x: u64 = |op|::get(m, p.rm, n);
+            // A skipped 32-bit conditional move still clears bits 63:32.
+            transition {
+                take -> |op|::put(m, p.reg, n, x),
+                n == 4 -> {
+                    let old: u64 = |op|::get(m, p.reg, n);
+                    |op|::put(m, p.reg, n, old);
+                },
+                _ -> {}
+            }
+        },
+        code >= 0x80 && code < 0x90 -> |control|::branch(m, 4, take),
+        code >= 0x90 && code < 0xa0 -> {
+            let p: |op|::Pair = |op|::decode(m, rex, 1, 1);
+            |op|::put(
+                m,
+                p.rm,
+                1,
+                match take {
+                    true -> 1,
+                    false -> 0
+                }
+            );
+        },
+        code == 0xb6 || code == 0xb7 || code == 0xbe || code == 0xbf ->
+            widen(
+                m,
+                rex,
+                n,
+                match (code & 1) == 0 {
+                    true -> 1,
+                    false -> 2
+                },
+                (code & 8) != 0
+            ),
+        code == 0xaf && n == 8 -> {
+            let p: |op|::Pair = |op|::decode(m, rex, n, n);
+            |wide|::multiply(m, p, true, false);
+        },
+        code == 0xae -> {
+            let p: |op|::Pair = |op|::decode(m, rex, 4, 4);
+            transition {
+                !p.rm.memory -> |cpu|::unsupported(m),
+                p.extension == 3 -> {
+                    let x: u64 = m.mxcsr;
+                    |op|::put(m, p.rm, 4, x);
+                },
+                p.extension == 2 -> {
+                    let x: u64 = |op|::get(m, p.rm, 4);
+                    match x <= 65535 {
+                        true -> {
+                            m.mxcsr = x;
+                        },
+                        false -> |cpu|::unsupported(m)
+                    };
+                },
+                _ -> |cpu|::unsupported(m)
+            }
+        },
+        _ -> |cpu|::unsupported(m)
+    }
+}

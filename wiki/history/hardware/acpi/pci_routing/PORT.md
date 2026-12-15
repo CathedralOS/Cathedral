@@ -12,14 +12,14 @@ route, constructs a detached `_CRS` request, and selects an interrupt descriptor
 from supplied resource bytes. It does not evaluate AML, acquire resources, install
 interrupts, dereference device pointers or grant hardware authority.
 
-The [native EDU canary](../../../../../tools/edu-register-canary/README.md#firmware-routing-data)
+The [native EDU canary](../../../../tools/checks/devices/edu-register.md#firmware-routing-data)
 also checks three captured q35 interrupt-link resource buffers against IOAPIC
 observations. The canary also queries all 128 decoded q35 firmware routing rows by slot and pin.
 The fixed ObjectStore decoder still reports capacity for a table that large.
 
 The pinned three-row link-device DSDT exercises whole-package decoding from
 a loaded namespace. Its two link resources decode to IRQs 11 and 10, and the
-direct route selects GSI 19. [Native fixture](../../../../../tools/edu-register-canary/README.md#resolve-link-resources-from-an-aml-namespace)
+direct route selects GSI 19. [Native fixture](../../../../tools/checks/devices/edu-register.md#resolve-link-resources-from-an-aml-namespace)
 
 ## Upstream and specifications
 
@@ -209,4 +209,4 @@ direct GSI 19. ACPICA 20250404 returned the same two Device references
 and direct GSI for the alias variant. Both integer widths exercise altered
 IRQ masks, a missing resource index, a non-Device source, a changed direct
 GSI and a truncated table.
-[Native canary](../../../../../tools/edu-register-canary/pinned_link_objects.omg)
+[Native canary](../../../../../tools/checks/devices/edu-register/routing/pinned_link_objects.omg)

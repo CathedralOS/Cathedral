@@ -116,7 +116,7 @@ All four low-bit combinations matched the pinned Rust interpreter's two
 original FACS operations for five reserved-bit patterns. A test-only accessor
 in a scratch checkout supplied the initial value and observed the word and
 Boolean returned by each operation on the upstream synthetic FACS.
-[Exchange values](../../../../source/platform/libraries/acpi/tables/fixed/facs_lock.omg) · [Forty native checks](../../../../tools/acpi-operator-canary/firmware_lock.omg)
+[Exchange values](../../../../source/platform/libraries/acpi/tables/fixed/facs_lock.omg) · [Forty native checks](../../../../tools/checks/acpi/operator/fields/firmware_lock.omg)
 
 The [pure ownership model](../../../../source/platform/libraries/acpi/tables/fixed/global_lock.omg) combines those word
 transitions with a provider's serialized local state. A provider must identify

@@ -1,0 +1,231 @@
+// Owner-drawn decorations. All coordinates here are local to the bar or
+// the work area. Hit testing and drawing use the same button rectangles.
+use {matrix}/children/configuration/placement.omg as place;
+use windows/screen.omg;
+use workspace/launcher/launcher.omg;
+use apps/utility_ui.omg as ui;
+use apps/ink.omg;
+use windows/panes.omg;
+use workspace/launcher/dock_icons.omg;
+use {decisions}/layout.omg;
+
+const MINT: u64 = 0x79ead2;
+const LIGHT: u64 = 0xdceafa;
+
+public machine title(
+    s: @mutable |screen|::Screen,
+    bar: @|launcher|::Launcher,
+    id: u64,
+    r: |place|::Rectangle,
+    focus: bool,
+    full: bool,
+    staged: bool,
+    double_size: bool
+)
+    terminates?
+{
+    let bg: u64 = match focus {
+        true -> 0x233850,
+        false -> 0x192739
+    };
+    let edge: u64 = match focus {
+        true -> 0x5898ac,
+        false -> 0x31445a
+    };
+    let right: u64 = r.x +| r.width;
+    let y: u64 = r.y +| 17;
+    |ink|::shadow(s, r.x, r.y, r.width, r.height, 10);
+    |ink|::round(s, r.x, r.y, r.width, r.height, 10, edge);
+    |ink|::round(s, r.x +| 1, r.y +| 1, r.width -| 2, r.height -| 2, 9, bg);
+    match |panes|::application(id) {
+        true -> |ui|::app(s, bar, id, r.x +| 14, r.y +| 10, bg),
+        false -> {
+            |ink|::round(s, r.x +| 14, r.y +| 12, 5, 12, 2, MINT);
+            |ink|::text(s, r.x +| 30, r.y +| 10, label(id), LIGHT);
+        }
+    };
+    let scale: |place|::Rectangle = |panes|::scale_button(id, staged, r);
+    match scale.width != 0 {
+        true -> {
+            let fill: u64 = match double_size {
+                true -> MINT,
+                false -> 0x334b65
+            };
+            let color: u64 = match double_size {
+                true -> 0x102833,
+                false -> LIGHT
+            };
+            let caption: @[u8] = match double_size {
+                true -> "2x",
+                false -> "1x"
+            };
+            |ink|::round(s, scale.x, scale.y, scale.width, scale.height, 8, fill);
+            |ink|::text(s, scale.x +| 10, scale.y +| 4, caption, color);
+        },
+        false -> {}
+    };
+    |screen|::fill(s, right -| 93, y +| 4, 12, 2, LIGHT);
+    match full {
+        true -> {
+            |screen|::fill(s, right -| 57, y -| 6, 10, 10, LIGHT);
+            |screen|::fill(s, right -| 55, y -| 4, 6, 6, bg);
+        },
+        false -> {}
+    };
+    let left: u64 = right -| match full {
+        true -> 61,
+        false -> 59
+    };
+    |screen|::fill(s, left, y -| 4, 11, 10, LIGHT);
+    |screen|::fill(s, left +| 2, y -| 2, 7, 6, bg);
+    |ink|::round(s, right -| 30, y -| 11, 23, 23, 8, 0x443346);
+    transition {
+        _ -> cross(s, right -| 24, y -| 5, 0)
+    }
+    machine cross(
+        s: @mutable |screen|::Screen,
+        x: u64,
+        y: u64,
+        i: u64
+    )
+        terminates?
+    {
+        transition i < 10 {
+            true -> {
+                |screen|::fill(s, x +| i, y +| i, 2, 2, 0xffb9bc);
+                |screen|::fill(s, x +| (9 - i), y +| i, 2, 2, 0xffb9bc);
+                transition {
+                    _ -> cross(s, x, y, i + 1)
+                }
+            },
+            false -> {}
+        }
+    }
+}
+machine label(
+    id: u64
+) -> @[u8] {
+    match id {
+        7 -> "Files",
+        8 -> "Settings",
+        9 -> "Tasks",
+        10 -> "Monitor",
+        11 -> "Ask",
+        _ -> ">_"
+    }
+}
+// Chooser reports the end of the app group. Only use the reserved space
+// when that exact layout was granted. Expanded pages and notices own it.
+public machine button(
+    bar: @|launcher|::Launcher,
+    id: u64
+) -> |place|::Rectangle {
+    let width: u64 = bar.view.bar.width;
+    let height: u64 = bar.view.bar.height;
+    let half: u64 = |layout|::prompt_half(width);
+    let start: u64 = width / 2 +| half +| 12;
+    let step: u64 = |panes|::min((width -| start) / 5, 52);
+    let y: u64 = (height -| 64) / 2;
+    let blank: |place|::Rectangle;
+    transition {
+        bar.directory.picker || bar.app.expanded || bar.app.editing || height < 64 || step < 32 -> (blank),
+        bar.app.dock.end != width / 2 -| half -| 12 -> (blank),
+        id == 11 -> |panes|::rect(width / 2 -| half, y +| 6, half *| 2, 52),
+        id >= 7 && id <= 12 -> {
+            let slot: u64 = match id {
+                7 -> 0,
+                9 -> 1,
+                12 -> 2,
+                10 -> 3,
+                _ -> 4
+            };
+            transition {
+                _ -> |panes|::rect(start +| slot *| step, y, step, 64)
+            }
+        },
+        _ -> (blank)
+    }
+}
+public machine hit(
+    bar: @|launcher|::Launcher,
+    x: u64,
+    y: u64
+) -> u64 {
+    match {
+        |panes|::inside(button(bar, 7), x, y) -> 7,
+        |panes|::inside(button(bar, 8), x, y) -> 8,
+        |panes|::inside(button(bar, 9), x, y) -> 9,
+        |panes|::inside(button(bar, 10), x, y) -> 10,
+        |panes|::inside(button(bar, 11), x, y) -> 11,
+        |panes|::inside(button(bar, 12), x, y) -> 12,
+        _ -> 0
+    }
+}
+public machine buttons(
+    s: @mutable |screen|::Screen,
+    bar: @|launcher|::Launcher,
+    z: @|panes|::Stack
+)
+    terminates?
+{
+    let ask: |place|::Rectangle = button(bar, 11);
+    let tools: |place|::Rectangle = button(bar, 7);
+    transition ask.width != 0 && tools.width != 0 {
+        true -> {
+            |ink|::round(s, ask.x, ask.y, ask.width, ask.height, 26, 0x5895a7);
+            |ink|::round(s, ask.x +| 1, ask.y +| 1, ask.width -| 2, ask.height -| 2, 25, 0x1c344b);
+            |dock_icons|::draw(s, 11, ask.x +| 15, ask.y +| 14);
+            |dock_icons|::draw(s, 13, ask.x +| ask.width -| 39, ask.y +| 14);
+            |ink|::round(s, tools.x, tools.y, tools.width *| 5, 64, 18, 0x46516d);
+            |ink|::round(s, tools.x +| 1, tools.y +| 1, tools.width *| 5 -| 2, 62, 17, 0x1d2437);
+            transition {
+                _ -> paint(s, bar, z, 7)
+            }
+        },
+        false -> {}
+    }
+    machine paint(
+        s: @mutable |screen|::Screen,
+        bar: @|launcher|::Launcher,
+        z: @|panes|::Stack,
+        id: u64
+    )
+        terminates?
+    {
+        transition {
+            id == 11 -> paint(s, bar, z, 12),
+            id <= 12 -> {
+                let r: |place|::Rectangle = button(bar, id);
+                let center: u64 = r.x +| r.width / 2;
+                match z.focus == id {
+                    true -> |ink|::round(s, r.x +| 2, r.y +| 4, r.width -| 4, 56, 13, 0x354768),
+                    false -> {}
+                };
+                |dock_icons|::draw(s, id, center -| 12, r.y +| 20);
+                match id < 11 && z.items[id].ticket != 0 {
+                    true -> |screen|::fill(s, center -| 10, r.y +| 57, 20, 3, MINT),
+                    false -> {}
+                };
+                transition {
+                    _ -> paint(s, bar, z, id + 1)
+                }
+            },
+            _ -> {}
+        }
+    }
+}
+
+// The resize target is part of the frame, outside the client's input
+// grant. Draw just the corner ticks over it after painting the client.
+public machine grip(
+    s: @mutable |screen|::Screen,
+    r: |place|::Rectangle
+)
+    terminates?
+{
+    let x: u64 = r.x +| r.width -| 8;
+    let y: u64 = r.y +| r.height -| 8;
+    |screen|::fill(s, x, y, 3, 3, 0x99bbce);
+    |screen|::fill(s, x -| 5, y, 3, 3, 0x99bbce);
+    |screen|::fill(s, x, y -| 5, 3, 3, 0x99bbce);
+}

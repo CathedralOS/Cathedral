@@ -15,8 +15,8 @@ receives data and has no implicit right to touch hardware.
 | What does a method do? | [Named evaluation](../../../source/platform/libraries/acpi/pipeline/evaluation.omg) enters [the engine](../../../source/platform/libraries/acpi/interpreter/execution/engine.omg). Follow [decode](../../../source/platform/libraries/acpi/interpreter/execution/decode_execution.omg) to [operands](../../../source/platform/libraries/acpi/interpreter/execution/operands/), [operators](../../../source/platform/libraries/acpi/interpreter/execution/operators/) and [targets](../../../source/platform/libraries/acpi/interpreter/execution/targets/). [Retirement](../../../source/platform/libraries/acpi/interpreter/execution/frames/retire.omg) completes a step. |
 | Where does a field require outside work? | [Field layout](../../../source/platform/libraries/acpi/aml/field_layout/) describes the field. [Field requests](../../../source/platform/libraries/acpi/interpreter/execution/fields/field_request.omg) leave execution for the [pipeline](../../../source/platform/libraries/acpi/pipeline/fields/). The older [field syntax package](../../../source/platform/libraries/acpi/aml/fields/) imports the AML package. |
 
-See [method examples](../../../tools/acpi-method-canary/README.md) and
-[resource vectors](../../../tools/acpi-resource-canary/README.md) for checks.
+See [method examples](../../tools/checks/acpi/method.md) and
+[resource vectors](../../tools/checks/acpi/resource.md) for checks.
 
 ## Other starting points
 

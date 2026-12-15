@@ -119,7 +119,7 @@ original composition.
 The caller supplies an absolute path, up to seven arguments and a method
 step budget. For a name missing from an existing level, `evaluate_if_present`
 returns `Absent`. The required [evaluate](../../../../../source/platform/libraries/acpi/pipeline/evaluation.omg) entry reports
-`MissingObject` with the complete requested path. The [EDU routing check](../../../../../tools/edu-register-canary/pinned_link_objects.omg)
+`MissingObject` with the complete requested path. The [EDU routing check](../../../../../tools/checks/devices/edu-register/routing/pinned_link_objects.omg)
 requires `_PRT`. Device initialization can still omit `_STA` and `_INI`. A
 missing ancestor reports its first missing level. If a method exists, the
 caller receives the execution outcome, step count and fault offset, including
@@ -135,7 +135,7 @@ reported AE_NOT_FOUND inside the failing method. The Cathedral suite checks
 both DSDT Integer widths. For each entry, an error inside the failing method
 retains the execution offset 47. The required entry also invokes the native
 profile's only interface method, checking rejection of an Integer and a zero
-result for the String `"Cathedral"`. [Executable fixture](../../../../../tools/acpi-method-canary/optional_evaluation.omg)
+result for the String `"Cathedral"`. [Executable fixture](../../../../../tools/checks/acpi/method/namespace/optional_evaluation.omg)
 
 ## Device initialization
 
@@ -172,7 +172,7 @@ of the functioning bridge. A second, 212-byte DSDT gave `0x134` under both
 reference interpreters for a processor, thermal zone and device. Its power
 resource initializer did not run. The 160-byte region fixture stops at
 `\\DEV0._STA` and retains the root initializer's change.
-[Cathedral fixtures](../../../../../tools/acpi-method-canary/device_initialization.omg)
+[Cathedral fixtures](../../../../../tools/checks/acpi/method/namespace/device_initialization.omg)
 
 ### Initializers reading a copied SDT
 
@@ -183,7 +183,7 @@ device share the same immutable copy and the existing total step budget.
 Methods can consume a covered SystemMemory Field via nested calls. A
 pending write or uncovered read still returns its path and request.
 
-In [INITCOPY](../../../../../tools/acpi-method-canary/device_table_reads.omg)
+In [INITCOPY](../../../../../tools/checks/acpi/method/tables/device_table_reads.omg)
 each initializer calls STEP, which increments a counter and returns the
 first byte of the OEM1 signature. The status method reads the low OEM
 revision byte. ACPICA 20250404 ran three initializers and one status
@@ -219,7 +219,7 @@ diagnostic gives the offset in the packed TermLists. For a method whose Load
 fails, the method diagnostic retains the calling instruction's offset while
 the request identifies the field in the child. The native suite checks
 rollback and absence of a stale request after a subsequent work-limit failure.
-[Native initializer cases](../../../../../tools/acpi-method-canary/module_field_requests.omg)
+[Native initializer cases](../../../../../tools/checks/acpi/method/namespace/module/module_field_requests.omg)
 
 ## Loading secondary definition blocks
 
@@ -244,7 +244,7 @@ through the second and returns 7. All six observations matched ACPICA 20250404
 and the pinned Rust interpreter. The Cathedral checks cover both integer
 widths. A fourth table writes 99, declares a name and then requests a region
 read. The failed append preserves the counter, source ranges and object count.
-[Executable tables](../../../../../tools/acpi-method-canary/secondary_tables.omg)
+[Executable tables](../../../../../tools/checks/acpi/method/tables/secondary_tables.omg)
 
 ## Initial firmware namespace
 
@@ -269,7 +269,7 @@ retains a distinct Global Lock value so aliases identify the same firmware
 object. ACPICA and the pinned Rust interpreter return type 9 through both
 names in an 89-byte DSDT. Obtaining
 ownership also requires the shared FACS handshake and the host mutex.
-[Global Lock contract](../ADAPTER.md#facs-global-lock-exchange) · [Executable checks](../../../../../tools/acpi-method-canary/predefined_lock.omg)
+[Global Lock contract](../ADAPTER.md#facs-global-lock-exchange) · [Executable checks](../../../../../tools/checks/acpi/method/synchronization/predefined_lock.omg)
 
 ### Native identity
 
@@ -303,7 +303,7 @@ Arg0 and passing One to an alias all produced `AE_TYPE`. Cathedral
 reports `UnsupportedValue` and no result. The String `"Example"` produced
 zero, and an ordinary method returning its Integer argument produced one.
 
-The [identity fixture](../../../../../tools/acpi-method-canary/native_profile.omg)
+The [identity fixture](../../../../../tools/checks/acpi/method/fixtures/native_profile.omg)
 uses a module-level query and two devices. With ACPICA 20250404 defaults,
 `Windows 2015` returned Ones, `HIDE` initialized and `SHOW` stayed absent.
 For a control at each DSDT width, substituting `OSID` and `QRY0` for ACPICA's
@@ -329,7 +329,7 @@ retry an installation, or the checked table API to recognize duplicate
 images. As in the pin's initialize_namespace contract, finish loading
 before starting device initialization. Hotplug is outside this profile.
 
-The [test helper](../../../../../tools/acpi-method-canary/test_infra.omg)
+The [test helper](../../../../../tools/checks/acpi/method/fixtures/test_infra.omg)
 adapts tests/test_infra/mod.rs. It accepts iASL output with the SDT header
 removed, runs an optional MAIN and retains the Program on success. The
 default expected result is Integer zero. String "0", a nonzero return and
@@ -360,7 +360,7 @@ the remaining budget. Only `Loaded` carries a Program. A table failure
 reports the zero-based input index and load diagnostic. The Rust pin logs
 some failures and continues. Cathedral discards the partial namespace.
 
-The [native suite](../../../../../tools/acpi-method-canary/copied_platform.omg)
+The [native suite](../../../../../tools/checks/acpi/method/tables/copied_platform.omg)
 loads a 51-byte DSDT defining SAVE and MASK. The 76-byte SSDT stores the
 result of MASK into SAVE and defines MAIN to read it. With iASL `-oa`
 and ACPIExec 20250404, a revision 2 DSDT with a revision 1 SSDT produced
@@ -390,7 +390,7 @@ An invalid input leaves the source ledger and namespace intact.
 An iASL DSDT supplies a 43-byte SSDT through its Buffer alias. Both integer
 widths install `\XVAL = 42` from its seven AML bytes. The same source unit
 can be retried after the Buffer is materialized. Five trailing bytes stay
-outside the installed table. [Executable fixture](../../../../../tools/acpi-method-canary/load_operands.omg)
+outside the installed table. [Executable fixture](../../../../../tools/checks/acpi/method/tables/load_operands.omg)
 
 During an AML method on a width-initialized Program, Load evaluates its
 destination once and snapshots the checked Buffer. The loader stages the new
@@ -416,7 +416,7 @@ After the table stream installs it, a method attempts to load the same
 counter at one and the Load target at zero. Cathedral reports InvalidTarget
 and retains both values. A changed OEM revision with an adjusted checksum
 identifies a second valid image.
-[Two-width identity and retry checks](../../../../../tools/acpi-method-canary/installed_table_identity.omg)
+[Two-width identity and retry checks](../../../../../tools/checks/acpi/method/tables/installed_table_identity.omg)
 
 In the iASL fixture the inner and outer methods declare private names.
 ACPICA and Cathedral return 5 to the outer method, and the method installed
@@ -424,7 +424,7 @@ by the SSDT returns 49 for argument 7. Both systems preserve the result
 from the first successful load on a duplicate request. OperationRegion input and changes after device initialization begins retain
 their service boundaries. A module initializer can install a table from a
 checked Buffer.
-[Method and transaction checks](../../../../../tools/acpi-method-canary/table_resume.omg)
+[Method and transaction checks](../../../../../tools/checks/acpi/method/tables/table_resume.omg)
 
 ## PCI configuration region address metadata
 
@@ -448,7 +448,7 @@ read at configuration offset 0x50. The Cathedral metadata query returns
 0x00040311. Its method evaluator reaches UnresolvedRegion at the field
 access. The second fixture verifies the order of three methods, defaulted
 properties, narrowing failures and a single shared turn limit.
-[Native checks](../../../../../tools/acpi-method-canary/pci_addresses.omg)
+[Native checks](../../../../../tools/checks/acpi/method/fields/controllers/pci_addresses.omg)
 
 ## PCI configuration field locations
 
@@ -474,7 +474,7 @@ acknowledgements as memory and port fields. A copied Store source gets
 another [function bounds check](../../../../../source/platform/libraries/acpi/pipeline/regions/pci_field_location.omg) before issuing
 a pass. No handler registry is installed.
 
-The [native method fixture](../../../../../tools/acpi-method-canary/pci_method_words.omg)
+The [native method fixture](../../../../../tools/checks/acpi/method/fields/controllers/pci_method_words.omg)
 requires all three address properties and checks the function, offset,
 width and direction on every word. For the original TEST.RDWR call
 inside MAIN, a wrong function stops before the write. A wrong read
@@ -499,7 +499,7 @@ The second fixture has a 12-bit locked field spanning the final two words of
 a function. Its masks are 0xf000 and 0x00ff. Invalid alignment, a field that
 extends past the function, a base of Ones, QWordAcc and SystemMemory all
 leave the address method's invocation counter at zero.
-[Native fixtures](../../../../../tools/acpi-method-canary/pci_fields.omg)
+[Native fixtures](../../../../../tools/checks/acpi/method/fields/controllers/pci_fields.omg)
 
 ## Loading an OEM definition block by name
 
@@ -533,7 +533,7 @@ An iASL DSDT increments a counter while constructing the signature, stores the
 lookup result, declares a name in the branch taken on Zero, and then performs a
 second lookup as a standalone statement. With an empty catalog, ACPICA 20250404
 reports 42 from the branch, one evaluation of the selector and a zero status.
-[Module and method fixtures](../../../../../tools/acpi-method-canary/catalog_loads.omg)
+[Module and method fixtures](../../../../../tools/checks/acpi/method/tables/catalog_loads.omg)
 
 A second iASL DSDT calls a method which declares TEMP and loads a child
 SSDT. That table doubles the counter and loads a grandchild which adds
@@ -544,7 +544,7 @@ InvalidTarget. The native test also exhausts a transaction's budget, checks
 the original counter, then retries the same source unit. The catalog runner
 admits a DSDT and fifteen nested OEM blocks in the sixteen source slots.
 Requesting another block reports Capacity.
-[Nested initializer and rollback fixture](../../../../../tools/acpi-method-canary/nested_tables.omg)
+[Nested initializer and rollback fixture](../../../../../tools/checks/acpi/method/tables/nested_tables.omg)
 
 The 524-byte DSDT calls a method in a 59-byte OEM1 definition block and
 selects a second, 43-byte OEM1 by its table ID. ACPICA 20250404 returns 49 on
@@ -556,7 +556,7 @@ post-installation assignment order of ACPI 6.6 section 19.6.78. Its newly
 declared integer receives 1 at the root or 12 under the system bus, so the
 new method returns 44 or 55 respectively. The pinned Rust interpreter
 reports LibUnimplemented on the catalog calls.
-[Program fixtures](../../../../../tools/acpi-method-canary/catalog_loads.omg)
+[Program fixtures](../../../../../tools/checks/acpi/method/tables/catalog_loads.omg)
 
 ## SystemMemory and SystemIO Field addresses
 
@@ -570,7 +570,7 @@ The pinned Rust `tests/normal_fields.rs` checks exact simulated handler calls. I
 | Narrow access | Two bytes at ports 0x40–0x41 | Two bytes at ports 0x42–0x43 | 0x5a followed by 0xa5 for each field |
 | Unaligned field store | Bits 0–6 of the word at port 0x40 | Bits 7–14 of the same word | A Preserve read precedes each partial write. The values written are 0x0004 and 0x0204. |
 
-With these tables the executing AML methods still report `UnresolvedRegion` on access. The existing PCI query shares the field-to-region lookup and keeps its own configuration-space limits and address methods. Bank and Index fields require their selector/data protocol. [Native tests](../../../../../tools/acpi-method-canary/linear_fields.omg)
+With these tables the executing AML methods still report `UnresolvedRegion` on access. The existing PCI query shares the field-to-region lookup and keeps its own configuration-space limits and address methods. Bank and Index fields require their selector/data protocol. [Native tests](../../../../../tools/checks/acpi/method/fields/regions/linear_fields.omg)
 
 ## Embedded-controller Field offsets
 
@@ -596,7 +596,7 @@ With the standard firmware namespace, that complete 413-byte DSDT exceeds the
 and `_STR` declarations. A caller SSDT invoked the retained `_SCP` method.
 The native regression uses a locked field spanning the final two controller
 bytes and checks both masks, both Preserve reads and the outstanding lock.
-[Regression fixture](../../../../../tools/acpi-method-canary/controller_fields.omg)
+[Regression fixture](../../../../../tools/checks/acpi/method/fields/controllers/controller_fields.omg)
 
 ## GenericSerialBus protocols and command values
 
@@ -625,7 +625,7 @@ The full table exceeds Cathedral's firmware-namespace entry budget.
 A 326-byte version retains all the Field declarations and two query methods.
 Both AML integer widths and a separate caller SSDT exercise the same fields.
 The native suite also checks the last command, an overflow, compact lengths,
-the region boundary and a missing Connection. [Native checks](../../../../../tools/acpi-method-canary/serial_protocols.omg)
+the region boundary and a missing Connection. [Native checks](../../../../../tools/checks/acpi/method/fields/controllers/serial_protocols.omg)
 
 ## SMBus field protocols and buffers
 
@@ -649,4 +649,4 @@ command-addressed protocols. Quick and SendReceive reported 0x4200. The
 native Word case retains all 34 input bytes and reads the original named
 Buffer after both unresolved accesses. It also checks the last command for
 slave 0x7F and rejects an out-of-range register or slave.
-[Native regression](../../../../../tools/acpi-method-canary/smbus_fields.omg)
+[Native regression](../../../../../tools/checks/acpi/method/fields/controllers/smbus_fields.omg)

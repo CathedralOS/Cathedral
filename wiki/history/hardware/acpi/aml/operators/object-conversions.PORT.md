@@ -15,14 +15,14 @@ length. ExplicitTerminated appends a zero to a nonempty String when it fits.
 Unsupported values yield UnsupportedValue. The pinned direct conversion
 does not perform AML target dispatch.
 
-The [native operator checks](../../../../../../tools/acpi-operator-canary/direct_reads.omg)
+The [native operator checks](../../../../../../tools/checks/acpi/operator/fields/direct_reads.omg)
 cover both Integer widths, reference and field mismatches, checked source
 spans, owned tails, Buffer padding, malformed input and both String rules.
 Run from the repository root with Omega on PATH and its library root set.
 
 ```sh
 ulimit -s unlimited
-omega build --target linux_x86_64 --build-dir build/native-operator tools/acpi-operator-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/native-operator tools/checks/acpi/operator/build.omg
 build/native-operator/omega-program
 ```
 
@@ -43,7 +43,7 @@ Both rules require validated ASCII String storage and reject a direct Reference.
 The pinned field path uses [bounded field reads](../../../../../../source/platform/libraries/acpi/aml/storage/buffer_field_values.omg)
 with Cathedral's nonzero extent and backing bounds. It uses integer widths in
 bits for the intermediate shape. A wide result goes through the same
-little-endian conversion as a Buffer. The [native controls](../../../../../../tools/acpi-operator-canary/pinned_integers.omg)
+little-endian conversion as a Buffer. The [native controls](../../../../../../tools/checks/acpi/operator/pinned/pinned_integers.omg)
 pair both policies, including a 65-bit unaligned field with a named backing,
 a field extending one bit past the end, a raw 33-bit Integer, a hexadecimal
 prefix, u64 overflow, invalid trailing data and empty inputs.

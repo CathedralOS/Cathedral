@@ -1,0 +1,263 @@
+// CLI entry point for `tools/checks/boundary`.
+
+use boundary.omg as bnd;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/stderr.omg;
+
+const ARGS_CAP: u64 = 4096;
+const MAX_ARGS: u64 = 16;
+
+data ArgSpan {
+    start: u64;
+    end: u64;
+}
+
+data ParsedArgs {
+    raw: [u8; 4096];
+    raw_len: u64;
+    spans: [ArgSpan; 16];
+    count: u64;
+}
+
+machine clamp_u64(
+    v: u64,
+    lim: u64
+) -> u64
+    ensures result <= lim
+    reaches none
+{
+    transition v <= lim {
+        true -> v,
+        false -> lim
+    }
+}
+
+machine eq_bytes(
+    a: @[u8],
+    b: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
+    transition a.length == b.length {
+        true -> step(a, b, 0),
+        false -> false
+    }
+    machine step(
+        a: @[u8],
+        b: @[u8],
+        i: u64
+    ) -> bool
+        requires a.length == b.length && i <= a.length
+        terminates?
+    {
+        transition i < a.length {
+            true ->
+                match a[i] == b[i] {
+                    true -> step(a, b, i + 1),
+                    false -> false
+                },
+            false -> true
+        }
+    }
+}
+
+machine parse_argv(
+    out: @mutable ParsedArgs
+)
+    reaches |proc_auth|::ProcessArguments
+    terminates?
+{
+    out.raw_len = 0;
+    out.count = 0;
+    load(out, 0, 0);
+
+    machine load(
+        out: @mutable ParsedArgs,
+        idx: u64,
+        pos: u64
+    )
+        requires idx <= MAX_ARGS && pos <= ARGS_CAP
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
+        transition idx < MAX_ARGS {
+            true -> read_one(out, idx, pos),
+            false -> finish(out, idx, pos)
+        }
+    }
+
+    machine read_one(
+        out: @mutable ParsedArgs,
+        idx: u64,
+        pos: u64
+    )
+        requires idx < MAX_ARGS && pos <= ARGS_CAP
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
+        let res: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.raw[pos..ARGS_CAP]);
+        transition res {
+            |args_svc|::ArgumentRead::Ok { length } -> store(out, idx, pos, length),
+            |args_svc|::ArgumentRead::End -> finish(out, idx, pos),
+            _ -> finish(out, 0, 0)
+        }
+    }
+
+    machine store(
+        out: @mutable ParsedArgs,
+        idx: u64,
+        pos: u64,
+        length: u64
+    )
+        requires idx < MAX_ARGS && pos <= ARGS_CAP
+        reaches |proc_auth|::ProcessArguments
+        terminates by MAX_ARGS - idx
+    {
+        let clen: u64 = clamp_u64(length, ARGS_CAP - pos);
+        out.spans[idx] = ArgSpan { start: pos, end: pos + clen };
+        load(out, idx + 1, pos + clen);
+    }
+
+    machine finish(
+        out: @mutable ParsedArgs,
+        cnt: u64,
+        pos: u64
+    ) {
+        out.count = cnt;
+        out.raw_len = pos;
+    }
+}
+
+machine arg_eq(
+    a: @ParsedArgs,
+    idx: u64,
+    lit: @[u8]
+) -> bool
+    requires idx < MAX_ARGS
+    reaches none
+    terminates?
+{
+    let st: u64 = clamp_u64(a.spans[idx].start, ARGS_CAP);
+    let en: u64 = clamp_u64(a.spans[idx].end, ARGS_CAP);
+    transition st <= en {
+        true -> eq_bytes(@a.raw[st..en], lit),
+        false -> false
+    }
+}
+
+public machine main()
+    blocks?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |proc_exit|::ProcessExit + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates?
+{
+    mutable a: ParsedArgs;
+    parse_argv(@mutable a);
+    let code: i32 = blocks? run_cli(@a);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine run_cli(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
+        transition a.count <= 1 {
+            true -> blocks? run_default(),
+            false -> blocks? dispatch(a)
+        }
+    }
+
+    machine run_default(
+    ) -> i32
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
+        let ok: bool = blocks? |bnd|::check_repo(".");
+        match ok {
+            true -> 0,
+            false -> 1
+        }
+    }
+
+    machine dispatch(
+        a: @ParsedArgs
+    ) -> i32
+        requires a.count > 1
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
+        transition a.count == 2 && arg_eq(a, 1, "--self-test") {
+            true -> run_st(),
+            false -> blocks? check_root_flag(a)
+        }
+    }
+
+    machine run_st(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
+        let ok: bool = |bnd|::run_self_test();
+        match ok {
+            true -> 0,
+            false -> 1
+        }
+    }
+
+    machine check_root_flag(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
+        transition a.count == 3 && arg_eq(a, 1, "--root") {
+            true -> blocks? run_with_root(a),
+            false -> usage()
+        }
+    }
+
+    machine run_with_root(
+        a: @ParsedArgs
+    ) -> i32
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
+        let st: u64 = clamp_u64(a.spans[2].start, ARGS_CAP);
+        let en: u64 = clamp_u64(a.spans[2].end, ARGS_CAP);
+        transition st <= en {
+            true -> blocks? run_path(@a.raw[st..en]),
+            false -> 1
+        }
+    }
+
+    machine run_path(
+        root: @[u8]
+    ) -> i32
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        terminates?
+    {
+        let ok: bool = blocks? |bnd|::check_repo(root);
+        match ok {
+            true -> 0,
+            false -> 1
+        }
+    }
+
+    machine usage(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
+        |stderr|::ErrorConsole::write("usage: check-boundary [--self-test | --root <repo-root>]\n");
+        2
+    }
+}

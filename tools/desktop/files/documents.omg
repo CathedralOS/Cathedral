@@ -1,0 +1,178 @@
+// Object numbers and revisions are local to one workspace realm.
+// The published/read record uses a frozen read grant. Every operation,
+// ID, length and revision comes from the received kernel frame.
+use {notes}/operations.omg as op;
+use {notes_process}/application/application.omg;
+use {notes_process}/storage/requests.omg;
+use {notes_process}/services/replies.omg;
+use {runtime}/storage/main.omg as storage;
+use {protocol}/storage/operations.omg as code;
+use {transport}/loan.omg;
+use {transport}/bus.omg;
+use programs/binding.omg;
+
+public data Files [copy] {
+    records: [|op|::Record; 8];
+    revisions: [u64; 8];
+    count: u64;
+    writes: u64;
+}
+
+public machine execute(
+    b: @mutable |bus|::Bus,
+    scope: @mutable |storage|::Scope,
+    f: @mutable Files,
+    cmd: |op|::Command,
+    read_only: bool
+) -> |op|::Reply {
+    mutable out: |application|::Work;
+    transition cmd in |op|::Command::BindStorage {
+        true -> {
+            let status: u64 = |binding|::bind(b, scope);
+            |replies|::bound(@mutable out, status, scope.realm);
+            out.event.reply
+        },
+        false -> {
+            let request: |application|::Request = |application|::Request { command: cmd };
+            mutable frame: [u64; 8] = |requests|::encode(@request);
+            transition frame[0] != 0 {
+                true -> exchange(b, scope, f, @request, @mutable frame, read_only),
+                false -> (|op|::Reply::Complete)
+            }
+        }
+    }
+}
+machine exchange(
+    b: @mutable |bus|::Bus,
+    scope: @|storage|::Scope,
+    f: @mutable Files,
+    request: @|application|::Request,
+    frame: @mutable [u64; 8],
+    read_only: bool
+) -> |op|::Reply {
+    mutable payload: |loan|::Record;
+    match request.command {
+        |op|::Command::Publish { object, revision, realm, record } -> {
+            payload.length = record.length;
+            payload.bytes = record.bytes;
+        },
+        _ -> {}
+    };
+    let response: [u64; 8] = match |binding|::receive(b, scope, frame, @mutable payload) {
+        true -> {
+            mutable answer: [u64; 8] = serve(f, frame, @mutable payload, read_only);
+            let sent: bool = match frame[0] == |code|::BULK && answer[0] == 0 {
+                true -> |bus|::attached(b, @mutable answer, @mutable payload, true),
+                false -> |bus|::reply(b, @mutable answer)
+            };
+            match sent {
+                true -> answer,
+                false -> |binding|::failed()
+            }
+        },
+        false -> |binding|::failed()
+    };
+    mutable out: |application|::Work;
+    match request.command in |op|::Command::Read && response[0] == 0 {
+        true -> |replies|::read(@mutable out, response, |op|::Record { length: payload.length, bytes: payload.bytes }),
+        false -> |replies|::decoded(@mutable out, request, response)
+    };
+    out.event.reply
+}
+
+machine serve(
+    f: @mutable Files,
+    frame: @[u64; 8],
+    payload: @mutable |loan|::Record,
+    read_only: bool
+) -> [u64; 8] {
+    let action: u64 = frame[0];
+    let id: u64 = frame[1];
+    let writing: bool = action == |code|::PUBLISH || action == |code|::COPY;
+    let realm: u64 = match action == |code|::PUBLISH && id != 0 {
+        true -> 0,
+        false -> 1
+    };
+    transition {
+        action == 0 -> |binding|::denied(),
+        writing && (read_only || frame[3] != realm) -> |binding|::denied(),
+        action == |code|::LIST && id == 1 -> list(f, frame[3]),
+        action == |code|::PUBLISH && (frame[4] != payload.length || frame[4] > 244 || frame[4] == 0) -> |binding|::denied(),
+        action == |code|::PUBLISH && id == 0 && frame[2] == 0 -> create(f, |op|::Record { length: payload.length, bytes: payload.bytes }),
+        id > 0 && id <= f.count && id <= 8 -> existing(f, frame, payload, id -| 1),
+        _ -> |binding|::failed()
+    }
+}
+machine list(
+    f: @Files,
+    after: u64
+) -> [u64; 8] {
+    let n: u64 = f.count -| after;
+    let count: u64 = match n > 6 {
+        true -> 6,
+        false -> n
+    };
+    [
+        0,
+        count,
+        after +| 1,
+        after +| 2,
+        after +| 3,
+        after +| 4,
+        after +| 5,
+        after +| 6
+    ]
+}
+machine existing(
+    f: @mutable Files,
+    frame: @[u64; 8],
+    payload: @mutable |loan|::Record,
+    i: u64
+) -> [u64; 8]
+    requires i < 8
+{
+    let action: u64 = frame[0];
+    let current: u64 = f.revisions[i];
+    let stored: |op|::Record = f.records[i];
+    transition {
+        action == |code|::HEAD -> ([0, i + 1, current, stored.length, 0, 0, 0, 0]),
+        current != frame[2] -> |binding|::failed(),
+        action == |code|::COPY -> create(f, stored),
+        action == |code|::BULK && stored.length <= frame[4] -> {
+            payload.length = stored.length;
+            payload.bytes = stored.bytes;
+            [0, i + 1, current, stored.length, stored.length, 0, 0, 0]
+        },
+        action == |code|::PUBLISH && current < 0xffffffffffffffffu64 -> save(f, |op|::Record { length: payload.length, bytes: payload.bytes }, i, current +| 1),
+        _ -> |binding|::failed()
+    }
+}
+machine create(
+    f: @mutable Files,
+    record: |op|::Record
+) -> [u64; 8] {
+    let i: u64 = f.count;
+    transition i < 8 {
+        true -> {
+            f.count = i + 1;
+            transition {
+                _ -> save(f, record, i, 1)
+            }
+        },
+        false -> |binding|::failed()
+    }
+}
+machine save(
+    f: @mutable Files,
+    record: |op|::Record,
+    i: u64,
+    revision: u64
+) -> [u64; 8]
+    requires i < 8
+{
+    f.records[i].bytes = record.bytes;
+    f.records[i].length = record.length;
+    f.revisions[i] = revision;
+    f.writes = f.writes +% 1;
+    [0, i + 1, revision, record.length, 0, 0, 0, 0]
+}

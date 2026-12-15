@@ -2,7 +2,7 @@
 
 [Distribution guide](../index.md) · [Specification](../../../spec/README.md)
 
-For runnable commands use the [Omega test selector](../../../../tools/boot-harness-rs/README.md#choosing-a-test).
+For runnable commands use the [Omega test selector](../../../tools/boot/harness.md#choosing-a-test).
 
 [Source](../../../../source/distribution/lab/rendering/)
 

@@ -15,7 +15,7 @@ error. The owner also checks for abnormal process termination.
 
 ### Current scope
 
-The [EDU test composition](../../../tools/boot-harness-rs/profiles/edu-window.json)
+The [EDU test composition](../../../tools/boot/profiles/edu-window.json)
 starts the driver under a [lab supervisor](../../../source/distribution/lab/edu/native/main.omg).
 The stock desktop omits it. Device ID 2 exposes only a snapshot for the
 unique Q35 EDU function. The kernel checks the controller and the register

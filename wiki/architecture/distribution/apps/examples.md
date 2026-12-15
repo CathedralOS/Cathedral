@@ -47,10 +47,10 @@ atomic region surfaces through [process/presentation.omg](../../../../source/dis
 Clear, Volume switch/slider, Workspace text field, and Close button).
 
 The standard [presentation record](../../../../source/distribution/applications/omega-ui/native/presentation.json) supplies the
-title **Controls** and a two-slider icon. [Build the CXE](../../../../tools/omega-user/README.md#build-a-cathedral-executable)
+title **Controls** and a two-slider icon. [Build the CXE](../../../tools/packaging/programs.md#build-a-cathedral-executable)
 with package `distribution/applications/omega-ui/native`. Install it on
 Windows, then select the icon or ask to `open controls`. Use at least
-360 × 336 logical pixels for the demo. The [CINE check](../../../../tools/hosted-x64/README.md#independent-omega-ui)
+360 × 336 logical pixels for the demo. The [CINE check](../../../tools/hosted/x64.md#independent-omega-ui)
 exercises the same program with Interaction alone.
 
 ## Tone

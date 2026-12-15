@@ -44,7 +44,7 @@ Artifacts and serial logs go to `build/omega-user/tests/<timestamp>/`. This exer
 python tools/omega-user/connection_test.py --compiler path/to/new/omega.exe
 ```
 
-Use the standalone-runtime compiler from [the build guide](../../../../tools/omega-user/README.md), not F5's older compiler. Logs go to `build/omega-user/connections/<timestamp>/`.
+Use the standalone-runtime compiler from [the build guide](../../../tools/packaging/programs.md), not F5's older compiler. Logs go to `build/omega-user/connections/<timestamp>/`.
 
 `component/control.omg` accepts the kernel-installed owner link from the harness `Client`, running sixteen requests for full payloads, BUSY while holding a request, replies, and duplicate-reply refusal, plus four fault cases (malformed OPEN, stalled handshake, wrong-type setup grant, copied request post-setup). The parent checks full budget refunds and requires both client and owner PASS markers; no environment endpoint substitutes for the real owner pair.
 

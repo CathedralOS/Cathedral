@@ -1,0 +1,299 @@
+// Installation copies the validated snapshot. The directory sees only two
+// passive records. The interpreter receives neither the path nor a host file.
+use {engine}/services/volume.omg;
+use {contracts}/executable.omg;
+use {services}/types.omg;
+use {decisions}/catalogue/resource.omg;
+use {decisions}/catalogue/assets.omg;
+use programs/requirements.omg;
+use programs/image.omg;
+
+public data Source {
+    bytes: [u8; 4194304];
+    length: u64;
+}
+public data Card [copy] {
+    present: bool;
+    title: [u64; 4];
+    icon: [u64; 4];
+}
+public data Package {
+    length: u64;
+    bytes: [u8; 2097152];
+    files: |volume|::Volume;
+}
+public data Shelf {
+    items: [Package; 2];
+}
+public data Result [copy] {
+    case Added;
+    case Filed;
+    case Exists;
+    case Full;
+    case Denied;
+    case Unsupported;
+    case TooLarge;
+    case Invalid;
+    case Removed;
+    case Running;
+    case CxeOnly;
+    case DifferentServices;
+    case Review;
+    case ReviewFiles;
+    case Updated;
+}
+
+public machine binding(
+    p: @Package,
+    storage: bool
+) -> |types|::Binding
+    terminates?
+{
+    let n: u64 = p.length;
+    transition n <= 2097152 {
+        true -> resolve(@p.bytes[0..n], storage),
+        false -> (|types|::Binding { status: |types|::MALFORMED, mask: 0, contract: 0 })
+    }
+}
+public machine resolve(
+    bytes: @[u8],
+    storage: bool
+) -> |types|::Binding
+    terminates?
+{
+    mutable r: |requirements|::Requirements;
+    transition bytes.length >= 64 && bytes.length <= 2097152 && |requirements|::scan(@mutable r, bytes) {
+        true -> |requirements|::resolve(@r, storage),
+        false -> (|types|::Binding { status: |types|::MALFORMED, mask: 0, contract: 0 })
+    }
+}
+
+public machine find(
+    s: @Shelf,
+    bytes: @[u8]
+) -> u64
+    terminates?
+{
+    transition {
+        bytes.length == 0 -> (2),
+        s.items[0].length == bytes.length && equal(@s.items[0], bytes, 0) -> (0),
+        s.items[1].length == bytes.length && equal(@s.items[1], bytes, 0) -> (1),
+        _ -> (2)
+    }
+    machine equal(
+        p: @Package,
+        bytes: @[u8],
+        i: u64
+    ) -> bool
+        terminates?
+    {
+        transition {
+            i == bytes.length -> (true),
+            i < bytes.length && i < 2097152 && p.bytes[i] == bytes[i] -> equal(p, bytes, i + 1),
+            _ -> (false)
+        }
+    }
+}
+public machine install(
+    s: @mutable Shelf,
+    bytes: @[u8],
+    storage: bool
+) -> Result
+    terminates?
+{
+    let slot: u64 = match s.items[0].length == 0 {
+        true -> 0,
+        false -> 1
+    };
+    transition {
+        _ -> admit(s, slot, bytes, storage, Admission::New)
+    }
+}
+
+// Only the owner can select a closed slot. Review and confirmation use the
+// same host-owned snapshot. Neither title nor icon participates in admission.
+data Admission [copy] {
+    case New;
+    case Review;
+    case Replace;
+}
+public machine replace(
+    s: @mutable Shelf,
+    slot: u64,
+    bytes: @[u8],
+    storage: bool,
+    approved: bool
+) -> Result
+    terminates?
+{
+    let mode: Admission = match approved {
+        true -> Admission::Replace,
+        false -> Admission::Review
+    };
+    transition {
+        !storage -> (Result::Denied),
+        slot < 2 && s.items[slot].length != 0 -> admit(s, slot, bytes, storage, mode),
+        _ -> (Result::Invalid)
+    }
+}
+machine admit(
+    s: @mutable Shelf,
+    slot: u64,
+    bytes: @[u8],
+    storage: bool,
+    mode: Admission
+) -> Result
+    terminates?
+{
+    mutable program: |image|::Program;
+    let replacing: bool = !(mode in Admission::New);
+    transition {
+        bytes.length > 2097152 -> (Result::TooLarge),
+        find(s, bytes) < 2 -> (Result::Exists),
+        slot >= 2 || (!replacing && s.items[slot].length != 0) -> (Result::Full),
+        slot < 2 && replacing && (!|executable|::recognizes(bytes) || !|executable|::recognizes(@s.items[slot].bytes[..])) -> (Result::CxeOnly),
+        slot < 2 && |image|::load(@mutable program, bytes) in |image|::Result::Loaded -> {
+            let offer: |types|::Binding = |requirements|::resolve(@program.requirements, storage);
+            transition {
+                offer.status != 0 || (offer.mask & |types|::INTERACTION) == 0 -> (Result::Unsupported),
+                replacing && !compatible(@s.items[slot], @program.requirements.declaration) -> (Result::DifferentServices),
+                mode in Admission::Review && (offer.mask & |types|::STORAGE) != 0 -> (Result::ReviewFiles),
+                mode in Admission::Review -> (Result::Review),
+                _ -> {
+                    // No fallible work remains. Publish the new launch bytes
+                    // while leaving this slot's private records in place.
+                    copy_in(@mutable s.items[slot], bytes, 0);
+                    s.items[slot].length = bytes.length;
+                    match replacing {
+                        true -> Result::Updated,
+                        false -> Result::Added
+                    }
+                }
+            }
+        },
+        _ -> (Result::Invalid)
+    }
+    machine copy_in(
+        p: @mutable Package,
+        bytes: @[u8],
+        i: u64
+    )
+        terminates?
+    {
+        transition i < 2097152 && i < bytes.length {
+            true -> {
+                p.bytes[i] = bytes[i];
+                transition {
+                    _ -> copy_in(p, bytes, i + 1)
+                }
+            },
+            false -> {}
+        }
+    }
+}
+
+// A closed-slot update is intentionally narrow. Check the whole declaration,
+// including optional imports that happen to be absent in this Matrix.
+machine compatible(
+    old: @Package,
+    next: @|types|::Declaration
+) -> bool
+    terminates?
+{
+    let n: u64 = old.length;
+    mutable r: |requirements|::Requirements;
+    transition n >= 64 && n <= 2097152 && |requirements|::scan(@mutable r, @old.bytes[0..n]) && r.declared {
+        true -> same(@r.declaration, next),
+        false -> (false)
+    }
+    machine same(
+        a: @|types|::Declaration,
+        b: @|types|::Declaration
+    ) -> bool
+        terminates?
+    {
+        a.brokered == b.brokered && a.funded == b.funded && a.profiled == b.profiled && a.channels == b.channels && a.descendants == b.descendants
+            && a.private_pages == b.private_pages && a.reader_pages == b.reader_pages && a.surfaces == b.surfaces && a.count == b.count && entries(a, b, 0)
+    }
+    machine entries(
+        a: @|types|::Declaration,
+        b: @|types|::Declaration,
+        i: u64
+    ) -> bool
+        terminates?
+    {
+        transition {
+            i == a.count -> (true),
+            i < 4 -> {
+                let x: |types|::Import = a.entries[i];
+                let y: |types|::Import = b.entries[i];
+                transition x.contract == y.contract && x.required == y.required && x.minimum == y.minimum && x.maximum == y.maximum {
+                    true -> entries(a, b, i + 1),
+                    false -> (false)
+                }
+            },
+            _ -> (false)
+        }
+    }
+}
+
+public machine card(
+    p: @Package
+) -> Card
+    terminates?
+{
+    let n: u64 = p.length;
+    let blank: Card;
+    transition n <= 2097152 {
+        true -> describe(@p.bytes[0..n]),
+        false -> (blank)
+    }
+}
+public machine describe(
+    bytes: @[u8]
+) -> Card
+    terminates?
+{
+    mutable c: Card;
+    let n: u64 = bytes.length;
+    match n >= 64 && n <= 2097152 {
+        true -> {
+            c.present = true;
+            mutable title: [u64; 8];
+            mutable icon: [u64; 8];
+            tail(bytes, @mutable title, n - 32, 0);
+            tail(bytes, @mutable icon, n - 64, 0);
+            mutable name: [u8; 13];
+            match |resource|::title(@title, @mutable name) {
+                true -> {
+                    c.title = [|assets|::TITLE, title[5], title[6], 0];
+                    let art: [u64; 3] = |resource|::icon(@icon);
+                    c.icon = [|assets|::ICON, art[0], art[1], art[2]];
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    };
+    c
+    machine tail(
+        bytes: @[u8],
+        frame: @mutable [u64; 8],
+        start: u64,
+        i: u64
+    )
+        terminates?
+    {
+        let at: u64 = start +| i;
+        transition i < 32 && at < bytes.length {
+            true -> {
+                let word: u64 = 4 + i / 8;
+                frame[word] = frame[word] | ((bytes[at] as u64) << ((i % 8) * 8));
+                transition {
+                    _ -> tail(bytes, frame, start, i + 1)
+                }
+            },
+            false -> {}
+        }
+    }
+}

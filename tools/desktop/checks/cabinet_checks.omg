@@ -1,0 +1,192 @@
+// The host fixture supplies two closed installs with the same title and
+// distinct formats. Only slot 6 is a CXE. No program runs in these checks.
+use {system}/console.omg;
+use {notes}/operations.omg as op;
+use files/cabinet.omg;
+use files/archive/cabinet_archive.omg as disk;
+use programs/packages.omg;
+use files/archive/snapshot.omg;
+use checks/object_archive_checks.omg;
+
+public machine verify(
+    shelf: @|packages|::Shelf
+) -> bool
+    terminates?
+{
+    transition {
+        !tree() -> {
+            |console|::Console::write_line("FAIL: directory mutations or copy independence");
+            false
+        },
+        !limits() -> {
+            |console|::Console::write_line("FAIL: directory capacity, name or revision checks");
+            false
+        },
+        !roundtrip() -> {
+            |console|::Console::write_line("FAIL: scoped directory checkpoint");
+            false
+        },
+        !|object_archive_checks|::verify(@shelf.items[1]) -> {
+            |console|::Console::write_line("FAIL: saved CXE extent or private record");
+            false
+        },
+        !handler(shelf) -> {
+            |console|::Console::write_line("FAIL: Files preference lost or resolved to the wrong slot");
+            false
+        },
+        _ -> {
+            |console|::Console::write_line("PASS: independent folders, guarded text edits, slot reuse, Files preference and checkpoint recovery");
+            true
+        }
+    }
+}
+
+machine tree(
+) -> bool
+    terminates?
+{
+    mutable c: |cabinet|::Cabinet;
+    let top: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 0, "one", true);
+    let other: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 1, "two", true);
+    let file: |cabinet|::Result = |cabinet|::create(@mutable c, top.id, 2, "note", false);
+    mutable record: |op|::Record = c.items[2].record;
+    record.length = 5;
+    record.bytes[4] = 97;
+    let save: |cabinet|::Result = |cabinet|::publish(@mutable c, file.id, file.revision, @record);
+    let second: |cabinet|::Result = |cabinet|::copy(@mutable c, file.id, save.revision, top.id, "second");
+    let renamed: |cabinet|::Result = |cabinet|::rename(@mutable c, second.id, second.revision, "renamed");
+    let moved: |cabinet|::Result = |cabinet|::move (@mutable c, second.id, renamed.revision, other.id);
+    let nested: |cabinet|::Result = |cabinet|::move (@mutable c, other.id, other.revision, top.id);
+    let cycle: |cabinet|::Result = |cabinet|::move (@mutable c, top.id, top.revision, other.id);
+    let protected: |cabinet|::Result = |cabinet|::remove(@mutable c, other.id, nested.revision);
+    let duplicate: |cabinet|::Result = |cabinet|::copy(@mutable c, top.id, top.revision, 0, "copy");
+    record.bytes[4] = 98;
+    let update: |cabinet|::Result = |cabinet|::publish(@mutable c, file.id, save.revision, @record);
+    let stale: |cabinet|::Result = |cabinet|::publish(@mutable c, file.id, save.revision, @record);
+    let copy: |cabinet|::Entry = |cabinet|::entry(@c, |cabinet|::next(@c, duplicate.id, 6));
+    let sub: u64 = |cabinet|::next(@c, duplicate.id, 0);
+    let leaf: |cabinet|::Entry = |cabinet|::entry(@c, |cabinet|::next(@c, sub, 0));
+    moved.status == 0 && cycle.status == |cabinet|::CYCLE && protected.status == |cabinet|::NOT_EMPTY && duplicate.id == 5 && sub == 6 && update.status == 0
+        && stale.status == |cabinet|::STALE && c.revision == 10 && |cabinet|::next(@c, 0, 1) == 5 && |cabinet|::next(@c, 0, 5) == 0 && c.items[2].record.bytes[4] == 98
+        && copy.record.bytes[4] == 97 && leaf.name[0] == 114 && leaf.record.bytes[4] == 97 && |cabinet|::valid(@c)
+}
+
+machine limits(
+) -> bool
+    terminates?
+{
+    mutable c: |cabinet|::Cabinet;
+    let root: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 0, "folder", true);
+    let file: |cabinet|::Result = |cabinet|::create(@mutable c, root.id, 1, "note", false);
+    let path: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 2, "one/two", false);
+    let dot: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 2, "..", true);
+    let name: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 2, "1234567890123456789012345", false);
+    let dup: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 2, "folder", false);
+    let old: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 1, "late", true);
+    fill(@mutable c, 0);
+    // One free cell cannot admit this two-entry copy. The next create
+    // must still find that slot, with no partially inserted folder.
+    let full: |cabinet|::Result = |cabinet|::copy(@mutable c, root.id, root.revision, 0, "copy");
+    let last: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 31, "123456789012345678901234", false);
+    let drop: |cabinet|::Result = |cabinet|::remove(@mutable c, file.id, file.revision);
+    let fresh: |cabinet|::Result = |cabinet|::create(@mutable c, 0, drop.revision, "new", false);
+    let stale: |cabinet|::Result = |cabinet|::remove(@mutable c, file.id, file.revision);
+    let empty: |cabinet|::Result = |cabinet|::remove(@mutable c, root.id, root.revision);
+    mutable bad: |op|::Record = c.items[1].record;
+    bad.length = 5;
+    bad.bytes[4] = 255;
+    let malformed: |cabinet|::Result = |cabinet|::publish(@mutable c, fresh.id, fresh.revision, @bad);
+    path.status == |cabinet|::INVALID && dot.status == |cabinet|::INVALID && name.status == |cabinet|::INVALID && dup.status == |cabinet|::EXISTS
+        && old.status == |cabinet|::STALE && full.status == |cabinet|::FULL && last.id == 32 && fresh.id == file.id && stale.status == |cabinet|::STALE
+        && empty.status == 0 && malformed.status == |cabinet|::INVALID && c.revision == 35 && |cabinet|::valid(@c)
+    machine fill(
+        c: @mutable |cabinet|::Cabinet,
+        i: u64
+    )
+        terminates?
+    {
+        transition i < 29 {
+            true -> {
+                let name: [u8; 2] = [(97 + i / 10) as u8, (48 + i % 10) as u8];
+                let expected: u64 = c.revision;
+                _ = |cabinet|::create(c, 0, expected, @name[..], false);
+                transition {
+                    _ -> fill(c, i + 1)
+                }
+            },
+            false -> {}
+        }
+    }
+}
+
+machine roundtrip(
+) -> bool
+    terminates?
+{
+    mutable c: |cabinet|::Cabinet;
+    mutable root: |snapshot|::Image;
+    mutable page: |snapshot|::Image;
+    mutable restored: |cabinet|::Cabinet;
+    let folder: |cabinet|::Result = |cabinet|::create(@mutable c, 0, 0, "work", true);
+    let note: |cabinet|::Result = |cabinet|::create(@mutable c, folder.id, 1, "draft", false);
+    |snapshot|::put(@mutable root, 16, 3, 0);
+    |disk|::reference(@mutable root, @c, 8);
+    |disk|::pack(@mutable page, @c, 8, 3);
+    let ok: bool = |disk|::restore(@mutable restored, @page, @root, 8) && restored.revision == note.revision && restored.items[0].folder && restored.items[1].parent == folder.id
+        && restored.items[1].record.length == 4;
+    let other: bool = !|disk|::restore(@mutable restored, @page, @root, 7);
+    page.bytes[513] = 1;
+    let corrupt: bool = !|disk|::restore(@mutable restored, @page, @root, 8);
+    page.bytes[513] = 0;
+    |snapshot|::put(@mutable root, 16, 4, 0);
+    let stale: bool = !|disk|::restore(@mutable restored, @page, @root, 8);
+    // Even a matching checksum cannot admit a cycle.
+    c.items[0].parent = folder.id;
+    |disk|::reference(@mutable root, @c, 8);
+    |disk|::pack(@mutable page, @c, 8, 4);
+    ok && other && corrupt && stale && !|disk|::restore(@mutable restored, @page, @root, 8) && restored.items[0].parent == 0 && restored.revision == 2
+}
+
+machine handler(
+    shelf: @|packages|::Shelf
+) -> bool
+    terminates?
+{
+    mutable c: |cabinet|::Cabinet;
+    mutable root: |snapshot|::Image;
+    mutable apps: |packages|::Shelf;
+    let legacy: bool = |disk|::handler(@root, 0, shelf) == 0;
+    c.role = 6;
+    |disk|::reference(@mutable root, @c, 0);
+    // The installed CXE requires storage. A Files client must be able to
+    // bind with interaction alone. Build a separate fixture with optional
+    // storage, and never mutate the owner's package.
+    let missing: bool = |disk|::handler(@root, 0, @apps) == 0 && |disk|::handler(@root, 0, shelf) == 0;
+    clone(@mutable apps.items[1], @shelf.items[1], 0);
+    apps.items[1].length = 8400;
+    apps.items[1].bytes[8264] = 0;
+    let saved: bool = |disk|::handler(@root, 0, @apps) == 6 && |disk|::handler(@root, 1, @apps) == 0;
+    c.role = 5;
+    |disk|::reference(@mutable root, @c, 0);
+    let incompatible: bool = |disk|::handler(@root, 0, shelf) == 0;
+    c.role = 7;
+    |disk|::reference(@mutable root, @c, 0);
+    legacy && missing && saved && incompatible && |disk|::handler(@root, 0, shelf) == 0
+    machine clone(
+        to: @mutable |packages|::Package,
+        from: @|packages|::Package,
+        i: u64
+    )
+        terminates?
+    {
+        transition i < 8400 {
+            true -> {
+                to.bytes[i] = from.bytes[i];
+                transition {
+                    _ -> clone(to, from, i + 1)
+                }
+            },
+            false -> {}
+        }
+    }
+}

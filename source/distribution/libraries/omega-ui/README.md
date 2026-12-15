@@ -1,12 +1,12 @@
 # Omega UI
 
-Cathedral's canonical immediate-mode UI library written in Omega; see [Cathedral build and usage guide](../../../../tools/omega-ui/README.md) and the standalone demo in `source/distribution/applications/omega-ui/`. Run commands below from the Cathedral root.
+Cathedral's canonical immediate-mode UI library written in Omega; see [Cathedral build and usage guide](../../../../wiki/tools/hosted/ui.md) and the standalone demo in `source/distribution/applications/omega-ui/`. Run commands below from the Cathedral root.
 
 The library (`src/`) provides a bounded box tree, two-pass layout, input handling, controls, text storage, themes, docking, and software drawing. The Windows adapter adds font measurement, text editing, and cached bitmap drawing while apps own their windows. The Windows gallery (`examples/gallery/`, built to `build/omega-ui/gallery/omega-program.exe`) showcases controls, tasks, virtual lists, waveforms, typography, themes, docking, and a command palette; the headless suite checks the core library without a window.
 
 ## Build and test
 
-Follow the compiler setup in [Cathedral UI guide](../../../../tools/omega-ui/README.md#build). All tools share compiler lookup (`--compiler`, `OMEGA_BIN`, checkout-local compiler, then PATH) and record the chosen binary's hash in `build/omega-ui/compiler.json`.
+Follow the compiler setup in [Cathedral UI guide](../../../../wiki/tools/hosted/ui.md#build). All tools share compiler lookup (`--compiler`, `OMEGA_BIN`, checkout-local compiler, then PATH) and record the chosen binary's hash in `build/omega-ui/compiler.json`.
 
 ```text
 python tools/omega-ui/dev.py review --project headless_test
@@ -77,7 +77,7 @@ Core modules: `src/main.omg` (lifecycle), `context.omg` (layout/input), `widgets
 Run Python tool tests:
 
 ```sh
-python -m unittest discover -s tools/omega-ui -p "test_*.py"
+python -m unittest discover -s tools/hosted/ui -p "test_*.py"
 ```
 
 ## Undo for bounded byte editors

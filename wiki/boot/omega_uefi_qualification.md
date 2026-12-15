@@ -116,7 +116,7 @@ FX ready
 
 On the same compiler (`23cc6c4c6a`):
 - `python3 tools/boot-harness/policy_test.py` passed all 8/8 hosted boot policy suites (including the 9-layout `storage-layout` canary covering `WxTablePoolStorage` 196,608 B / align 4096) in both Psi (`Psi exit 0`) and native `linux_x86_64`.
-- `python3 -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 29/29 (including `test_wx_report_requires_complete_ordered_activation`).
+- `python3 -m unittest discover -s tools/hosted/boot -p "test_*.py"` passed 29/29 (including `test_wx_report_requires_complete_ordered_activation`).
 - `python3 tools/source-layout/check.py` passed (`630 Omega and 36 Rust package edges`).
 - `cargo test --locked` inside `source-rs/` passed.
 
@@ -203,7 +203,7 @@ FX ready
 On the same compiler (`23cc6c4c6a`):
 - `python3 tools/boot-harness/run.py --firmware-arrival --timeout 20` passed (`EFI_NOT_READY`).
 - `python3 tools/boot-harness/policy_test.py` passed all 8/8 hosted boot policy suites (`root-geometry`, `paging-profile`, `firmware-root`, `table-walk`, `table-clone`, `handoff-storage`, `inactive-tables`, `storage-layout`) in both Psi (`Psi exit 0`) and native `linux_x86_64`.
-- `python3 -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 28/28 (including `test_fx_report_requires_complete_ordered_round_trip`).
+- `python3 -m unittest discover -s tools/hosted/boot -p "test_*.py"` passed 28/28 (including `test_fx_report_requires_complete_ordered_round_trip`).
 - `python3 tools/source-layout/check.py` passed (`630 Omega and 36 Rust package edges`).
 - `cargo test --locked` inside `source-rs/` passed (all host Rust policy and contract tests green).
 
@@ -280,7 +280,7 @@ Segments ready
 
 On the same compiler (`15bfb948b0`):
 - `tools/ports/kernel-memory` (including positive and negative twins for `pe_image_parse_header`) passed both Psi (`Psi exit 0`) and native `linux_x86_64` execution.
-- `python3 -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 27/27.
+- `python3 -m unittest discover -s tools/hosted/boot -p "test_*.py"` passed 27/27.
 - `python3 tools/source-layout/check.py` passed (`630 Omega and 43 Rust package edges`).
 
 ## Live GOP framebuffer discovery and full-map reclaiming `FrameAllocator`, 2026-12-05 UTC
@@ -362,7 +362,7 @@ Segments ready
 On the same compiler (`15bfb948b0`):
 - `python3 tools/boot-harness/run.py --firmware-arrival --timeout 20` passed (`EFI_NOT_READY`).
 - All eight hosted boot policy fixtures (`python3 tools/boot-harness/policy_test.py`) passed both Psi (`Psi exit 0`) and native `linux_x86_64` execution, including the updated 65,656-byte `storage-layout` and v2 framebuffer `handoff-storage` checks.
-- `python3 -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 26/26.
+- `python3 -m unittest discover -s tools/hosted/boot -p "test_*.py"` passed 26/26.
 - `python3 tools/source-layout/check.py` passed (`630 Omega and 43 Rust package edges`).
 - `cargo test --locked` in `source-rs/` passed.
 
@@ -444,14 +444,14 @@ Segments ready
 On the same compiler (`f922325d1485b`):
 - `python tools/boot-harness/run.py --firmware-arrival --timeout 20` passed (`EFI_NOT_READY`).
 - All eight hosted boot policy fixtures (`python tools/boot-harness/policy_test.py`) passed both Psi (`Psi exit 0`) and native `windows_x86_64` execution.
-- `python -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 25/25.
+- `python -m unittest discover -s tools/hosted/boot -p "test_*.py"` passed 25/25.
 - `python tools/source-layout/check.py` passed (`629 Omega and 43 Rust package edges`, down from 630 after removing the legacy `contracts/uefi/firmware` edge from `source/kernel/boot/uefi/build.omg`).
 - `cargo test -j 6 --locked` in `source-rs/` passed.
 
 ## Direct `uefi_x86_64::PhysicalEntry` on current Omega, 2026-12-04 UTC
 
 Omega `5c002ccf75663b89d55b87967f5bd4f639aa236d` (including `CathedralOS/Omega#8492`)
-built the migrated [firmware-arrival fixture](../../tools/boot-harness/firmware-arrival/main.omg)
+built the migrated [firmware-arrival fixture](../../tools/hosted/boot/firmware-arrival/main.omg)
 bound directly to `uefi_x86_64::PhysicalEntry` (no `UefiPhysicalEntry` adapter or dummy
 `ProgramEntry` continuation) as a 4,096-byte x86-64 PE32+ EFI application (SHA-256:
 `9d1d47aea52e616fd713ef6d6232876e214ac1485a864e89568e5d7d41c78fc6`).
@@ -488,7 +488,7 @@ and `system_table.boot_services` into checked views accepted by `FunctionFieldBi
 ## Physical entry on current Omega, 2026-11-28 UTC
 
 Omega `115110a7f27762f672e95686aca36d03cfb464f6` built the
-[firmware-arrival fixture](../../tools/boot-harness/firmware-arrival/main.omg)
+[firmware-arrival fixture](../../tools/hosted/boot/firmware-arrival/main.omg)
 as a 4,096-byte x86-64 PE32+ EFI application (SHA-256:
 `c0285cd271338b08b1faa6b1dfc8aced5ddc94f02e08ae05a2a1681fdfec2005`).
 QEMU 10.0.13 booted that image on Q35 with one CPU using OVMF (code SHA-256:
@@ -596,7 +596,7 @@ and resume, `whole-program-inspection-r2`, `environment-reviewed-r19-root`,
 `uefi-undisturbed-r25`, `uefi-observed-r27`, and the root runtime readback.
 Archived runtime bytes were rehashed against their original records. Later doc
 edits change no executed source. The
-[normal harness](../../tools/boot-harness/README.md) keeps its malformed,
+[normal harness](../tools/hosted/boot.md) keeps its malformed,
 missing, and out-of-order output checks; earlier static and native failure
 controls keep their identities and limits below.
 
@@ -720,7 +720,7 @@ source/package reviews. Five older timer/entry prototype edits were present in
 the tree but sit outside this boot's import/call closure. The first update
 caught an unqualified namespace use (fixed), and the first fresh build ran out
 of disk space before booting (kept separate from the retry). Replay follows the
-[boot harness guide](../../tools/boot-harness/README.md).
+[boot harness guide](../tools/hosted/boot.md).
 
 The separate compiler CPU test ran eight calls checking selectors, full-width
 FS/GS bases, kernel GS base, stack, registers, flags, and adjacent memory;
@@ -768,7 +768,7 @@ in order, ending with `GDT checked` and `TSS checked`.
   `33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a`.
   Harness exit: `0`.
 
-Replay uses the [boot harness](../../tools/boot-harness/README.md) with that
+Replay uses the [boot harness](../tools/hosted/boot.md) with that
 compiler and `--timings --smoke`. Local evidence lives in
 `build/timer-task-state-integration/boot-v4-r3/` (`result.json`, `boot.log`,
 `boot/run-89k95nta/serial.log`, plus `kernel-update-v4-r1.json` beside it);
@@ -923,7 +923,7 @@ Local raw records live in the Omega worktree's
 `build/cathedral-published-boot-evidence.json`,
 `build/cathedral-final-update.json`, and
 `build/cathedral-final-acceptance.json` (not tracked in Git). See the
-[harness guide](../../tools/boot-harness/README.md) for replay instructions.
+[harness guide](../tools/hosted/boot.md) for replay instructions.
 
 ## Earlier corroborating run
 

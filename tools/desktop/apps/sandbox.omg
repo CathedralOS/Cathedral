@@ -1,0 +1,229 @@
+// Interactive preview of one independent file. This overlay has no workspace
+// session, file handle, persistent storage or callback into a linked app.
+use {engine}/services/volume.omg;
+use {engine}/state.omg as cpu;
+use {engine}/process.omg as runner;
+use {engine}/services/objects.omg;
+use {matrix}/children/configuration/placement.omg;
+use {services}/types.omg;
+use programs/image.omg;
+use programs/requirements.omg;
+use windows/screen.omg;
+use workspace/controls.omg;
+
+public data Preview {
+    visible: bool;
+    scratch: bool;
+    refused: bool;
+    overflow: bool;
+    down: bool;
+    child: |runner|::Process;
+}
+
+public machine start(
+    p: @mutable Preview,
+    program: @|image|::Program,
+    scratch: bool,
+    restart: bool
+)
+    terminates?
+{
+    let binding: |types|::Binding = |requirements|::resolve(@program.requirements, scratch);
+    let enabled: bool = scratch && (binding.mask & |types|::STORAGE) != 0;
+    let empty: |volume|::Volume;
+    let files: |volume|::Volume = match enabled && p.visible && !p.refused && restart && p.scratch {
+        true -> p.child.session.storage.scope.volume,
+        false -> empty
+    };
+    p.scratch = scratch;
+    p.visible = true;
+    p.refused = binding.status != 0 || (binding.mask & |types|::INTERACTION) == 0;
+    p.overflow = false;
+    p.down = false;
+    p.child.state = |runner|::EMPTY;
+    transition !p.refused && |cpu|::load_mapped(@mutable p.child.machine_state, @program.geometry, @program.bytes[..]) {
+        true -> {
+            |runner|::start(@mutable p.child, 320, 200);
+            p.child.session.storage.enabled = enabled;
+            p.child.session.storage.scope.volume = files;
+        },
+        false -> {
+            p.refused = true;
+        }
+    }
+}
+
+public machine active(
+    p: @Preview
+) -> bool {
+    p.visible && p.child.state == |runner|::ACTIVE
+}
+
+public machine step(
+    p: @mutable Preview
+) -> bool
+    terminates?
+{
+    let frames: u64 = p.child.view.frames;
+    let images: u64 = p.child.view.images;
+    let paint: bool = p.child.view.painted;
+    |runner|::slice(@mutable p.child, 24000);
+    p.child.state != |runner|::ACTIVE || frames != p.child.view.frames || images != p.child.view.images || paint != p.child.view.painted
+}
+
+public machine deliver(
+    p: @mutable Preview,
+    kind: u64,
+    code: u64,
+    arg: u64
+) -> bool {
+    let x: u64 = arg & 65535;
+    let y: u64 = (arg >> 16) & 65535;
+    let inside: bool = x >= 80 && x < 720 && y >= 94 && y < 494;
+    transition {
+        kind == 513 && inside -> {
+            p.down = true;
+            transition {
+                _ -> queue(p, 0x100000101, (x -| 80) / 2, (y -| 94) / 2)
+            }
+        },
+        kind == 514 && p.down -> {
+            p.down = false;
+            transition {
+                _ -> queue(p, 0x100000001, (x -| 80) / 2, (y -| 94) / 2)
+            }
+        },
+        (kind == 256 || kind == 257) && code > 0 -> {
+            let action: u64 = match {
+                kind == 257 -> 0,
+                (arg & 0x40000000) != 0 -> 2,
+                _ -> 1
+            };
+            transition {
+                _ -> queue(p, 2, code, action)
+            }
+        },
+        _ -> (kind == 15)
+    }
+}
+machine queue(
+    p: @mutable Preview,
+    kind: u64,
+    a: u64,
+    b: u64
+) -> bool {
+    transition |runner|::input(@mutable p.child, kind, a, b) {
+        true -> (false),
+        false -> {
+            p.overflow = p.child.state == |runner|::ACTIVE;
+            true
+        }
+    }
+}
+const WHITE: u64 = 0xe5eef9;
+const BLUE: u64 = 0x83cfef;
+const MUTED: u64 = 0xa9bdd5;
+const GREEN: u64 = 0x76e0bb;
+const GOLD: u64 = 0xffbb59;
+
+public machine draw(
+    s: @mutable |screen|::Screen,
+    p: @Preview
+)
+    terminates?
+{
+    s.area = |placement|::Rectangle { x: 0, y: 0, width: 800, height: 640 };
+    |screen|::fill(s, 0, 0, 800, 600, 0x101827);
+    |screen|::fill(s, 0, 600, 800, 40, 0x19283c);
+    |controls|::text_at(s, 28, 26, "CATHEDRAL  /  X64 PREVIEW", WHITE);
+    match p.scratch && !p.refused && p.child.session.storage.enabled {
+        true -> |controls|::text_at(s, 466, 26, "STORAGE  /  MEMORY ONLY", GOLD),
+        false -> |controls|::text_at(s, 514, 26, "TEMPORARY  /  NO DISK", GOLD)
+    };
+    |screen|::fill(s, 78, 92, 644, 404, 0x425876);
+    |screen|::fill(s, 80, 94, 640, 400, 0x19283c);
+    match {
+        p.refused -> {
+            |controls|::text_at(s, 112, 251, "PROGRAM NEEDS OTHER SERVICES", GOLD);
+            match p.scratch {
+                true -> |controls|::text_at(s, 112, 293, "ONLY INTERACTION AND STORAGE AVAILABLE", WHITE),
+                false -> |controls|::text_at(s, 112, 293, "ESC THEN F9 TO OFFER MEMORY STORAGE", WHITE)
+            };
+            |controls|::text_at(s, 112, 335, "ESC THEN F2 TO CHECK SERVICE REQUESTS", MUTED);
+        },
+        p.child.state == |runner|::EXITED -> {
+            |controls|::text_at(s, 296, 255, "PROGRAM CLOSED", WHITE);
+            |controls|::text_at(s, 212, 302, "F5 TO RESTART  /  ESC TO RETURN", BLUE);
+        },
+        p.child.view.painted -> {
+            |screen|::fill(s, 80, 94, 640, 400, p.child.view.color);
+            let x: u64 = p.child.view.indicator.x;
+            let y: u64 = p.child.view.indicator.y;
+            let w: u64 = p.child.view.indicator.width;
+            let h: u64 = p.child.view.indicator.height;
+            match x < 320 && y < 200 && w > 0 && w <= 320 -| x && h <= 200 -| y {
+                true -> |screen|::fill(s, 80 +| x *| 2, 94 +| y *| 2, w *| 2, h *| 2, p.child.view.indicator.color),
+                false -> {}
+            };
+            layers(s, p, 0);
+        },
+        _ -> |controls|::text_at(s, 278, 278, "WAITING FOR A FRAME", MUTED)
+    };
+    match {
+        p.refused -> |controls|::text_at(s, 80, 530, "NOT STARTED", GOLD),
+        p.overflow -> |controls|::text_at(s, 80, 530, "INPUT QUEUE FULL  /  SOME EVENTS DROPPED", GOLD),
+        p.child.state == |runner|::PARKED -> |controls|::text_at(s, 80, 530, "READY FOR INPUT", GREEN),
+        p.child.state == |runner|::ACTIVE -> |controls|::text_at(s, 80, 530, "RUNNING", BLUE),
+        p.child.state == |runner|::EXITED -> {},
+        p.child.state == |runner|::LIMIT -> |controls|::text_at(s, 80, 530, "STOPPED  /  INSTRUCTION LIMIT", GOLD),
+        p.child.machine_state.status == |cpu|::TRAP -> |controls|::text_at(s, 80, 530, "STOPPED  /  UNSUPPORTED SERVICE", GOLD),
+        _ -> |controls|::text_at(s, 80, 530, "STOPPED  /  INSTRUCTION OR MEMORY FAULT", GOLD)
+    };
+    match p.scratch && p.child.session.storage.enabled && !p.refused {
+        true -> |controls|::text_at(s, 80, 564, "F5 KEEPS SAVES   /   F7 AND ESC CLEAR THEM", MUTED),
+        false -> {}
+    };
+    |controls|::text_at(s, 28, 614, "F5  RESTART", BLUE);
+    |controls|::text_at(s, 236, 614, "F7  RELOAD FILE", BLUE);
+    |controls|::text_at(s, 592, 614, "ESC  STOP", WHITE);
+}
+machine layers(
+    s: @mutable |screen|::Screen,
+    p: @Preview,
+    i: u64
+)
+    terminates?
+{
+    transition i < 8 {
+        true -> {
+            paint(s, @p.child.view.layers[i], 0);
+            transition {
+                _ -> layers(s, p, i + 1)
+            }
+        },
+        false -> {}
+    }
+}
+machine paint(
+    s: @mutable |screen|::Screen,
+    layer: @|objects|::Layer,
+    i: u64
+)
+    terminates?
+{
+    let w: u64 = layer.width;
+    transition w > 0 && i < |objects|::PIXELS && i < w *| layer.height {
+        true -> {
+            let x: u64 = layer.x +| (i % w);
+            let y: u64 = layer.y +| (i / w);
+            match x < 320 && y < 200 {
+                true -> |screen|::fill(s, 80 +| (x *| 2), 94 +| (y *| 2), 2, 2, layer.pixels[i] as u64),
+                false -> {}
+            };
+            transition {
+                _ -> paint(s, layer, i + 1)
+            }
+        },
+        false -> {}
+    }
+}

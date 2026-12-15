@@ -35,13 +35,13 @@ original name. Both object identities and values are checked after rebinding.
 An insertion under a missing level must leave both arena counts unchanged.
 
 ```sh
-omega --target linux_x86_64 --build-dir build/acpi-native tools/acpi-operator-canary/build.omg
+omega --target linux_x86_64 --build-dir build/acpi-native tools/checks/acpi/operator/build.omg
 build/acpi-native/omega-program
 ```
 
 ## Native static loader verification
 
-The [loader canary](../../../../../tools/acpi-loader-canary/main.omg) loads
+The [loader canary](../../../../../tools/checks/acpi/loader/main.omg) loads
 `Name (VAL0, One)` from an initialized byte array and looks up its integer in
 the resulting namespace. A truncated second declaration reports its byte
 offset and returns the original namespace. A zero term budget returns
@@ -50,7 +50,7 @@ definition path, flags, source unit and exact body span. A later truncated
 declaration rolls back both the method and its observation.
 
 ```sh
-omega --target linux_x86_64 --build-dir build/acpi-loader tools/acpi-loader-canary/build.omg
+omega --target linux_x86_64 --build-dir build/acpi-loader tools/checks/acpi/loader/build.omg
 build/acpi-loader/omega-program
 ```
 
@@ -92,7 +92,7 @@ reference counts, mutation tokens and arbitrary host callbacks are omitted.
 The [source inventory](../inventory.json) maps the five module exports
 and distinguishes the three string matches from actual declarations.
 
-The [OWNERS test](../../../../../tools/acpi-method-canary/object_ownership.omg)
+The [OWNERS test](../../../../../tools/checks/acpi/method/objects/object_ownership.omg)
 uses iASL 20250404 without optimizations. At both DSDT revisions ACPICA and
 Omega read 0x22 through VIEW, write 0x5a through a BufferField, then read
 0x5a through the original, alias and Package. A separate Omega snapshot
@@ -338,7 +338,7 @@ bounds, and DataTableRegion with three literal String identifiers. It records
 the complete DataTableRegion declaration span in the enclosing scope. The
 bound Program handles identifier expressions that require evaluation. Lookup consumes the whole
 term list and returns an empty span on failure, including a duplicate Name
-for the requested path. The [q35 routing check](../../../../../tools/edu-register-canary/README.md#check-the-raw-routing-package)
+for the requested path. The [q35 routing check](../../../../tools/checks/devices/edu-register.md#check-the-raw-routing-package)
 uses this subset to locate a package in the full DSDT.
 
 
@@ -357,7 +357,7 @@ inside the named object. The test Buffer contains a decoy Name(TAIL, One).
 The reader finds the actual TAIL and the method following it. A truncated
 count or an unsupported count expression stops the static lookup. The special If(Zero)
 External metadata envelope still accepts only External declarations.
-[Scanner fixture](../../../../../tools/edu-register-canary/static_package_checks.omg)
+[Scanner fixture](../../../../../tools/checks/devices/edu-register/namespace/static_package_checks.omg)
 
 ACPIExec 20250404 returned 42 from TAIL and "item" from PICK in the 57-byte
 TermList. Adding it to a captured q35 DSDT produced an 8,372-byte checksummed
@@ -377,7 +377,7 @@ The static reader consumes CreateBitField, CreateByteField, CreateWordField,
 CreateDWordField and CreateQWordField with a named backing object and a
 constant index. It records each destination in its declaring scope. The
 bounded loader checks the backing type and the bit range when installing
-the field. [Scanner fixture](../../../../../tools/edu-register-canary/static_buffer_field_checks.omg)
+the field. [Scanner fixture](../../../../../tools/checks/devices/edu-register/namespace/static_buffer_field_checks.omg)
 
 In an 8,433-byte variation of the captured q35 DSDT, inserting all five
 declarations before the firmware TermList preserved GSI 21, 22 and 16 for
@@ -390,7 +390,7 @@ The reader also recognizes CreateField with a named Buffer and literal bit
 offset and length. An 8,530-byte q35 DSDT variation containing this form
 preserved GSI 21 for device 1 and GSI 16 for device 25. The bounded loader
 rejects zero-length and out-of-range fields before publishing their names.
-[Variable field methods](../../../../../tools/acpi-method-canary/README.md#variable-width-buffer-fields)
+[Variable field methods](../../../../tools/checks/acpi/method.md#variable-width-buffer-fields)
 
 All six forms can also take an inline Buffer with a literal size. The static
 scanner inspects the size inside PkgLength and skips the initializer bytes
@@ -398,13 +398,13 @@ before parsing the index and destination. A Name encoding in those bytes
 cannot introduce a binding. The bounded loader allocates a backing Buffer
 and binds only the field. If the field is out of range, the namespace is full,
 or the destination's parent is missing, the declaration releases its temporary
-backing object. [Loader cases](../../../../../tools/acpi-loader-canary/inline_buffer_fields.omg)
+backing object. [Loader cases](../../../../../tools/checks/acpi/loader/inline_buffer_fields.omg)
 
 ### Alias source lookup
 
 The loader searches from the declaring scope for a bare source NameSeg. An
 explicit parent prefix or absolute path selects its exact scope. The alias
-retains the source object ID. The [native loader fixture](../../../../../tools/acpi-loader-canary/alias_sources.omg)
+retains the source object ID. The [native loader fixture](../../../../../tools/checks/acpi/loader/namespace/alias_sources.omg)
 uses an ACPICA 20250404 SSDT with nested Devices. ACPICA returned 0x11 for
 the inherited source, 0x22 for the shadowing source and 0x11 for the explicit
 grandparent. Removing the root name makes the load fail atomically.
@@ -418,18 +418,18 @@ surrounding scope. An External describes an object defined elsewhere and
 creates no local binding. Each declaration consumes scanner fuel. A dynamic
 predicate or a different opcode inside the block returns UnsupportedSyntax.
 
-The [native fixture](../../../../../tools/edu-register-canary/static_external_checks.omg)
+The [native fixture](../../../../../tools/checks/devices/edu-register/namespace/static_external_checks.omg)
 contains two Externals, one Device and one two-argument method. ACPICA
 20250404 evaluated READ to 42. The full-table reader located the same
 integer and found no local binding for the external Device. The
-[canonical loader fixture](../../../../../tools/acpi-loader-canary/externals.omg)
+[canonical loader fixture](../../../../../tools/checks/acpi/loader/namespace/externals.omg)
 retains both imported paths, types and arities and loads the following local
 declarations. Invalid arity, an executable statement in the block or exhausted
 work rolls back the entire load.
 
 ### Reopening an existing scope
 
-The [native loader canary](../../../../../tools/acpi-loader-canary/scope_reopen.omg)
+The [native loader canary](../../../../../tools/checks/acpi/loader/namespace/scope_reopen.omg)
 loads a 131-byte term list assembled with ACPICA 20250404 and `iasl -oa`.
 A Device reopens its enclosing hub by a bare NameSeg. A nested Device defines
 a nearer hub and reopens that one. Two explicit parent prefixes select the
@@ -456,21 +456,21 @@ through an enclosing Buffer alias read 0x22 from the final byte. Methods in
 the root and device scopes returned ObjectType 14 in both interpreters.
 An offset at the end, Ones as a byte index, a Local used as an offset, and
 a truncated declaration all left the initial namespace intact.
-[Method fixture](../../../../../tools/acpi-method-canary/static_buffer_fields.omg)
+[Method fixture](../../../../../tools/checks/acpi/method/fields/buffers/static_buffer_fields.omg)
 
 ## Pinned object and path tests
 
 All five object tests from the pinned Rust crate run through the same public
 integer and bit-copy helpers used by the executor. They cover the exact
 five-byte copy result, little-endian buffer conversion, and a 36-bit field
-truncated to 32 bits or retained at 64 bits. [Object fixtures](../../../../../tools/acpi-operator-canary/pinned_objects.omg)
+truncated to 32 bits or retained at 64 bits. [Object fixtures](../../../../../tools/checks/acpi/operator/pinned/pinned_objects.omg)
 
 The four cases in upstream `tests/namespace_paths.rs` exercise relative
 inputs to insert, get, alias, level creation, level removal, resolution and
 search. The positive case stores seven under an absolute path and resolves a
 relative `_STA` under `\_SB.DEV0`. Extra controls search for a level past a
 plain object with the same name, select the nearest level when it exists, and
-check lookup after level removal. [Namespace fixtures](../../../../../tools/acpi-operator-canary/pinned_paths.omg)
+check lookup after level removal. [Namespace fixtures](../../../../../tools/checks/acpi/operator/pinned/pinned_paths.omg)
 
 `namespace_levels.search_for_level` validates the starting scope and bounded
 path representation. A single relative segment searches ancestor levels.
@@ -493,7 +493,7 @@ check invalid segments and error ordering for relative scopes. The aggregate
 and AML source inventories cover all 52 anchors in the pinned namespace file.
 Five of these describe the Rust host's Unicode tree printer. The predefined
 namespace still needs host compatibility choices and a global lock provider.
-[Construction checks](../../../../../tools/acpi-loader-canary/namespace_construction.omg)
+[Construction checks](../../../../../tools/checks/acpi/loader/namespace/namespace_construction.omg)
 
 ## Containing namespace levels
 
@@ -505,7 +505,7 @@ namespace. Root and relative object names return explicit errors.
 The native loader and pinned Rust namespace agree on root and nested
 successes and on missing parents at three depths. The native checks also
 confirm that a failed insertion preserves both arena counts.
-[Parent-level cases](../../../../../tools/acpi-loader-canary/parent_levels.omg)
+[Parent-level cases](../../../../../tools/checks/acpi/loader/namespace/parent_levels.omg)
 
 ## Component path normalization
 
@@ -524,7 +524,7 @@ with and without an initial Root. Each normalized path or underflow result
 matches the pinned Rust implementation. Separate controls check the 16th and
 17th segments, misplaced Root, invalid NameSeg and input work limit. Namespace
 and routing callers share the single-unqualified-segment search predicate.
-[Component operations](../../../../../source/platform/libraries/acpi/aml/namespace/path_components.omg) · [Oracle values and controls](../../../../../tools/acpi-loader-canary/component_names.omg)
+[Component operations](../../../../../source/platform/libraries/acpi/aml/namespace/path_components.omg) · [Oracle values and controls](../../../../../tools/checks/acpi/loader/namespace/component_names.omg)
 
 ### Namespace level traversal
 
@@ -539,7 +539,7 @@ the full order and independently prunes the root, two interior levels and
 a sibling subtree. All five sequences match the pinned Rust
 `Namespace::traverse`. A stale index, an invalid path and a count exceeding
 the namespace limit produce explicit failures.
-[Traversal fixtures](../../../../../tools/acpi-loader-canary/level_walk.omg)
+[Traversal fixtures](../../../../../tools/checks/acpi/loader/namespace/level_walk.omg)
 
 ## Opcode vocabulary
 
@@ -556,14 +556,14 @@ and all 256 LNot lookaheads at a nonzero offset, plus an empty input.
 The success masks, token classes, values and consumed lengths come from
 the pinned Rust MethodContext::opcode running on those streams. This
 lexical coverage applies independently of whether a method can execute
-a recognized instruction. [Loader cases](../../../../../tools/acpi-loader-canary/wire_tokens.omg)
+a recognized instruction. [Loader cases](../../../../../tools/checks/acpi/loader/names/wire_tokens.omg)
 
 ## Pinned namespace regression tests
 
 The relative-path API tests exercise five namespace operations, both upward
 searches and scope-first resolution. The absolute controls insert and read
 the Integer 7 and resolve `_STA` under `\_SB.DEV0`.
-[Native path checks](../../../../../tools/acpi-operator-canary/pinned_paths.omg)
+[Native path checks](../../../../../tools/checks/acpi/operator/pinned/pinned_paths.omg)
 
 The two original `tests/name_search.rs` DSDTs each contain 84 bytes. One
 declares `\RAMX` inside the device and uses the relative name `RAMX` in
@@ -571,7 +571,7 @@ its Field declaration. The other declares the region at the root and
 names `\RAMX` explicitly in the device. Both install `\AMW0.WFUN` as a
 32-bit field at bit zero of the same SystemMemory range, base 0x1000 and
 length 0x100. The native loader checks the region object ID directly.
-[Field bindings](../../../../../tools/acpi-loader-canary/pinned_name_search.omg) · [Fixture hashes](../test-scenarios.json)
+[Field bindings](../../../../../tools/checks/acpi/loader/names/pinned_name_search.omg) · [Fixture hashes](../test-scenarios.json)
 
 ## NameString wire forms
 
@@ -584,4 +584,4 @@ maximum 16 parent prefixes. MultiName counts range from one through 16.
 Truncating the last segment fails at all 72 nonempty names. For a zero-count
 MultiName the Rust parser accepts an empty path. Cathedral reports BadEncoding
 at the count under the ACPI SegCount range of 1 through 255.
-[Wire fixtures](../../../../../tools/acpi-operator-canary/wire_names.omg)
+[Wire fixtures](../../../../../tools/checks/acpi/operator/namespace/wire_names.omg)

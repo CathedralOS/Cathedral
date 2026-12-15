@@ -181,7 +181,7 @@ transfer. This distinguishes two otherwise identical selector writes.
 In the original bank-fields method, the first Store selects bank zero with
 a byte write at 0x40000, then requests a word write of 0xa55a at 0x40006.
 A method-private example selects through SystemIO and stores to SystemMemory.
-[Bank transfer](../../../../../source/platform/libraries/acpi/pipeline/fields/bank_store_pass.omg) · [Completion checks](../../../../../tools/acpi-method-canary/bank_store_transfers.omg)
+[Bank transfer](../../../../../source/platform/libraries/acpi/pipeline/fields/bank_store_pass.omg) · [Completion checks](../../../../../tools/checks/acpi/method/fields/transfers/bank_store_transfers.omg)
 
 ## IndexField read completions
 
@@ -198,7 +198,7 @@ test selects through SystemIO and reads a DWord register in SystemMemory.
 Its 72-bit register variant reads all three native words before selecting
 the next index. Replies carry the outer datum number so a delayed reply for
 the same physical register cannot advance a later selection.
-[IndexField reader](../../../../../source/platform/libraries/acpi/pipeline/fields/index_field_read.omg) · [Native checks](../../../../../tools/acpi-method-canary/index_read_transfers.omg)
+[IndexField reader](../../../../../source/platform/libraries/acpi/pipeline/fields/index_field_read.omg) · [Native checks](../../../../../tools/checks/acpi/method/fields/transfers/index_read_transfers.omg)
 
 ## IndexField Store completions
 
@@ -216,7 +216,7 @@ Further cases use a four-bit data register, separate SystemIO and SystemMemory
 registers, and a 72-bit DataName receiving an eight-byte Buffer at either AML
 Integer width. Each reply identifies the register stage, outer operation
 serial and native request. A provider refusal terminates the active pass.
-[IndexField Store](../../../../../source/platform/libraries/acpi/pipeline/fields/index_store_pass.omg) · [Native sequences](../../../../../tools/acpi-method-canary/index_store_transfers.omg)
+[IndexField Store](../../../../../source/platform/libraries/acpi/pipeline/fields/index_store_pass.omg) · [Native sequences](../../../../../tools/checks/acpi/method/fields/transfers/index_store_transfers.omg)
 
 ## BankField read completions
 
@@ -230,13 +230,13 @@ The pinned C field uses a byte selector and reads a word at 0x40006.
 The method-private fixture uses a SystemIO selector and a SystemMemory
 payload. Its 72-bit variant selects the same bank before each of five
 WordAcc reads and returns exactly nine bytes.
-[BankField reader](../../../../../source/platform/libraries/acpi/pipeline/fields/bank_field_read.omg) · [Native completions](../../../../../tools/acpi-method-canary/bank_read_transfers.omg)
+[BankField reader](../../../../../source/platform/libraries/acpi/pipeline/fields/bank_field_read.omg) · [Native completions](../../../../../tools/checks/acpi/method/fields/transfers/bank_read_transfers.omg)
 
 ## Indirect fields inside running methods
 
-The [native method suite](../../../../../tools/acpi-method-canary/indirect_field_traces.omg)
+The [native method suite](../../../../../tools/checks/acpi/method/fields/buffers/indirect_field_traces.omg)
 runs the original BankField and five IndexField methods with both AML Integer
-widths. An [explicit handler](../../../../../tools/acpi-method-canary/indirect_words.omg)
+widths. An [explicit handler](../../../../../tools/checks/acpi/method/fields/buffers/indirect_words.omg)
 checks each selector and data transfer against the next expected access.
 A missing payload after the selector leaves the method unresolved. These
 fixtures use single-pass Stores and grant no access to physical registers.

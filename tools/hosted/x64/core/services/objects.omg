@@ -1,0 +1,116 @@
+// One bounded staging allocation. Freeze removes guest write access before
+// an object can be attached. The compositor takes a snapshot before reply.
+use {contracts}/user.omg;
+use state.omg as cpu;
+use cpu/execute.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Object {
+    serial: u64;
+    pages: u64;
+    frozen: bool;
+    pending: u64;
+    destination: u64;
+}
+// One complete 16-page sealed image, at four bytes per pixel.
+public const PIXELS: u64 = 16384;
+public data Layer [copy] {
+    x: u64;
+    y: u64;
+    width: u64;
+    height: u64;
+    pixels: [u32; 16384];
+}
+
+public machine handle(
+    m: @mutable |cpu|::Cpu,
+    o: @mutable Object,
+    tx: u64
+) -> bool {
+    let op: u64 = m.regs[0];
+    let a: u64 = m.regs[7];
+    let b: u64 = m.regs[6];
+    let name: u64 = o.serial +| 32;
+    transition {
+        m.status != |cpu|::TRAP || m.regs[2] != 0 -> (false),
+        op == |user|::MEMORY_ALLOCATE && b == 0 && o.pages == 0 && a > 0 && a <= 16 && o.serial < 0x7fffffffffffff00 -> {
+            o.serial = o.serial +| 1;
+            o.pages = a;
+            o.frozen = false;
+            |cpu|::reset_buffer(m);
+            m.block = a *| 4096;
+            transition {
+                _ -> |execute|::reply(m, name +| 1)
+            }
+        },
+        op == |user|::MEMORY_RELEASE && a == 0 -> |execute|::reply(m, |user|::BAD_HANDLE),
+        o.pages == 0 -> (false),
+        op == |user|::IPC_SEND_MEMORY && a == tx && o.frozen && o.pending == 0 && |cpu|::permits(m, b, 24, |cpu|::READ) && |cpu|::input(m, b, 8) == 8 && |cpu|::input(m, b +| 8, 8) == name && |cpu|::input(m, b +| 16, 8) != 0 -> {
+            o.destination = tx;
+            o.pending = |cpu|::input(m, b +| 16, 8);
+            transition {
+                _ -> |execute|::reply(m, 8)
+            }
+        },
+        a != name || b != 0 -> (false),
+        op == |user|::MEMORY_PAGES -> |execute|::reply(m, o.pages),
+        !o.frozen && (op == |user|::MEMORY_ADDRESS || op == |user|::MEMORY_PRIVATE_ADDRESS) -> |execute|::reply(m, |cpu|::page_address(4)),
+        op == |user|::MEMORY_FREEZE && !o.frozen -> {
+            o.frozen = true;
+            m.block = 0;
+            transition {
+                _ -> |execute|::reply(m, 0)
+            }
+        },
+        op == |user|::MEMORY_UNMAP_OBJECT && o.frozen -> |execute|::reply(m, 0),
+        op == |user|::MEMORY_RELEASE && o.pending == 0 -> {
+            m.block = 0;
+            o.pages = 0;
+            o.frozen = false;
+            transition {
+                _ -> |execute|::reply(m, 0)
+            }
+        },
+        _ -> (false)
+    }
+}
+
+public machine retain(
+    layer: @mutable Layer,
+    m: @|cpu|::Cpu,
+    o: @Object,
+    frame: @[u64; 8]
+) -> bool {
+    let width: u64 = frame[5];
+    let height: u64 = frame[6];
+    let total: u64 = width *| height;
+    transition o.frozen && o.pending != 0 && width > 0 && height > 0 && width == frame[7] && total <= PIXELS && total *| 4 <= o.pages *| 4096 {
+        true -> {
+            layer.x = frame[3];
+            layer.y = frame[4];
+            layer.width = width;
+            layer.height = height;
+            copy(layer, m, total, 0);
+            true
+        },
+        false -> (false)
+    }
+    machine copy(
+        layer: @mutable Layer,
+        m: @|cpu|::Cpu,
+        total: u64,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(PIXELS)
+    {
+        transition i < PIXELS && i < total {
+            true -> {
+                layer.pixels[i] = |cpu|::pixel(m, i);
+                transition {
+                    _ -> copy(layer, m, total, i + 1)
+                }
+            },
+            false -> {}
+        }
+    }
+}

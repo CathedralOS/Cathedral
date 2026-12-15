@@ -13,16 +13,16 @@ enclosing operation, redirects control or leaves explicit work for a caller.
 The same turn limit covers nested calls. [Program](../../../../../../source/platform/libraries/acpi/pipeline/program.omg)
 also checks the returned graph.
 
-The [wire sweep](../../../../../../tools/acpi-loader-canary/wire_tokens.omg)
+The [wire sweep](../../../../../../tools/checks/acpi/loader/names/wire_tokens.omg)
 checks all 256 byte values alone and after 0x5b and 0x92.
-The [operation sweep](../../../../../../tools/acpi-method-canary/operation_shapes.omg)
+The [operation sweep](../../../../../../tools/checks/acpi/method/operators/control/operation_shapes.omg)
 checks fixed arities across the three code ranges and decodes one turn
 for each of the 64 fixed operations at both Integer widths. It verifies
 the original opcode position, next cursor, input and destination counts
 and Fatal's two immediate operands. A zero in this test table means
 the code has no fixed layout in operator_specs. Named calls, ObjectType,
 declarations and sized objects have separate dispatch paths. Semantic
-tests in the [method suite](../../../../../../tools/acpi-method-canary/main.omg)
+tests in the [method suite](../../../../../../tools/checks/acpi/method/main.omg)
 continue past this first turn.
 
 ## Historical baselines
@@ -37,7 +37,7 @@ preserves the earlier inputs and receipts.
 
 ## Method and table frames
 
-[Native frame checks](../../../../../../tools/acpi-method-canary/frame_contracts.omg)
+[Native frame checks](../../../../../../tools/checks/acpi/method/fixtures/frame_contracts.omg)
 exercise the bounded adaptation of [MethodContext and Block](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L2862-L3085).
 The complete [inventory](../../inventory.json) tracks this work separately
 from the historical integer-only snapshot below.
@@ -76,7 +76,7 @@ As in the pin's Operation and AmlError, this separates an operation
 from the reason it failed. Cathedral groups some object type failures
 as UnsupportedValue and reports routing and resource faults separately.
 
-In the [nested Divide test](../../../../../../tools/acpi-method-canary/operation_faults.omg),
+In the [nested Divide test](../../../../../../tools/checks/acpi/method/operators/control/operation_faults.omg),
 ACPIExec 20250404 reports opcode 0x78 at offset 3 inside FAIL.
 At both integer widths this is byte 16 of the TermList, with the cursor
 at byte 25 before the outer Add target. After GOOD sets the divisor
@@ -332,7 +332,7 @@ eight-level package to Debug. The other 27 outcomes in the original MAIN
 suite agree with their earlier observations. A separate DSDT checks an argument
 side effect, a package write, Divide, ToInteger, ObjectType and the region
 boundary. A second table executes Store and BreakPoint during module loading.
-[Executable fixtures](../../../../../../tools/acpi-method-canary/debug_output.omg)
+[Executable fixtures](../../../../../../tools/checks/acpi/method/operators/control/debug_output.omg)
 
 ## Event signals and waits
 
@@ -423,7 +423,7 @@ A successful private Acquire returns Integer zero. An unowned release,
 an ordering violation or a method exiting with one of its private mutexes
 held reports InvalidState. A fault or work limit discards the invocation's
 ownership records. The existing limits on turns, names and objects still
-apply. [Private mutex fixture](../../../../../../tools/acpi-method-canary/private_mutexes.omg)
+apply. [Private mutex fixture](../../../../../../tools/checks/acpi/method/synchronization/private_mutexes.omg)
 
 ACPICA and Cathedral return zero from the original 329-byte DSDT through
 an alias and a nested call. ACPICA rejects unowned release and descending
@@ -447,7 +447,7 @@ preserves its two-byte WordData timeout, including zero for a poll and
 The interpreter captures these values before a failed method or table load
 discards its namespace. A consumer can inspect the pending operation without
 acquiring a lock or retaining an object index into that namespace.
-[Public reporting](../../../../../../tools/acpi-method-canary/upstream/README.md#timing-and-fatal-service-requests) · [Mutex assertions](../../../../../../tools/acpi-method-canary/private_mutexes.omg)
+[Public reporting](../../../../../tools/checks/acpi/method-upstream.md#timing-and-fatal-service-requests) · [Mutex assertions](../../../../../../tools/checks/acpi/method/synchronization/private_mutexes.omg)
 
 ## Method-private Serialized calls
 
@@ -468,7 +468,7 @@ It rejected all three descending-level cases with AE_AML_MUTEX_ORDER.
 The pinned Rust interpreter returned 4 for GOOD, reported a Reference
 operand for RECU, and admitted the descending-level calls. Its recording
 handler observed the explicit Acquire and Release operations.
-[Native regression](../../../../../../tools/acpi-method-canary/private_serialized_methods.omg)
+[Native regression](../../../../../../tools/checks/acpi/method/synchronization/private_serialized_methods.omg)
 
 ## Computed result targets
 
@@ -485,7 +485,7 @@ an observable counter, an out-of-range package slot, and a Mid expression
 whose two-byte result writes one byte to a Buffer. The 32-bit and 64-bit
 Cathedral and ACPICA runs agree. The pinned Rust interpreter rejects these
 computed stores with StoreToInvalidReferenceType.
-[Native method fixtures](../../../../../../tools/acpi-method-canary/indexed_results.omg)
+[Native method fixtures](../../../../../../tools/checks/acpi/method/objects/references/indexed_results.omg)
 
 Index and CondRefOf can also use a package element as their reference
 destination. Replacing the original value is visible through the stored
@@ -494,7 +494,7 @@ expression still executes once and the existing destination survives.
 ACPICA and Cathedral agree on the values 7 and 17, the counter increment,
 and the errors for byte destinations and out-of-range package slots. The
 pinned Rust evaluator reports StoreToInvalidReferenceType for both stores.
-[Reference target fixture](../../../../../../tools/acpi-method-canary/indexed_references.omg)
+[Reference target fixture](../../../../../../tools/checks/acpi/method/objects/references/indexed_references.omg)
 
 ### Operand roles and RefOf destinations
 
@@ -511,7 +511,7 @@ In a value position RefOf still produces a reference. Increment and
 Decrement reject the explicit reference as an unsupported operand.
 CopyObject still requires a SimpleName.
 
-The 223-byte [REFTARG TermList](../../../../../../tools/acpi-method-canary/reference_destinations.omg)
+The 223-byte [REFTARG TermList](../../../../../../tools/checks/acpi/method/objects/references/reference_destinations.omg)
 was compiled by iASL 20250404 with optimizations off. At both widths
 ACPIExec and the native suite returned 0x22 through an alias, 0x23 from
 the Add case, 23 decimal combining the Divide results, 0x42 and 0x55
@@ -550,7 +550,7 @@ become a write target just because it has an object ID. A surviving
 namespace binding uses normal named conversion. Private cells and package
 elements allow type replacement. An indexed Buffer byte takes the low byte.
 
-The [native fixture](../../../../../../tools/acpi-method-canary/indexed_references.omg)
+The [native fixture](../../../../../../tools/checks/acpi/method/objects/references/indexed_references.omg)
 uses a 389-byte TermList assembled by iASL 20250404 with `-oa`. Revisions
 1 and 2 have identical AML after header removal. For the methods below,
 ACPIExec 20250404 and Cathedral returned the following results.
@@ -635,7 +635,7 @@ return a reference saved in a Package. In a value slot, DerefOf continues
 to supply the value. Increment and Decrement read their target before
 writing, so the indirect result rule excludes them.
 
-The [native checks](../../../../../../tools/acpi-method-canary/indexed_results.omg)
+The [native checks](../../../../../../tools/checks/acpi/method/objects/references/indexed_results.omg)
 use this 276-byte TermList from iASL 20250404 with `-oa`. Revisions 1
 and 2 produce identical bytes after header removal. On both revisions
 ACPIExec 20250404 returned 0x42 from MAIN, 0x2d from DIV0 and 0x34 from
@@ -697,10 +697,10 @@ ACPICA ran the same methods with its simulated region. For the single-byte
 source 0xB7, ACPICA's final 80-bit field value had nine padding bytes. The
 pending request in Cathedral preserved the single source byte. A native
 counter fixture checks that evaluation stops immediately after the request.
-[Field request regression](../../../../../../tools/acpi-method-canary/field_buffer_requests.omg)
+[Field request regression](../../../../../../tools/checks/acpi/method/fields/buffers/field_buffer_requests.omg)
 
 
-The original `tests/operation_region.rs::test_region_in_method` declares a SystemMemory region inside RDWR from Arg0. The recording Rust handler writes and then reads 0xa5 at 0x40000, then at 0x50000 on the second call. Calling Cathedral's RDWR with each of those arguments returns a separate request for the same byte and value at the corresponding address. In both cases the named Field and OperationRegion have left the namespace when the caller receives the request. The original MAIN stops at its first Store, at TermList offset 0x26. [Native method and lifetime checks](../../../../../../tools/acpi-method-canary/field_requests.omg)
+The original `tests/operation_region.rs::test_region_in_method` declares a SystemMemory region inside RDWR from Arg0. The recording Rust handler writes and then reads 0xa5 at 0x40000, then at 0x50000 on the second call. Calling Cathedral's RDWR with each of those arguments returns a separate request for the same byte and value at the corresponding address. In both cases the named Field and OperationRegion have left the namespace when the caller receives the request. The original MAIN stops at its first Store, at TermList offset 0x26. [Native method and lifetime checks](../../../../../../tools/checks/acpi/method/fields/field_requests.omg)
 
 When evaluation of a named Field operand requires a region read, the request identifies the same Field and OperationRegion with a Read operation. A separate DSDT declares a word field at bit 7 inside READ, then returns it through an alias. Its caller receives the 0x60000 address and eight-bit field after the private names retire. ACPICA returned zero from its initially empty simulated region.
 
@@ -716,7 +716,7 @@ In a 308-byte DSDT with two adjacent WordAcc fields, ACPICA 20250404 wrote 22
 for addition, 2 for the remainder of 17 / 5, 3 for its quotient, and 4 for
 Ones + 5 after width normalization. Cathedral reports those values and their
 respective word offsets at both integer widths.
-[Arithmetic Field requests](../../../../../../tools/acpi-method-canary/arithmetic_region_requests.omg)
+[Arithmetic Field requests](../../../../../../tools/checks/acpi/method/fields/regions/arithmetic_region_requests.omg)
 
 ### Resuming arithmetic Field accesses
 
@@ -727,7 +727,7 @@ evaluated quotient target across a pending remainder write. The last target
 must complete before the parent receives the full-width arithmetic result.
 A copied SDT can supply a read. It cannot acknowledge a write.
 
-The [UPDATE fixture](../../../../../../tools/acpi-method-canary/normal_method_fields.omg)
+The [UPDATE fixture](../../../../../../tools/checks/acpi/method/fields/transfers/normal_method_fields.omg)
 uses a 171-byte TermList compiled with iASL 20250404 and optimizations off.
 At DSDT revisions 1 and 2 ACPICA returned 16 for an increment through an
 alias of a four-bit Field followed by adding the truncated zero, Ones for
@@ -747,7 +747,7 @@ updates its original backing. A region Field retains a detached request
 and contributes the staged result only after all passes complete. The
 64-object limit is checked before requesting any writes.
 
-The [CONVERT and BACKING fixtures](../../../../../../tools/acpi-method-canary/field_result_targets.omg)
+The [CONVERT and BACKING fixtures](../../../../../../tools/checks/acpi/method/fields/field_result_targets.omg)
 use the same methods with a DWordAcc location at 0x40000 or a four-byte
 BufferField. At both DSDT revisions, iASL and ACPIExec 20250404 and the
 Omega canary agree on the expression results of ToInteger, ToBuffer,
@@ -780,7 +780,7 @@ through its alias retains both descriptions after the method scope closes.
 The Word Store requires one partial Preserve read. ACPICA read zero from
 its simulated region, wrote and read back 0xa5, and evaluated the BankValue
 method twice across the two calls.
-[Original and method-private fixtures](../../../../../../tools/acpi-method-canary/banked_requests.omg)
+[Original and method-private fixtures](../../../../../../tools/checks/acpi/method/fields/transfers/banked_requests.omg)
 
 ## Indexed Field requests
 
@@ -809,7 +809,7 @@ writes indices 0 and 4. Cathedral uses the same aligned indices. The pinned
 Rust implementation starts at `bit_index / 8` for this case. The fixture
 also checks both integer widths, a retired private alias, register
 addresses in two spaces and a selector too narrow for the second datum.
-[Native request and mask checks](../../../../../../tools/acpi-method-canary/index_requests.omg)
+[Native request and mask checks](../../../../../../tools/checks/acpi/method/fields/transfers/index_requests.omg)
 
 The same binding accepts BankField requests. It emits Select and ReadDatum
 for a read. For a partial Preserve write it emits Select, ReadDatum, Select,
@@ -835,7 +835,7 @@ zero, one and 256 bytes. At 257 bytes the constructor reports Capacity
 before Store. A serialized method requiring synchronization, a failed
 source lookup, CopyObject, a String source and other region types produce
 no serial Buffer write. A Field read on the source side stops first.
-[Native fixture](../../../../../../tools/acpi-method-canary/serial_store_buffers.omg)
+[Native fixture](../../../../../../tools/checks/acpi/method/fields/controllers/serial_store_buffers.omg)
 
 ACPICA 20250404's simulated region handler received Word protocol writes
 at offset 0x20. Its source Buffer remained 00 00 54 16 CC after the first
@@ -859,7 +859,7 @@ String and Buffer method cases. Seven integer controls covering nested
 branches, skipped Else arms and an absent Else agreed across the three
 interpreters. The source inventory maps the two original DEF_ELSE_OP
 lookaheads to the bounded Else envelope check.
-[Native predicate suite](../../../../../../tools/acpi-method-canary/conditional_predicates.omg)
+[Native predicate suite](../../../../../../tools/checks/acpi/method/operators/control/conditional_predicates.omg)
 
 ## Timer reads and debugger stops
 
@@ -876,7 +876,7 @@ profile. It completes immediately in the detached-debugger profile. A
 skipped branch never requests debugger entry. BreakPoint in an operand
 position reports BadEncoding. The pending operation survives method return
 propagation and failed table initialization.
-[Native method fixture](../../../../../../tools/acpi-method-canary/timing_operands.omg) · [Pinned implementation](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L1380)
+[Native method fixture](../../../../../../tools/checks/acpi/method/operators/control/timing_operands.omg) · [Pinned implementation](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L1380)
 
 ## Arguments at the timing and fatal service boundary
 
@@ -893,8 +893,8 @@ to a one-millisecond Sleep, and Fatal type 0x82, code 0x34567890, argument
 0xABCD. The computed operands each execute their counter method once. A
 recording handler in the pinned Rust interpreter supplied comparison values.
 Delivering the request requires a host handler.
-[Timing regression](../../../../../../tools/acpi-method-canary/timing_operands.omg) ·
-[Fatal regression](../../../../../../tools/acpi-method-canary/fatal_operands.omg)
+[Timing regression](../../../../../../tools/checks/acpi/method/operators/control/timing_operands.omg) ·
+[Fatal regression](../../../../../../tools/checks/acpi/method/operators/control/fatal_operands.omg)
 
 The hosted runner also exercised an argument of 0x1122334455667788.
 The pinned handler recorded all 64 bits for both interpreter revisions.
@@ -918,7 +918,7 @@ all four notifications. A method-local Device named `\MAIN.TMP0` produces
 value 0x81 in both interpreters. Primary and nested table initialization
 retain the request across rollback. A bad receiver or value produces its
 operand error before a notification is recorded.
-[Native checks](../../../../../../tools/acpi-method-canary/notify_operands.omg)
+[Native checks](../../../../../../tools/checks/acpi/method/operators/control/notify_operands.omg)
 
 ## Shared Serialized method entry
 
@@ -935,7 +935,7 @@ flags and all 16 SyncLevels for the declaration and alias. It ran the argument
 and the method body once each. Cathedral stops before entering the shared
 method. The hosted comparisons check both AML widths, argument-count errors,
 a Timer in the argument, skipped calls, private calls and two levels of Load.
-[Native method checks](../../../../../../tools/acpi-method-canary/private_serialized_methods.omg)
+[Native method checks](../../../../../../tools/checks/acpi/method/synchronization/private_serialized_methods.omg)
 
 The [frame constructor](../../../../../../source/platform/libraries/acpi/interpreter/execution/frames/frames.omg) retains the evaluated arguments while
 waiting for serialization. The [engine](../../../../../../source/platform/libraries/acpi/interpreter/execution/engine.omg) keeps a nested callee
@@ -943,7 +943,7 @@ at the first inactive stack index. This preserves the declaration scope,
 argument identities and initial program counter without advancing the
 active depth. An invocation-private method consumes that same frame after
 its local gate succeeds. A shared request still stops ordinary execution.
-The [single-caller test](../../../../../../tools/acpi-method-canary/global_lock_execution.omg)
+The [single-caller test](../../../../../../tools/checks/acpi/method/synchronization/global_lock_execution.omg)
 supplies simulated completions for the pinned Global Lock fixture only.
 
 ## Values written to Debug
@@ -991,4 +991,4 @@ has returned, a subsequent numeric use fails. Cathedral reports
 Uninitialized and emits no register request. ACPICA reported
 AE_AML_OPERAND_TYPE for that method. Both implementations also reject a
 String pointing to an absent name.
-[Field reference fixtures](../../../../../../tools/acpi-method-canary/deref_field_values.omg)
+[Field reference fixtures](../../../../../../tools/checks/acpi/method/objects/deref_field_values.omg)

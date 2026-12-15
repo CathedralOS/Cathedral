@@ -20,7 +20,7 @@ Cathedral supports update-in-place, removing the need for the vast majority of "
 
 The [Omega UI component source](source/distribution/libraries/omega-ui/README.md)
 and standalone [Omega UI demo](source/distribution/applications/omega-ui/process/view.omg) are included
-in this checkout. See the [UI build guide](tools/omega-ui/README.md) for compiler
+in this checkout. See the [UI build guide](wiki/tools/hosted/ui.md) for compiler
 setup and composing an app's own interface.
 
 <a id="capabilities-and-architecture"></a>
@@ -89,20 +89,20 @@ default and leaves your saved data alone.
 | Target | Fresh install | Saved install |
 | --- | --- | --- |
 | QEMU | Boot the full OS on a disposable guest disk. | Keep guest changes in `build/boot-harness-rs/cathedral-storage.raw`. |
-| [Windows](tools/native-desktop/README.md) | Open a temporary native workspace. | Keep users, apps and files in `build/native-workspace.bin`. |
+| [Windows](wiki/tools/desktop/overview.md) | Open a temporary native workspace. | Keep users, apps and files in `build/native-workspace.bin`. |
 
 For quick app and UX changes, choose **Windows**. Click **New User**, then **User 1**. The desktop starts idle.
 Click an icon to open an app. The four-square grid refreshes the local
 catalogue. **F10** opens Notes and **F1** saves. Click the folder or
 press **Ctrl+E** for Files, where Applications lists the app names.
 Click the centered sparkle field or press **Ctrl+Space** for
-[Ask](tools/native-desktop/OPERATIONS.md). Try `open files`, press Enter
+[Ask](wiki/tools/desktop/operations.md). Try `open files`, press Enter
 to review, then Enter again to approve. You can
-[move, resize, snap and stack windows](tools/native-desktop/README.md#work-with-several-windows).
-With LLVM installed, Windows F5 stages the same [six desktop executables](tools/native-desktop/STOCK.md)
+[move, resize, snap and stack windows](wiki/tools/desktop/overview.md#work-with-several-windows).
+With LLVM installed, Windows F5 stages the same [six desktop executables](wiki/tools/desktop/stock.md)
 as a fresh interactive guest disk. Chooser runs the user picker and the
 bar in each Matrix, Background paints the wallpaper, and Notes and Colors
-open from the bar. New profiles get [Files and Folio](tools/native-desktop/UTILITIES.md#edit-a-workspace-document).
+open from the bar. New profiles get [Files and Folio](wiki/tools/desktop/utilities.md#edit-a-workspace-document).
 Press **Ctrl+E**, choose **Documents**, press **F2**, type a name and press **Enter**. Approve creation,
 open the document, then use **Ctrl+S** to propose saving an edit. Use
 **Ctrl+D** for previously published Notes. Without LLVM the desktop uses
@@ -127,47 +127,47 @@ returns to the parent and F8 closes the current subtree. F6 opens the
 inspector. Keep launching Nested to go deeper: the host parks earlier
 windows in memory. Only the first three levels persist across restarts.
 Drag an edge or maximize to give the Matrices more space. The window
-remembers its size and position. For a [fixed desktop size](tools/native-desktop/README.md#resize-the-desktop)
+remembers its size and position. For a [fixed desktop size](wiki/tools/desktop/overview.md#resize-the-desktop)
 append `--size=1920x1080` to the Windows command.
-To [install an independent Cathedral app](tools/native-desktop/README.md#install-a-cathedral-app),
+To [install an independent Cathedral app](wiki/tools/desktop/overview.md#install-a-cathedral-app),
 click the grid and then **+** or press **Insert** in the active Matrix,
-then choose a trusted x86-64 [Cathedral executable (`.cxe`)](tools/omega-user/README.md#build-a-cathedral-executable).
+then choose a trusted x86-64 [Cathedral executable (`.cxe`)](wiki/tools/packaging/programs.md#build-a-cathedral-executable).
 Click its new tile to run it. For larger text, click **1x** in its
 title bar. Click **2x** to switch back.
 The host interprets these apps and keeps each install's files private.
 The saved workspace retains installs across restarts.
 Try [Folio](wiki/architecture/distribution/apps/folio.md#folio) to write and
 reopen private text files. Its normal build includes the launcher's
-[title and icon](tools/omega-user/README.md#app-title-and-icon).
+[title and icon](wiki/tools/packaging/programs.md#app-title-and-icon).
 A draft prompts on close. Saving to private storage clears that prompt.
-On Windows you can [open a saved note as a copy](tools/native-desktop/UTILITIES.md#open-a-copy)
+On Windows you can [open a saved note as a copy](wiki/tools/desktop/utilities.md#open-a-copy)
 in Folio or ask to `open folio`. Right-click the closed app's icon to
-[review an update](tools/native-desktop/README.md#update-an-installed-cxe).
+[review an update](wiki/tools/desktop/overview.md#update-an-installed-cxe).
 
 In the inspector F8 opens a Windows file picker. F7 reloads the selected
 file or reads `build/preview.cxe` if you haven't chosen one. For older
 builds it tries `.cth` then `.elf` only when the preceding file is missing.
 F5 starts an
-[interpreted preview](tools/native-desktop/README.md#run-an-independent-program)
+[interpreted preview](wiki/tools/desktop/overview.md#run-an-independent-program)
 with Interaction and no storage. F9 adds private storage in memory.
 Try a standalone x86-64 Notes or Colors build.
-For a full kernel run, [try the app in QEMU](tools/boot-harness-rs/README.md#try-an-independently-built-app).
+For a full kernel run, [try the app in QEMU](wiki/tools/boot/harness.md#try-an-independently-built-app).
 
 Use a current Omega compiler and matching library. On Windows the launch
 terminal looks in `build/omega-compiler/release` before PATH and also looks
-for QEMU in `Program Files\qemu`. See the [launch guide](tools/boot-harness-rs/README.md#vs-code-launches)
+for QEMU in `Program Files\qemu`. See the [launch guide](wiki/tools/boot/harness.md#vs-code-launches)
 for prerequisites and disk locations. To open a fresh desktop on Linux:
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
-build/tools/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-fresh-stage 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
+omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+build/host/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-fresh-stage 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
 (cd build/boot-harness-rs/interactive-fresh-stage && xargs -0 qemu-system-x86_64 < qemu.args)
 ```
 
 The QEMU process inherits the terminal's graphical session and audio settings.
 The automated `matrix-desktop-test` boot mode exercises the nested desktop and
 persistence suite. For a shorter edit cycle, [choose a hosted check or an
-installed test with controlled services](tools/boot-harness-rs/README.md#choosing-a-test).
+installed test with controlled services](wiki/tools/boot/harness.md#choosing-a-test).
 See [OS verification and handoff](TASKS_RUST.md) for recent results.
 
 ### Repository layout &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
@@ -190,9 +190,11 @@ distribution code, so a fork can replace that directory. See the
 and [ADR 0002](wiki/decisions/0002-kernel-platform-distribution.md).
 The [discoverability guide](wiki/architecture/discoverability.md) maps executable
 entrances and the rules for keeping each level navigable.
-Run `omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /` to check the implemented boundaries.
+Run `omega run --psi-work-budget 100000000 tools/checks/source-layout/build.omg -- --root /` to check the implemented boundaries.
 
 ### Documentation &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
+
+[Run a tool or choose a test](wiki/tools/index.md) · [Find its implementation](tools/README.md)
 
 Start at the [documentation map](wiki/README.md). It separates what is promised (the specification) from why (design) and from what is still being explored (proposals, drafts, speculation). The [design index](wiki/design/design.md) has the reading path and the chapter map.
 

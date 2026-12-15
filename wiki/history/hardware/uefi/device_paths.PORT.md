@@ -31,7 +31,7 @@ traits and protocol-backed utilities are omitted.
 
 ## Verification
 
-The [native vectors](../../../../tools/uefi-data-canary/paths.omg) retain
+The [native vectors](../../../../tools/checks/uefi/data/paths.omg) retain
 the original two 18-byte instances, payload bytes and five-node path
 walk. They reject all 36 shorter input prefixes and exercise invalid
 lengths, a 257-byte node, an unknown end subtype, trailing data and
@@ -43,7 +43,7 @@ Both Omega 51901d1fca68 and 7c4e09cba19 passed. Rust 1.100.1 passed
 the nine upstream module tests, including the Rust-only ownership test.
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/uefi-data tools/uefi-data-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/uefi-data tools/checks/uefi/data/build.omg
 build/uefi-data/omega-program
 cd reference_code/rust-osdev/uefi-rs
 cargo test -p uefi --locked --lib --features alloc -- proto::device_path::tests
