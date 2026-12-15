@@ -1,0 +1,130 @@
+// Lab transport. The host supplies the peer certificate independently of
+// the route. OpenSSL handles mutual authentication and owns the socket.
+// A hard process lifetime also bounds a stalled handshake or partial frame.
+use {system}/arguments.omg as args;
+use {system}/console_process.omg as cp;
+use {system}/console.omg;
+use {room}/routes.omg;
+use {frames}/frame.omg;
+use {net}/channel.omg;
+use links.omg;
+use relay.omg;
+
+public machine start(alice: bool) -> bool blocks? terminates? {
+    mutable address: [u8; 256];
+    transition |args|::ProcessArgumentReader::read_argument(2, @mutable address[..]) {
+        |args|::ArgumentRead::Ok { length } -> match length > 0 && length <= 256 {
+            true -> blocks? open(alice, @address[0..length]),
+            false -> false
+        },
+        _ -> false
+    }
+}
+
+machine open(alice: bool, address: @[u8]) -> bool blocks? terminates? {
+    let client: [@[u8]; 23] = [
+        "180", "/usr/bin/openssl", "s_client", "-quiet", "-no_ign_eof", "-nocommands",
+        "-connect", address, "-tls1_3", "-verify_return_error",
+        "-no-CAfile", "-no-CApath", "-no-CAstore", "-verifyCAfile", "build/chat-fixtures/bob.pem",
+        "-verify_hostname", "bob.test", "-cert", "build/chat-fixtures/alice.pem",
+        "-key", "build/chat-fixtures/alice.key", "-verify_quiet", "-noservername"
+    ];
+    let server: [@[u8]; 25] = [
+        "180", "/usr/bin/openssl", "s_server", "-quiet", "-no_ign_eof",
+        "-accept", address, "-tls1_3", "-verify_return_error", "-Verify", "1",
+        "-no-CAfile", "-no-CApath", "-no-CAstore", "-verifyCAfile", "build/chat-fixtures/alice.pem",
+        "-verify_hostname", "alice.test", "-cert", "build/chat-fixtures/bob.pem",
+        "-key", "build/chat-fixtures/bob.key", "-verify_quiet", "-naccept", "1"
+    ];
+    let options: @[@[u8]] = match alice { true -> @client[..], false -> @server[..] };
+    transition blocks? |links|::spawn("/usr/bin/timeout", options) {
+        |cp|::SpawnOutcome::Ok { child } -> {
+            let ok: bool = blocks? run(alice, @child);
+            (blocks? |links|::finish(child)) && ok
+        },
+        _ -> false
+    }
+}
+machine run(alice: bool, wire: @|cp|::SpawnedChild) -> bool blocks? terminates? {
+    let depth: u64 = match alice { true -> 1, false -> 3 };
+    transition blocks? |links|::branch(depth) {
+        |cp|::SpawnOutcome::Ok { child } -> {
+            mutable r: |routes|::Route;
+            let ok: bool = |routes|::replace(@mutable r, 1, 3, false, false, true)
+                && (blocks? ready(wire)) && (blocks? turns(@mutable r, @child, wire, alice, alice));
+            |routes|::stop(@mutable r);
+            (blocks? |links|::finish(child)) && ok
+        },
+        _ -> false
+    }
+}
+
+// Prove both providers completed authentication before accepting a draft.
+machine ready(wire: @|cp|::SpawnedChild) -> bool blocks? terminates? {
+    let hello: |frame|::Frame = |frame|::make(|frame|::HELLO, "Chat1");
+    mutable reply: |frame|::Frame;
+    mutable text: |channel|::Message;
+    (blocks? |links|::send(wire, @hello, 0)) && (blocks? |links|::receive(wire, @mutable reply, 0))
+        && |frame|::unpack(@reply, @mutable text) && reply.bytes[0] == |frame|::HELLO && reply.bytes[1] == 5 && reply.bytes[2] == 67 && reply.bytes[3] == 104
+        && reply.bytes[4] == 97 && reply.bytes[5] == 116 && reply.bytes[6] == 49
+}
+
+machine turns(r: @mutable |routes|::Route, leaf: @|cp|::SpawnedChild, wire: @|cp|::SpawnedChild,
+    alice: bool, outgoing: bool) -> bool blocks? terminates? {
+    let from: u64 = match alice == outgoing { true -> |routes|::ALICE, false -> |routes|::BOB };
+    let to: u64 = match from == |routes|::ALICE { true -> |routes|::BOB, false -> |routes|::ALICE };
+    mutable f: |frame|::Frame;
+    let ok: bool = match outgoing {
+        true -> blocks? compose(leaf, @mutable f),
+        false -> blocks? |links|::receive(wire, @mutable f, 0)
+    };
+    transition {
+        !ok -> false,
+        f.bytes[0] == |frame|::END -> blocks? close(wire, outgoing),
+        !|relay|::forward(r, from, to, @mutable f) -> false,
+        outgoing -> {
+            f.bytes[0] = |frame|::MESSAGE;
+            transition blocks? |links|::send(wire, @f, 0) {
+                true -> blocks? turns(r, leaf, wire, alice, false),
+                false -> false
+            }
+        },
+        !(blocks? |links|::exchange(leaf, @mutable f)) || !display(@f, alice) -> false,
+        _ -> blocks? turns(r, leaf, wire, alice, true)
+    }
+}
+machine compose(leaf: @|cp|::SpawnedChild, f: @mutable |frame|::Frame) -> bool blocks? terminates? {
+    |console|::Console::write_line("Your turn (1-34 characters, empty line ends Chat)");
+    mutable line: [u8; 37];
+    transition blocks? |console|::Console::read_line(@mutable line[..]) {
+        |console|::LineReadResult::EndOfInput { count } -> { f.bytes[0] = |frame|::END; count == 0 },
+        |console|::LineReadResult::LineComplete { count } -> match {
+            count == 1 -> { f.bytes[0] = |frame|::END; true },
+            count < 2 || count > 35 -> false,
+            _ -> {
+                let draft: |frame|::Frame = |frame|::make(|frame|::EDIT, @line[0..count - 1]);
+                f.bytes = draft.bytes;
+                blocks? |links|::exchange(leaf, f)
+            }
+        },
+        _ -> false
+    }
+}
+machine display(f: @|frame|::Frame, alice: bool) -> bool {
+    mutable m: |channel|::Message;
+    let size: u64 = f.bytes[1] as u64;
+    transition |frame|::unpack(f, @mutable m) && size <= 34 {
+        true -> {
+            |console|::Console::write(match alice { true -> "Bob sent ", false -> "Alice sent " });
+            |console|::Console::write_line(@m.bytes[0..size]);
+            true
+        },
+        false -> false
+    }
+}
+machine close(wire: @|cp|::SpawnedChild, outgoing: bool) -> bool blocks? terminates? {
+    mutable f: |frame|::Frame;
+    f.bytes[0] = |frame|::END;
+    (blocks? |links|::send(wire, @f, 0)) && (!outgoing ||
+        ((blocks? |links|::receive(wire, @mutable f, 0)) && f.bytes[0] == |frame|::END))
+}

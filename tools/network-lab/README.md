@@ -1,5 +1,8 @@
 # Network lab
 
+For separate Chat processes, configurable Matrix depths and mutual TLS,
+see [Hosted Chat across processes and machines](nodes/README.md).
+
 On Windows x64, select **Network test · QEMU ↔ Windows (headless, no install)** in VS Code and press F5. The terminal reports the result. This builds the harness, guest and CINE peer, starts QEMU after the peer binds and checks both exits. There is no desktop window or disk install. The normal QEMU and Windows launchers are unchanged.
 
 For the same test from a terminal with the F5 tools on PATH, use the following commands. The harness stages a disposable ESP. See `build/boot-harness-rs/network-pair/serial.log` for the guest transcript.

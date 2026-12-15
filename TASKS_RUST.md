@@ -2,6 +2,12 @@
 
 ## Omega networking
 
+[Hosted Chat nodes](tools/network-lab/nodes/README.md) now run separate Linux
+processes for both branches. Two isolated q35 Linux guests passed a two-way
+TLS exchange with distinct credentials. Loopback rejected another certificate
+for the same name before either draft prompt. The hosted provider is a
+turn-based lab adapter. Native desktop integration remains separate.
+
 The [hosted Chat workspace](tools/native-desktop/README.md#try-the-two-chat-panes)
 exercises two app instances in one process. The [routing checks](tools/network-lab/README.md#chat-routing)
 cover nested grants, delayed delivery, withdrawal and synthetic replacement.
