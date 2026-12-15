@@ -3,6 +3,10 @@
 use {aml}/model.omg;
 use {execution}/execution_model.omg as exec;
 use {execution}/operands.omg;
+use {execution}/targets.omg;
+use {execution}/operator_specs.omg;
+use {integer_helpers}/integers.omg;
+use {integer_helpers}/conversions.omg;
 use {execution}/byte_result.omg;
 use normal_field_read.omg as reader;
 
@@ -13,9 +17,10 @@ public machine read(
     result: |reader|::Step
 ) -> |exec|::ExecutionOutcome {
     let resume_at: u64 = position(current);
-    transition readable(current) {
-        false -> |exec|::ExecutionOutcome::UnresolvedRegion,
-        true -> {
+    transition {
+        !readable(current) -> |exec|::ExecutionOutcome::UnresolvedRegion,
+        current.field_value_resume in |exec|::FieldValueResume::Update -> update(input, store, current, result),
+        _ -> {
             let outcome: |exec|::ExecutionOutcome = match result {
                 |reader|::Step::Integer { value } -> |operands|::contribute_integer(current, value),
                 |reader|::Step::Buffer { length, bytes } ->
@@ -40,8 +45,7 @@ public machine read(
                     current.field_operand = |exec|::FieldOperand::None;
                     current.field_value_resume = |exec|::FieldValueResume::None;
                 },
-                false -> {
-                }
+                false -> {}
             };
             outcome
         }
@@ -63,15 +67,80 @@ public machine readable(
     fits && current.field_operand in |exec|::FieldOperand::Read && match current.field_value_resume {
         |exec|::FieldValueResume::Named { next } -> next > current.pc,
         |exec|::FieldValueResume::Contribute -> true,
+        |exec|::FieldValueResume::Update { opcode } -> opcode == 0x75 || opcode == 0x76,
         _ -> false
+    }
+}
+// Increment and Decrement need the same field identity, even through Alias.
+// A copied table can supply the read but cannot acknowledge the new write.
+machine update(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |exec|::Frame,
+    result: |reader|::Step
+) -> |exec|::ExecutionOutcome {
+    transition result {
+        |reader|::Step::Integer { value } -> compute(input, store, frame, value),
+        |reader|::Step::Buffer { length, bytes } -> {
+            let converted: |integers|::IntegerResult = |conversions|::buffer_to_integer(frame.size, @bytes, length, |conversions|::EmptyPolicy::Reject);
+            transition converted.error == 0 {
+                true -> compute(input, store, frame, converted.value),
+                false -> |exec|::ExecutionOutcome::UnsupportedValue
+            }
+        },
+        _ -> |exec|::ExecutionOutcome::UnresolvedRegion
+    }
+    machine compute(
+        input: @[u8; 1024],
+        store: @mutable |model|::ObjectStore,
+        frame: @mutable |exec|::Frame,
+        value: u64
+    ) -> |exec|::ExecutionOutcome {
+        transition frame.field_value_resume {
+            |exec|::FieldValueResume::Update { opcode } ->
+                match frame.field_operand {
+                    |exec|::FieldOperand::Read { object } -> {
+                        let next: |integers|::IntegerResult = |operator_specs|::compute_integer(frame.size, opcode, value, 1);
+                        let target: |exec|::Target = |exec|::Target::Named { object_id: object };
+                        finish(input, store, frame, target, next.value)
+                    },
+                    _ -> |exec|::ExecutionOutcome::UnresolvedRegion
+                },
+            _ -> |exec|::ExecutionOutcome::UnresolvedRegion
+        }
+    }
+}
+// Consume the first access exactly once. The remaining target may be a
+// Local, a namespace object, or a second pending field write.
+machine finish(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |exec|::Frame,
+    target: |exec|::Target,
+    number: u64
+) -> |exec|::ExecutionOutcome {
+    frame.field_operand = |exec|::FieldOperand::None;
+    frame.field_value_resume = |exec|::FieldValueResume::None;
+    let outcome: |exec|::ExecutionOutcome = |targets|::store_result(input, store, frame, target, number);
+    transition outcome == |exec|::ExecutionOutcome::Success {
+        true -> |operands|::contribute_integer(frame, number),
+        false -> outcome
     }
 }
 // A field Store expression contributes its original source, including its kind
 // and full width. The device may have accepted fewer bits.
 public machine stored(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
     frame: @mutable |exec|::Frame
 ) -> |exec|::ExecutionOutcome {
-    transition frame.field_value_resume {
+    let resume: |exec|::FieldValueResume = frame.field_value_resume;
+    transition resume {
+        |exec|::FieldValueResume::Quotient { target, number } ->
+            match frame.field_operand in |exec|::FieldOperand::Store {
+                true -> finish(input, store, frame, target, number),
+                false -> |exec|::ExecutionOutcome::UnresolvedRegion
+            },
         |exec|::FieldValueResume::Stored { source } ->
             match frame.field_operand in |exec|::FieldOperand::Store || frame.field_operand in |exec|::FieldOperand::BytesStore {
                 false -> |exec|::ExecutionOutcome::UnresolvedRegion,
@@ -82,8 +151,7 @@ public machine stored(
                             frame.field_operand = |exec|::FieldOperand::None;
                             frame.field_value_resume = |exec|::FieldValueResume::None;
                         },
-                        false -> {
-                        }
+                        false -> {}
                     };
                     outcome
                 }

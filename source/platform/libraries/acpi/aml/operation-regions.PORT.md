@@ -161,6 +161,9 @@ DerefOf can supply a value from the copy when its String or indexed NameString
 resolves to a normal Field. An explicit RefOf can also carry a descriptor to a
 numeric consumer in a calling method. In these cases the engine has finished
 the expression or call before the read. It contributes the bytes to the parent
-operation at its existing execution position. A write target, Increment target
-or register outside the supplied copy keeps its unresolved request.
+operation at its existing execution position. Increment and Decrement on a
+named Field use the supplied bytes and return the pending write. The OEM1
+fixtures increment the first signature byte from 0x4f to 0x50 and the low
+OEM revision byte from 1 to 2. The original copy stays unchanged. A register
+outside the supplied copy keeps its unresolved read.
 [Reference and nested-call cases](../../../../../tools/acpi-method-canary/table_reference_reads.omg)

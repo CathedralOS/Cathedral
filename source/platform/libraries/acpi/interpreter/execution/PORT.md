@@ -655,6 +655,26 @@ Ones + 5 after width normalization. Cathedral reports those values and their
 respective word offsets at both integer widths.
 [Arithmetic Field requests](../../../../../../tools/acpi-method-canary/arithmetic_region_requests.omg)
 
+### Resuming arithmetic Field accesses
+
+At the [completion boundary](../../pipeline/field_completion.omg), Increment
+and Decrement keep the resolved Field and opcode across the first read.
+For wide fields the low bytes supply the AML Integer. Divide retains the
+evaluated quotient target across a pending remainder write. The last target
+must complete before the parent receives the full-width arithmetic result.
+A copied SDT can supply a read. It cannot acknowledge a write.
+
+The [UPDATE fixture](../../../../../../tools/acpi-method-canary/normal_method_fields.omg)
+uses a 171-byte TermList compiled with iASL 20250404 and optimizations off.
+At DSDT revisions 1 and 2 ACPICA returned 16 for an increment through an
+alias of a four-bit Field followed by adding the truncated zero, Ones for
+decrementing zero, 1 for a 72-bit increment, 256 for an Add with a byte
+target, 3 for 17 / 5 with two Field targets and 6 after adding the quotient
+stored in Local0. The scripted Omega handler checks those results and
+the order of reads and writes. It changes the upper nibble before Preserve,
+supplies a high byte outside the Integer for the wide case, and stops on
+missing or out-of-order acknowledgements. No live provider is installed.
+
 ## Bank selection at the Field service boundary
 
 A named BankField read or integer Store retains two ordered parts of the

@@ -395,8 +395,12 @@ public machine retire_operation(
         second: |execution_model|::Target
     ) -> |execution_model|::ExecutionOutcome {
         let value: |execution_model|::SlotResult = |targets|::read_arithmetic_target(input, space, frame, first);
-        transition value.outcome == |execution_model|::ExecutionOutcome::Success {
-            true -> compute(input, space, frame, opcode, targets, first, second, value.slot.number, 1),
+        transition {
+            value.outcome == |execution_model|::ExecutionOutcome::Success -> compute(input, space, frame, opcode, targets, first, second, value.slot.number, 1),
+            value.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && frame.field_operand in |execution_model|::FieldOperand::Read -> {
+                frame.field_value_resume = |execution_model|::FieldValueResume::Update { opcode: opcode };
+                value.outcome
+            },
             _ -> (value.outcome)
         }
     }
@@ -507,17 +511,7 @@ machine operation_stores(
     transition {
         targets == 0 -> (|execution_model|::ExecutionOutcome::Success),
         opcode == 0x78 -> divide(input, space, frame, first, second, result),
-        _ -> write_first(input, space, frame, first, result.value)
-    }
-    machine write_first(
-        input: @[u8; 1024],
-        space: @mutable |model|::ObjectStore,
-        frame: @mutable |execution_model|::Frame,
-        target: |execution_model|::Target,
-        number: u64
-    ) -> |execution_model|::ExecutionOutcome {
-        let result: |execution_model|::ExecutionOutcome = |targets|::store_target(input, space, frame, target, number);
-        result
+        _ -> |targets|::store_result(input, space, frame, first, result.value)
     }
     machine divide(
         input: @[u8; 1024],
@@ -528,20 +522,14 @@ machine operation_stores(
         result: |integers|::IntegerResult
     ) -> |execution_model|::ExecutionOutcome {
         let outcome: |execution_model|::ExecutionOutcome = |targets|::store_target(input, space, frame, first, result.remainder);
-        transition outcome == |execution_model|::ExecutionOutcome::Success {
-            true -> quotient(input, space, frame, second, result.value),
+        transition {
+            outcome == |execution_model|::ExecutionOutcome::Success -> |targets|::store_result(input, space, frame, second, result.value),
+            outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && frame.field_operand in |execution_model|::FieldOperand::Store -> {
+                frame.field_value_resume = |execution_model|::FieldValueResume::Quotient { target: second, number: result.value };
+                outcome
+            },
             _ -> (outcome)
         }
-    }
-    machine quotient(
-        input: @[u8; 1024],
-        space: @mutable |model|::ObjectStore,
-        frame: @mutable |execution_model|::Frame,
-        target: |execution_model|::Target,
-        number: u64
-    ) -> |execution_model|::ExecutionOutcome {
-        let result: |execution_model|::ExecutionOutcome = |targets|::store_target(input, space, frame, target, number);
-        result
     }
 }
 public data ElseBranch [copy] {
