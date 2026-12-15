@@ -1522,6 +1522,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [Memory map inspection](source/platform/libraries/uefi/memory_maps.PORT.md)
     decodes strided snapshots and returns the physical-address order
     while preserving the original descriptors and their extensions.
+  - [x] [Partition information](source/platform/libraries/uefi/partitions.PORT.md)
+    decodes copied MBR and GPT records, checks inclusive block counts
+    and retains the complete attributes word.
 - [ ] Build an Omega-authored UEFI implementation against the same raw contracts
   and producer fixtures used by the Cathedral consumer.
   - [x] [CalculateCrc32 and table checksums](source/platform/libraries/uefi/table_images.PORT.md#checksum-implementation)

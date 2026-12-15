@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) The uefi-rs contributors
+// Modified Omega translation of rust-osdev/uefi-rs c0facddf9ba42b74906a37fca2869e6cdbc8da6a.
+// uefi/src/proto/media/partition.rs. See partitions.PORT.md. No firmware pointers or protocol calls.
+use little_endian.omg as le;
+
+public const PROTOCOL_REVISION: u32 = 0x1000;
+public const GPT_PROTECTIVE: u8 = 0xee;
+public const UEFI_SYSTEM_PARTITION: u8 = 0xef;
+public const REQUIRED_PARTITION: u64 = 1;
+public const NO_BLOCK_IO_PROTOCOL: u64 = 2;
+public const LEGACY_BIOS_BOOTABLE: u64 = 4;
+public const RESERVED_FOR_PARTITION_TYPE: u64 = 0xffff000000000000;
+
+public machine type_specific_bits(
+    attributes: u64
+) -> u16 {
+    (attributes >> 48) as u16
+}
+public machine type_specific_bit(
+    index: u64
+) -> u64
+    requires index < 16
+{
+    1u64 << (48 + index)
+}
+
+public data Blocks [copy] {
+    case Invalid;
+    case Count(value: u64);
+}
+public machine num_blocks(
+    first: u64,
+    last: u64
+) -> Blocks {
+    transition {
+        first > last -> Blocks::Invalid,
+        first > 0 -> Blocks::Count { value: last - (first - 1) },
+        last < 0xffffffffffffffff -> Blocks::Count { value: last + 1 },
+        _ -> Blocks::Invalid
+    }
+}
+
+public data GptType [copy] {
+    case Unused;
+    case System;
+    case LegacyMbr;
+    case Other;
+}
+public machine classify(
+    entry: @[u8]
+) -> GptType
+    requires entry.length >= 16
+{
+    let low: u64 = |le|::wide(@entry[0..8]);
+    let high: u64 = |le|::wide(@entry[8..16]);
+    transition {
+        low == 0 && high == 0 -> GptType::Unused,
+        low == 0x11d2f81fc12a7328 && high == 0x3bc93ec9a0004bba -> GptType::System,
+        low == 0x11d333e7024dee41 && high == 0x9ff381c70800699d -> GptType::LegacyMbr,
+        _ -> GptType::Other
+    }
+}
+
+public data Record [copy] {
+    case Invalid;
+    case Other(system: bool);
+    case Mbr(system: bool, bootable: bool, os_type: u8, first: u32, blocks: u32);
+    case Gpt(system: bool, kind: GptType, first: u64, last: u64, attributes: u64);
+}
+
+// EFI_PARTITION_INFO_PROTOCOL is packed. Require the complete 144-byte
+// prefix before selecting the union. The system flag is independent of type.
+public machine inspect(
+    bytes: @[u8]
+) -> Record {
+    transition bytes.length >= 144 {
+        false -> Record::Invalid,
+        true -> {
+            let revision: u32 = |le|::word(@bytes[0..4]);
+            let kind: u32 = |le|::word(@bytes[4..8]);
+            let system: bool = bytes[8] == 1;
+            transition {
+                revision != PROTOCOL_REVISION -> Record::Invalid,
+                kind == 0 -> Record::Other { system: system },
+                kind == 1 ->
+                    Record::Mbr {
+                        system: system,
+                        bootable: bytes[16] == 0x80,
+                        os_type: bytes[20],
+                        first: |le|::word(@bytes[24..28]),
+                        blocks: |le|::word(@bytes[28..32])
+                    },
+                kind == 2 ->
+                    Record::Gpt {
+                        system: system,
+                        kind: classify(@bytes[16..32]),
+                        first: |le|::wide(@bytes[48..56]),
+                        last: |le|::wide(@bytes[56..64]),
+                        attributes: |le|::wide(@bytes[64..72])
+                    },
+                _ -> Record::Invalid
+            }
+        }
+    }
+}
