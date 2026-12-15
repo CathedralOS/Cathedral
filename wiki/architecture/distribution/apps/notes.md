@@ -81,7 +81,7 @@ receiver, management, and render-gate probes live under `probes/` as thin
 pure-Omega wrappers over [process/main.omg](../../../../source/distribution/applications/notes/process/main.omg); harness fixture
 setup selects them explicitly via `probe_programs.notes`.
 
-Run the [hosted Notes check](../../../../tools/hosted-notes/README.md)
+Run the [hosted Notes check](../../../tools/hosted/notes.md)
 for a lost create reply and a stale readback. Run
 [`omega-apps-test`](../labs/apps.md#notes-readback)
 for a failed acknowledgement after updating a sealed record, including
@@ -104,11 +104,11 @@ Closing the scratchpad discards its contents.
 ### Install on Windows
 
 Build this target from the Cathedral root with Omega and LLVM installed.
-See the [CXE build guide](../../../../tools/omega-user/README.md#build-a-cathedral-executable)
+See the [CXE build guide](../../../tools/packaging/programs.md#build-a-cathedral-executable)
 for tool locations.
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot/harness/build.omg
 .\build\tools\harness\omega-program.exe --build-cxe "$PWD" (Get-Command omega.exe).Source windows_x86_64 distribution/applications/notes/editor-native
 ```
 
@@ -146,5 +146,5 @@ An **Open copy** launch is a scratchpad containing the received text
 and has no write-back grant. There are no changes to the stock Notes
 image or its private storage workflow.
 
-See the [CINE process test](../../../../tools/hosted-folio/README.md#jot)
+See the [CINE process test](../../../tools/hosted/folio.md#jot)
 to exercise the standalone CXE without a Windows desktop.

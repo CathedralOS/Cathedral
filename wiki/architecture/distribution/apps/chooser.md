@@ -53,7 +53,7 @@ normal launch path. It has no network or voice service. The field shares
 one tile image with the pin to its right. On a narrow bar without space
 for both sides, the pins take priority.
 
-On [Windows](../../../../tools/native-desktop/README.md#choose-a-program)
+On [Windows](../../../tools/desktop/overview.md#choose-a-program)
 the immediate owner supplies the prompt and utility buttons. The
 reporting launcher reserves that space in the same [layout](../../../../source/distribution/applications/chooser/policy/layout.omg)
 used for input. No launcher needs to know how deeply it is nested.
@@ -81,14 +81,14 @@ Fixture-only probe wrappers live under `probes/{recovery,launcher-startup-fault,
 
 ### Verification
 
-Run [`--hosted ... chooser both`](../../../../tools/hosted-chooser/README.md)
+Run [`--hosted ... chooser both`](../../../tools/hosted/chooser.md)
 for fast feedback on page validation, continuation and launch selection in
 Psi and native Omega. The host stops at the first surface request.
 
 Run [`omega-chooser-test`](../labs/apps.md#chooser-catalogue)
 for six installed picker runs with controlled providers. The fixture checks
 catalogue continuation, malformed pages, launch selection, owner replies,
-image transfers, refresh and budget recovery. The [desktop tests](../../../../tools/boot-harness-rs/README.md)
+image transfers, refresh and budget recovery. The [desktop tests](../../../tools/boot/harness.md)
 exercise login, taskbar close, settings recovery, cold boot, launcher
 recovery, force-stop management and nested startup failures.
 
@@ -121,7 +121,7 @@ Matrix events and tracks scoped pointer edges before invoking interaction policy
 [Its action entrance](../../../../source/distribution/applications/chooser/app/session/actions.omg) executes the selected intent
 through supplied endpoints. A UI selection grants no authority.
 
-The [desktop policy tests](../../../../tools/omega-user/policy-test/chooser.omg)
+The [desktop policy tests](../../../../tools/hosted/matrix/bridge/chooser.omg)
 exercise page navigation, stale replies, icon decoding and task ticket selection.
 
 ## Chooser process
@@ -152,7 +152,7 @@ The native package requests interaction and storage imports; its manifest
 requests authority and never grants it. The platform user runtime owns syscall,
 connection, deadline and attachment primitives. The native adapter is x86-64.
 
-Use the [hosted catalogue replay](../../../../tools/hosted-chooser/README.md) to check picker behavior in isolation. The [installed picker scenarios](../labs/apps.md#chooser-catalogue) exercise the guest through `omega-chooser-test`.
+Use the [hosted catalogue replay](../../../tools/hosted/chooser.md) to check picker behavior in isolation. The [installed picker scenarios](../labs/apps.md#chooser-catalogue) exercise the guest through `omega-chooser-test`.
 The desktop and settings tests exercise the same executable against real matrix
 and storage services. Exact qualification and compiler provenance live in
 [TASKS_RUST.md](../../../../TASKS_RUST.md).
@@ -213,8 +213,8 @@ format contains no pointers, fonts, child surfaces, external references
 or extension calls. The display protocol and its resource handles can
 evolve independently.
 
-The [packager](../../../../tools/elf-trim/README.md) writes stock artwork
+The [packager](../../../tools/packaging/elf-trim.md) writes stock artwork
 for known distribution titles. An explicit icon overrides that default.
 The linked desktop publishes the same resources through its local
-[directory](../../../../tools/native-desktop/directory.omg). No global
+[directory](../../../../tools/desktop/files/directory.omg). No global
 catalogue, path or Matrix ancestry is needed.

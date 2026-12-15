@@ -5,7 +5,7 @@ defines the current behavior. The [preparation helper](../../../../../../source/
 fits the fully validated source to the destination before the
 [Store publisher](../../../../../../source/platform/libraries/acpi/aml/storage/named_value_store.omg) commits the result. A nonempty
 destination retains its length. An empty destination takes a Buffer source's
-length. The [native test](../../../../../../tools/acpi-method-canary/named_buffer_store.omg)
+length. The [native test](../../../../../../tools/checks/acpi/method/objects/named_buffer_store.omg)
 checks both widths, alias visibility, zero padding, truncation and failure atomicity.
 
 ## Historical equal-length milestone

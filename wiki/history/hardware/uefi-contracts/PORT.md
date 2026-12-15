@@ -6,7 +6,7 @@ The kernel's live firmware ABI is in [firmware](../../../../source/contracts/uef
 the table fields for OutputString, GetMemoryMap, ExitBootServices and
 HandleProtocol. The [calling](../../../../source/contracts/uefi/calling) package implements their UEFI x86-64
 argument placement and the physical and semantic entry plans. The
-[hosted canary](../../../../tools/uefi-calling-policy-canary) exercises those
+[hosted canary](../../../../tools/checks/uefi/calling-policy) exercises those
 policies. The [raw](../../../../source/contracts/uefi/raw) inventory and [memory](../../../../source/contracts/uefi/memory) package have separate
 roots so raw declarations do not enter the kernel ABI compilation.
 
@@ -22,7 +22,7 @@ omega packages update --project source/contracts/uefi/firmware --target uefi_x86
 ```
 
 Combining `cathedral_uefi` with the independent UEFI physical-entry smoke
-(`tools/boot-harness/firmware-arrival`) also builds to a PE32+ image on Omega
+(`tools/hosted/boot/firmware-arrival`) also builds to a PE32+ image on Omega
 `f3977b1c` after settling shared dependencies before sibling Builds run.
 
 The [hosted firmware layout test](https://github.com/CathedralOS/Cathedral/tree/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/uefi-firmware-layout)

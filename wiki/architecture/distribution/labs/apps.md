@@ -4,7 +4,7 @@
 
 [Source](../../../../source/distribution/lab/omega-harnesses/)
 
-Run `omega-apps-test` with the [boot harness](../../../../tools/boot-harness-rs/README.md)
+Run `omega-apps-test` with the [boot harness](../../../tools/boot/harness.md)
 to test native startup, IPC, control and cleanup in one QEMU boot. From the
 Cathedral root with a built harness, an absolute compiler path and QEMU on
 the machine, run the following command.
@@ -13,7 +13,7 @@ the machine, run the following command.
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-apps-test 120000 256 /usr/bin/qemu-system-x86_64 -
 ```
 
-The [profile](../../../../tools/boot-harness-rs/profiles/omega-apps.json)
+The [profile](../../../../tools/boot/profiles/omega-apps.json)
 starts a [supervisor](../../../../source/distribution/lab/supervision/process/scenarios/apps.omg). The
 [Colors fixture](../../../../source/distribution/lab/omega-harnesses/colors/main.omg) borrows only the Colors launch. The
 [Notes fixture](../../../../source/distribution/lab/omega-harnesses/notes/main.omg) gets only Notes after the first subtree
@@ -60,8 +60,8 @@ all three fixtures to return zero. Read `serial.log` in
 Background, suite 3 identifies Colors and suite 4 identifies Notes.
 The runner accepts diagnostics between ordered pass lines.
 
-Use [hosted Colors](../../../../tools/hosted-colors/README.md) and
-[hosted Notes](../../../../tools/hosted-notes/README.md) for deterministic
+Use [hosted Colors](../../../tools/hosted/colors.md) and
+[hosted Notes](../../../tools/hosted/notes.md) for deterministic
 reply endpoint closure and reconciliation. The supervised guest keeps
 the storage connection open and returns an explicit error. Use
 `desktop-colors`, `notes-test` and `notes-recovery-test` for cold
@@ -85,14 +85,14 @@ For the 240-byte draft, the first readback deliberately reports revision 1
 on the new bytes despite a request for revision 2. Notes must keep the
 error, wait for another wake and repeat the lookup on F1. Only the
 matching readback can yield a green paint, revision 2 and a clean owner
-report. The [hosted check](../../../../tools/hosted-notes/README.md)
+report. The [hosted check](../../../tools/hosted/notes.md)
 tests the same mismatch after an uncertain create.
 
 ### Chooser catalogue
 
 Run `omega-chooser-test` to check the installed [Chooser](../apps/chooser.md#chooser-omega-login-picker-and-desktop-taskbar).
 Four fixture and app pairs would need eight launch grants in the shared
-suite. The planner allows seven. This [profile](../../../../tools/boot-harness-rs/profiles/omega-chooser.json)
+suite. The planner allows seven. This [profile](../../../../tools/boot/profiles/omega-chooser.json)
 starts the [Chooser fixture](../../../../source/distribution/lab/omega-harnesses/chooser/main.omg) directly with one launch.
 
 ```sh
@@ -101,7 +101,7 @@ build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-
 
 The fixture admits a fresh picker with startup argument 1 in each round.
 It holds the first directory reply while checking owner LOSS and HEALTH.
-The [hosted test](../../../../tools/hosted-chooser/README.md) uses the
+The [hosted test](../../../tools/hosted/chooser.md) uses the
 same [catalogue data](../../../../source/distribution/lab/omega-harnesses/chooser-cases/catalogue.omg). Here the fixture
 [seals the page](../../../../source/distribution/lab/omega-harnesses/chooser/catalogue.omg) before transfer.
 On a valid 51-row page, the picker must request

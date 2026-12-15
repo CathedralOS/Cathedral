@@ -1,0 +1,115 @@
+// Preserve the stock Background scene exactly. When windows move, repaint
+// Dusk from horizontal runs instead of re-sampling every pixel. Dusk is
+// solely a function of local coordinates and extent. Neither the grant
+// origin, the target stride nor any pixels from other surfaces are cached.
+use {background}/dusk.omg;
+use windows/screen.omg;
+
+public machine draw(
+    s: @mutable |screen|::Screen
+)
+    terminates?
+{
+    let w: u64 = s.area.width;
+    let h: u64 = s.area.height;
+    transition {
+        w == 0 || h == 0 || s.area.x +| w > s.size.width || s.area.y +| h > s.size.height -> {},
+        s.landscape.width == w && s.landscape.height == h && s.landscape.count > 0 -> replay(s, 0, 0, 0),
+        _ -> {
+            s.landscape.width = w;
+            s.landscape.height = h;
+            s.landscape.count = 0;
+            rows(s, w, h, 0);
+            // A more complex scene is still drawn correctly. Never replay
+            // a partial frame when the bounded span budget is exceeded.
+            match s.landscape.count > 32768 {
+                true -> {
+                    s.landscape.count = 0;
+                },
+                false -> {}
+            };
+            s.dirty = true;
+        }
+    }
+}
+machine rows(
+    s: @mutable |screen|::Screen,
+    w: u64,
+    h: u64,
+    y: u64
+)
+    terminates?
+{
+    transition y < h {
+        true -> {
+            let row: |dusk|::Row = |dusk|::row(w, h, y);
+            let at: u64 = (s.area.y +| y) *| s.size.width +| s.area.x;
+            line(s, row, at, 0, 0);
+            transition {
+                _ -> rows(s, w, h, y + 1)
+            }
+        },
+        false -> {}
+    }
+}
+machine line(
+    s: @mutable |screen|::Screen,
+    row: |dusk|::Row,
+    at: u64,
+    x: u64,
+    prior: u64
+)
+    terminates?
+{
+    transition x < row.width && at < 9601024 {
+        true -> {
+            let rgb: u64 = |dusk|::sample(row, x) & 0xffffff;
+            match x > 0 && rgb != prior {
+                true -> record(@mutable s.landscape, x, prior),
+                false -> {}
+            };
+            s.pixels[at] = rgb as u32;
+            transition {
+                _ -> line(s, row, at + 1, x + 1, rgb)
+            }
+        },
+        false -> record(@mutable s.landscape, x, prior)
+    }
+}
+// Each run ends at an exclusive local x. The last run always ends at
+// the grant width, so there is no separate per-line index.
+machine record(
+    c: @mutable |screen|::Landscape,
+    end: u64,
+    rgb: u64
+) {
+    let n: u64 = c.count;
+    match n < 32768 {
+        true -> {
+            c.runs[n] = ((end & 0xffffffff) << 24) | rgb;
+        },
+        false -> {}
+    };
+    c.count = n +| 1;
+}
+machine replay(
+    s: @mutable |screen|::Screen,
+    n: u64,
+    x: u64,
+    y: u64
+)
+    terminates?
+{
+    transition n < s.landscape.count && n < 32768 && y < s.area.height {
+        true -> {
+            let run: u64 = s.landscape.runs[n];
+            let end: u64 = run >> 24;
+            |screen|::fill(s, x, y, end -| x, 1, run & 0xffffff);
+            transition end == s.area.width {
+                true -> replay(s, n + 1, 0, y + 1),
+                false -> replay(s, n + 1, end, y)
+            }
+        },
+        false -> {}
+    }
+}

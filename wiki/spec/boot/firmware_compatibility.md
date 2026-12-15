@@ -67,7 +67,7 @@ These rules apply to named `Store`. Explicit `ToBuffer` and hardware field
 writes have their own contracts. On failure leave the destination unchanged.
 
 ACPICA 20250404 produced these results for ordinary named Buffers.
-The [Omega method tests](../../../tools/acpi-method-canary/named_buffer_store.omg)
+The [Omega method tests](../../../tools/checks/acpi/method/objects/named_buffer_store.omg)
 exercise the same cases at both AML integer widths.
 
 | Source | Initial destination | Result |

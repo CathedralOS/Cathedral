@@ -1,0 +1,280 @@
+// No host paths, staged packages or persistent profile required.
+use {engine}/services/volume.omg;
+use {engine}/process.omg as runner;
+use stock.omg;
+use programs/guest.omg;
+use files/documents.omg;
+use workspace/appearance/swatches.omg;
+use windows/screen.omg;
+use workspace/appearance/wallpaper.omg;
+
+public machine verify(
+) -> bool
+    terminates?
+{
+    mutable notes: |documents|::Files;
+    mutable colors: |swatches|::Task;
+    mutable v: |volume|::Volume;
+    colors.bytes = [77u8, 67u8, 48u8, 49u8, 0u8, 1u8];
+    colors.revision = 4;
+    notes.count = 1;
+    notes.revisions[0] = 3;
+    notes.records[0].length = 244;
+    notes.records[0].bytes[0] = 78;
+    notes.records[0].bytes[1] = 84;
+    notes.records[0].bytes[2] = 83;
+    notes.records[0].bytes[3] = 49;
+    fill(@mutable notes.records[0].bytes, 4);
+    |stock|::seed(@mutable v, 3, @notes, @colors);
+    let packed: bool = v.count == 1 && v.items[0].revision == 3 && v.items[0].length == 244 && v.items[0].words[0] == 0x616161613153544e && v.items[0].words[30] == 0x61616161;
+    v.items[0].words[30] = 0x62616161;
+    v.items[0].revision = 4;
+    v.count = 2;
+    v.items[1].revision = 1;
+    v.items[1].length = 5;
+    let atomic: bool = !|stock|::publish(@v, 3, @mutable notes, @mutable colors, 2) && notes.count == 1 && notes.revisions[0] == 3 && notes.records[0].bytes[243] == 97;
+    v.items[1].words[0] = 0x633153544e;
+    let updated: bool = |stock|::publish(@v, 3, @mutable notes, @mutable colors, 2) && notes.count == 2 && notes.writes == 2 && notes.revisions[0] == 4
+        && notes.records[0].bytes[243] == 98 && notes.records[1].bytes[4] == 99 && colors.revision == 4 && !|stock|::publish(
+        @v,
+        3,
+        @mutable notes,
+        @mutable colors,
+        2
+    );
+    |stock|::seed(@mutable v, 2, @notes, @colors);
+    let isolated: bool = v.count == 1 && v.items[0].revision == 4 && v.items[0].length == 6 && v.items[0].words[0] == 0x01003130434d && v.items[1].length == 0
+        && !|stock|::publish(@v, 2, @mutable notes, @mutable colors, 1);
+    v.items[0].revision = 5;
+    v.items[0].words[0] = 0x02003130434d;
+    let malformed: bool = !|stock|::publish(@v, 2, @mutable notes, @mutable colors, 1) && colors.revision == 4 && colors.bytes[5] == 1;
+    v.items[0].words[0] = 0x3130434d;
+    let swapped: bool = |stock|::publish(@v, 2, @mutable notes, @mutable colors, 1) && colors.revision == 5 && colors.bytes[5] == 0 && notes.count == 2
+        && notes.writes == 2;
+    |stock|::seed(@mutable v, 5, @notes, @colors);
+    packed && atomic && updated && isolated && malformed && swapped && v.count == 0 && !|stock|::publish(@v, 5, @mutable notes, @mutable colors, 1)
+}
+
+// With a staged pair, drive both executables through the same input, slice
+// and publication path as the window. Keep all changes in test-local stores.
+data Desktop {
+    pair: |stock|::Pair;
+    zoom: bool;
+    s: |screen|::Screen;
+    notes: |documents|::Files;
+    colors: |swatches|::Task;
+}
+// Staging the shell separately also exercises Background's independent
+// launch contract. A retained frame must neither wake the guest nor paint
+// beyond the Matrix rectangle. A new size requires a fresh guest paint.
+public machine shell(
+    lib: @|stock|::Library
+) -> bool
+    terminates?
+{
+    mutable t: |wallpaper|::Task;
+    mutable s: |screen|::Screen;
+    s.size.width = 640;
+    s.size.height = 480;
+    s.area.width = 320;
+    s.area.height = 200;
+    let started: bool = lib.shell_ready && lib.shell[1].length > 0 && |wallpaper|::launch(@mutable t, lib, @mutable s) && t.app.view.color == 0x101827
+        && t.app.view.epoch == 1 && t.app.view.refused && !t.app.session.storage.enabled;
+    let before: u64 = t.app.machine_state.steps;
+    |wallpaper|::draw(@t, @mutable s);
+    let replayed: bool = s.dirty && s.landscape.width == 320 && s.pixels[319] != 0 && s.pixels[320] == 0 && |wallpaper|::resize(@mutable t, @mutable s)
+        && t.app.machine_state.steps == before;
+    s.area.width = 500;
+    s.area.height = 300;
+    let resized: bool = |wallpaper|::resize(@mutable t, @mutable s) && t.app.view.epoch == 2 && t.app.machine_state.steps > before && t.app.view.painted;
+    |wallpaper|::draw(@t, @mutable s);
+    started && replayed && resized && s.landscape.width == 500 && s.pixels[499] != 0 && s.pixels[500] == 0 && !t.app.session.storage.enabled && t.app.session.storage.scope.volume.count == 0
+}
+
+public machine exercise(
+    lib: @|stock|::Library
+) -> bool
+    terminates?
+{
+    mutable d: Desktop;
+    d.s.size.width = 800;
+    d.s.size.height = 600;
+    d.s.area.width = 800;
+    d.s.area.height = 600;
+    |stock|::available(lib, 2) && |stock|::available(lib, 3) && !|stock|::available(lib, 5) && swatch(@mutable d, lib) && editor(@mutable d, lib)
+}
+machine swatch(
+    d: @mutable Desktop,
+    lib: @|stock|::Library
+) -> bool
+    terminates?
+{
+    let created: bool = open(d, lib, 2, true) && d.colors.revision == 1;
+    let first: u64 = d.pair.apps[0].view.color;
+    key(d, 2, 5);
+    let changed: bool = d.pair.uncertain[0] && drive(d, 2, false, 2000) && !d.pair.uncertain[0] && d.colors.revision == 2 && d.colors.bytes[5] == 1
+        && d.pair.apps[0].view.color != first;
+    let second: u64 = d.pair.apps[0].view.color;
+    let restored: bool = open(d, lib, 2, true) && d.pair.apps[0].view.color == second && d.colors.revision == 2 && d.pair.apps[0].session.storage.scope.volume.writes == 0;
+    key(d, 2, 5);
+    let protected: bool = drive(d, 2, true, 2000) && d.pair.uncertain[0] && d.colors.revision == 2;
+    created && changed && restored && protected && !open(d, lib, 2, false)
+}
+machine editor(
+    d: @mutable Desktop,
+    lib: @|stock|::Library
+) -> bool
+    terminates?
+{
+    let started: bool = open(d, lib, 3, true) && d.pair.apps[1].view.images > 0;
+    key(d, 3, 15);
+    key(d, 3, 6);
+    let saved: bool = drive(d, 3, false, 2000) && d.notes.count == 1 && d.notes.records[0].bytes[4] == 97 && !d.pair.uncertain[1];
+    key(d, 3, 16);
+    key(d, 3, 6);
+    key(d, 3, 17);
+    let pending: bool = drive(d, 3, false, 2000) && d.pair.uncertain[1] && d.notes.records[0].bytes[5] == 98;
+    key(d, 3, 6);
+    let committed: bool = drive(d, 3, false, 2000) && !d.pair.uncertain[1] && d.notes.records[0].bytes[6] == 99 && d.notes.writes == 3;
+    let restored: bool = open(d, lib, 3, true) && d.pair.apps[1].session.storage.scope.volume.count == 1 && d.pair.apps[1].session.storage.scope.volume.writes == 0;
+    let temporary: bool = open(d, lib, 3, false) && !d.pair.apps[1].session.storage.enabled && d.pair.apps[1].session.storage.scope.volume.count == 0;
+    key(d, 3, 18);
+    // A hit on the toolbar's Save button counts as a request. With no
+    // write grant even an accepted click must keep the draft protected.
+    |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000101, a: 30, b: 9 }, false, false);
+    |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000001, a: 30, b: 9 }, false, false);
+    started && saved && pending && committed && restored && temporary && d.pair.final_save[1] && drive(d, 3, false, 2000) && d.pair.uncertain[1]
+        && d.notes.writes == 3 && d.colors.revision == 2
+}
+// Resize while the first key and an old Save click are still queued.
+// The key stays valid. Only a click in the new grant should save it.
+public machine magnified(
+    lib: @|stock|::Library
+) -> bool
+    terminates?
+{
+    mutable d: Desktop;
+    d.zoom = true;
+    d.s.size.width = 801;
+    d.s.size.height = 601;
+    d.s.area.width = 801;
+    d.s.area.height = 601;
+    let started: bool = open(@mutable d, lib, 3, true) && d.pair.apps[1].view.width == 401;
+    key(@mutable d, 3, 15);
+    toolbar(@mutable d, 120);
+    d.s.area.width = 799;
+    let resized: bool = drive(@mutable d, 3, false, 2000) && d.notes.writes == 0 && d.pair.uncertain[1] && d.pair.apps[1].view.width == 400 && d.pair.apps[1].view.epoch == 2;
+    toolbar(@mutable d, 120);
+    let saved: bool = drive(@mutable d, 3, false, 2000) && !d.pair.uncertain[1] && d.notes.count == 1 && d.notes.writes == 1 && d.notes.records[0].bytes[4] == 97;
+    toolbar(@mutable d, 220);
+    started && resized && saved && drive(@mutable d, 3, false, 2000) && !d.pair.uncertain[1] && d.notes.count == 2 && d.notes.writes == 2 && d.notes.records[1].bytes[4] == 97
+
+    machine toolbar(
+        d: @mutable Desktop,
+        x: u64
+    )
+        terminates?
+    {
+        |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000101, a: x, b: 18 }, false, true);
+        |stock|::deliver(@mutable d.pair, 3, @mutable d.s, |screen|::Event { kind: 0x100000001, a: x, b: 18 }, false, true);
+    }
+}
+
+// The last row and column of an odd physical client have only one pixel.
+public machine clipping(
+) -> bool
+    terminates?
+{
+    mutable p: |runner|::Process;
+    mutable s: |screen|::Screen;
+    s.size.width = 700;
+    s.size.height = 500;
+    s.area.x = 4;
+    s.area.y = 7;
+    s.area.width = 521;
+    s.area.height = 289;
+    p.state = |runner|::PARKED;
+    p.view.width = 261;
+    p.view.height = 145;
+    p.view.painted = true;
+    p.view.layers[0].width = 1;
+    p.view.layers[0].height = 1;
+    p.view.layers[0].x = 260;
+    p.view.layers[0].y = 144;
+    p.view.layers[0].pixels[0] = 0xabcdef;
+    p.view.indicator.x = 1;
+    p.view.indicator.y = 2;
+    p.view.indicator.width = 1;
+    p.view.indicator.height = 1;
+    p.view.indicator.color = 0x123456;
+    |guest|::draw(@p, @mutable s, true);
+    let clipped: bool = s.pixels[295 * 700 + 524] == 0xabcdef && s.pixels[295 * 700 + 525] == 0 && s.pixels[296 * 700 + 524] == 0 && s.pixels[11 * 700 + 6] == 0x123456
+        && s.pixels[12 * 700 + 7] == 0x123456 && s.pixels[12 * 700 + 8] == 0;
+    p.view.head = 255;
+    |guest|::deliver(@mutable p, @mutable s, |screen|::Event { kind: 0x100020101, a: 520, b: 288 }, false, true);
+    |guest|::deliver(@mutable p, @mutable s, |screen|::Event { kind: 2, a: 15, b: 1 }, false, true);
+    let mapped: bool = p.view.count == 2 && p.view.queue[255].a == 260 && p.view.queue[255].b == 144;
+    |guest|::sync(@mutable p, @s, false);
+    clipped && mapped && p.view.queue[255].kind == 0x100020003 && p.view.queue[0].kind == 2 && p.view.queue[0].a == 15
+}
+
+machine open(
+    d: @mutable Desktop,
+    lib: @|stock|::Library,
+    id: u64,
+    storage: bool
+) -> bool
+    terminates?
+{
+    let zoom: bool = d.zoom;
+    |stock|::retire(@mutable d.pair, id);
+    |stock|::launch(@mutable d.pair, lib, id, @d.notes, @d.colors, storage, @mutable d.s, zoom);
+    drive(d, id, false, 2000)
+}
+machine key(
+    d: @mutable Desktop,
+    id: u64,
+    code: u64
+)
+    terminates?
+{
+    let zoom: bool = d.zoom;
+    |stock|::deliver(@mutable d.pair, id, @mutable d.s, |screen|::Event { kind: 2, a: code, b: 1 }, false, zoom);
+    |stock|::deliver(@mutable d.pair, id, @mutable d.s, |screen|::Event { kind: 2, a: code, b: 0 }, false, zoom);
+}
+machine drive(
+    d: @mutable Desktop,
+    id: u64,
+    read_only: bool,
+    left: u64
+) -> bool
+    terminates?
+{
+    let i: u64 = id -| 2;
+    transition {
+        i < 2 && d.pair.apps[i].state == |runner|::ACTIVE && left > 0 -> {
+            let zoom: bool = d.zoom;
+            _ = |stock|::turn(@mutable d.pair, id, @mutable d.notes, @mutable d.colors, read_only, @mutable d.s, zoom);
+            transition {
+                _ -> drive(d, id, read_only, left - 1)
+            }
+        },
+        _ -> (i < 2 && d.pair.apps[i].state == |runner|::PARKED && d.pair.apps[i].view.painted)
+    }
+}
+machine fill(
+    dst: @mutable [u8; 244],
+    i: u64
+)
+    terminates?
+{
+    transition i < 244 {
+        true -> {
+            dst[i] = 97;
+            transition {
+                _ -> fill(dst, i + 1)
+            }
+        },
+        false -> {}
+    }
+}

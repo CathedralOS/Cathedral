@@ -1,0 +1,177 @@
+// A launch is a fresh lookup of one approved local object. The interpreter
+// takes a private image and never holds an offset into the compacting arena.
+use {omega}/language/core/math/nat.omg;
+use workspace/desk.omg;
+use windows/screen.omg;
+use programs/services/tasks.omg;
+use programs/guest.omg;
+use programs/packages.omg;
+use files/objects.omg;
+use windows/panes.omg;
+use files/cabinet.omg;
+use {engine}/process.omg as runner;
+use {contracts}/executable.omg;
+
+// A zero source denotes an unused execution context.
+machine locate(
+    l: @|desk|::Level,
+    object: u64,
+    k: u64
+) -> u64
+    terminates by k -> |nat|::Nat::IncreasingTo(8u64)
+{
+    transition {
+        k >= 8 -> (8),
+        l.sources[k] == object -> (k),
+        _ -> locate(l, object, k + 1)
+    }
+}
+public machine running(
+    l: @|desk|::Level,
+    object: u64
+) -> u64 {
+    let k: u64 = locate(l, object, 0);
+    match object > 0 && k < 8 {
+        true -> k + 11,
+        false -> 0
+    }
+}
+public machine available(
+    l: @|desk|::Level
+) -> bool {
+    let k: u64 = locate(l, 0, 0);
+    k < 8 && |tasks|::can_admit(@l.bar.owner, 11 + k)
+}
+
+public machine start(
+    l: @mutable |desk|::Level,
+    s: @mutable |screen|::Screen,
+    docs: @|cabinet|::Cabinet,
+    arena: @|objects|::Arena,
+    object: u64,
+    revision: u64
+) -> u64
+    terminates?
+{
+    let e: |cabinet|::Entry = |cabinet|::entry(docs, object);
+    let k: u64 = locate(l, 0, 0);
+    transition {
+        l.bar.owner.no_app_storage || l.windows.focus != 7 || revision == 0 || e.revision != revision || !e.executable -> (0),
+        object > 0 && object <= 32 && k < 8 && |tasks|::can_admit(@l.bar.owner, 11 + k) -> {
+            let n: u64 = arena.items[object - 1].length;
+            let at: u64 = arena.items[object - 1].offset;
+            let end: u64 = at +| n;
+            transition n >= 64 && n <= |objects|::MAX_IMAGE && at < end && end <= arena.used && end <= 4194304 && |executable|::recognizes(@arena.bytes[at..end]) {
+                true -> {
+                    s.area = |desk|::area(l);
+                    |guest|::launch_image(@mutable l.programs[k], @arena.bytes[at..end], @arena.items[object - 1].files, true, s, false);
+                    transition l.programs[k].state == |runner|::ACTIVE && |tasks|::admit(@mutable l.bar.owner, k + 11) != 0 {
+                        true -> {
+                            l.sources[k] = object;
+                            l.bar.dynamic[k] = |packages|::describe(@arena.bytes[at..end]);
+                            |panes|::show(@mutable l.windows, k + 11, |tasks|::ticket(@l.bar.owner, k + 11), l.bar.view.app);
+                            s.area = |panes|::client(@l.windows, k + 11, |desk|::area(l));
+                            l.programs[k].view.width = s.area.width;
+                            l.programs[k].view.height = s.area.height;
+                            k + 11
+                        },
+                        false -> {
+                            l.programs[k].state = |runner|::EMPTY;
+                            0
+                        }
+                    }
+                },
+                false -> (0)
+            }
+        },
+        _ -> (0)
+    }
+}
+
+public machine release(
+    l: @mutable |desk|::Level,
+    id: u64
+) {
+    transition id >= 11 && id <= 18 {
+        true -> {
+            let blank: |packages|::Card;
+            let k: u64 = id - 11;
+            l.bar.dynamic[k] = blank;
+            l.bar.owner.dynamic_pending[k] = false;
+            l.sources[k] = 0;
+            l.programs[k].state = |runner|::EMPTY;
+        },
+        false -> {}
+    }
+}
+public machine sync(
+    l: @mutable |desk|::Level,
+    s: @mutable |screen|::Screen,
+    k: u64
+)
+    terminates?
+{
+    transition k < 8 {
+        true -> {
+            match l.programs[k].state == |runner|::PARKED && !l.windows.items[11 + k].hidden {
+                true -> {
+                    s.area = |panes|::client(@l.windows, k + 11, |desk|::area(l));
+                    |guest|::sync(@mutable l.programs[k], s, l.windows.items[k + 11].double_size);
+                },
+                false -> {}
+            };
+            transition {
+                _ -> sync(l, s, k + 1)
+            }
+        },
+        false -> {}
+    }
+}
+
+// Deletion of a live object is refused by the broker. A move, rename
+// or compaction preserves its local ID and per-object private volume.
+public machine advance(
+    l: @mutable |desk|::Level,
+    s: @mutable |screen|::Screen,
+    arena: @mutable |objects|::Arena,
+    k: u64,
+    locked: bool
+) -> bool
+    requires k < 8
+    terminates?
+{
+    let object: u64 = l.sources[k];
+    transition object > 0 && object <= 32 && !l.bar.owner.no_app_storage {
+        true -> {
+            s.area = |panes|::client(@l.windows, k + 11, |desk|::area(l));
+            // The owner runs slices serially. Refresh the volume at every
+            // turn so another instance's committed revision wins over a
+            // stale publish, without sharing a grant or a pending reply.
+            match l.programs[k].session.storage.enabled {
+                true -> {
+                    l.programs[k].session.storage.scope.volume = arena.items[object - 1].files;
+                },
+                false -> {}
+            };
+            |guest|::advance(@mutable l.programs[k], locked, s, l.windows.items[k + 11].double_size);
+            match l.programs[k].state == |runner|::LIMIT || l.programs[k].state == |runner|::FAULT {
+                true -> {
+                    l.bar.owner.dynamic_pending[k] = false;
+                },
+                false -> {}
+            };
+            let saved: bool = !locked && l.programs[k].session.storage.enabled && l.programs[k].session.storage.scope.volume.writes != arena.items[object - 1].files.writes;
+            match saved {
+                true -> {
+                    arena.items[object - 1].files = l.programs[k].session.storage.scope.volume;
+                },
+                false -> {}
+            };
+            saved
+        },
+        false -> {
+            l.programs[k].state = |runner|::FAULT;
+            false
+        }
+    }
+}

@@ -1,0 +1,194 @@
+// Native paging uses Windows host memory, outside the Linux desktop check.
+use {system}/arguments.omg as args;
+use workspace/workspace.omg;
+use workspace/branches.omg;
+use windows/screen.omg;
+use stock.omg;
+use windows/viewport.omg;
+use {matrix}/children/configuration/placement.omg as place;
+use windows/projection.omg;
+use windows/nesting.omg;
+
+public machine requested(
+) -> bool {
+    mutable flag: [u8; 16];
+    transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+        |args|::ArgumentRead::Ok { length } ->
+            (length == 15 && flag[0] == 45 && flag[1] == 45 && flag[2] == 99 && flag[3] == 104 && flag[4] == 101 && flag[5] == 99 && flag[6] == 107
+                && flag[7] == 45 && flag[8] == 110 && flag[9] == 101 && flag[10] == 115 && flag[11] == 116 && flag[12] == 105 && flag[13] == 110
+                && flag[14] == 103),
+        _ -> (false)
+    }
+}
+public machine verify(
+) -> i32
+    blocks?
+    terminates?
+{
+    mutable w: |workspace|::Session;
+    mutable s: |screen|::Screen;
+    mutable path: |branches|::Path;
+    transition blocks? |stock|::mount(@mutable w.library) {
+        true -> {
+            |workspace|::start(@mutable w, @mutable s);
+            |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 0x100000101, a: 400, b: 300 });
+            |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 0x100000001, a: 400, b: 300 });
+            |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 2, a: 5, b: 1 });
+            |workspace|::input(@mutable w, @mutable s, |screen|::Event { kind: 2, a: 5, b: 0 });
+            |workspace|::resize(@mutable w, @mutable s, |viewport|::Size { width: 1440, height: 900 });
+            let code: i32 = exercise(@mutable path, @mutable w, @mutable s);
+            |branches|::finish(@mutable path);
+            code
+        },
+        false -> (1)
+    }
+}
+
+machine exercise(
+    path: @mutable |branches|::Path,
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen
+) -> i32
+    terminates?
+{
+    // Keep an unsaved editor in the linked root while it is parked.
+    match !w.library.ready {
+        true -> {
+            |workspace|::shortcut(w, s, 1);
+            |workspace|::input(w, s, |screen|::Event { kind: 2, a: 15, b: 1 });
+            |workspace|::input(w, s, |screen|::Event { kind: 2, a: 15, b: 0 });
+        },
+        false -> {}
+    };
+    transition {
+        w.depth != 1 || w.io.failed -> (2),
+        !descend(path, w, s, 3) -> (3),
+        w.depth != 1 || w.io.failed || w.base_depth != 9 || w.levels[0].bar.view.bounds.x != 0 -> (4),
+        !resize_chain(path, w, s) -> (11),
+        !|branches|::up(path, w, s, true) || w.depth != 3 -> (5),
+        _ -> {
+            |workspace|::toggle(w, false);
+            |workspace|::shortcut(w, s, 2);
+            transition {
+                !w.descend || !|branches|::down(path, w, s) -> (6),
+                w.read_only_at != 1 -> (7),
+                !w.library.ready -> protect(path, w, s),
+                !back(path, w, s, 3) || w.base_depth != 0 || w.io.failed -> (8),
+                _ -> (0)
+            }
+        }
+    }
+}
+machine protect(
+    path: @mutable |branches|::Path,
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen
+) -> i32
+    terminates?
+{
+    |workspace|::leave(w, s, true);
+    transition {
+        !w.close_branch || !|branches|::close(path, w, s) -> (9),
+        w.base_depth != 0 || !w.refused || w.io.failed || w.levels[0].notes.app.draft[0] != 97 -> (10),
+        _ -> (0)
+    }
+}
+machine descend(
+    path: @mutable |branches|::Path,
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen,
+    remaining: u64
+) -> bool
+    terminates?
+{
+    transition remaining > 0 {
+        true -> {
+            transition step(w, s) && step(w, s) && step(w, s) && w.descend && !w.io.failed && |branches|::down(path, w, s) && consistent(w, s) {
+                true -> descend(path, w, s, remaining - 1),
+                false -> (false)
+            }
+        },
+        false -> (true)
+    }
+}
+machine resize_chain(
+    path: @mutable |branches|::Path,
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen
+) -> bool
+    terminates?
+{
+    |branches|::resize(path, w, s, |viewport|::Size { width: 1357, height: 853 });
+    transition {
+        _ -> (w.base_depth == 9 && w.host.width == 1357 && consistent(w, s))
+    }
+}
+machine step(
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen
+) -> bool
+    terminates?
+{
+    |workspace|::shortcut(w, s, 2);
+    transition {
+        _ -> consistent(w, s)
+    }
+}
+machine consistent(
+    w: @|workspace|::Session,
+    s: @|screen|::Screen
+) -> bool {
+    let index: u64 = w.depth -| 1;
+    let view: |viewport|::Size = s.size;
+    let r: |place|::Rectangle = |workspace|::view(w);
+    let origin: u64 = |workspace|::local(w, r.x | ((r.y & 0xffff) << 16));
+    w.depth > 0 && index < 3 && !w.io.failed && origin == 0 && r.y >= 36 && r.width < w.host.width && r.width > 0 && r.height > 0 && r.width == view.width
+        && r.height == view.height && leased(@w.layers[index], r) && w.levels[index].bar.view.bounds.x == 0 && w.levels[index].bar.view.bounds.y == 0
+        && w.levels[index].bar.view.bounds.width == view.width && w.levels[index].bar.view.bounds.height == view.height
+}
+machine leased(
+    layer: @|projection|::Layer,
+    picture: |place|::Rectangle
+) -> bool {
+    let area: |place|::Rectangle = |projection|::area(layer);
+    let outer: |place|::Rectangle = |nesting|::frame(@layer.window, area);
+    inside(layer.parent, area) && inside(area, picture) && drag_limits(area) && outer.x +| outer.width <= area.width && outer.y +| outer.height <= area.height
+    machine inside(
+        parent: |place|::Rectangle,
+        child: |place|::Rectangle
+    ) -> bool {
+        child.x >= parent.x && child.y >= parent.y && child.x +| child.width <= parent.x +| parent.width && child.y +| child.height <= parent.y +| parent.height
+    }
+    machine drag_limits(
+        area: |place|::Rectangle
+    ) -> bool {
+        mutable window: |nesting|::Window;
+        let frame: |place|::Rectangle = |nesting|::frame(@window, area);
+        transition |nesting|::usable(area) {
+            true -> {
+                let x: u64 = area.x +| frame.x +| 32;
+                let y: u64 = area.y +| frame.y +| 12;
+                let started: bool = |nesting|::begin(@mutable window, area, x, y);
+                |nesting|::motion(@mutable window, area, 8192, 8192);
+                let moved: |place|::Rectangle = |nesting|::frame(@window, area);
+                _ = |nesting|::finish(@mutable window, area, 8192, 8192);
+                started && moved.x +| moved.width == area.width && moved.y +| moved.height == area.height
+            },
+            false -> (true)
+        }
+    }
+}
+machine back(
+    path: @mutable |branches|::Path,
+    w: @mutable |workspace|::Session,
+    s: @mutable |screen|::Screen,
+    remaining: u64
+) -> bool
+    terminates?
+{
+    transition {
+        remaining == 0 -> (true),
+        !|branches|::up(path, w, s, false) || w.depth != 3 -> (false),
+        _ -> back(path, w, s, remaining - 1)
+    }
+}

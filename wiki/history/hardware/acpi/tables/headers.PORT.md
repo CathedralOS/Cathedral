@@ -68,7 +68,7 @@ checksums. Eight-byte checksum blocks reduce evaluator work; a checked
 `Nat::BoundedDistance` ranking bounds both block and remainder scans. Reader
 helper preconditions bound the block count and the starting index before the
 eight sequential loads. The native EDU canary exercises checksum lengths 0
-through 8, 4095, 4096 and 4097. Its [EFI guest](../../../../../tools/edu-register-canary/README.md#firmware-bar-discovery) verifies the two checksums against the RSDP furnished by OVMF.
+through 8, 4095, 4096 and 4097. Its [EFI guest](../../../../tools/checks/devices/edu-register.md#firmware-bar-discovery) verifies the two checksums against the RSDP furnished by OVMF.
 
 ## Deliberate differences and limits
 
@@ -101,7 +101,7 @@ The two upstream header files have no direct pure unit tests. The generic
 omitted in the narrow source map. These fixtures derive from the primary wire
 requirements and the reviewed implementation differences.
 
-The [native EDU checks](../../../../../tools/edu-register-canary/root_bounds.omg)
+The [native EDU checks](../../../../../tools/checks/devices/edu-register/tables/root_bounds.omg)
 exercise the final complete entry at index 506 for XSDT and 1014 for RSDT.
 The last valid XSDT ends at byte 4092, exclusive. Extending its length to
 4096 and repairing its checksum yields `ERROR_ENTRY_REMAINDER`. The RSDT

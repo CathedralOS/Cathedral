@@ -58,7 +58,7 @@ resource acquisition remain outside this component.
 
 ## Native AML execution
 
-The [method fixture](../../../../../tools/acpi-method-canary/README.md#concatenaterestemplate)
+The [method fixture](../../../../tools/checks/acpi/method.md#concatenaterestemplate)
 now reaches this composition helper through opcode 0x84, including left and
 right descriptor validation, the output limit and Store into a named Buffer.
 The final byte-write helper explicitly requires both EndTag indexes to be below
@@ -80,5 +80,5 @@ Cathedral and ACPICA. In the second case the pin strips the last two vendor
 bytes because the penultimate byte is 0x79. Cathedral checks descriptor
 boundaries before stripping the EndTag. The native method suite covers this
 case and the successful nonzero-checksum pair at both widths.
-[Native checks](../../../../../tools/acpi-method-canary/resource_concat.omg) ·
+[Native checks](../../../../../tools/checks/acpi/method/operators/resource_concat.omg) ·
 [Pinned Rust helper](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L551-L557)

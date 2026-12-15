@@ -504,16 +504,16 @@ tracks nested ownership and separates local contention from a pending
 firmware release. Native tests cover simulated exchanges and retries.
 The [original AML fixture](wiki/history/hardware/acpi/PORT.md#global-lock-test-origin)
 checks serialization and firmware acquisition requests at both widths.
-The [single-caller simulation](tools/acpi-method-canary/global_lock_execution.omg)
+The [single-caller simulation](tools/checks/acpi/method/synchronization/global_lock_execution.omg)
 runs both serialized methods and all four acquisitions and releases. MAIN
 returns zero, or eight with the one-byte change to CHEK's success result.
 Direct CHEK calls verify the original failure message and return value
 at both widths without changing the acquisition timeout.
-The [threaded handoff](tools/acpi-lock-canary/main.omg) checks the pinned
+The [threaded handoff](tools/checks/acpi/lock/main.omg) checks the pinned
 two-thread schedule with a simulated FACS word. The live synchronization
 provider and concurrent AML execution remain open.
 
-The [hosted adapter path test](tools/acpi-method-canary/adapter_path.omg)
+The [hosted adapter path test](tools/checks/acpi/method/fixtures/adapter_path.omg)
 covers the Rust adapter's filename replacement and byte limits. It does
 not run the external uACPI suite.
 
@@ -540,7 +540,7 @@ signature, OEM ID and OEM table ID are literal Strings. It returns the complete
 declaration when requested and continues to later names and methods. The
 native test checks nested and root declarations together with truncation,
 duplicate names and unsupported identifier expressions.
-[Static lookup and bounds](wiki/history/hardware/acpi/aml/PORT.md) · [Namespace fixture](tools/edu-register-canary/static_name_checks.omg)
+[Static lookup and bounds](wiki/history/hardware/acpi/aml/PORT.md) · [Namespace fixture](tools/checks/devices/edu-register/namespace/static_name_checks.omg)
 
 ACPI-004 normalizes ordered AML name components and shares the one-segment
 search predicate across namespace, interpreter and routing lookups.
@@ -551,7 +551,7 @@ The source inventory maps their original buffer constants to the runnable
 fixtures. [Object methods and comparison results](wiki/history/hardware/acpi/PORT.md#five-inline-aml-object-tests)
 
 Three pinned numeric BufferField DerefOf tests now run at both widths with
-explicit-reference controls. [Reference and Integer operands](tools/acpi-method-canary/upstream/README.md#root-main-methods)
+explicit-reference controls. [Reference and Integer operands](wiki/tools/checks/acpi/method-upstream.md#root-main-methods)
 
 If and While convert String and Buffer predicates at the DSDT integer width.
 Method and table-scope checks cover skipped Else arms and predicate reevaluation.
@@ -561,7 +561,7 @@ Two original uACPI local-reference examples now have permanent module and method
 checks, alongside direct-increment and double-dereference controls.
 [Cathedral, Rust and ACPICA results](wiki/history/hardware/acpi/PORT.md#uacpi-readme-examples)
 
-The native method suite runs four original upstream MAIN tables for Buffer comparisons, conversions, logical negation and nested Packages. The hosted runner can select members of a returned Package through eight indices. [Test inputs and result checks](tools/acpi-method-canary/upstream/README.md#root-main-methods)
+The native method suite runs four original upstream MAIN tables for Buffer comparisons, conversions, logical negation and nested Packages. The hosted runner can select members of a returned Package through eight indices. [Test inputs and result checks](wiki/tools/checks/acpi/method-upstream.md#root-main-methods)
 
 Ten pinned host-handler tests now check command and response ordering. Two
 firmware methods also expose the expected port read and Store at both Integer
@@ -637,7 +637,7 @@ The [native ACPI identity policy](wiki/spec/boot/firmware_compatibility.md) is s
 Installing the host objects and testing firmware branches remain
 [adapter work](wiki/history/hardware/acpi/ADAPTER.md#firmware-identity).
 
-A supplied OEM catalog is visible during DSDT initialization. Module-level LoadTable misses return Zero. A matching catalog block or a checked Load Buffer can initialize further tables within the shared source and work limits. [Catalog fixtures](tools/acpi-method-canary/catalog_loads.omg)
+A supplied OEM catalog is visible during DSDT initialization. Module-level LoadTable misses return Zero. A matching catalog block or a checked Load Buffer can initialize further tables within the shared source and work limits. [Catalog fixtures](tools/checks/acpi/method/tables/catalog_loads.omg)
 
 The module loader installs checked secondary definition blocks transactionally and retains source ranges across tables. Its source ledger recognizes the same SSDT across host table streams and AML Buffers. OEM catalog loads retain their own checked headers. [Cross-table calls, budgets and rollback](wiki/history/hardware/acpi/pipeline/PORT.md#loading-secondary-definition-blocks)
 
@@ -667,7 +667,7 @@ Four original uACPI README examples now have a pinned MIT source, compiled fixtu
 
 Eight conversion, concatenation and slicing operators now accept computed package or byte destinations. Both widths preserve the full expression result across a one-byte target write. [Method fixtures and reference results](wiki/history/hardware/acpi/interpreter/execution/PORT.md#computed-result-targets)
 
-The Index and CondRefOf operators can retain a reference in a computed package slot. [Aliasing and conditional-target checks](tools/acpi-method-canary/indexed_references.omg)
+The Index and CondRefOf operators can retain a reference in a computed package slot. [Aliasing and conditional-target checks](tools/checks/acpi/method/objects/references/indexed_references.omg)
 
 DefLoad now evaluates the destination and checks the named source before requesting a region reader or the running Program's installer. [Buffer and region cases](wiki/history/hardware/acpi/interpreter/execution/PORT.md#load-source-and-destination)
 
@@ -690,7 +690,7 @@ addresses, lengths, and the pinned indexed-buffer-field initializer match
 ACPICA's descriptors. [Computed offsets and lengths](wiki/history/hardware/acpi/aml/namespace/operation-regions.PORT.md#computed-offsets-and-lengths)
 
 Table-scope CreateField and fixed-width buffer fields now evaluate their
-operand expressions and retain the resulting names. [Backing and bit-range checks](tools/acpi-method-canary/upstream/README.md#computed-buffer-field-declarations)
+operand expressions and retain the resulting names. [Backing and bit-range checks](wiki/tools/checks/acpi/method-upstream.md#computed-buffer-field-declarations)
 
 DefLoadTable now evaluates its six inputs in order before requesting an external table catalog. [Method and module checks](wiki/history/hardware/acpi/pipeline/resource-limits.PORT.md#requests-for-secondary-tables)
 
@@ -703,37 +703,37 @@ The top-level and conditional fixtures retain each field across later methods.
 ACPI-005 executes method-local IndexField and BankField declarations. The
 bank selector is evaluated once per execution of the declaration, including
 each loop iteration. Indexed reads and banked writes still require a region
-handler. [ACPICA comparisons and limits](tools/acpi-method-canary/README.md#method-local-indexfield-and-bankfield)
+handler. [ACPICA comparisons and limits](wiki/tools/checks/acpi/method.md#method-local-indexfield-and-bankfield)
 
 ACPI-004/005 now initialize module-level Store, Increment and Decrement at
 the DSDT Integer width, sharing interpreter fuel with calls inside each
 initializer. Four original upstream tables reproduce the expected scalar
-and buffer changes. [Tables and checks](tools/acpi-method-canary/upstream/README.md#module-initialization)
+and buffer changes. [Tables and checks](wiki/tools/checks/acpi/method-upstream.md#module-initialization)
 
 Module If/Else and While now share the same bounded interpreter as method
 control flow. The pinned while.asl fixture matches ACPIExec across four
-module variables. [Control-flow observations](tools/acpi-method-canary/upstream/README.md#module-control-flow)
+module variables. [Control-flow observations](wiki/tools/checks/acpi/method-upstream.md#module-control-flow)
 
 Executed conditional blocks now retain ordinary namespace declarations and
 method definitions. A field and method declared in a taken branch reproduce
 ACPICA's buffer bytes and result at both Integer widths.
-[Conditional checks](tools/acpi-method-canary/upstream/README.md#persistent-declarations-in-conditional-blocks)
+[Conditional checks](wiki/tools/checks/acpi/method-upstream.md#persistent-declarations-in-conditional-blocks)
 
 Conditional declarations can enter and reopen namespace scopes. The native
 fixtures cover nested relative lookup, a method declared inside a Device,
-and restoration on Break and Continue. [Scope and depth checks](tools/acpi-method-canary/upstream/README.md#scopes-inside-module-control-flow)
+and restoration on Break and Continue. [Scope and depth checks](wiki/tools/checks/acpi/method-upstream.md#scopes-inside-module-control-flow)
 
 The width-aware module loader snapshots named Integer sizes for Buffer and
 VarPackage declarations. The pinned package.asl reproduces both package
 sizes and all 15 members around a Store to the size object. Computed sizes
 in table Names also execute under the table’s work budget and preserve the
 namespace and source transaction on failure.
-[Original table and bounds](tools/acpi-method-canary/upstream/README.md#named-sizes-in-module-declarations)
+[Original table and bounds](wiki/tools/checks/acpi/method-upstream.md#named-sizes-in-module-declarations)
 
 All 19 pinned AML assets have recorded verification outcomes. The original
 multi-table fixture loads both source units transactionally and the full
 PC BIOS routing table matches ACPIExec on all 128 rows.
-[Coverage and limits](tools/acpi-method-canary/upstream/README.md#remaining-pinned-tables)
+[Coverage and limits](wiki/tools/checks/acpi/method-upstream.md#remaining-pinned-tables)
 
 For ACPI-004 the bounded loader now applies namespace search rules to the
 source of an Alias, with [nested-scope checks](wiki/history/hardware/acpi/aml/PORT.md#alias-source-lookup).
@@ -753,38 +753,38 @@ names in scope lookup. Three selected routes survived a q35 DSDT variation
 with all five opcodes. [Full-table field checks](wiki/history/hardware/acpi/aml/PORT.md#fixed-width-buffer-fields-in-full-tables)
 CreateField declarations with literal bit ranges now produce Buffer reads of
 the declared width, including one-bit fields. Fixed fields larger than the
-active Integer width also return Buffers. [32-bit and 64-bit method checks](tools/acpi-method-canary/README.md#variable-width-buffer-fields)
+active Integer width also return Buffers. [32-bit and 64-bit method checks](wiki/tools/checks/acpi/method.md#variable-width-buffer-fields)
 
 Methods can declare temporary BufferFields from evaluated source, index and
 width operands. Names retire on return, error and work exhaustion. The caller
-retains its own fields across a nested invocation. [Method-local field checks](tools/acpi-method-canary/README.md#fields-declared-inside-a-method)
+retains its own fields across a nested invocation. [Method-local field checks](wiki/tools/checks/acpi/method.md#fields-declared-inside-a-method)
 
 Executable OperationRegion evaluates base and length, and method-local Field
 installs descriptors over temporary or previously declared regions. The first
-attempted region read or write reports UnresolvedRegion. [Method and lifetime checks](tools/acpi-method-canary/README.md#operationregion-and-field-inside-methods)
+attempted region read or write reports UnresolvedRegion. [Method and lifetime checks](wiki/tools/checks/acpi/method.md#operationregion-and-field-inside-methods)
 
 Nested Package initializers now evaluate register-sized Buffer and VarPackage
 members. The hosted runner executes the unmodified complex_package method
-through its Debug write with no debugger attached and returns zero. [Corpus run and control](tools/acpi-method-canary/upstream/README.md)
+through its Debug write with no debugger attached and returns zero. [Corpus run and control](wiki/tools/checks/acpi/method-upstream.md)
 
 Methods can open existing namespace scopes and create Device, Processor,
 PowerResource and ThermalZone blocks. Two DSDTs exercise repeated calls,
-nested names and cleanup. [Checks and independent results](tools/acpi-method-canary/README.md#namespace-scopes-inside-methods)
+nested names and cleanup. [Checks and independent results](wiki/tools/checks/acpi/method.md#namespace-scopes-inside-methods)
 
 A running method can declare and call a nested Method. The runtime checks
 its declaration-time scope, flags and source span on invocation.
-[Calls and namespace lifetime](tools/acpi-method-canary/README.md#methods-declared-inside-a-method)
+[Calls and namespace lifetime](wiki/tools/checks/acpi/method.md#methods-declared-inside-a-method)
 
 Method-local Alias declarations share their source object. Returning or
-failing removes the alias name and preserves its source. [Invocation and lifetime checks](tools/acpi-method-canary/README.md#aliases-inside-methods)
+failing removes the alias name and preserves its source. [Invocation and lifetime checks](wiki/tools/checks/acpi/method.md#aliases-inside-methods)
 
 Method-local Mutex and Event declarations share the table decoder and retire
 on method exit. Signaling an event reaches the synchronization service boundary.
-[Object types, flags and cleanup](tools/acpi-method-canary/README.md#mutex-and-event-declarations-inside-methods)
+[Object types, flags and cleanup](wiki/tools/checks/acpi/method.md#mutex-and-event-declarations-inside-methods)
 
 The interpreter can now execute method-local Name declarations. Returned
 data survives namespace retirement. Two unmodified embedded String Store
-examples match ACPIExec. [Name declaration checks](tools/acpi-method-canary/README.md#name-declarations-inside-methods)
+examples match ACPIExec. [Name declaration checks](wiki/tools/checks/acpi/method.md#name-declarations-inside-methods)
 
 ACPI-000 evidence: [partitioned inventory](wiki/history/hardware/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.
@@ -796,7 +796,7 @@ The native suites retain 18 of the 19 standalone AML/ASL assets. Seven
 original tables exercise module control flow, method calls, object types,
 scopes, power state and Buffer fields. The captured PC BIOS ASL retains its
 separate provenance review. The exact field requests and conversion outcomes
-of the other four tables have [native assertions](tools/acpi-method-canary/original_field_and_conversion_tables.omg). [Original initializer checks](tools/acpi-method-canary/upstream/README.md#original-table-initializers)
+of the other four tables have [native assertions](tools/checks/acpi/method/fixtures/tables/original_field_and_conversion_tables.omg). [Original initializer checks](wiki/tools/checks/acpi/method-upstream.md#original-table-initializers)
 
 ACPI-001 evidence: [bounded header parser](wiki/history/hardware/acpi/tables/headers.PORT.md)
 checks RSDP revisions 0/2 and SDT/root entries in a 4096-byte input profile,
@@ -805,8 +805,8 @@ and three body-mutating controls pass; 88 wire vectors and 65 pinned signatures
 are audited. The native slice API now validates the complete 8,309-byte q35 DSDT,
 including its checksum, before the EDU routing queries. ACPI-004 now locates
 the static routing package by its absolute AML path, including when another
-declaration moves it within the table. The [firmware routing canary](tools/edu-register-canary/README.md#check-the-raw-routing-package) checks all 128 entries.
-The [EFI witness](tools/edu-register-canary/README.md#firmware-bar-discovery) also
+declaration moves it within the table. The [firmware routing canary](wiki/tools/checks/devices/edu-register.md#check-the-raw-routing-package) checks all 128 entries.
+The [EFI witness](wiki/tools/checks/devices/edu-register.md#firmware-bar-discovery) also
 reads OVMF's ACPI 2.0 RSDP, follows its XSDT to the unique FADT and reads
 the complete DSDT through the FADT address. Each physical read is bounded by
 the live EFI descriptor map. The three table checksums passed in four boots,
@@ -838,7 +838,7 @@ ACPI-002 evidence: [fixed parsers](wiki/history/hardware/acpi/tables/fixed.PORT.
 FADT, all 17 pinned MADT entry kinds, MCFG and HPET. All 291 Omega scenarios and
 three body mutations pass; 236 compiled Rust declaration layout facts and 30
 pinned flag getter observations provide separate reference evidence.
-The hosted [MADT boundary fixture](tools/edu-register-canary/madt_bounds.omg)
+The hosted [MADT boundary fixture](tools/checks/devices/edu-register/tables/madt_bounds.omg)
 also reads the last two-byte entry in a full 4 KiB snapshot and checks a
 shorter declared extent, truncation, end of table and invalid offsets.
 
@@ -859,18 +859,18 @@ provider integration or adapter execution tests are claimed.
 
 The native method canary also runs AML `ToBuffer` on Integer, String and Buffer
 operands and checks named-target replacement and failed Package conversion.
-The [fixture and ACPICA results](tools/acpi-method-canary/README.md#explicit-buffer-conversion)
+The [fixture and ACPICA results](wiki/tools/checks/acpi/method.md#explicit-buffer-conversion)
 record the bytes and retained target.
 
 The same interpreter runs `ToDecimalString` and `ToHexString` against the
-[pinned numeric formats and ACPICA fixtures](tools/acpi-method-canary/README.md#explicit-numeric-string-conversion),
+[pinned numeric formats and ACPICA fixtures](wiki/tools/checks/acpi/method.md#explicit-numeric-string-conversion),
 including bounded expansion and a named target.
-The [ToString fixture](tools/acpi-method-canary/README.md#bounded-tostring-conversion)
+The [ToString fixture](wiki/tools/checks/acpi/method.md#bounded-tostring-conversion)
 checks source and length coercion, early NUL, zero length and target preservation
 after an invalid ASCII byte.
 
 Explicit field references retain their identity through AML method returns. Ordinary operands
-read the field at the DSDT Integer width. [Field reference checks](tools/acpi-method-canary/README.md#explicit-field-references)
+read the field at the DSDT Integer width. [Field reference checks](wiki/tools/checks/acpi/method.md#explicit-field-references)
 
 Method-created PCI routing packages can now resolve link Devices through
 aliases and use the canonical device’s current IRQ resource.
@@ -878,26 +878,26 @@ aliases and use the canonical device’s current IRQ resource.
 
 Computed Packages retain references to all eight non-data namespace types.
 A FieldUnit used as package data reports its required read.
-[Namespace node and quota checks](tools/acpi-method-canary/README.md#non-data-namespace-references-in-method-packages)
+[Namespace node and quota checks](wiki/tools/checks/acpi/method.md#non-data-namespace-references-in-method-packages)
 
 Packages constructed by methods capture named BufferField values, including aliases and
-width-dependent QWord fields. [Package field fixture](tools/acpi-method-canary/README.md#named-fields-in-method-created-packages)
+width-dependent QWord fields. [Package field fixture](wiki/tools/checks/acpi/method.md#named-fields-in-method-created-packages)
 
 VarPackage now evaluates runtime count expressions within the AML envelope. The shared
-work budget covers surplus initializer validation. [Runtime count cases](tools/acpi-method-canary/README.md#runtime-varpackage-counts)
+work budget covers surplus initializer validation. [Runtime count cases](wiki/tools/checks/acpi/method.md#runtime-varpackage-counts)
 
 Arithmetic writes now update named BufferField backing, including both Divide destinations.
-[Increment, Decrement and arithmetic target cases](tools/acpi-method-canary/README.md#arithmetic-writes-to-named-fields)
+[Increment, Decrement and arithmetic target cases](wiki/tools/checks/acpi/method.md#arithmetic-writes-to-named-fields)
 Arithmetic targets also accept an Index into a Package, String or Buffer.
-[Index target readbacks](tools/acpi-method-canary/README.md#arithmetic-writes-through-index)
+[Index target readbacks](wiki/tools/checks/acpi/method.md#arithmetic-writes-through-index)
 
 Runtime Buffer size expressions share the same bounded TermArg evaluation as VarPackage.
-[Buffer construction and ACPICA observations](tools/acpi-method-canary/README.md#runtime-buffer-sizes)
+[Buffer construction and ACPICA observations](wiki/tools/checks/acpi/method.md#runtime-buffer-sizes)
 
 Nested Buffer and VarPackage sizes resolve named objects and aliases in their
 declaring scope. A method or arithmetic expression used as a nested size shares
 the caller’s work budget. Region-backed sizes return a detached Field read request.
-[Named size inputs and outcomes](tools/acpi-method-canary/README.md#sizes-inside-nested-package-initializers)
+[Named size inputs and outcomes](wiki/tools/checks/acpi/method.md#sizes-inside-nested-package-initializers)
 
 FromBCD and ToBCD run through the method executor with a null, named or
 local destination. All sixteen width/method combinations matched ACPICA on
@@ -917,8 +917,8 @@ Revision now has the same value in declarations, package elements and executing 
 
 Seventeen complete conversion, Mid and SizeOf methods match ACPICA at both DSDT Integer widths. [Conversion comparisons](wiki/history/hardware/acpi/interpreter/PORT.md#full-method-conversion-comparisons)
 
-ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
-The [native method canary](tools/acpi-method-canary/README.md) also loads and
+ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/checks/acpi/operator/scalar_checks.omg).
+The [native method canary](wiki/tools/checks/acpi/method.md) also loads and
 executes a 214-byte AML term list through the public program API. Native SizeOf
 reports named Buffer and Package sizes and local and argument String sizes.
 The integer case retains the pinned port behavior documented in the canary. Five results
@@ -947,7 +947,7 @@ generic logical opcode conversion/dispatch remains pending.
 adds 25 checked-interpreter pairs and four focused const pairs, with 23 labelled
 private Rust result-block mirrors and nine accepted-profile byte agreements.
 Complete input preflight precedes writes; all 4096 output bytes are checked.
-The [native ConcatRes fixture](tools/acpi-method-canary/README.md#concatenaterestemplate)
+The [native ConcatRes fixture](wiki/tools/checks/acpi/method.md#concatenaterestemplate)
 now executes opcode 0x84, checks a Local and an equal-extent named Buffer, and
 preserves the named target on malformed inputs and output overflow.
 [Same-type concatenation](wiki/history/hardware/acpi/interpreter/values/byte_concat.PORT.md)
@@ -1073,7 +1073,7 @@ three selected upstream protocol owner-migration pairs pass in the recorded
 isolated worktree. The original parser/protocol receipts remain historical.
 Two additional complete DSDTs cover reserved offsets, access attributes, both
 connection forms and normal, index and bank object identities. All four
-ObjectType queries agree with ACPICA. [FieldList checks](tools/acpi-method-canary/field_list_controls.omg)
+ObjectType queries agree with ACPICA. [FieldList checks](tools/checks/acpi/method/fields/field_list_controls.omg)
 [BankField/IndexField namespace installation](wiki/history/hardware/acpi/aml/namespace/field-indirect.PORT.md)
 adds explicit canonical register identities and extends the same transaction.
 All 100 loader pairs, six unresolved-boundary pairs and three shared-comparator
@@ -1095,7 +1095,7 @@ synchronization and provider/opcode execution remain pending; ACPI-005 stays
 open and aggregate source counts are unchanged.
 The ACPI resource inventory accounts for all 87 source anchors, including its
 five original Rust tests. Native checks cover all 256 DMA flags.
-[Flag counts and reproduction](tools/acpi-resource-canary/README.md#dma-flag-coverage)
+[Flag counts and reproduction](wiki/tools/checks/acpi/resource.md#dma-flag-coverage)
 
 [Resource descriptor parsing](wiki/history/hardware/acpi/resources/PORT.md) adds 210
 checked-interpreter pairs, four const pairs and 187 actual public Rust observations,
@@ -1374,58 +1374,58 @@ interpreter remain open; these milestones do not complete ACPI-005.
 
 The bounded interpreter now executes Concatenate (0x73) on immediate and
 object operands. It commits the target after conversion and the 256-byte
-size check. [ACPICA comparisons and rollback fixture](tools/acpi-method-canary/README.md#concatenate).
+size check. [ACPICA comparisons and rollback fixture](wiki/tools/checks/acpi/method.md#concatenate).
 
 DerefOf (0x83) now reads bounded string names in the running method's scope
 and follows explicit references, including byte-index fields. The native
 method suite checks root and nearest bindings, single lookup of a named
-string, and rejected operands. [ACPICA comparisons](tools/acpi-method-canary/README.md#derefof)
+string, and rejected operands. [ACPICA comparisons](wiki/tools/checks/acpi/method.md#derefof)
 
 Index (0x88) constructs a reference to a package element or byte field and
 stores it in its optional destination. ACPICA and the native suite observed
 the same member values, updates through the original backing object,
-and rejection of a named Integer destination. [Method comparisons](tools/acpi-method-canary/README.md#index)
+and rejection of a named Integer destination. [Method comparisons](wiki/tools/checks/acpi/method.md#index)
 
 Store accepts an Index destination for package members and individual String or
 Buffer bytes. The method suite compares package type replacement, byte conversions,
 expression results, optional destinations and bounds against ACPICA.
-[Indexed Store methods](tools/acpi-method-canary/README.md#indexed-store-destinations)
+[Indexed Store methods](wiki/tools/checks/acpi/method.md#indexed-store-destinations)
 
 The interpreter reads named fixed-width BufferFields in Return and arithmetic
 expressions. The public method suite checks aliases, nested declarations and
-changes to the backing Buffer. [Named field operands](tools/acpi-method-canary/README.md#named-buffer-field-operands)
+changes to the backing Buffer. [Named field operands](wiki/tools/checks/acpi/method.md#named-buffer-field-operands)
 Named Store destinations now write through the backing Buffer, including
 through an alias. Ten method results cover Integer, Buffer and String inputs,
 bit preservation, the original expression result and a rejected Package.
-[Named field stores](tools/acpi-method-canary/README.md#named-buffer-field-store-destinations)
+[Named field stores](wiki/tools/checks/acpi/method.md#named-buffer-field-store-destinations)
 The runtime also constructs inline literal Package graphs with stable member
 identities, nested data, omitted elements and constant VarPackage counts.
-[Runtime package checks](tools/acpi-method-canary/README.md#inline-package-operands)
+[Runtime package checks](wiki/tools/checks/acpi/method.md#inline-package-operands)
 Relational method opcodes now apply the first operand's comparison type to
 the second operand, using the canonical Integer, Buffer and String conversions.
-[Comparison methods](tools/acpi-method-canary/README.md#relational-operands)
+[Comparison methods](wiki/tools/checks/acpi/method.md#relational-operands)
 Match now searches bounded packages from a supplied index with independent
 per-predicate conversions and all six AML comparison codes.
-[Package Match](tools/acpi-method-canary/README.md#package-match)
+[Package Match](wiki/tools/checks/acpi/method.md#package-match)
 Declared packages capture the initial values of named BufferFields during
 Program preparation, including fields referenced inside nested packages.
-[Native width and capacity checks](tools/acpi-method-canary/static_field_members.omg)
+[Native width and capacity checks](tools/checks/acpi/method/fields/buffers/static_field_members.omg)
 
 RefOf (0x71) now retains named, Local and Arg locations across subsequent
 stores. The native run and ACPICA agree on aliasing and on writes to an
-argument passed by reference. [Method comparisons](tools/acpi-method-canary/README.md#refof)
+argument passed by reference. [Method comparisons](wiki/tools/checks/acpi/method.md#refof)
 
 CondRefOf (0x5B12) tests named and frame locations. A missing name leaves
 the destination intact. A successful lookup can retain a reference that follows
-subsequent writes to the original object. [ACPICA and native controls](tools/acpi-method-canary/README.md#condrefof)
+subsequent writes to the original object. [ACPICA and native controls](wiki/tools/checks/acpi/method.md#condrefof)
 
 SizeOf now evaluates reference expressions, including the unchanged pinned
-upstream package_sizeof regression. [SizeOf methods](tools/acpi-method-canary/README.md#sizeof-reference-expressions)
+upstream package_sizeof regression. [SizeOf methods](wiki/tools/checks/acpi/method.md#sizeof-reference-expressions)
 
 ObjectType now accepts RefOf, DerefOf and Index as operands. The native
 interpreter agrees with ACPICA on byte-field and package-element types,
 destination publication and an out-of-bounds index.
-[Reference-expression fixture](tools/acpi-method-canary/README.md#objecttype-of-reference-expressions)
+[Reference-expression fixture](wiki/tools/checks/acpi/method.md#objecttype-of-reference-expressions)
 
 The [canonical interaction suite](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
 normal Field installation, ObjectType and ToInteger combined. It covers type
@@ -1446,9 +1446,9 @@ methods with scripted replies at both AML Integer widths. Eleven reproduce
 the pinned Rust accesses. For two IndexField methods Cathedral follows ACPICA
 on data width and selector repetition. Ordinary execution still stops at the
 unresolved region boundary without a provider.
-[Normal fields](tools/acpi-method-canary/normal_method_fields.omg) ·
-[Banked and indexed fields](tools/acpi-method-canary/indirect_field_traces.omg) ·
-[PCI configuration](tools/acpi-method-canary/pci_method_words.omg)
+[Normal fields](tools/checks/acpi/method/fields/transfers/normal_method_fields.omg) ·
+[Banked and indexed fields](tools/checks/acpi/method/fields/buffers/indirect_field_traces.omg) ·
+[PCI configuration](tools/checks/acpi/method/fields/controllers/pci_method_words.omg)
 
 ACPI-005 now resumes [arithmetic Field accesses](wiki/history/hardware/acpi/interpreter/execution/PORT.md#resuming-arithmetic-field-accesses)
 through the final write, including a Divide with two Field targets.
@@ -1555,14 +1555,14 @@ native access must fit in the copy. [Snapshot reads](wiki/history/hardware/acpi/
   the Omega-authored UEFI implementation.
   Use the independent q35 boot for the authored run. Report hosted service
   tests and boots through a separate initializer independently.
-  - [x] [Paired smoke check](tools/boot-harness/README.md#comparing-firmware-runs)
+  - [x] [Paired smoke check](wiki/tools/hosted/boot.md#comparing-firmware-runs)
     compares the complete staged EFI files and checks both logs. Two OVMF
     control boots passed. The second firmware is still required.
 - [ ] Integrate PCI discovery, ACPI topology, VirtIO, and real device access only
   through separately reviewed Cathedral grants and lifecycle policy.
   - [x] The [q35 EDU topology check](wiki/history/hardware/acpi/tables/topology.PORT.md#apic-model)
     shares the copied MADT model's extension rules.
-  - [x] The [isolated network lab](tools/network-lab/README.md#queue-compatibility)
+  - [x] The [isolated network lab](wiki/tools/network/lab.md#queue-compatibility)
     uses the PCI BAR decoder under the existing fixed-slot policy. Both
     queue sizes are checked against VirtIO split layouts and exercised
     through the existing device grant and reset path.

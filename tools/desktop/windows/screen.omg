@@ -1,0 +1,226 @@
+// Top-down BGRX32, one word per pixel. The GDI stride is exactly the
+// active width, even when the client is an odd number of pixels wide.
+// 4096 x 2304 active pixels plus 40 rows at the maximum width.
+use {matrix}/children/configuration/placement.omg;
+use windows/viewport.omg;
+public data Screen {
+    size: |viewport|::Size;
+    area: |placement|::Rectangle;
+    pixels: [u32; 9601024];
+    landscape: Landscape;
+    staging: [u64; 8192];
+    staged: u64;
+    dirty: bool;
+}
+// Only spans of the deterministic stock wallpaper, never sampled screen
+// contents. One shared cache across all sizes and levels of this window.
+public data Landscape {
+    width: u64;
+    height: u64;
+    count: u64;
+    runs: [u64; 32768];
+}
+public data Event [copy] {
+    kind: u64;
+    a: u64;
+    b: u64;
+}
+
+public machine point(
+    s: @mutable Screen,
+    x: u64,
+    y: u64,
+    rgb: u64
+) {
+    let dx: u64 = s.area.x +| x;
+    let dy: u64 = s.area.y +| y;
+    let at: u64 = dy *| s.size.width +| dx;
+    transition x < s.area.width && y < s.area.height && dx < s.size.width && dy < s.size.height +| 40 && at < 9601024 {
+        true -> {
+            s.pixels[at] = (rgb & 0xffffff) as u32;
+            s.dirty = true;
+        },
+        false -> {}
+    }
+}
+
+// Clip once before walking contiguous spans. Full-window backgrounds
+// should not need a division and coordinate transform for each pixel.
+public machine fill(
+    s: @mutable Screen,
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+    rgb: u64
+)
+    terminates?
+{
+    let dx: u64 = s.area.x +| x;
+    let dy: u64 = s.area.y +| y;
+    let width: u64 = least(w, least(s.area.width -| x, s.size.width -| dx));
+    let height: u64 = least(h, least(s.area.height -| y, (s.size.height +| 40) -| dy));
+    transition width > 0 && height > 0 {
+        true -> {
+            s.dirty = true;
+            let at: u64 = dy *| s.size.width +| dx;
+            transition {
+                _ -> rows(s, at, width, height, (rgb & 0xffffff) as u32)
+            }
+        },
+        false -> {}
+    }
+    machine least(
+        a: u64,
+        b: u64
+    ) -> u64 {
+        match a < b {
+            true -> a,
+            false -> b
+        }
+    }
+    machine rows(
+        s: @mutable Screen,
+        at: u64,
+        width: u64,
+        left: u64,
+        pixel: u32
+    )
+        terminates?
+    {
+        transition left > 0 && at < 9601024 {
+            true -> {
+                span(s, at, at +| width, pixel);
+                let next: u64 = at +| s.size.width;
+                transition {
+                    _ -> rows(s, next, width, left - 1, pixel)
+                }
+            },
+            false -> {}
+        }
+    }
+    machine span(
+        s: @mutable Screen,
+        at: u64,
+        end: u64,
+        pixel: u32
+    )
+        terminates?
+    {
+        transition {
+            at <= 9601016 && end -| at >= 8 -> {
+                s.pixels[at] = pixel;
+                s.pixels[at + 1] = pixel;
+                s.pixels[at + 2] = pixel;
+                s.pixels[at + 3] = pixel;
+                s.pixels[at + 4] = pixel;
+                s.pixels[at + 5] = pixel;
+                s.pixels[at + 6] = pixel;
+                s.pixels[at + 7] = pixel;
+                transition {
+                    _ -> span(s, at + 8, end, pixel)
+                }
+            },
+            at < end && at < 9601024 -> {
+                s.pixels[at] = pixel;
+                transition {
+                    _ -> span(s, at + 1, end, pixel)
+                }
+            },
+            _ -> {}
+        }
+    }
+}
+
+// BGRX channel pairs fit independently in 16 bits. Map alpha from 0..255
+// to 0..256, making both ends exact and the midpoint symmetric.
+machine composite(
+    under: u32,
+    rgb: u64,
+    alpha: u64
+) -> u32 {
+    let src: u64 = under as u64;
+    let a: u64 = alpha +| (alpha >> 7);
+    let b: u64 = 256 -| a;
+    let rb: u64 = ((src & 0xff00ff) *| b +| (rgb & 0xff00ff) *| a +| 0x800080) >> 8;
+    let g: u64 = ((src & 0xff00) *| b +| (rgb & 0xff00) *| a +| 0x8000) >> 8;
+    ((rb & 0xff00ff) | (g & 0xff00)) as u32
+}
+
+public machine blend(
+    s: @mutable Screen,
+    x: u64,
+    y: u64,
+    rgb: u64,
+    alpha: u64
+) {
+    let dx: u64 = s.area.x +| x;
+    let dy: u64 = s.area.y +| y;
+    let at: u64 = dy *| s.size.width +| dx;
+    transition alpha > 0 && x < s.area.width && y < s.area.height && dx < s.size.width && dy < s.size.height +| 40 && at < 9601024 {
+        true -> {
+            let prior: u32 = s.pixels[at];
+            s.pixels[at] = match alpha >= 255 {
+                true -> (rgb & 0xffffff) as u32,
+                false -> composite(prior, rgb, alpha)
+            };
+            s.dirty = true;
+        },
+        false -> {}
+    }
+}
+
+// A clipped horizontal span with straight alpha. Opaque spans use fill.
+public machine tint(
+    s: @mutable Screen,
+    x: u64,
+    y: u64,
+    width: u64,
+    rgb: u64,
+    alpha: u64
+)
+    terminates?
+{
+    let dx: u64 = s.area.x +| x;
+    let dy: u64 = s.area.y +| y;
+    let n: u64 = least(width, least(s.area.width -| x, s.size.width -| dx));
+    transition {
+        alpha >= 255 -> fill(s, x, y, width, 1, rgb),
+        alpha > 0 && n > 0 && y < s.area.height && dy < s.size.height +| 40 -> {
+            let at: u64 = dy *| s.size.width +| dx;
+            s.dirty = true;
+            transition {
+                _ -> span(s, at, at +| n, rgb, alpha)
+            }
+        },
+        _ -> {}
+    }
+    machine least(
+        a: u64,
+        b: u64
+    ) -> u64 {
+        match a < b {
+            true -> a,
+            false -> b
+        }
+    }
+    machine span(
+        s: @mutable Screen,
+        at: u64,
+        end: u64,
+        rgb: u64,
+        alpha: u64
+    )
+        terminates?
+    {
+        transition at < end && at < 9601024 {
+            true -> {
+                s.pixels[at] = composite(s.pixels[at], rgb, alpha);
+                transition {
+                    _ -> span(s, at + 1, end, rgb, alpha)
+                }
+            },
+            false -> {}
+        }
+    }
+}

@@ -31,10 +31,10 @@ defines what may be listed and what needs separate approval.
   transfers the browser's own role, private storage or a directory of
   readable documents. A receiver may keep a copy of the bytes it saw.
 
-The [Windows owner](../../../tools/native-desktop/broker.omg)
+The [Windows owner](../../../tools/desktop/programs/broker.omg)
 and [installed owner](../../../source/distribution/matrix/process/children/browser) can offer
 different actions. The browser checks availability on each listing.
-The [CINE tests](../../../tools/hosted-folio/README.md) drive the
+The [CINE tests](../../tools/hosted/folio.md) drive the
 actual programs through these protocols.
 
 ### One-use requests
@@ -63,7 +63,7 @@ cannot undo an operation already issued.
 The [installed owner](../../../source/distribution/matrix/process/children/browser/review.omg)
 binds the trusted bar's question number to the request serial, slot and
 incarnation. Withdrawing removes only that question. The
-[Windows owner](../../../tools/native-desktop/workspace.omg) cancels
+[Windows owner](../../../tools/desktop/workspace/workspace.omg) cancels
 unapproved requests down the affected branch when the owner changes its
 keyboard or write grant, including in parked Matrices. Restoring access
 does not revive the previous approval. Both owners drop the corresponding
@@ -81,7 +81,7 @@ preview published Notes. A replacement [Files program](../../spec/human_surface/
 needs separate authority for previews. This transfer carries one approved
 copy and grants no browsing rights.
 
-[Review](../../../tools/native-desktop/share.omg)
+[Review](../../../tools/desktop/programs/services/share.omg)
 contains the record index, published revision, installation catalogue
 generation and chosen slot. Cancel, focus changes and permission changes
 invalidate the proposal. The owner checks those facts again at approval
@@ -103,7 +103,7 @@ There is no retry by object number or title.
 [Folio](../../../source/distribution/applications/folio/process/incoming.omg) checks the entire
 record, opens a fresh draft and preserves its existing directory. It
 refuses an incomplete copy, invalid format or full directory. Save uses
-its own ordinary storage protocol. [Process checks](../../../tools/hosted-folio/README.md)
+its own ordinary storage protocol. [Process checks](../../tools/hosted/folio.md)
 cover both delivery and ordinary launches. The QEMU desktop currently
 uses the ordinary launch path.
 

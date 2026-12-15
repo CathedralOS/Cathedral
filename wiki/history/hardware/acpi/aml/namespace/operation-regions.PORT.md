@@ -30,7 +30,7 @@ with width 64 and its absolute object path.
 The method canary also checks the descriptor while a method-local name exists,
 the absence of a descriptor on an uninitialized object, and raw ID preservation
 across the full unnamed range. Its field read and write cases exercise the
-unresolved service outcome. [Method canary](../../../../../../tools/acpi-method-canary/method_regions.omg)
+unresolved service outcome. [Method canary](../../../../../../tools/checks/acpi/method/fields/regions/method_regions.omg)
 
 
 ## Computed offsets and lengths
@@ -52,7 +52,7 @@ initializes A053 from an indexed buffer. Both widths produce base zero and
 length 4096, matching ACPIExec's descriptor dump. An independent fixture
 changes the indexed byte to 0x38, verifies that exact base and confirms that
 an out-of-range index rolls back the table.
-[Native fixtures](../../../../../../tools/acpi-method-canary/module_regions.omg)
+[Native fixtures](../../../../../../tools/checks/acpi/method/namespace/module/module_regions.omg)
 
 ## DataTableRegion
 
@@ -71,7 +71,7 @@ also returns 10, though its source constructs a zero-base, zero-length
 SystemMemory placeholder. Cathedral reaches its service boundary at
 TermList offset 0x2e. The native fixture checks both AML integer widths
 and the separate module-initialization failure path.
-[DataTableRegion tests](../../../../../../tools/acpi-method-canary/table_regions.omg)
+[DataTableRegion tests](../../../../../../tools/checks/acpi/method/fields/regions/table_regions.omg)
 
 ### Supplying an SDT location
 
@@ -96,7 +96,7 @@ ObjectType 10 in Cathedral, ACPICA 20250404 and the pinned Rust interpreter.
 The latter creates a zero-address placeholder. The missing-table method runs
 its selector once and fails. ACPICA's handler reads 0x314d454f from the table
 header. Cathedral reports UnresolvedRegion on the corresponding field read. A caller that also supplies the checked table bytes can now decode that pending read as described below.
-[Fixture and registration checks](../../../../../../tools/acpi-method-canary/located_regions.omg)
+[Fixture and registration checks](../../../../../../tools/checks/acpi/method/fields/regions/located_regions.omg)
 
 ### Reading a Field from a copied table
 
@@ -121,7 +121,7 @@ ACPICA after its simulated region was initialized with the same bytes. The
 checks covered both Integer widths, two table contents and both admitted memory
 kinds. A further 96 queries exercised the lower and upper bounds, locked fields
 and Stores.
-[Snapshot reader](../../../../../../source/platform/libraries/acpi/pipeline/execution/table_field_read.omg) · [Native regression](../../../../../../tools/acpi-method-canary/located_regions.omg)
+[Snapshot reader](../../../../../../source/platform/libraries/acpi/pipeline/execution/table_field_read.omg) · [Native regression](../../../../../../tools/checks/acpi/method/fields/regions/located_regions.omg)
 
 ## Completing a normal Field read
 
@@ -136,7 +136,7 @@ The copied-table reader uses this sequence for SystemMemory. It validates the
 SDT and the full field footprint before reading any bytes from the copy. The
 same DWord field changed to 72 bits requires three words. Only the low byte
 of the third word enters the nine-byte result.
-[Read transfer](../../../../../../source/platform/libraries/acpi/pipeline/fields/normal_field_read.omg) · [Word and replay checks](../../../../../../tools/acpi-method-canary/normal_read_transfers.omg)
+[Read transfer](../../../../../../source/platform/libraries/acpi/pipeline/fields/normal_field_read.omg) · [Word and replay checks](../../../../../../tools/checks/acpi/method/fields/transfers/normal_read_transfers.omg)
 
 ### Continuing a named Field read from a supplied SDT
 
@@ -155,7 +155,7 @@ returns 161. A loop increments the counter three times. Outside the supplied
 extent, or when a field requires a Global Lock, evaluation returns its
 outstanding region request. Stores and read-modify-write targets also return
 their requests. [Method continuation](../../../../../../source/platform/libraries/acpi/pipeline/execution/table_field_resume.omg) ·
-[Method and budget cases](../../../../../../tools/acpi-method-canary/table_method_reads.omg)
+[Method and budget cases](../../../../../../tools/checks/acpi/method/tables/table_method_reads.omg)
 
 DerefOf can supply a value from the copy when its String or indexed NameString
 resolves to a normal Field. An explicit RefOf can also carry a descriptor to a
@@ -166,4 +166,4 @@ named Field use the supplied bytes and return the pending write. The OEM1
 fixtures increment the first signature byte from 0x4f to 0x50 and the low
 OEM revision byte from 1 to 2. The original copy stays unchanged. A register
 outside the supplied copy keeps its unresolved read.
-[Reference and nested-call cases](../../../../../../tools/acpi-method-canary/table_reference_reads.omg)
+[Reference and nested-call cases](../../../../../../tools/checks/acpi/method/tables/table_reference_reads.omg)

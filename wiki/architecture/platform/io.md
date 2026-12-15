@@ -54,7 +54,7 @@ session constants (`interaction.omg`), and capture endpoint constants
 - `compositor.omg`: connection-authorized control, bootstrap, physical source, and 3-client request dispatcher (`INFO`, `BACKGROUND`, `ENABLE`, labels, presentation batches, matrix tiles/images/pointer, hosting, focus, pointer devices/batches/leases/capture, `PLACE`/`SUBMIT`/`STATUS`/`PIXEL`, and disconnect cleanup).
 - `surface.omg`: direct framebuffer surface request handler (`INFO`, `CLEAR`, `RECT`, `TEXT`, `BLIT`), RGB/BGR pixel encoding and readback, atomic RGBX alpha validation before mutation, and scaled 5×7 bitmap-font text rendering over bounded pixel slices.
 - `process/`: standalone userspace process wrapper (`main.omg` mode selector, `compositor.omg` retained compositor event loop + deferred `WAIT` delivery + sealed image custody, `direct.omg` direct framebuffer server, `transport.omg` multi-slot shared-v4 pipelined transport, `scanout.omg` 5-layer hardware scanout with sealed `MATRIX_IMAGE` tiles, and `framebuffer.omg` checked display gate adapter).
-- `native/`: standalone x86-64 ELF export (`main.omg`, `build.omg`, `link.json`) packaged by the [process builder](../../../tools/omega-user/README.md).
+- `native/`: standalone x86-64 ELF export (`main.omg`, `build.omg`, `link.json`) packaged by the [process builder](../../tools/packaging/programs.md).
 
 ## Capture Contract
 

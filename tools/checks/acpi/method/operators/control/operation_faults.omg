@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {pipeline}/initialization/module_initialization.omg as init;
+use {pipeline}/program.omg;
+use {aml}/model.omg;
+use {execution}/engine.omg;
+use {execution}/execution_model.omg as exec;
+use {integers}/integers.omg;
+use fields/regions/method_regions.omg as methods;
+use namespace/module/module_terms.omg as terms;
+
+// iasl -oa. OUTR calls FAIL, which returns Add (One, Divide (17, DENO, Local0, Local1)).
+// GOOD sets DENO to One before calling OUTR.
+const BODY: [u8; 56] = [
+    0x08,
+    0x44,
+    0x45,
+    0x4e,
+    0x4f,
+    0x00,
+    0x14,
+    0x13,
+    0x46,
+    0x41,
+    0x49,
+    0x4c,
+    0x00,
+    0xa4,
+    0x72,
+    0x01,
+    0x78,
+    0x0a,
+    0x11,
+    0x44,
+    0x45,
+    0x4e,
+    0x4f,
+    0x60,
+    0x61,
+    0x00,
+    0x14,
+    0x0b,
+    0x4f,
+    0x55,
+    0x54,
+    0x52,
+    0x00,
+    0xa4,
+    0x46,
+    0x41,
+    0x49,
+    0x4c,
+    0x14,
+    0x11,
+    0x47,
+    0x4f,
+    0x4f,
+    0x44,
+    0x00,
+    0x70,
+    0x01,
+    0x44,
+    0x45,
+    0x4e,
+    0x4f,
+    0xa4,
+    0x4f,
+    0x55,
+    0x54,
+    0x52
+];
+
+public machine check(
+) -> bool {
+    width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+machine width(
+    size: |integers|::IntegerSize
+) -> bool {
+    mutable bytes: [u8; 1024];
+    |terms|::copy(@BODY[..], @mutable bytes, 0);
+    mutable initialized: |init|::Initialized = |init|::prepare(bytes, BODY.length, 37, size, 128, 128);
+    let state: @mutable |program|::Program = @mutable initialized.program;
+    mutable args: [|model|::Value; 7];
+    let outer: |model|::Path = |methods|::path(0x5254554f);
+    let result: |engine|::ExecutionResult = |program|::run_program(state, outer, @args, 0, size, 128);
+    let division: bool = match result.fault_operation {
+        |exec|::OperationSite::Aml { opcode, offset, unit } -> opcode == 0x78 && offset == 16 && unit == 37,
+        _ -> false
+    };
+    let early: |engine|::ExecutionResult = |program|::run_program(state, outer, @args, 0, size, 5);
+    let good: |engine|::ExecutionResult = |program|::run_program(state, |methods|::path(0x444f4f47), @args, 0, size, 128);
+    initialized.outcome in |init|::InitializationOutcome::Loaded && |methods|::error(result, |exec|::ExecutionOutcome::DivideByZero) && result.fault_offset == 25
+        && division && |methods|::error(early, |exec|::ExecutionOutcome::WorkLimit) && early.fault_operation in |exec|::OperationSite::None && |methods|::number(
+        good,
+        18
+    ) && good.fault_operation in |exec|::OperationSite::None
+}

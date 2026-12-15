@@ -35,7 +35,7 @@ comparisons between encodings are separate operations.
 
 ## Verification
 
-[Native tests](../../../../tools/uefi-data-canary/main.omg) cover the
+[Native tests](../../../../tools/checks/uefi/data/main.omg) cover the
 four character test cases, including A, U+A2C3 and U+1F600, and sweep
 all 65,536 possible 16-bit values. The string checks adapt the byte
 extent, terminator, invalid-character and packed input tests, including
@@ -49,7 +49,7 @@ Rust 1.100.1 passed all 23 tests in the two source modules, including
 formatting and macro tests outside this translation.
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/uefi-data tools/uefi-data-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/uefi-data tools/checks/uefi/data/build.omg
 build/uefi-data/omega-program
 cd reference_code/rust-osdev/uefi-rs
 cargo test -p uefi --locked --lib --features alloc -- data_types::chars::tests data_types::strs::tests

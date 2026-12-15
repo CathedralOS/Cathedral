@@ -62,7 +62,7 @@ the same writer and still matches the independent golden bytes.
 
 For the successful exit path (§7.4.6), the producer checks the System
 Table before clearing all six console fields and BootServices and sealing
-the new CRC. The [hosted check](../../../../tools/uefi-table-image-canary/published.omg)
+the new CRC. The [hosted check](../../../../tools/checks/uefi/table-image/published.omg)
 compares every body byte before and after exit. It also exercises wrong
 sizes, signatures, reserved fields, revisions, corruption and repeated
 exit. The bundled UEFI target's `integrity::validate_table`, used by
@@ -84,7 +84,7 @@ location. These are producer consistency checks. They do not confer memory
 access, establish callable bindings or change Cathedral's minimum
 [consumer admission rules](../../../spec/boot/uefi_boot_services.md#table-admission).
 
-The [linked cases](../../../../tools/uefi-table-image-canary/published.omg)
+The [linked cases](../../../../tools/checks/uefi/table-image/published.omg)
 passed with Omega 51901d1fca68 and 7c4e09cba19. The target validator accepted
 all three images, including a link at 4 GiB. A separately valid Boot
 Services table at another revision failed the combined check. Other controls
@@ -110,7 +110,7 @@ including calls after exit and a damaged System Table. This bounded producer
 has no allocator, event notifications or live firmware callbacks. Its
 caller-owned state cannot replace the target's linear boot session.
 
-The [hosted cases](../../../../tools/uefi-data-canary/exit.omg) passed with
+The [hosted cases](../../../../tools/checks/uefi/data/exit.omg) passed with
 Omega 51901d1fca68 and 7c4e09cba19 using the [memory map commands](memory_maps.PORT.md#verification).
 They include Cathedral's 16 KiB to 64 KiB retry, a one-byte-short buffer,
 descriptor decoding, extension-only changes, key exhaustion, wrong image,
@@ -137,14 +137,14 @@ Success retires the map operations as well. This models the
 [phase restrictions](../../../spec/boot/uefi_entry_handoff.md#firmware-access-during-the-boot-phase)
 in ordinary data. Only the target's linear session enforces live authority.
 
-The [native test](../../../../tools/uefi-data-canary/protocols.omg)
+The [native test](../../../../tools/checks/uefi/data/protocols.omg)
 checks discovery from image to ESP, absent and present display, changed
 GUID tail byte, wrong handle, image bounds and retry through successful
 exit. It passed in the UEFI data suite on 51901d1fca68 and 7c4e09cba19.
 
 ## Native x86-64 check
 
-The [hosted fixture](../../../../tools/uefi-table-image-canary/main.omg)
+The [hosted fixture](../../../../tools/checks/uefi/table-image/main.omg)
 checks all 376 bytes, the first, reserved, populated and last slots, the stall
 boundaries, a malformed header and counter overflow. A negative control
 changes the last byte and requires the byte oracle to detect it. The same
@@ -154,15 +154,15 @@ executable selects the raw 45-field `BootServicesX64Layout` and checks its
 Run from the Cathedral checkout using Omega on Linux x86-64:
 
 ```sh
-omega --target linux_x86_64 --build-dir build/uefi-table-canary tools/uefi-table-image-canary/build.omg
+omega --target linux_x86_64 --build-dir build/uefi-table-canary tools/checks/uefi/table-image/build.omg
 build/uefi-table-canary/omega-program
 ```
 
 ## Native service dispatch
 
-The [producer](../../../../tools/uefi-table-image-canary/producer/main.omg)
+The [producer](../../../../tools/checks/uefi/table-image/producer/main.omg)
 exports a read-only 376-byte PE table with a private callback at byte 48, the
-fourth Boot Services slot. The [consumer](../../../../tools/uefi-table-image-canary/consumer/main.omg)
+fourth Boot Services slot. The [consumer](../../../../tools/checks/uefi/table-image/consumer/main.omg)
 independently lays out the header and all 44 positions, checks the size,
 revision, signature and adjacent and terminal slots, then calls the named
 `FreePages` field using Cathedral's x86-64 UEFI table-service calling policy.
@@ -170,7 +170,7 @@ The mock checks its two arguments and returns either success or
 `EFI_INVALID_PARAMETER`. No pages are freed. The relocated native table uses a
 zero CRC field. The fixed-image fixture above covers its own CRC separately.
 
-The [host](../../../../tools/uefi-table-image-canary/host/main.omg) loads the
+The [host](../../../../tools/checks/uefi/table-image/host/main.omg) loads the
 producer DLL, obtains its exported table and passes it to the consumer DLL.
 The host keeps the producer loaded through the calls. Its process exit code
 is 0 on success, 1 for a layout mismatch, 2 for an incorrect service response,
@@ -184,7 +184,7 @@ From a Linux checkout with Omega and Wine on the path:
 ```sh
 for part in producer consumer host; do
     omega --target windows_x86_64 --build-dir "build/uefi-table-$part" \
-        "tools/uefi-table-image-canary/$part/build.omg" || exit 1
+        "tools/checks/uefi/table-image/$part/build.omg" || exit 1
 done
 cp build/uefi-table-producer/cathedral_mock_boot.dll build/uefi-table-host/
 cp build/uefi-table-consumer/cathedral_boot_consumer.dll build/uefi-table-host/

@@ -28,7 +28,7 @@ object references use only the shared inspection budget. An absent name
 on the last lookup still returns MissingObject. A repeated ID yields
 ReferenceCycle as soon as it is seen.
 
-The [native path checks](../../../../../../tools/acpi-operator-canary/name_chains.omg)
+The [native path checks](../../../../../../tools/checks/acpi/operator/namespace/name_chains.omg)
 exercise those boundaries, a mixed cycle and a chain spanning all 64 slots.
 The ObjectType, SizeOf and SuperName paths keep the shared budget.
 
@@ -103,4 +103,4 @@ original `typ()` results. Native tests cover every bounded Value variant,
 including both fixed- and variable-width buffer fields. Two references to
 the same Integer retain their raw Reference kind and both resolve to code 1.
 The schema cases for Debug and RawDataBuffer have codes 16 and 17.
-[Raw type implementation](../../../../../../source/platform/libraries/acpi/aml/objects/object_types.omg) · [Native cases](../../../../../../tools/acpi-operator-canary/object_types.omg)
+[Raw type implementation](../../../../../../source/platform/libraries/acpi/aml/objects/object_types.omg) · [Native cases](../../../../../../tools/checks/acpi/operator/namespace/object_types.omg)

@@ -1,0 +1,557 @@
+// Coordinates are relative to the work area granted to this Matrix.
+// A window remembers its normal rectangle across maximize and snapping.
+// Program IDs are local slots. A reused slot must start with a fresh ticket.
+use {matrix}/children/configuration/placement.omg as place;
+use {omega}/language/core/math/nat.omg;
+use programs/guest.omg;
+use windows/window_memory.omg as memory;
+use {matrix}/children/workspace/windows.omg as layout;
+
+public const BODY: u64 = 1;
+public const MOVE: u64 = 2;
+public const SIZE: u64 = 3;
+public const CLOSE: u64 = 4;
+public const ZOOM: u64 = 5;
+public const HIDE: u64 = 6;
+public const SCALE: u64 = 7;
+public const TITLE: u64 = 36;
+
+public data Panel [copy] {
+    normal: |place|::Rectangle;
+    mode: u64;
+    column: u64;
+    columns: u64;
+    ticket: u64;
+    rank: u64;
+    hidden: bool;
+    double_size: bool;
+}
+public data Stack {
+    items: [Panel; 19];
+    plan: |memory|::Plan;
+    focus: u64;
+    tiled: bool;
+    reflow: bool;
+    serial: u64;
+    drag: u64;
+    anchor: |place|::Rectangle;
+    down_x: u64;
+    down_y: u64;
+    consume: bool;
+}
+public data Hit [copy] {
+    id: u64;
+    action: u64;
+}
+
+// Transient instances have no placement keyed to a reusable slot.
+public machine dynamic(
+    id: u64
+) -> bool {
+    id >= 11 && id <= 18
+}
+public machine application(
+    id: u64
+) -> bool {
+    (id >= 2 && id <= 6 && id != 4) || dynamic(id)
+}
+public machine utility(
+    id: u64
+) -> bool {
+    id >= 7 && id <= 10
+}
+public machine min(
+    a: u64,
+    b: u64
+) -> u64 {
+    match a < b {
+        true -> a,
+        false -> b
+    }
+}
+machine max(
+    a: u64,
+    b: u64
+) -> u64 {
+    match a > b {
+        true -> a,
+        false -> b
+    }
+}
+public machine rect(
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64
+) -> |place|::Rectangle {
+    |place|::Rectangle { x: x, y: y, width: w, height: h }
+}
+public machine inside(
+    r: |place|::Rectangle,
+    x: u64,
+    y: u64
+) -> bool {
+    x >= r.x && y >= r.y && x -| r.x < r.width && y -| r.y < r.height
+}
+public machine local(
+    r: |place|::Rectangle,
+    origin: |place|::Rectangle
+) -> |place|::Rectangle {
+    rect(origin.x +| r.x, origin.y +| r.y, r.width, r.height)
+}
+machine fit(
+    r: |place|::Rectangle,
+    a: |place|::Rectangle
+) -> |place|::Rectangle {
+    let w: u64 = min(a.width, max(r.width, 354));
+    let h: u64 = min(a.height, max(r.height, 268));
+    rect(min(r.x, a.width -| w), min(r.y, a.height -| h), w, h)
+}
+machine initial(
+    id: u64,
+    a: |place|::Rectangle
+) -> |place|::Rectangle {
+    let wide: bool = id == 7 || id == 10;
+    let w: u64 = min(
+        a.width -| 28,
+        match wide {
+            true -> 588,
+            false -> 524
+        }
+    );
+    let h: u64 = min(
+        a.height -| 32,
+        match id {
+            9 -> 364,
+            10 -> 430,
+            _ -> 408
+        }
+    );
+    let right: bool = id == 3 || id == 6 || id == 8 || id == 10 || (dynamic(id) && id % 2 == 0);
+    let x: u64 = (a.width -| w) / 5;
+    let y: u64 = (a.height -| h) / 4;
+    fit(
+        rect(
+            match right {
+                true -> a.width -| w -| x,
+                false -> x
+            },
+            match {
+                id >= 13 -> 3 *| y,
+                right -> y *| 2,
+                _ -> y
+            },
+            w,
+            h
+        ),
+        a
+    )
+}
+
+// Split larger groups into rows using the same gap and final-cell
+// rounding as the stock compositor. The last row spans the full width.
+machine tile(
+    a: |place|::Rectangle,
+    count: u64,
+    index: u64
+) -> |layout|::Pane {
+    transition count >= 4 && count <= 8 && index < count {
+        true -> {
+            let across: u64 = match count == 4 {
+                true -> 2,
+                false -> 3
+            };
+            let rows: u64 = (count + 2) / 3;
+            let row: u64 = index / across;
+            let remaining: u64 = count -| row *| across;
+            let vertical: |layout|::Pane = |layout|::pane(a.height, a.width, rows, row);
+            let horizontal: |layout|::Pane = |layout|::pane(a.width, a.height, min(across, remaining), index % across);
+            |layout|::Pane {
+                x: horizontal.x,
+                y: vertical.x,
+                width: horizontal.width,
+                height: vertical.width
+            }
+        },
+        false -> |layout|::pane(a.width, a.height, count, index)
+    }
+}
+public machine frame(
+    p: Panel,
+    a: |place|::Rectangle
+) -> |place|::Rectangle {
+    let split: u64 = a.width / 2;
+    transition {
+        p.mode == 4 -> {
+            let cell: |layout|::Pane = tile(a, p.columns, p.column);
+            transition cell.width >= 200 && (p.columns <= 3 || cell.height >= 100) {
+                true -> rect(cell.x, cell.y, cell.width, cell.height),
+                false -> fit(p.normal, a)
+            }
+        },
+        p.mode == 1 -> rect(0, 0, a.width, a.height),
+        p.mode == 2 && split >= 354 -> rect(0, 0, split, a.height),
+        p.mode == 3 && split >= 354 -> rect(split, 0, a.width -| split, a.height),
+        _ -> fit(p.normal, a)
+    }
+}
+public machine body(
+    r: |place|::Rectangle
+) -> |place|::Rectangle {
+    transition r.height >= TITLE +| 66 && r.width >= 200 {
+        true -> rect(r.x +| 2, r.y +| TITLE, r.width -| 4, r.height -| TITLE -| 2),
+        false -> (r)
+    }
+}
+public machine client(
+    z: @Stack,
+    id: u64,
+    area: |place|::Rectangle
+) -> |place|::Rectangle {
+    transition id < 19 && id != 4 && z.items[id].rank != 0 {
+        true -> local(body(frame(z.items[id], area)), area),
+        false -> (area)
+    }
+}
+// Magnification belongs to a single interpreted app ticket. Snapping to a
+// smaller client hides the control without losing the user's preference.
+public machine scalable(
+    id: u64,
+    staged: bool,
+    client: |place|::Rectangle
+) -> bool {
+    (dynamic(id) || id == 5 || id == 6 || (staged && (id == 2 || id == 3))) && |guest|::effective(client.width, client.height, true)
+}
+public machine scale_button(
+    id: u64,
+    staged: bool,
+    r: |place|::Rectangle
+) -> |place|::Rectangle {
+    let blank: |place|::Rectangle;
+    transition scalable(id, staged, body(r)) {
+        true -> rect(r.x +| r.width -| 144, r.y +| 6, 36, 24),
+        false -> (blank)
+    }
+}
+public machine show(
+    z: @mutable Stack,
+    id: u64,
+    ticket: u64,
+    a: |place|::Rectangle
+) {
+    transition id >= 2 && id < 19 && id != 4 && ticket != 0 {
+        true -> {
+            let added: bool = z.items[id].ticket != ticket || z.items[id].hidden;
+            match z.items[id].ticket != ticket {
+                true -> {
+                    let empty: |memory|::Shape;
+                    let saved: |memory|::Shape = match id < 11 {
+                        true -> z.plan.items[id],
+                        false -> empty
+                    };
+                    let known: bool = |memory|::usable(id, saved);
+                    z.items[id].normal = match known {
+                        true -> fit(saved.normal, a),
+                        false -> initial(id, a)
+                    };
+                    z.items[id].ticket = ticket;
+                    z.items[id].mode = match known {
+                        true -> saved.mode,
+                        false -> 0
+                    };
+                    z.items[id].double_size = false;
+                },
+                false -> {}
+            };
+            z.serial = z.serial +| 1;
+            z.items[id].rank = z.serial;
+            z.items[id].hidden = false;
+            z.focus = id;
+            z.drag = 0;
+            match added && z.tiled && application(id) {
+                true -> arrange(z, true),
+                false -> {}
+            };
+        },
+        false -> {}
+    }
+}
+// Only owner gestures update the plan. Automatic reflows and viewport
+// changes use the live grant without shrinking the remembered rectangle.
+public machine remember(
+    z: @mutable Stack,
+    id: u64
+) {
+    match {
+        id == 0 -> {
+            z.plan.tiled = z.tiled;
+            match !z.tiled {
+                true -> {
+                    save(z, 2);
+                    save(z, 3);
+                    save(z, 5);
+                    save(z, 6);
+                },
+                false -> {}
+            };
+        },
+        id < 11 -> save(z, id),
+        _ -> {}
+    };
+    machine save(
+        z: @mutable Stack,
+        id: u64
+    )
+        requires id < 11
+    {
+        let p: Panel = z.items[id];
+        let shape: |memory|::Shape = |memory|::Shape { normal: p.normal, mode: p.mode };
+        match p.ticket != 0 && |memory|::usable(id, shape) {
+            true -> {
+                z.plan.items[id] = shape;
+            },
+            false -> {}
+        };
+    }
+}
+public machine remove(
+    z: @mutable Stack,
+    id: u64,
+    hide: bool
+) {
+    transition id >= 2 && id < 19 {
+        true -> {
+            match hide {
+                true -> {
+                    z.items[id].hidden = true;
+                },
+                false -> {
+                    let blank: Panel;
+                    z.items[id] = blank;
+                }
+            };
+            match z.focus == id {
+                true -> {
+                    z.focus = 0;
+                    z.drag = 0;
+                },
+                false -> {}
+            };
+            match z.tiled && application(id) {
+                true -> arrange(z, true),
+                false -> {}
+            };
+        },
+        false -> {}
+    }
+}
+// Owner utilities float over the applications. A parked nested Matrix
+// already has its own workspace. Neither consumes a client column here.
+public machine arrange(
+    z: @mutable Stack,
+    tiled: bool
+) {
+    let n: u64 = occupied(z, 2, 0);
+    z.tiled = tiled;
+    z.drag = 0;
+    z.reflow = true;
+    assign(z, 2, n, 0)
+    machine occupied(
+        z: @Stack,
+        id: u64,
+        count: u64
+    ) -> u64
+        terminates by id -> |nat|::Nat::IncreasingTo(19u64)
+    {
+        transition id < 19 {
+            true -> occupied(z, id + 1, count +| ((application(id) && visible(z, id)) as u64)),
+            false -> (count)
+        }
+    }
+    machine visible(
+        z: @Stack,
+        id: u64
+    ) -> bool
+        requires id < 19
+    {
+        z.items[id].ticket != 0 && !z.items[id].hidden
+    }
+    machine assign(
+        z: @mutable Stack,
+        id: u64,
+        n: u64,
+        at: u64
+    )
+        terminates by id -> |nat|::Nat::IncreasingTo(19u64)
+    {
+        transition id < 19 {
+            true -> {
+                let front: bool = application(id) && visible(z, id);
+                match application(id) && z.items[id].ticket != 0 {
+                    true -> {
+                        z.items[id].mode = match {
+                            !z.tiled -> 1,
+                            front -> 4,
+                            _ -> 0
+                        };
+                        z.items[id].column = at;
+                        z.items[id].columns = n;
+                    },
+                    false -> {}
+                };
+                transition {
+                    _ -> assign(z, id + 1, n, at +| (front as u64))
+                }
+            },
+            false -> {}
+        }
+    }
+}
+public machine next(
+    z: @Stack,
+    rank: u64
+) -> u64 {
+    scan(z, rank, 2, 0, 0)
+    machine scan(
+        z: @Stack,
+        rank: u64,
+        id: u64,
+        best: u64,
+        value: u64
+    ) -> u64
+        terminates by id -> |nat|::Nat::IncreasingTo(19u64)
+    {
+        transition id < 19 {
+            true -> {
+                let p: Panel = z.items[id];
+                transition p.rank > rank && !p.hidden && (best == 0 || p.rank < value) {
+                    true -> scan(z, rank, id + 1, id, p.rank),
+                    false -> scan(z, rank, id + 1, best, value)
+                }
+            },
+            false -> (best)
+        }
+    }
+}
+public machine hit(
+    z: @Stack,
+    a: |place|::Rectangle,
+    x: u64,
+    y: u64,
+    anywhere: bool,
+    staged: bool
+) -> Hit {
+    let blank: Hit;
+    scan(z, a, x, y, anywhere, staged, 2, 0, blank)
+    machine scan(
+        z: @Stack,
+        a: |place|::Rectangle,
+        x: u64,
+        y: u64,
+        anywhere: bool,
+        staged: bool,
+        i: u64,
+        rank: u64,
+        best: Hit
+    ) -> Hit
+        terminates by i -> |nat|::Nat::IncreasingTo(19u64)
+    {
+        transition i < 19 {
+            true -> {
+                let p: Panel = z.items[i];
+                let r: |place|::Rectangle = frame(p, a);
+                transition !p.hidden && p.rank > rank && (anywhere || inside(r, x, y)) {
+                    true -> scan(z, a, x, y, anywhere, staged, i + 1, p.rank, Hit { id: i, action: part(r, x, y, i, staged) }),
+                    false -> scan(z, a, x, y, anywhere, staged, i + 1, rank, best)
+                }
+            },
+            false -> (best)
+        }
+    }
+    machine part(
+        r: |place|::Rectangle,
+        x: u64,
+        y: u64,
+        id: u64,
+        staged: bool
+    ) -> u64 {
+        let right: u64 = r.x +| r.width -| x;
+        let top: bool = y -| r.y < TITLE;
+        match {
+            body(r).height == r.height -> BODY,
+            top && right <= 36 -> CLOSE,
+            top && right <= 70 -> ZOOM,
+            top && right <= 104 -> HIDE,
+            top && inside(scale_button(id, staged, r), x, y) -> SCALE,
+            top -> MOVE,
+            right <= 17 && r.y +| r.height -| y <= 17 -> SIZE,
+            inside(body(r), x, y) -> BODY,
+            _ -> MOVE
+        }
+    }
+}
+public machine begin(
+    z: @mutable Stack,
+    a: |place|::Rectangle,
+    action: u64,
+    x: u64,
+    y: u64
+) {
+    let id: u64 = z.focus;
+    transition id > 0 && id < 19 {
+        true -> {
+            z.anchor = frame(z.items[id], a);
+            z.down_x = x;
+            z.down_y = y;
+            z.drag = action;
+        },
+        false -> {}
+    }
+}
+public machine drag(
+    z: @mutable Stack,
+    a: |place|::Rectangle,
+    x: u64,
+    y: u64,
+    released: bool
+) {
+    let id: u64 = z.focus;
+    let r: |place|::Rectangle = z.anchor;
+    transition id > 0 && id < 19 && z.drag != 0 {
+        true -> {
+            let size: bool = z.drag == SIZE;
+            let snap: u64 = match {
+                !released || size -> 0,
+                y < 6 -> 1,
+                x < 9 && a.width >= 708 -> 2,
+                x +| 9 >= a.width && a.width >= 708 -> 3,
+                _ -> 0
+            };
+            let moved: bool = x != z.down_x || y != z.down_y;
+            match {
+                snap != 0 && moved -> {
+                    z.items[id].mode = snap;
+                },
+                moved && size -> {
+                    z.items[id].mode = 0;
+                    z.items[id].normal = fit(rect(r.x, r.y, min(r.width +| x -| z.down_x, a.width -| r.x), min(r.height +| y -| z.down_y, a.height -| r.y)), a);
+                },
+                moved -> {
+                    let w: u64 = z.items[id].normal.width;
+                    let h: u64 = z.items[id].normal.height;
+                    let dx: u64 = min(z.down_x -| r.x, w -| 36);
+                    z.items[id].mode = 0;
+                    z.items[id].normal = fit(rect(x -| dx, r.y +| y -| z.down_y, w, h), a);
+                },
+                _ -> {}
+            };
+            match released {
+                true -> {
+                    z.drag = 0;
+                },
+                false -> {}
+            };
+        },
+        false -> {}
+    }
+}

@@ -2,7 +2,7 @@
 
 [Distribution guide](../index.md) · [Specification](../../../spec/README.md)
 
-For runnable commands use the [Omega test selector](../../../../tools/boot-harness-rs/README.md#choosing-a-test).
+For runnable commands use the [Omega test selector](../../../tools/boot/harness.md#choosing-a-test).
 
 ## Retained compositor experiment
 
@@ -13,7 +13,7 @@ compositor service. Each client controls its own content; the distribution
 supervisor handles placement and recovery. This is an experimental protocol, not
 a stable Cathedral display contract.
 
-Select `compositor-test` in the [boot harness](../../../../tools/boot-harness-rs/README.md).
+Select `compositor-test` in the [boot harness](../../../tools/boot/harness.md).
 
 This profile leaves the ordinary status distribution untouched. Its supervisor
 runs drawing and failure probes, then leaves two labeled panels on screen. The
@@ -33,7 +33,7 @@ display provider and two client instances. `drawing_checks` tests scopes and
 snapshots; `client_recovery` and `provider_recovery` crash or replace
 participants while peers keep running. [client.omg](../../../../source/distribution/lab/compositor/process/client.omg) sends
 valid and hostile requests; [scene.omg](../../../../source/distribution/lab/compositor/process/scene.omg) defines the panels.
-The [profile](../../../../tools/boot-harness-rs/profiles/compositor.json) wires
+The [profile](../../../../tools/boot/profiles/compositor.json) wires
 devices and connections.
 
 [transport.omg](../../../../source/distribution/lab/compositor/process/transport.omg) sends commands over retained shared
@@ -92,7 +92,7 @@ and placement authority. The distribution supervises the session. This extends
 the [drawing](#retained-compositor-experiment) and [pointer](#logical-pointer-experiment) labs; it is not a stable
 desktop or Matrix contract.
 
-Select `session-test` in the [boot harness](../../../../tools/boot-harness-rs/README.md).
+Select `session-test` in the [boot harness](../../../tools/boot/harness.md).
 
 Normal startup goes straight to APP ONE and HOST containing a clipped CHILD.
 The on-screen instructions identify the controls; `KEYS` names the current focus
@@ -118,7 +118,7 @@ The [probe build](../../../../source/distribution/lab/compositor/native-probes/m
 
 ### Follow execution
 
-The [profile](../../../../tools/boot-harness-rs/profiles/session.json) supplies
+The [profile](../../../../tools/boot/profiles/session.json) supplies
 separate app, display and input connections. Start at
 [process/main.omg](../../../../source/distribution/lab/compositor/process/main.omg), then
 [supervisor.omg](../../../../source/distribution/lab/compositor/process/supervisor.omg), which selects
@@ -137,7 +137,7 @@ owns PS/2 decoding and normalized source updates.
 
 ### Evidence and limits
 
-The [QEMU test](../../../../tools/boot-harness-rs/qemu-runner/qmp_pointer_session.omg) injects real
+The [QEMU test](../../../../tools/boot/qemu/checks/qmp_pointer_session.omg) injects real
 emulated input, exercises counters and capture, replaces the compositor during a
 drag, replaces HOST without killing CHILD, and replaces the input source while
 Enter is held. It checks preserved app identities/state, child-only key rights,
@@ -162,7 +162,7 @@ a seat contract. The newer [session profile](#persistent-input-and-hosting-exper
 attenuated keyboard focus, explicit input regions, a hosted child and live
 compositor recovery.
 
-Select `pointer-test` in the [boot harness](../../../../tools/boot-harness-rs/README.md).
+Select `pointer-test` in the [boot harness](../../../tools/boot/harness.md).
 
 Wait for the two overlapping panels after the startup probes. White cursor `1`
 follows QEMU's mouse; gold cursor `2` belongs to app two. Both are drawn by the
@@ -179,7 +179,7 @@ compositor. Dragging paints a small dark square at the last delivered location.
 
 ### Follow the path
 
-The [profile](../../../../tools/boot-harness-rs/profiles/pointer.json) gives the
+The [profile](../../../../tools/boot/profiles/pointer.json) gives the
 input process exclusive controller access and its own connection to display.
 Apps have separate connections and no device grant.
 

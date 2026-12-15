@@ -1,0 +1,833 @@
+// Local planner and owner-drawn confirmation. Each workspace keeps its
+// own State. Proposals contain one operation from actions.omg, never code.
+use windows/screen.omg;
+use apps/ink.omg;
+use workspace/actions.omg as ops;
+
+public data State {
+    visible: bool;
+    terminal: bool;
+    history: bool;
+    broker: |ops|::Broker;
+    prompt: [u8; 56];
+    used: u64;
+    cursor: u64;
+    status: u64;
+}
+
+const HELP: u64 = 1;
+const UNKNOWN: u64 = 2;
+const CHANGED: u64 = 3;
+const FULL: u64 = 4;
+
+machine clear(
+    c: @mutable State
+) {
+    mutable empty: [u8; 56];
+    c.prompt = empty;
+    c.used = 0;
+    c.cursor = 0;
+    c.status = 0;
+}
+public machine cancel(
+    c: @mutable State
+) {
+    |ops|::revoke(@mutable c.broker);
+    clear(c);
+    c.visible = false;
+}
+public machine open(
+    c: @mutable State,
+    terminal: bool
+) {
+    cancel(c);
+    c.terminal = terminal;
+    c.history = false;
+    c.visible = true;
+}
+
+// The translated keyboard supplies lowercase letters, digits and space.
+// Match the entire request. Unrecognized words never become instructions.
+machine same(
+    a: @[u8],
+    b: @[u8]
+) -> bool {
+    a.length == b.length && equal(a, b, 0)
+    machine equal(
+        a: @[u8],
+        b: @[u8],
+        i: u64
+    ) -> bool
+        requires i <= a.length
+        terminates by a.length - i
+    {
+        transition i < a.length && i < b.length {
+            true ->
+                match a[i] == b[i] {
+                    true -> equal(a, b, i + 1),
+                    false -> false
+                },
+            false -> true
+        }
+    }
+}
+machine starts(
+    a: @[u8],
+    b: @[u8]
+) -> bool {
+    match a.length >= b.length {
+        true -> same(@a[0..b.length], b),
+        false -> false
+    }
+}
+
+machine plan(
+    q: @[u8]
+) -> u64
+    terminates?
+{
+    let n: u64 = q.length;
+    let skip: u64 = prefix(q);
+    transition {
+        n > 0 && q[n - 1] == 32 -> plan(@q[0..n - 1]),
+        n >= 7 && same(@q[n - 7..n], " please") -> plan(@q[0..n - 7]),
+        skip > 0 && skip <= n -> plan(@q[skip..n]),
+        _ -> resolve(q)
+    }
+}
+machine prefix(
+    q: @[u8]
+) -> u64 {
+    match {
+        starts(q, "could you ") -> 10,
+        starts(q, "can you ") -> 8,
+        starts(q, "please ") -> 7,
+        starts(q, "launch ") -> 7,
+        starts(q, "open ") -> 5,
+        starts(q, "show ") -> 5,
+        starts(q, "run ") -> 4,
+        starts(q, "the ") -> 4,
+        starts(q, "my ") -> 3,
+        starts(q, "me ") -> 3,
+        _ -> 0
+    }
+}
+machine resolve(
+    q: @[u8]
+) -> u64 {
+    match {
+        same(q, "notes") -> |ops|::NOTES,
+        same(q, "take a note") -> |ops|::NOTES,
+        same(q, "write a note") -> |ops|::NOTES,
+        same(q, "colors") -> |ops|::COLORS,
+        same(q, "colours") -> |ops|::COLORS,
+        same(q, "nested") -> |ops|::NESTED,
+        same(q, "new matrix") -> |ops|::NESTED,
+        same(q, "nest") -> |ops|::NESTED,
+        same(q, "a nested matrix") -> |ops|::NESTED,
+        same(q, "create a nested matrix") -> |ops|::NESTED,
+        same(q, "make a new matrix") -> |ops|::NESTED,
+        same(q, "nested matrix") -> |ops|::NESTED,
+        same(q, "files") -> |ops|::FILES,
+        same(q, "documents") -> |ops|::FILES,
+        same(q, "ls") -> |ops|::FILES,
+        same(q, "settings") -> |ops|::SETTINGS,
+        same(q, "preferences") -> |ops|::SETTINGS,
+        same(q, "tasks") -> |ops|::TASKS,
+        same(q, "task manager") -> |ops|::TASKS,
+        same(q, "ps") -> |ops|::TASKS,
+        same(q, "monitor") -> |ops|::MONITOR,
+        same(q, "system monitor") -> |ops|::MONITOR,
+        same(q, "top") -> |ops|::MONITOR,
+        same(q, "maximize") -> |ops|::MAXIMIZE,
+        same(q, "maximize this window") -> |ops|::MAXIMIZE,
+        same(q, "restore") -> |ops|::RESTORE,
+        same(q, "restore this window") -> |ops|::RESTORE,
+        same(q, "minimize") -> |ops|::MINIMIZE,
+        same(q, "minimize this window") -> |ops|::MINIMIZE,
+        _ -> 0
+    }
+}
+
+machine propose(
+    c: @mutable State,
+    op: u64,
+    offer: @|ops|::Offer
+) {
+    clear(c);
+    c.history = false;
+    let id: u64 = |ops|::propose(@mutable c.broker, op, offer);
+    match id == 0 {
+        true -> {
+            c.status = UNKNOWN;
+        },
+        false -> {}
+    }
+}
+
+machine row(
+    c: @State,
+    offer: @|ops|::Offer,
+    index: u64
+) -> u64 {
+    transition {
+        c.history -> |ops|::replay(|ops|::recent(@c.broker, index), offer),
+        _ -> |ops|::offered(offer.grants, index)
+    }
+}
+machine listed(
+    c: @State,
+    grants: u64,
+    index: u64
+) -> bool {
+    transition c.history {
+        true -> (index < 8 && index < c.broker.serial),
+        false -> (|ops|::offered(grants, index) != 0)
+    }
+}
+
+machine submit(
+    c: @mutable State,
+    offer: @|ops|::Offer
+) -> u64
+    terminates?
+{
+    let id: u64 = c.broker.serial;
+    transition {
+        c.broker.pending != 0 -> {
+            let op: u64 = |ops|::decide(@mutable c.broker, id, offer, true);
+            match op == 0 {
+                true -> {
+                    c.status = CHANGED;
+                },
+                false -> cancel(c)
+            };
+            op
+        },
+        c.used == 0 && (c.status == UNKNOWN || c.status == CHANGED) -> (0),
+        c.used == 0 -> {
+            let op: u64 = row(c, offer, c.cursor);
+            match op != 0 {
+                true -> propose(c, op, offer),
+                false -> {}
+            };
+            0
+        },
+        c.status == FULL -> (0),
+        c.used <= 56 -> {
+            let n: u64 = c.used;
+            let q: @[u8] = @c.prompt[0..n];
+            let local: u64 = match {
+                same(q, "help") || same(q, "commands") || same(q, "list") -> 1,
+                same(q, "history") || same(q, "audit") -> 2,
+                same(q, "clear") -> 3,
+                same(q, "exit") || same(q, "cancel") -> 4,
+                same(q, "terminal") -> 5,
+                same(q, "ask") -> 6,
+                _ -> 0
+            };
+            let op: u64 = |ops|::resolve(offer, q, plan(q));
+            match local {
+                0 -> propose(c, op, offer),
+                4 -> cancel(c),
+                _ -> {
+                    clear(c);
+                    c.history = local == 2;
+                    c.status = match local == 1 {
+                        true -> HELP,
+                        false -> 0
+                    };
+                    match local >= 5 {
+                        true -> {
+                            c.terminal = local == 5;
+                        },
+                        false -> {}
+                    };
+                }
+            };
+            0
+        },
+        _ -> (0)
+    }
+}
+
+machine edit(
+    c: @mutable State,
+    key: u64
+) {
+    let ch: u64 = match {
+        key >= 15 && key <= 40 -> key +| 82,
+        key >= 41 && key <= 50 -> key +| 7,
+        key == 51 -> 32,
+        _ -> 0
+    };
+    let n: u64 = c.used;
+    transition {
+        key == 52 -> {
+            c.used = n -| 1;
+            c.status = 0;
+        },
+        ch == 0 || (ch == 32 && (n == 0 || (n <= 56 && n > 0 && c.prompt[n - 1] == 32))) -> {},
+        n < 56 && ch <= 127 -> {
+            c.prompt[n] = ch as u8;
+            c.used = n + 1;
+            c.cursor = 0;
+            c.status = 0;
+            c.history = false;
+        },
+        _ -> {
+            c.status = FULL;
+        }
+    }
+}
+
+// The smallest nested desktop can have a very short client. Keep the
+// input and approval controls usable even if the list must disappear.
+data Panel [copy] {
+    x: u64;
+    y: u64;
+    w: u64;
+    h: u64;
+    head: u64;
+    rows: u64;
+}
+machine panel(
+    s: @|screen|::Screen,
+    review: bool
+) -> Panel {
+    let w: u64 = match s.area.width > 592 {
+        true -> 568,
+        false -> s.area.width -| 12
+    };
+    let h: u64 = match s.area.height > 324 {
+        true -> 300,
+        false -> s.area.height -| 8
+    };
+    let head: u64 = match h >= 144 {
+        true -> 48,
+        false -> 8
+    };
+    // Keep the input and review buttons at the same coordinates when
+    // collapsing the list. A second click must never land on Allow once.
+    let rows: u64 = (h -| head -| 96) / 36;
+    let height: u64 = match review && h > head +| 88 {
+        true -> head +| 88,
+        false -> h
+    };
+    Panel {
+        x: (s.area.width -| w) / 2,
+        y: (s.area.height -| h) / 2,
+        w: w,
+        h: height,
+        head: head,
+        rows: rows
+    }
+}
+machine first(
+    p: Panel,
+    i: u64
+) -> u64 {
+    match p.rows > 0 {
+        true -> i -| (i % p.rows),
+        false -> 0
+    }
+}
+machine move(
+    c: @mutable State,
+    grants: u64,
+    next: bool
+) {
+    match c.used == 0 {
+        true -> {
+            c.status = 0;
+        },
+        false -> {}
+    };
+    match {
+        !next -> {
+            c.cursor = c.cursor -| 1;
+        },
+        listed(c, grants, c.cursor +| 1) -> {
+            c.cursor = c.cursor +| 1;
+        },
+        _ -> {
+            c.cursor = 0;
+        }
+    }
+}
+machine back(
+    c: @mutable State
+) {
+    |ops|::revoke(@mutable c.broker);
+    clear(c);
+    c.history = false;
+}
+public machine input(
+    c: @mutable State,
+    s: @|screen|::Screen,
+    e: |screen|::Event,
+    offer: @|ops|::Offer
+) -> u64
+    terminates?
+{
+    let review: bool = c.broker.pending != 0;
+    let key: u64 = match (e.kind & 255) == 2 && (e.b == 1 || e.b == 2) {
+        true -> e.a,
+        false -> 0
+    };
+    transition {
+        !c.visible -> (0),
+        key == 53 || s.area.width < 384 || s.area.height < 64 -> {
+            cancel(c);
+            0
+        },
+        (e.kind & 0x7ff) == 257 -> click(c, panel(s, review), e.a, e.b, offer),
+        key == 5 && e.b == 1 -> submit(c, offer),
+        key == 6 -> {
+            back(c);
+            c.status = HELP;
+            0
+        },
+        review -> {
+            match key == 52 {
+                true -> back(c),
+                false -> {}
+            };
+            0
+        },
+        key >= 1 && key <= 4 && c.used == 0 -> {
+            move (c, offer.grants, key == 2 || key == 4);
+            0
+        },
+        _ -> {
+            edit(c, key);
+            0
+        }
+    }
+}
+
+machine click(
+    c: @mutable State,
+    p: Panel,
+    a: u64,
+    b: u64,
+    offer: @|ops|::Offer
+) -> u64
+    terminates?
+{
+    let x: u64 = a -| p.x;
+    let y: u64 = b -| p.y;
+    let i: u64 = (y -| p.head -| 56) / 36;
+    let index: u64 = first(p, c.cursor) +| i;
+    let review: bool = c.broker.pending != 0;
+    transition {
+        a < p.x || b < p.y || x >= p.w || y >= p.h -> {
+            cancel(c);
+            0
+        },
+        p.head > 8 && y < 44 && x >= p.w -| 48 -> {
+            cancel(c);
+            0
+        },
+        !review && p.head > 8 && y < 44 && x >= p.w -| 140 -> {
+            let history: bool = !c.history;
+            back(c);
+            c.history = history;
+            0
+        },
+        y >= p.head && y < p.head +| 44 && x >= p.w -| 64 && x < p.w -| 16 ->
+            match review {
+                true -> {
+                    back(c);
+                    0
+                },
+                false -> submit(c, offer)
+            },
+        review && y >= p.head && y < p.head +| 44 && x >= p.w -| 176 && x < p.w -| 72 -> submit(c, offer),
+        review -> (0),
+        y >= p.head +| 56 && i < p.rows && x >= 16 && x < p.w -| 16 -> {
+            let op: u64 = row(c, offer, index);
+            match op != 0 {
+                true -> propose(c, op, offer),
+                false -> {}
+            };
+            0
+        },
+        p.rows > 0 && y >= p.h -| 38 && x >= p.w -| 96 -> {
+            move (c, offer.grants, x >= p.w -| 54);
+            0
+        },
+        _ -> (0)
+    }
+}
+
+// Chrome and input share Panel. Review and Allow once have disjoint
+// hit regions so a double-click on the submit button cannot confirm.
+const BASE: u64 = 0x101827;
+const PANEL: u64 = 0x192739;
+const EDGE: u64 = 0x354d68;
+const INK: u64 = 0xeaf1fe;
+const DIM: u64 = 0xa3bad3;
+const MINT: u64 = 0x63dfc4;
+const AMBER: u64 = 0xffca85;
+
+public machine draw(
+    c: @State,
+    s: @mutable |screen|::Screen,
+    offer: @|ops|::Offer
+)
+    terminates?
+{
+    let review: bool = c.broker.pending != 0;
+    let p: Panel = panel(s, review);
+    transition {
+        !c.visible -> {},
+        s.area.width < 384 || s.area.height < 64 -> |ink|::text(s, 10, 8, "Enlarge the workspace", AMBER),
+        _ -> {
+            |ink|::shadow(s, p.x, p.y, p.w, p.h, 18);
+            |ink|::round(s, p.x, p.y, p.w, p.h, 18, EDGE);
+            |ink|::round(s, p.x +| 1, p.y +| 1, p.w -| 2, p.h -| 2, 17, BASE);
+            match p.head > 8 {
+                true -> heading(c, s, p, review),
+                false -> {}
+            };
+            transition review {
+                true -> confirmation(c, s, p, |ops|::current(@c.broker, offer)),
+                false -> {
+                    prompt(c, s, p);
+                    rows(c, s, p, offer, first(p, c.cursor), 0);
+                    transition p.rows > 0 {
+                        true -> footer(c, s, p),
+                        false -> {}
+                    }
+                }
+            }
+        }
+    }
+}
+machine heading(
+    c: @State,
+    s: @mutable |screen|::Screen,
+    p: Panel,
+    review: bool
+)
+    terminates?
+{
+    let x: u64 = p.x +| 18;
+    let y: u64 = p.y +| 16;
+    let end: u64 = p.x +| p.w;
+    let name: @[u8] = match c.terminal {
+        true -> "Terminal",
+        false -> "Ask Cathedral"
+    };
+    |ink|::round(s, x, y +| 3, 10, 10, 5, MINT);
+    |ink|::text(s, x +| 20, y, name, INK);
+    |ink|::text(s, x +| 138, y, "Local", DIM);
+    match !review {
+        true -> {
+            |ink|::round(s, end -| 140, y -| 6, 88, 28, 8, PANEL);
+            |ink|::text(
+                s,
+                end -| 124,
+                y,
+                match c.history {
+                    true -> "Actions",
+                    false -> "History"
+                },
+                DIM
+            );
+        },
+        false -> {}
+    };
+    |ink|::text(s, end -| 34, y, "x", DIM);
+}
+machine prompt(
+    c: @State,
+    s: @mutable |screen|::Screen,
+    p: Panel
+)
+    terminates?
+{
+    let x: u64 = p.x +| 16;
+    let y: u64 = p.y +| p.head;
+    let end: u64 = p.x +| p.w;
+    |ink|::round(s, x, y, p.w -| 32, 44, 11, MINT);
+    |ink|::round(s, x +| 1, y +| 1, p.w -| 34, 42, 10, PANEL);
+    let n: u64 = c.used;
+    let limit: u64 = (p.w -| 112) / 8;
+    match n > 0 && n <= 56 {
+        true -> {
+            let start: u64 = n -| limit;
+            match start <= n {
+                true -> |ink|::text(s, x +| 14, y +| 14, @c.prompt[start..n], INK),
+                false -> {}
+            };
+        },
+        false -> {
+            let hint: @[u8] = match {
+                c.status == CHANGED -> "Offer changed. Try again.",
+                c.status == UNKNOWN -> "Unavailable. Type help.",
+                c.history -> "Review a recent action",
+                c.terminal -> "Type a command or help",
+                _ -> "Ask for an action or type help"
+            };
+            |ink|::text(
+                s,
+                x +| 18,
+                y +| 14,
+                hint,
+                match c.status >= UNKNOWN {
+                    true -> AMBER,
+                    false -> DIM
+                }
+            );
+        }
+    };
+    let column: u64 = match n < limit {
+        true -> n,
+        false -> limit
+    };
+    |screen|::fill(
+        s,
+        x +| 12 +| column *| 8,
+        y +| 13,
+        2,
+        18,
+        match c.status == FULL {
+            true -> AMBER,
+            false -> MINT
+        }
+    );
+    |ink|::round(s, end -| 60, y +| 5, 39, 34, 8, MINT);
+    |ink|::text(s, end -| 44, y +| 14, ">", BASE);
+}
+
+machine confirmation(
+    c: @State,
+    s: @mutable |screen|::Screen,
+    p: Panel,
+    current: bool
+)
+    terminates?
+{
+    let x: u64 = p.x +| 16;
+    let y: u64 = p.y +| p.head;
+    let end: u64 = p.x +| p.w;
+    |ink|::round(s, x, y, p.w -| 32, 44, 11, PANEL);
+    match current {
+        true -> label(s, x +| 12, y +| 14, c.broker.pending, @c.broker.offer),
+        false -> |ink|::text(s, x +| 12, y +| 14, "Offer changed", AMBER)
+    };
+    |ink|::round(
+        s,
+        end -| 176,
+        y +| 4,
+        104,
+        36,
+        9,
+        match current {
+            true -> MINT,
+            false -> EDGE
+        }
+    );
+    |ink|::text(
+        s,
+        end -| 164,
+        y +| 14,
+        match current {
+            true -> "Allow once",
+            false -> "Expired"
+        },
+        BASE
+    );
+    |ink|::text(s, end -| 48, y +| 14, "No", INK);
+    match p.h >= p.head +| 86 {
+        true ->
+            |ink|::text(
+                s,
+                x +| 12,
+                y +| 57,
+                match current {
+                    true -> "Enter to allow once, Backspace to cancel",
+                    false -> "Backspace to go back"
+                },
+                DIM
+            ),
+        false -> {}
+    }
+}
+
+machine alias(
+    op: u64
+) -> @[u8] {
+    match {
+        op == |ops|::NOTES -> "run notes",
+        op == |ops|::COLORS -> "run colors",
+        op == |ops|::NESTED -> "nest",
+        op == |ops|::FILES -> "ls",
+        op == |ops|::SETTINGS -> "settings",
+        op == |ops|::TASKS -> "ps",
+        op == |ops|::MONITOR -> "top",
+        op == |ops|::MAXIMIZE -> "maximize",
+        op == |ops|::RESTORE -> "restore",
+        op == |ops|::MINIMIZE -> "minimize",
+        _ -> ""
+    }
+}
+
+// Draw the owner slot separately. Identical passive names remain distinct
+// on explicit list selection, including in the smallest review panel.
+machine label(
+    s: @mutable |screen|::Screen,
+    x: u64,
+    y: u64,
+    op: u64,
+    offer: @|ops|::Offer
+)
+    terminates?
+{
+    let i: u64 = |ops|::slot(op);
+    transition i < 2 {
+        true -> {
+            |ink|::text(
+                s,
+                x,
+                y,
+                match i == 0 {
+                    true -> "1",
+                    false -> "2"
+                },
+                MINT
+            );
+            |ink|::text(s, x +| 16, y, "Open", INK);
+            title(s, x +| 56, y, @offer.names[i], INK)
+        },
+        false ->
+            |ink|::text(
+                s,
+                x,
+                y,
+                |ops|::label(op),
+                match op == 0 {
+                    true -> DIM,
+                    false -> INK
+                }
+            )
+    }
+}
+machine title(
+    s: @mutable |screen|::Screen,
+    x: u64,
+    y: u64,
+    name: @[u8; 13],
+    color: u64
+)
+    terminates?
+{
+    let n: u64 = length(name, 0);
+    transition n <= 13 {
+        true -> |ink|::text(s, x, y, @name[0..n], color),
+        false -> {}
+    }
+    machine length(
+        name: @[u8; 13],
+        i: u64
+    ) -> u64
+        terminates?
+    {
+        transition i < 13 && name[i] != 0 {
+            true -> length(name, i + 1),
+            false -> (i)
+        }
+    }
+}
+
+machine rows(
+    c: @State,
+    s: @mutable |screen|::Screen,
+    p: Panel,
+    offer: @|ops|::Offer,
+    start: u64,
+    i: u64
+)
+    terminates?
+{
+    let index: u64 = start +| i;
+    let x: u64 = p.x +| 16;
+    let y: u64 = p.y +| p.head +| 56 +| i *| 36;
+    transition {
+        i >= p.rows -> {},
+        listed(c, offer.grants, index) -> {
+            let op: u64 = row(c, offer, index);
+            let selected: bool = c.used == 0 && index == c.cursor && c.status < UNKNOWN;
+            match selected {
+                true -> {
+                    |ink|::round(s, x, y, p.w -| 32, 34, 8, 0x223e5e);
+                    |ink|::round(s, x +| 4, y +| 8, 3, 18, 1, MINT);
+                },
+                false -> {}
+            };
+            label(s, x +| 16, y +| 9, op, offer);
+            let result: u64 = |ops|::recent(@c.broker, index).result;
+            let status: @[u8] = match {
+                !c.history && c.terminal -> alias(op),
+                !c.history && selected -> ">",
+                !c.history -> "",
+                result == |ops|::APPROVED -> "Approved",
+                result == |ops|::REVOKED -> "Canceled",
+                result == |ops|::STALE -> "Expired",
+                _ -> "Refused"
+            };
+            let slot: u64 = |ops|::slot(op);
+            let color: u64 = match selected {
+                true -> MINT,
+                false -> DIM
+            };
+            match !c.history && c.terminal && slot < 2 {
+                true -> {
+                    |ink|::text(s, p.x +| p.w -| 164, y +| 9, "run", color);
+                    title(s, p.x +| p.w -| 132, y +| 9, @offer.names[slot], color);
+                },
+                false -> |ink|::text(s, p.x +| p.w -| 112, y +| 9, status, color)
+            };
+            transition {
+                _ -> rows(c, s, p, offer, start, i +| 1)
+            }
+        },
+        i == 0 ->
+            |ink|::text(
+                s,
+                x +| 12,
+                y +| 9,
+                match c.history {
+                    true -> "No recent decisions",
+                    false -> "No available actions"
+                },
+                DIM
+            ),
+        _ -> {}
+    }
+}
+machine footer(
+    c: @State,
+    s: @mutable |screen|::Screen,
+    p: Panel
+)
+    terminates?
+{
+    let end: u64 = p.x +| p.w;
+    let y: u64 = p.y +| p.h -| 32;
+    let hint: @[u8] = match {
+        c.status == FULL -> "Too long. Backspace to edit.",
+        c.status == HELP -> "Type an action, history or exit",
+        c.history -> "Select to request again",
+        p.w < 456 -> "Arrows to browse",
+        _ -> "Arrows to browse    Enter to review"
+    };
+    |screen|::fill(s, p.x +| 16, y -| 9, p.w -| 32, 1, EDGE);
+    |ink|::text(s, p.x +| 24, y +| 2, hint, DIM);
+    |ink|::round(s, end -| 92, y -| 3, 32, 26, 6, PANEL);
+    |ink|::round(s, end -| 52, y -| 3, 32, 26, 6, PANEL);
+    |ink|::text(s, end -| 80, y +| 2, "<", INK);
+    |ink|::text(s, end -| 40, y +| 2, ">", INK);
+}

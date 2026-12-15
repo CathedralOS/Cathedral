@@ -14,7 +14,7 @@ lossy UTF-8 output can contain bytes outside that representation.
 label. These labels do not add runtime objects. Existing AML Concatenate
 uses its own operand conversions and the direct description API below.
 
-The [native operator checks](../../../../../../tools/acpi-operator-canary/pinned_descriptions.omg)
+The [native operator checks](../../../../../../tools/checks/acpi/operator/pinned/pinned_descriptions.omg)
 compare all fourteen labels and cover the largest Integer, literal byte
 text, a relative name, a reference chain, a cycle and invalid byte extents.
 

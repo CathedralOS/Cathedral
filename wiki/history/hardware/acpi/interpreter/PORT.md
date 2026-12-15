@@ -65,11 +65,11 @@ ASL method/namespace harness. [Case metadata](https://github.com/CathedralOS/Cat
 records that distinction individually. Unsupported string parsing and remaining
 ASL scenarios are not reported as passing.
 
-The Linux x86-64 [operator canary](../../../../../tools/acpi-operator-canary/scalar_checks.omg)
+The Linux x86-64 [operator canary](../../../../../tools/checks/acpi/operator/scalar_checks.omg)
 calls the executor's integer opcode dispatcher at both widths. It covers
 wrapping, shift limits, quotient and remainder, divide-by-zero, bit positions,
 logical truth, and BCD boundary and malformed values. Build
-`tools/acpi-operator-canary/build.omg` with `--target linux_x86_64` and run
+`tools/checks/acpi/operator/build.omg` with `--target linux_x86_64` and run
 the generated `omega-program`.
 
 ## Explicit profile and deviations
@@ -386,7 +386,7 @@ The bounded Program executes AML Concatenate (0x73) with immediate and
 transparent-reference operands, the ACPI Table 19.31 descriptions, the
 configured integer width and transactional result storage. Firmware-provider
 field evaluation and the aggregate ACPI-005 port remain open.
-[Execution fixtures](../../../../../tools/acpi-method-canary/README.md#concatenate)
+[Execution fixtures](../../../../tools/checks/acpi/method.md#concatenate)
 
 ## Arithmetic and logical methods
 
@@ -407,7 +407,7 @@ and ACPICA returned true for this comparison, stored remainder 2 before
 quotient 4, and returned zero for the over-width shift. The four unary
 results were 5, 2, 0 and the width-limited complement of 5.
 
-[Original AML and expected values](../../../../../tools/acpi-method-canary/pinned_operators.omg)
+[Original AML and expected values](../../../../../tools/checks/acpi/method/fixtures/tables/pinned_operators.omg)
 
 ## Timing operands
 
@@ -426,7 +426,7 @@ two. Cathedral observed the counter advance at each request at both DSDT
 widths. A separate String duration reached the service after Integer
 conversion in Cathedral and ran to completion in ACPICA. The pinned interpreter
 rejected the String before invoking its handler.
-[Timing cases](../../../../../tools/acpi-method-canary/timing_operands.omg)
+[Timing cases](../../../../../tools/checks/acpi/method/operators/control/timing_operands.omg)
 
 ## Full-method conversion comparisons
 
@@ -443,4 +443,4 @@ Its ToString includes the first zero byte when the requested maximum reaches
 the terminator. ACPICA and Cathedral return the two bytes 0x41 and 0x42 from
 the four-byte source 0x41, 0x42, 0x00, 0x44. A one-byte requested maximum
 returns 0x41 on all three interpreters.
-[Executable DSDT and expected values](../../../../../tools/acpi-method-canary/conversion_methods.omg)
+[Executable DSDT and expected values](../../../../../tools/checks/acpi/method/operators/conversion_methods.omg)

@@ -44,7 +44,7 @@ position. The operand stack evaluates each reference expression once and
 charges for its nested work. An Index destination is published before the
 query classifies the result. A byte index reports BufferField (14), and a
 package index reports its element's type. General expressions such as Add
-remain outside this operand grammar. The [native tests](../../../../../../tools/acpi-method-canary/reference_object_types.omg)
+remain outside this operand grammar. The [native tests](../../../../../../tools/checks/acpi/method/objects/references/reference_object_types.omg)
 exercise this newer path. The historical component receipts below cover the
 original SimpleName and Debug query.
 

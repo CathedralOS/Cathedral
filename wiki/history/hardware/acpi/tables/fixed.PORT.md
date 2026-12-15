@@ -24,7 +24,7 @@ MCFG framing requires whole 16-byte records unless `allow_partial_tail` is expli
 
 ### MADT snapshot limit
 
-The [hosted EDU register test](../../../../../tools/edu-register-canary/madt_bounds.omg)
+The [hosted EDU register test](../../../../../tools/checks/devices/edu-register/tables/madt_bounds.omg)
 places an unknown two-byte entry at offset 4094 of a checksummed 4096-byte
 MADT. The reader returns its final byte and refuses the next index. A cursor
 at 4095 reports truncation, 4096 ends iteration, and 4097 is out of range.

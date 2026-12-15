@@ -112,4 +112,4 @@ each distinct node once, including when an alias refers to it. Ordinary
 value edges retain their own admission checks. The native fixture mixes
 a named Event reference and a direct reference to the same Event to verify
 that raw payload admission still fails.
-[Fixture](../../../../../../tools/acpi-method-canary/package_nodes.omg)
+[Fixture](../../../../../../tools/checks/acpi/method/objects/packages/package_nodes.omg)

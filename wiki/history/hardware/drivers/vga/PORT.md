@@ -21,7 +21,7 @@ font, DAC programming or display memory access is included.
 
 ## Verification
 
-The [hosted cases](../../../../../tools/vga-canary/main.omg) translate all
+The [hosted cases](../../../../../tools/checks/devices/vga/main.omg) translate all
 three tests (test_set_foreground, test_set_foreground_keep_background and
 test_set_background), check every packed value and both updates, and
 verify palette range and a position-weighted sum. All 768 components
@@ -36,7 +36,7 @@ root with the reading-room checkout at the pin.
 
 ```sh
 echo '8637c58df732259231949b211ae5f8b019a3f68e09105c2576d5745326ec0260  reference_code/rust-osdev/vga/src/colors.rs' | sha256sum --check
-omega build --target linux_x86_64 --build-dir build/vga-tests tools/vga-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/vga-tests tools/checks/devices/vga/build.omg
 build/vga-tests/omega-program
 cargo +nightly-2025-04-01 test --manifest-path reference_code/rust-osdev/vga/Cargo.toml --lib
 ```

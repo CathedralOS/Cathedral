@@ -30,4 +30,4 @@ were each run with 32-bit and 64-bit DSDT revisions.
 
 ACPIExec reports `AE_AML_NUMERIC_OVERFLOW` for the rejected inputs. The native
 suite also calls the methods successively on one live Program and checks the
-named destination after each rejected write. [Method cases](../../../../../../tools/acpi-method-canary/bcd_methods.omg)
+named destination after each rejected write. [Method cases](../../../../../../tools/checks/acpi/method/operators/bcd_methods.omg)

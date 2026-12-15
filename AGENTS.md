@@ -26,13 +26,13 @@ another scripting language.
 
 Use existing tests appropriate to changed behavior. Hosted policy checks,
 standalone Omega user tools, and QEMU/OVMF boot suites run through pure-Omega
-`tools/boot-harness/harness-cli/build.omg` and
-`tools/boot-harness-rs/harness/build.omg` (`--self-test-all`, `--source-layout`,
+`tools/hosted/boot/harness-cli/build.omg` and
+`tools/boot/harness/build.omg` (`--self-test-all`, `--source-layout`,
 `--check-boundary`, and `--boot` for `smoke`, `interactive`, and `desktop*`
 workloads). Run
 `cathedral-harness --source-layout <repo> <compiler> <target>` (or
-`omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /`)
-when moving packages or changing composition. Format any `source/**/*.omg`
+`omega run --psi-work-budget 100000000 tools/checks/source-layout/build.omg -- --root /`)
+when moving packages or changing composition. Format any `source/**/*.omg` or `tools/**/*.omg`
 files you edit or add before committing with
 `cathedral-harness --format <repo> <compiler>` (and verify with
 `cathedral-harness --format-check <repo> <compiler>`); do not bulk-reformat

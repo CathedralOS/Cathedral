@@ -2,7 +2,7 @@
 
 [Distribution guide](../index.md) · [Specification](../../../spec/README.md)
 
-For runnable commands use the [Omega test selector](../../../../tools/boot-harness-rs/README.md#choosing-a-test).
+For runnable commands use the [Omega test selector](../../../tools/boot/harness.md#choosing-a-test).
 
 ## Independent Omega matrix
 
@@ -24,7 +24,7 @@ Modules by responsibility:
 
 ### Testing in one boot
 
-Run the [Omega boot harness](../../../../tools/boot-harness-rs/README.md)
+Run the [Omega boot harness](../../../tools/boot/harness.md)
 with `omega-matrix-test` for the top-level Matrix and `omega-matrix-upstream-test`
 for the same Matrix and three peers under a parent. Both use the installed
 runtime. In the nested case, the parent supplies a synthetic display and input

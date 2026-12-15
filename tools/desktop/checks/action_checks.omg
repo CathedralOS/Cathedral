@@ -1,0 +1,175 @@
+// Run against the same discovery, planning and approval paths as the
+// desktop. There is deliberately no direct execution helper for tests.
+use workspace/actions.omg as ops;
+use command.omg;
+use windows/screen.omg;
+use {decisions}/catalogue/assets.omg;
+
+public machine verify(
+) -> bool
+    terminates?
+{
+    mutable s: |screen|::Screen;
+    mutable c: |command|::State;
+    s.area.width = 800;
+    s.area.height = 600;
+    |command|::open(@mutable c, false);
+    let proposed: bool = type_text(@mutable c, @s, "could you show me my files please", 0) && key(@mutable c, @s, 5, 1) == 0 && c.broker.pending == |ops|::FILES;
+    let accepted: bool = key(@mutable c, @s, 5, 2) == 0 && c.visible && key(@mutable c, @s, 5, 1) == |ops|::FILES && !c.visible && key(@mutable c, @s, 5, 1) == 0;
+    |command|::open(@mutable c, true);
+    let unknown: bool = type_text(@mutable c, @s, "open notes and delete files", 0) && key(@mutable c, @s, 5, 1) == 0 && c.broker.pending == 0;
+    let terminal: bool = type_text(@mutable c, @s, "ps", 0) && key(@mutable c, @s, 5, 1) == 0 && key(@mutable c, @s, 5, 1) == |ops|::TASKS;
+    |command|::open(@mutable c, false);
+    // Pressing the same button twice must never approve a proposal.
+    let click: |screen|::Event = |screen|::Event { kind: 257, a: 640, b: 218 };
+    let all: |ops|::Offer = |ops|::fixed(|ops|::ALL, 8);
+    let separate: bool = |command|::input(@mutable c, @s, click, @all) == 0 && c.broker.pending == |ops|::NOTES && |command|::input(@mutable c, @s, click, @all) == 0
+        && c.broker.pending == 0;
+    let recent: |ops|::Decision = |ops|::recent(@c.broker, 0);
+    proposed && accepted && unknown && terminal && separate && recent.result == |ops|::REVOKED && grants() && installed(@mutable s) && panel(@mutable s)
+}
+// Render the list, expired review and compact layout at a translated
+// origin. Click positions remain relative to the granted local area.
+machine panel(
+    s: @mutable |screen|::Screen
+) -> bool
+    terminates?
+{
+    mutable c: |command|::State;
+    s.size.width = 829;
+    s.size.height = 630;
+    s.area.x = 5;
+    s.area.y = 7;
+    |command|::open(@mutable c, true);
+    let first: |ops|::Offer = |ops|::fixed(|ops|::FILES, 11);
+    let second: |ops|::Offer = |ops|::fixed(|ops|::FILES, 12);
+    let all: |ops|::Offer = |ops|::fixed(|ops|::ALL, 8);
+    |command|::draw(@c, s, @first);
+    let list: bool = s.dirty && s.pixels[273 * 829 + 245] == 0x223e5e;
+    let row: |screen|::Event = |screen|::Event { kind: 257, a: 240, b: 266 };
+    let allow: |screen|::Event = |screen|::Event { kind: 257, a: 516, b: 220 };
+    let picked: bool = |command|::input(@mutable c, s, row, @first) == 0 && c.broker.pending == |ops|::FILES && |ops|::recent(@c.broker, 0).id == 0;
+    |command|::draw(@c, s, @second);
+    let expired: bool = s.pixels[227 * 829 + 521] == 0x354d68 && |command|::input(@mutable c, s, allow, @second) == 0 && |ops|::recent(@c.broker, 0).result == |ops|::STALE;
+    let fresh: bool = |command|::input(@mutable c, s, row, @second) == 0 && |ops|::recent(@c.broker, 0).result == |ops|::STALE && |command|::input(
+        @mutable c,
+        s,
+        allow,
+        @second
+    ) == |ops|::FILES;
+    s.area.width = 384;
+    s.area.height = 64;
+    |command|::open(@mutable c, false);
+    let history: bool = type_text(@mutable c, s, "history", 0) && key(@mutable c, s, 5, 1) == 0 && c.history && key(@mutable c, s, 5, 1) == 0
+        && c.broker.pending == |ops|::FILES;
+    |command|::draw(@c, s, @all);
+    let closed: bool = s.pixels[35 * 829 + 215] == 0x63dfc4 && s.pixels[35 * 829 + 389] == 0 && s.pixels[35 * 829 + 4] == 0 && key(@mutable c, s, 53, 1) == 0
+        && !c.visible && c.broker.pending == 0;
+    list && picked && expired && fresh && history && closed
+}
+machine key(
+    c: @mutable |command|::State,
+    s: @|screen|::Screen,
+    code: u64,
+    press: u64
+) -> u64
+    terminates?
+{
+    let all: |ops|::Offer = |ops|::fixed(|ops|::ALL, 8);
+    |command|::input(c, s, |screen|::Event { kind: 2, a: code, b: press }, @all)
+}
+machine type_text(
+    c: @mutable |command|::State,
+    s: @|screen|::Screen,
+    text: @[u8],
+    i: u64
+) -> bool
+    terminates?
+{
+    transition i < text.length {
+        true -> {
+            let letter: u64 = text[i] as u64;
+            let code: u64 = match letter == 32 {
+                true -> 51,
+                false -> letter -| 82
+            };
+            transition key(c, s, code, 1) == 0 {
+                true -> type_text(c, s, text, i + 1),
+                false -> false
+            }
+        },
+        false -> true
+    }
+}
+machine grants(
+) -> bool {
+    mutable b: |ops|::Broker;
+    let files: u64 = |ops|::FILES;
+    let both: u64 = files | |ops|::NOTES;
+    let discovery: bool = |ops|::offered(files, 0) == files && |ops|::offered(files, 1) == 0;
+    let none: |ops|::Offer = |ops|::fixed(0, 1);
+    let invalid: |ops|::Offer = |ops|::fixed(files, 0);
+    let prior: |ops|::Offer = |ops|::fixed(both, 2);
+    let now: |ops|::Offer = |ops|::fixed(both, 3);
+    let reduced: |ops|::Offer = |ops|::fixed(files, 3);
+    let refused: bool = |ops|::propose(@mutable b, files, @none) == 0 && |ops|::propose(@mutable b, both, @now) == 0 && |ops|::propose(
+        @mutable b,
+        files,
+        @invalid
+    ) == 0;
+    let old: u64 = |ops|::propose(@mutable b, files, @prior);
+    let stale: bool = |ops|::decide(@mutable b, old, @now, true) == 0 && b.pending == 0;
+    let revoked: u64 = |ops|::propose(@mutable b, files, @now);
+    |ops|::revoke(@mutable b);
+    let narrowed: u64 = |ops|::propose(@mutable b, files, @now);
+    let changed: bool = |ops|::decide(@mutable b, narrowed, @reduced, true) == 0 && b.pending == 0;
+    let last: u64 = |ops|::propose(@mutable b, files, @now);
+    let only_once: bool = |ops|::decide(@mutable b, revoked, @now, true) == 0 && |ops|::propose(@mutable b, |ops|::NOTES, @now) == 0 && |ops|::decide(
+        @mutable b,
+        last,
+        @now,
+        true
+    ) == files && |ops|::decide(@mutable b, last, @now, true) == 0;
+    _ = |ops|::propose(@mutable b, 0, @now);
+    _ = |ops|::propose(@mutable b, 0, @now);
+    discovery && refused && stale && changed && only_once && |ops|::recent(@b, 2).result == |ops|::APPROVED && |ops|::recent(@b, 7).id == 2 && |ops|::recent(
+        @b,
+        8
+    ).id == 0
+}
+
+machine installed(
+    s: @mutable |screen|::Screen
+) -> bool
+    terminates?
+{
+    mutable c: |command|::State;
+    mutable o: |ops|::Offer = |ops|::fixed(|ops|::FILES, 1);
+    o.catalogue = 4;
+    let folio: [u64; 4] = [|assets|::TITLE, 0x6f696c6f46, 0, 0];
+    let bad: [u64; 4] = [|assets|::TITLE, 0x6f696c6f46, 0, 1];
+    let enter: |screen|::Event = |screen|::Event { kind: 2, a: 5, b: 1 };
+    |ops|::installed(@mutable o, 0, @bad, 0);
+    |ops|::installed(@mutable o, 1, @folio, 91);
+    let listed: bool = |ops|::offered(o.grants, 0) == |ops|::SECOND && |ops|::offered(o.grants, 1) == |ops|::FILES;
+    |command|::open(@mutable c, false);
+    let review: bool = type_text(@mutable c, s, "open folio", 0) && |command|::input(@mutable c, s, enter, @o) == 0 && c.broker.pending == |ops|::SECOND;
+    s.size.width = 829;
+    s.size.height = 630;
+    |command|::draw(@c, s, @o);
+    // The F in FOLIO follows the owner slot and Open in the review.
+    let shown: bool = s.pixels[215 * 829 + 200] == 0xeaf1fe;
+    o.tickets[1] = 92;
+    let replaced: bool = |command|::input(@mutable c, s, enter, @o) == 0 && |ops|::recent(@c.broker, 0).result == |ops|::STALE;
+    |command|::open(@mutable c, true);
+    let terminal: bool = type_text(@mutable c, s, "run folio", 0) && |command|::input(@mutable c, s, enter, @o) == 0 && c.broker.pending == |ops|::SECOND
+        && |command|::input(@mutable c, s, enter, @o) == |ops|::SECOND;
+    o.catalogue = 5;
+    let hidden: bool = |ops|::replay(|ops|::recent(@c.broker, 0), @o) == 0;
+    let unique: bool = |ops|::resolve(@o, "folio", 0) == |ops|::SECOND && |ops|::resolve(@o, "fol", 0) == 0;
+    |ops|::installed(@mutable o, 0, @folio, 0);
+    let duplicate: bool = |ops|::resolve(@o, "open folio", 0) == 0;
+    let files: [u64; 4] = [|assets|::TITLE, 0x73656c6946, 0, 0];
+    |ops|::installed(@mutable o, 0, @files, 0);
+    listed && review && shown && replaced && terminal && hidden && unique && duplicate && |ops|::resolve(@o, "open files", |ops|::FILES) == 0
+}

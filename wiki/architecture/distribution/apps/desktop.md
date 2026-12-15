@@ -41,7 +41,7 @@ create or paint request. The app polls once to recheck the grant. A changed
 grant allows a fresh surface. A withdrawn view makes the app wait for a wake.
 An unchanged grant must end the task with the original error. The fixture
 checks collection and budget recovery after each launch.
-[The hosted desktop policy tests](../../../../tools/omega-user/policy-test/README.md)
+[The hosted desktop policy tests](../../../tools/hosted/policy.md)
 exercise the app model directly in Omega.
 
 ## Colors in Omega
@@ -72,7 +72,7 @@ The standalone executable starts at [native/main.omg](../../../../source/distrib
 [process entrance](../../../../source/distribution/applications/colors/process/main.omg) establishes installed authority, runs the
 app and releases custody. [application.omg](../../../../source/distribution/applications/colors/process/application.omg) supplies
 native services to the [resumable driver](../../../../source/distribution/applications/colors/process/driver/application.omg).
-The [host test](../../../../tools/hosted-colors/README.md) uses the same driver
+The [host test](../../../tools/hosted/colors.md) uses the same driver
 and [owner replies](../../../../source/distribution/applications/colors/process/driver/owner.omg) on a two-task kernel session.
 [operations.omg](../../../../source/distribution/applications/colors/process/operations.omg)
 dispatches those decisions to service acquisition, storage, presentation and
@@ -98,7 +98,7 @@ process uses the native assembly adapter. Its [owner reply](../../../../source/d
 currently supplies zero for the HEALTH CPU counter. Colors uses rectangles
 and sealed images directly.
 
-Build the independent process with [tools/omega-user](../../../../tools/omega-user/README.md).
+Build the independent process with [tools/packaging/user](../../../tools/packaging/programs.md).
 [`omega-apps-test`](../labs/apps.md#installed-app-scenarios) holds a save,
 checks owner replies and returns an I/O error after recording the write.
 The next Enter must recover amber at revision 2 without another write.
@@ -109,12 +109,12 @@ batches. The desktop harness additionally
 checks successful saves and cold reopen; nested testing checks that inner and
 outer Colors remain independent.
 
-The [hosted policy test](../../../../tools/omega-user/policy-test) executes the shipped state machine through service acquisition and the read of an existing MC01 document. From the Cathedral root, run:
+The [hosted policy test](../../../../tools/hosted/matrix/bridge) executes the shipped state machine through service acquisition and the read of an existing MC01 document. From the Cathedral root, run:
 
 ```sh
-omega packages update --project tools/omega-user/policy-test --target linux_x86_64
-omega run --target linux_x86_64 tools/omega-user/policy-test/build.omg
-omega build --target linux_x86_64 --build-dir build/desktop-policy-test tools/omega-user/policy-test/build.omg
+omega packages update --project tools/hosted/matrix/bridge --target linux_x86_64
+omega run --target linux_x86_64 tools/hosted/matrix/bridge/build.omg
+omega build --target linux_x86_64 --build-dir build/desktop-policy-test tools/hosted/matrix/bridge/build.omg
 build/desktop-policy-test/omega-program
 ```
 
@@ -133,7 +133,7 @@ and asynchronous owner/child **LOSS** checks before close.
 - `process/`: independent matrix session importing only `platform/` packages
   (`user-runtime`, `matrix/world`, `matrix/capture`, `bitmap-font`, and
   platform contracts — zero `distribution/` dependencies, enforced by
-  `tools/source-layout/build.omg`).
+  `tools/checks/source-layout/build.omg`).
 - `native/`: ordinary F5 Split executable (`43` channel/notification allowances,
   `4` descendant slots).
 - `probes/render-demand/`: [disposable observer](../../../../source/distribution/applications/split/probes/render-demand/) for render demand and capture experiments.

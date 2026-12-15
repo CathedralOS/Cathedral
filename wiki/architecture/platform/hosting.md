@@ -28,12 +28,12 @@ Start at [main.omg](../../../source/platform/libraries/matrix/world/main.omg): `
 
 The host program chooses placement, slots, and lifecycle; World enforces attenuation using only reference protocol contracts with zero syscalls. The [independent matrix](../distribution/labs/matrix.md#independent-omega-matrix) is its first consumer. Callers must size their stack for `World` (the stock matrix sets its stack in its native package).
 
-The [hosted FIFO test](../../../tools/omega-user/matrix-world-test) queues a pointer event, reads it back, checks coordinates, view epoch, channel, and group, and exercises the full World package. Run from the Cathedral root:
+The [hosted FIFO test](../../../tools/hosted/matrix/world) queues a pointer event, reads it back, checks coordinates, view epoch, channel, and group, and exercises the full World package. Run from the Cathedral root:
 
 ```sh
-omega packages update --project tools/omega-user/matrix-world-test --target linux_x86_64
-omega run --target linux_x86_64 tools/omega-user/matrix-world-test/build.omg
-omega build --target linux_x86_64 --build-dir build/matrix-world-test tools/omega-user/matrix-world-test/build.omg
+omega packages update --project tools/hosted/matrix/world --target linux_x86_64
+omega run --target linux_x86_64 tools/hosted/matrix/world/build.omg
+omega build --target linux_x86_64 --build-dir build/matrix-world-test tools/hosted/matrix/world/build.omg
 build/matrix-world-test/omega-program
 ```
 
@@ -98,12 +98,12 @@ versions, duplicate records, truncated ranges and overflow refuse, including
 bad segments after an earlier match. This is declaration discovery, not the
 kernel's executable validation.
 
-The [manifest tool](../../../tools/omega-user/manifest/build.omg) encodes
+The [manifest tool](../../../tools/packaging/user/manifest/build.omg) encodes
 the declaration. The Matrix supplies checked reads from the sealed mapping.
 Its [declaration adapter](../../../source/distribution/matrix/process/children/launch/declaration.omg)
 unpacks bytes and publishes metadata only after full validation. Discovery does
 not substitute for content validation. Host tests in
-[matrix-policy-test](../../../tools/omega-user/matrix-policy-test/main.omg)
+[matrix-policy-test](../../../tools/hosted/matrix/policy/main.omg)
 verify versions, optionality, duplicates, unknown identities, record forms,
 truncation, metadata, ELF boundary failures, and reply sequencing. This is
 implementation evidence for the existing bounded protocol, not a new manifest format.

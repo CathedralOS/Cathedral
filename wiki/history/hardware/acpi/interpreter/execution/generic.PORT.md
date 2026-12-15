@@ -166,7 +166,7 @@ chains, invalid storage, unsupported member types and exhausted capacity.
 The new frame and store become visible together after result contribution.
 This does not reclaim objects from an older destination.
 
-The [native tests](../../../../../../tools/acpi-method-canary/package_copy.omg)
+The [native tests](../../../../../../tools/checks/acpi/method/objects/packages/package_copy.omg)
 include an indexed destination with two branches sharing an input, a full
 arena, the last two free slots, a malformed nested chain,
 an ancestor cycle, invalid String data, an explicit reference and a failed
@@ -223,7 +223,7 @@ For a Package source, Store uses the same staged member walk for a named
 Package or uninitialized slot, a Local, an Arg or a selected package element.
 The normal destination checks still apply. Named scalar and byte targets,
 byte indices, fields and Debug keep their previous dispatch. The
-[controls](../../../../../../tools/acpi-method-canary/package_copy.omg)
+[controls](../../../../../../tools/checks/acpi/method/objects/packages/package_copy.omg)
 check a rejected Integer target, read-only protection, capacity exhaustion
 and a first assignment into an uninitialized slot.
 

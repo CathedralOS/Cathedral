@@ -99,5 +99,5 @@ The tool README lists the complete behavioral, constant and public replay comman
 
 The method interpreter now performs explicit String conversion after source
 resolution, using this formatter and the staged byte-result writer.
-[Method fixtures](../../../../../../tools/acpi-method-canary/README.md#explicit-numeric-string-conversion)
+[Method fixtures](../../../../../tools/checks/acpi/method.md#explicit-numeric-string-conversion)
 cover scalar and object operands, target replacement and capacity refusal.

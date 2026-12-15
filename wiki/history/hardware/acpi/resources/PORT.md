@@ -170,7 +170,7 @@ runner. Cathedral's native resource canary accepts each original vector and
 checks the semantic values in order, including the unsupported-descriptor
 span in the two skip cases. A removed last byte, an appended byte and an
 altered descriptor field were rejected for each vector.
-[Inputs, sizes and command](../../../../../tools/acpi-resource-canary/README.md)
+[Inputs, sizes and command](../../../../tools/checks/acpi/resource.md)
 
 
 ## Resource descriptors on connected Field requests
@@ -191,4 +191,4 @@ descriptor. ACPICA 20250404 returned the same two original ResourceTemplate
 buffers. The reported pins belong to the connection's descriptor. Selecting
 a particular Field's bits and admitting a transfer require additional
 Field and controller information.
-[Decoder](../../../../../source/platform/libraries/acpi/resources/field_connection.omg) · [Native checks](../../../../../tools/acpi-method-canary/connection_descriptors.omg) · [ACPI 6.6 connection resource descriptors](https://uefi.org/specs/ACPI/6.6/06_Device_Configuration.html#connection-descriptors)
+[Decoder](../../../../../source/platform/libraries/acpi/resources/field_connection.omg) · [Native checks](../../../../../tools/checks/acpi/method/fields/controllers/connection_descriptors.omg) · [ACPI 6.6 connection resource descriptors](https://uefi.org/specs/ACPI/6.6/06_Device_Configuration.html#connection-descriptors)

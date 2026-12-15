@@ -19,7 +19,7 @@ byte before the first zero because its String storage cannot represent
 that result. No destination write occurs on failure. The existing AML
 Store entry points keep their own conversion and Buffer length rules.
 
-The [native checks](../../../../../../tools/acpi-operator-canary/pinned_replacement.omg)
+The [native checks](../../../../../../tools/checks/acpi/operator/pinned/pinned_replacement.omg)
 exercise all nine pairs, raw ASCII bytes in an Integer, unrepresentable
 prefixes, zero termination, full and empty replacements, source snapshots
 for self-stores, read-only slots and reference rejection.

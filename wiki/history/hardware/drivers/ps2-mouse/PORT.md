@@ -1,7 +1,7 @@
 # Three-byte PS/2 mouse packets
 
 Status is **tested** as a pure decoder on Linux x86-64.
-[packets.omg](../../../../../source/platform/drivers/ps2-mouse/packets.omg) and the [native cases](../../../../../tools/ps2-mouse-canary/main.omg)
+[packets.omg](../../../../../source/platform/drivers/ps2-mouse/packets.omg) and the [native cases](../../../../../tools/checks/devices/ps2-mouse/main.omg)
 are modified translations of [rust-osdev/ps2-mouse, src/lib.rs](https://github.com/rust-osdev/ps2-mouse/blob/68803c8dba7c2008eb3b95c47452d51305227ff7/src/lib.rs)
 at `68803c8dba7c2008eb3b95c47452d51305227ff7`. Ryan Kennedy is the
 manifest author. [MIT OR Apache-2.0](../../../../../licenses/rust-osdev/ps2-mouse)
@@ -43,7 +43,7 @@ root with the reading-room checkout at the pin.
 
 ```sh
 echo 'e8da2ff6b97698c919adbaa7cc6c9469d64d4a7049ce2b53d69e6936adc7f7c4  reference_code/rust-osdev/ps2-mouse/src/lib.rs' | sha256sum --check
-omega build --target linux_x86_64 --build-dir build/ps2-mouse-tests tools/ps2-mouse-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/ps2-mouse-tests tools/checks/devices/ps2-mouse/build.omg
 build/ps2-mouse-tests/omega-program
 cargo +nightly test --manifest-path reference_code/rust-osdev/ps2-mouse/Cargo.toml --lib
 ```

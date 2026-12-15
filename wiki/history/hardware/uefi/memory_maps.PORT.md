@@ -34,7 +34,7 @@ the pin's general allocation-size sanity check.
 
 ## Verification
 
-[Native cases](../../../../tools/uefi-data-canary/maps.omg) cover the
+[Native cases](../../../../tools/checks/uefi/data/maps.omg) cover the
 original unsorted addresses 2000, 3000, 0 and 1000, empty input, invalid
 metadata, map size versus backing size and out-of-range indices.
 Additional checks use 48-byte records with extension bytes, equal starts,
@@ -46,7 +46,7 @@ ten module tests, including ownership and captured-map tests outside the
 translated fixture set.
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/uefi-data tools/uefi-data-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/uefi-data tools/checks/uefi/data/build.omg
 build/uefi-data/omega-program
 cd reference_code/rust-osdev/uefi-rs
 cargo test -p uefi --locked --lib --features alloc -- mem::memory_map

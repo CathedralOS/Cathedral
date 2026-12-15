@@ -112,7 +112,7 @@ high bit, at the boundary below, at the boundary itself and at the maximum
 Its assertion rejects 3 and the maximum unsigned width. Cathedral returns
 InvalidAlignment for those inputs. A field beginning at bit 73 also verifies
 the first chunk for byte, word, dword and qword requests through the planner.
-[Executable checks](../../../../../tools/acpi-operator-canary/field_alignment.omg)
+[Executable checks](../../../../../tools/checks/acpi/operator/fields/field_alignment.omg)
 
 ## Evidence
 

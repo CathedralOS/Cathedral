@@ -9,7 +9,7 @@ and [installation](installation.md).
 | Explore | Guides |
 | --- | --- |
 | Apps | [Chooser](apps/chooser.md), [Notes](apps/notes.md), [Files](apps/files.md), [Folio](apps/folio.md), [desktop apps](apps/desktop.md), [examples](apps/examples.md) |
-| Labs | [Matrix](labs/matrix.md), [app checks](labs/apps.md), [compositor](labs/compositor.md), [tasks](labs/tasks.md), [rendering](labs/rendering.md), [network](../../../tools/network-lab/README.md) |
+| Labs | [Matrix](labs/matrix.md), [app checks](labs/apps.md), [compositor](labs/compositor.md), [tasks](labs/tasks.md), [rendering](labs/rendering.md), [network](../../tools/network/lab.md) |
 
 ## Desktop composition
 
@@ -26,7 +26,7 @@ images and grants it may use. Follow the lifetime of a desktop in order.
 
 [Distribution libraries](../../../source/distribution/libraries) own shared UI. Reusable mechanisms and
 protocols live in the [platform](../platform/index.md#common-platform). [Labs](../../../source/distribution/lab) select
-independent test compositions. The [hosted Windows workspace](../../../tools/native-desktop/README.md)
+independent test compositions. The [hosted Windows workspace](../../tools/desktop/overview.md)
 has its own launch path.
 
 ## Matrix programs
@@ -53,7 +53,7 @@ sequences follow-up steps.
 The process holds task and endpoint handles, mappings, late replies and
 reclamation state. Shared import validation lives in
 [platform contracts](../platform/hosting.md#declared-services).
-The [desktop test](../../../tools/boot-harness-rs/qemu-runner/qmp_omega_desktop.omg)
+The [desktop test](../../../tools/boot/qemu/desktop/qmp_omega_desktop.omg)
 exercises the whole chain.
 
 ## Ownership

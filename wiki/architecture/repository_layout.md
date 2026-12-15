@@ -72,7 +72,7 @@ chooses budgets, placement and service offers within its grants.
 
 Bundled apps own their storage schemas and rendering. The distribution
 ships [Omega UI](../../source/distribution/libraries/omega-ui/) in this tree.
-Font, capture and UI development tools live in [tools/omega-ui](../../tools/omega-ui/).
+Font, capture and UI development tools live in [tools/hosted/ui](../../tools/hosted/ui/).
 
 Capture pickers, settings screens, and desktop controls call platform contracts.
 Trusted platform owners still enforce authority, protected surfaces, visibility,
@@ -124,7 +124,7 @@ foundation         -> no implementation packages
 - Omega's boot-to-core extent-provider edge is a boot wiring dependency, not
   license for userspace to import core.
 
-Run `omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /` to check source roots, boot profiles,
+Run `omega run --psi-work-budget 100000000 tools/checks/source-layout/build.omg -- --root /` to check source roots, boot profiles,
 and Omega package paths. Passing it checks dependencies,
 not runtime isolation or capability safety.
 
@@ -161,6 +161,6 @@ recorded digests with new hashes. Original path comments in unchanged Omega
 files stay as history.
 
 Unit tests live next to their code; host canaries and boot scripts live in
-`tools/`. The smoke boot tests memory reclamation, preemption, user-fault
+[tools](../../tools/README.md). The smoke boot tests memory reclamation, preemption, user-fault
 isolation, and restricted ELF loading. The Omega harness picks its entry from
 `source/distribution/profile.json`.

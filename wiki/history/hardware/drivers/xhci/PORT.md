@@ -1,7 +1,7 @@
 # xHCI transfer and completion records
 
 Status is **tested** on Linux x86-64. [trb.omg](../../../../../source/platform/drivers/xhci/trb.omg) and the
-[hosted cases](../../../../../tools/xhci-canary/main.omg) are modified
+[hosted cases](../../../../../tools/checks/devices/xhci/main.omg) are modified
 translations from [rust-osdev/xhci](https://github.com/rust-osdev/xhci/tree/f2254c86d5ba12754259bf0ae483c6c8dc821aad/src/ring/trb)
 at `f2254c86d5ba12754259bf0ae483c6c8dc821aad`. Copyright (c) 2021
 Hiroki Tokunaga. [MIT OR Apache-2.0](../../../../../licenses/rust-osdev/xhci).
@@ -43,6 +43,6 @@ de0d753bd9e649c8a166aa38f12ed26cdec27ce08a0e14dcc9df21001a872029  src/ring/trb/t
 674cf01d231f7af241e883e871260255eab9454f29da72502bb1eb68760b60ae  src/ring/trb/event.rs' | sha256sum --check
 cargo test --lib
 cd ../../..
-omega build --target linux_x86_64 --build-dir build/xhci-tests tools/xhci-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/xhci-tests tools/checks/devices/xhci/build.omg
 build/xhci-tests/omega-program
 ```

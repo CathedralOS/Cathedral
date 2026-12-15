@@ -20,6 +20,7 @@ through its build plan.
 | [spec/](spec/README.md) | Accepted Cathedral contracts by subject | Normative for covered behavior |
 | [design/](design/design.md) | Goals, rationale, alternatives, open design space | Informative; never fills spec gaps |
 | [architecture/](architecture/repository_layout.md) | Repo layout and trust boundary inventory | Owns layout and TCB inventory, not platform behavior |
+| [tools/](tools/index.md) | [Source map](../tools/README.md), build commands and test selection | Developer guide |
 | [boot/](boot/boot_sequence.md) | End-to-end boot walkthroughs | Informative |
 | [proposals/](proposals/README.md) | Concrete candidate contract changes | Non-normative until accepted into spec |
 | [drafts/](drafts/README.md) | Temporary investigations and migration notes | Non-normative |

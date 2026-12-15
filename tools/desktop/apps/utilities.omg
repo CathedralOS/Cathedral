@@ -1,0 +1,69 @@
+// Replaceable desktop panel content. Each level owns a separate State.
+// input returns requests only. The caller rechecks admission and applies
+// layout revisions before committing any persistent change.
+use windows/screen.omg;
+use apps/ink.omg;
+use apps/utility_ui.omg as ui;
+use workspace/launcher/launcher.omg;
+use files/documents.omg;
+use workspace/appearance/settings.omg;
+use files/file_panel.omg;
+use workspace/appearance/preferences.omg;
+use apps/monitor.omg;
+
+public data State {
+    files: |file_panel|::State;
+    task: u64;
+    choice: u64;
+    steps: u64;
+    frames: u64;
+}
+
+public machine preference(
+    r: |settings|::Record,
+    action: u64
+) -> |settings|::Record {
+    |preferences|::adjust(r, action)
+}
+
+public machine draw(
+    s: @mutable |screen|::Screen,
+    u: @State,
+    kind: u64,
+    bar: @|launcher|::Launcher,
+    docs: @|documents|::Files
+)
+    terminates?
+{
+    let w: u64 = s.area.width;
+    let h: u64 = s.area.height;
+    |screen|::fill(s, 0, 0, w, h, |ui|::BASE);
+    transition {
+        w < 350 || h < 230 -> |ink|::text(s, 12, 12, "Enlarge to use", |ui|::DIM),
+        kind == 7 -> |file_panel|::draw(s, @u.files, bar, docs),
+        kind == 8 -> |preferences|::draw(s, u.choice, bar),
+        kind == 9 -> |monitor|::list(s, u.task, bar),
+        kind == 10 -> |monitor|::stats(s, bar, docs, u.steps, u.frames),
+        _ -> {}
+    }
+}
+
+public machine input(
+    s: @|screen|::Screen,
+    u: @mutable State,
+    kind: u64,
+    bar: @|launcher|::Launcher,
+    docs: @|documents|::Files,
+    e: |screen|::Event
+) -> u64
+    terminates?
+{
+    transition {
+        s.area.width < 350 || s.area.height < 230 -> (0),
+        (e.kind & 255) == 1 && (e.a >= s.area.width || e.b >= s.area.height) -> (0),
+        kind == 7 -> |file_panel|::input(s, @mutable u.files, bar, docs, e),
+        kind == 8 -> |preferences|::input(s, @mutable u.choice, bar, e),
+        kind == 9 || kind == 10 -> |monitor|::input(s, @mutable u.task, bar, e, kind == 10),
+        _ -> (0)
+    }
+}

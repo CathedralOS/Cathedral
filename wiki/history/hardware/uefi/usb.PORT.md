@@ -1,7 +1,7 @@
 # USB setup and receive data
 
 Status is **tested** on Linux x86-64. [usb.omg](../../../../source/platform/libraries/uefi/services/usb.omg) and the
-[native tests](../../../../tools/uefi-data-canary/usb.omg) translate
+[native tests](../../../../tools/checks/uefi/data/usb.omg) translate
 selected behavior from [rust-osdev/uefi-rs, uefi/src/proto/usb/io.rs](https://github.com/rust-osdev/uefi-rs/blob/c0facddf9ba42b74906a37fca2869e6cdbc8da6a/uefi/src/proto/usb/io.rs)
 at `c0facddf9ba42b74906a37fca2869e6cdbc8da6a`. Copyright (c) The uefi-rs
 contributors, [MIT OR Apache-2.0](../../../../licenses/rust-osdev/uefi-rs/uefi).
@@ -30,7 +30,7 @@ unchanged output on rejection and odd-offset language IDs.
 
 ```sh
 echo '47870993cb74d8223ca167b0b839323f1cd0d48404c30f276d6a0b553f0868a7  reference_code/rust-osdev/uefi-rs/uefi/src/proto/usb/io.rs' | sha256sum --check
-omega build --target linux_x86_64 --build-dir build/uefi-data tools/uefi-data-canary/build.omg
+omega build --target linux_x86_64 --build-dir build/uefi-data tools/checks/uefi/data/build.omg
 build/uefi-data/omega-program
 cd reference_code/rust-osdev/uefi-rs
 cargo test -p uefi --locked --lib --features alloc -- proto::usb::

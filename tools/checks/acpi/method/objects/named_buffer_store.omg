@@ -1,0 +1,251 @@
+// Ordinary named Store. Each method writes through one name and reads
+// through the other, so replacing the binding would break the check.
+use {aml}/model.omg;
+use {aml}/storage/byte_storage.omg;
+use {aml}/storage/named_value_store.omg as named;
+use {aml}/operators/object_conversions.omg as conversion;
+use {pipeline}/program.omg;
+use {integers}/integers.omg;
+use fields/regions/method_regions.omg as methods;
+use namespace/module/module_terms.omg as terms;
+use objects/objects.omg;
+use {execution}/engine.omg;
+
+// Name(SMAL, Buffer(2){11,22}), Name(WIDE, Buffer(4){01,02,03,04})
+// Name(DEST, Buffer(4){AA,BB,CC,DD}), Alias(DEST,VIEW)
+// Name(ZBUF, Buffer(0){}), Name(TEXT, "")
+const TERMS: [u8; 158] = [
+    0x08,
+    0x53,
+    0x4d,
+    0x41,
+    0x4c,
+    0x11,
+    0x05,
+    0x0a,
+    2,
+    0x11,
+    0x22,
+    0x08,
+    0x57,
+    0x49,
+    0x44,
+    0x45,
+    0x11,
+    0x07,
+    0x0a,
+    4,
+    1,
+    2,
+    3,
+    4,
+    0x08,
+    0x44,
+    0x45,
+    0x53,
+    0x54,
+    0x11,
+    0x07,
+    0x0a,
+    4,
+    0xaa,
+    0xbb,
+    0xcc,
+    0xdd,
+    0x06,
+    0x44,
+    0x45,
+    0x53,
+    0x54,
+    0x56,
+    0x49,
+    0x45,
+    0x57,
+    0x08,
+    0x5a,
+    0x42,
+    0x55,
+    0x46,
+    0x11,
+    0x02,
+    0,
+    0x08,
+    0x54,
+    0x45,
+    0x58,
+    0x54,
+    0x0d,
+    0,
+    // PADD: Store(SMAL, DEST), Return(VIEW)
+    0x14,
+    0x14,
+    0x50,
+    0x41,
+    0x44,
+    0x44,
+    0,
+    0x70,
+    0x53,
+    0x4d,
+    0x41,
+    0x4c,
+    0x44,
+    0x45,
+    0x53,
+    0x54,
+    0xa4,
+    0x56,
+    0x49,
+    0x45,
+    0x57,
+    // CLER: Store(TEXT, VIEW), Return(DEST)
+    0x14,
+    0x14,
+    0x43,
+    0x4c,
+    0x45,
+    0x52,
+    0,
+    0x70,
+    0x54,
+    0x45,
+    0x58,
+    0x54,
+    0x56,
+    0x49,
+    0x45,
+    0x57,
+    0xa4,
+    0x44,
+    0x45,
+    0x53,
+    0x54,
+    // GROW: Store(SMAL, ZBUF), Return(ZBUF)
+    0x14,
+    0x14,
+    0x47,
+    0x52,
+    0x4f,
+    0x57,
+    0,
+    0x70,
+    0x53,
+    0x4d,
+    0x41,
+    0x4c,
+    0x5a,
+    0x42,
+    0x55,
+    0x46,
+    0xa4,
+    0x5a,
+    0x42,
+    0x55,
+    0x46,
+    // TRIM: Store(WIDE, ZBUF), Return(ZBUF)
+    0x14,
+    0x14,
+    0x54,
+    0x52,
+    0x49,
+    0x4d,
+    0,
+    0x70,
+    0x57,
+    0x49,
+    0x44,
+    0x45,
+    0x5a,
+    0x42,
+    0x55,
+    0x46,
+    0xa4,
+    0x5a,
+    0x42,
+    0x55,
+    0x46,
+    // SIZE: Return(SizeOf(VIEW))
+    0x14,
+    0x0c,
+    0x53,
+    0x49,
+    0x5a,
+    0x45,
+    0,
+    0xa4,
+    0x87,
+    0x56,
+    0x49,
+    0x45,
+    0x57
+];
+
+public machine check(
+) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@TERMS[..], @mutable input, 0);
+    width(input, |integers|::IntegerSize::FourBytes) && width(input, |integers|::IntegerSize::EightBytes) && bounds(@input)
+}
+machine width(
+    input: [u8; 1024],
+    size: |integers|::IntegerSize
+) -> bool {
+    mutable prepared: |program|::Prepared = |program|::prepare_program(input, TERMS.length, 1, 128, 128);
+    let state: @mutable |program|::Program = @mutable prepared.program;
+    let padded: [u8; 4] = [0x11, 0x22, 0, 0];
+    let clear: [u8; 4] = [0, 0, 0, 0];
+    let grown: [u8; 2] = [0x11, 0x22];
+    let short: [u8; 2] = [1, 2];
+    prepared.outcome == |model|::Outcome::Success && expect(state, size, 0x52454c43, @clear[..]) && |methods|::number(
+        |methods|::call(state, size, 0x455a4953),
+        4
+    ) && expect(state, size, 0x44444150, @padded[..]) && expect(state, size, 0x574f5247, @grown[..]) && expect(state, size, 0x4d495254, @short[..])
+}
+machine expect(
+    state: @mutable |program|::Program,
+    size: |integers|::IntegerSize,
+    name: u32,
+    expected: @[u8]
+) -> bool {
+    let result: |engine|::ExecutionResult = |methods|::call(state, size, name);
+    |objects|::bytes(state, result, |byte_storage|::ByteKind::Buffer, expected)
+}
+
+// A full arena still has room for an in-place write. Validate the complete
+// source before changing any destination byte, even when it is too large.
+machine bounds(
+    input: @[u8; 1024]
+) -> bool {
+    mutable store: |model|::ObjectStore;
+    store.space.object_count = 64;
+    store.space.objects[63].value = |model|::Value::Buffer {
+        buffer_storage: |model|::BufferStorage::Owned { buffer_owner: 63 }
+    };
+    store.space.objects[0].value = |model|::Value::Buffer {
+        buffer_storage: |model|::BufferStorage::Owned { buffer_owner: 0 }
+    };
+    store.bytes.blocks[63].initialized = true;
+    store.bytes.blocks[63].length = 256;
+    store.bytes.blocks[63].bytes[255] = 0xcc;
+    store.bytes.blocks[0].initialized = true;
+    store.bytes.blocks[0].length = 257;
+    let size: |integers|::IntegerSize = |integers|::IntegerSize::EightBytes;
+    let rejected: bool = match |named|::store_value(input, 0, 1, @mutable store, 63, 0, size) {
+        |named|::StoreResult::Failure { reason } -> (reason == |conversion|::ConversionFailure::Capacity),
+        _ -> false
+    };
+    let preserved: bool = store.bytes.blocks[63].length == 256 && store.bytes.blocks[63].bytes[255] == 0xcc;
+    // Self-copy must take a snapshot before publishing to the same slot.
+    let copied: bool = match |named|::store_value(input, 0, 1, @mutable store, 63, 63, size) {
+        |named|::StoreResult::Stored { object } -> (object == 63 && store.bytes.blocks[63].bytes[255] == 0xcc),
+        _ -> false
+    };
+    store.bytes.blocks[0].length = 0;
+    store.bytes.blocks[0].bytes[0] = 0xff;
+    let cleared: bool = match |named|::store_value(input, 0, 1, @mutable store, 63, 0, size) {
+        |named|::StoreResult::Stored { object } -> (object == 63),
+        _ -> false
+    };
+    rejected && preserved && copied && cleared && store.space.object_count == 64 && store.bytes.blocks[63].length == 256 && store.bytes.blocks[63].bytes[0] == 0
+        && store.bytes.blocks[63].bytes[255] == 0 && store.bytes.blocks[0].bytes[0] == 0xff
+}

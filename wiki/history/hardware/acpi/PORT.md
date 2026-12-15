@@ -52,7 +52,7 @@ include seven-argument calls, variable Package sizes and decoded immediates.
 The [table index](../../../../source/platform/libraries/acpi/pipeline/tables/definition_blocks.omg) adapts
 [`tools/aml-test-tools/src/tables.rs`](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tools/aml-test-tools/src/tables.rs).
 Each entry pairs a decoded SDT header with its content range in the immutable
-input. The [hosted runner](../../../../tools/acpi-method-canary/upstream/README.md#loading-a-dsdt-with-its-ssdts)
+input. The [hosted runner](../../../tools/checks/acpi/method-upstream.md#loading-a-dsdt-with-its-ssdts)
 requires a nonempty sequence, valid signatures and checksums. It rejects a
 declared length past the end of the input before taking a slice. Installed
 tables share a 1,024-byte AML budget across 16 slots. Catalogs and located
@@ -61,18 +61,18 @@ The [native constructor](pipeline/PORT.md#copied-platform-tables) shares
 the source and work limits with the profile. Table streams skip repeated
 images after comparing the complete header and AML.
 
-The [native checks](../../../../tools/acpi-method-canary/block_checks.omg)
+The [native checks](../../../../tools/checks/acpi/method/fixtures/block_checks.omg)
 exercise both limits, malformed trailing data, bad lengths and checksums,
 standalone SSDTs, table order and content offsets.
 
 ### Raw opcode tests
 
-The [hosted wrapper](../../../../tools/acpi-method-canary/opcode_fixture.omg)
+The [hosted wrapper](../../../../tools/checks/acpi/method/fixtures/opcode_fixture.omg)
 builds a zero-argument MAIN around the original four opcodes from
 [stray_opcodes_test.rs](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/stray_opcodes_test.rs).
 It passes a TermList directly to the native loader. SDT construction
 and handler plumbing in the upstream runner remain separate work.
-The [PkgLength encoder](../../../../tools/acpi-method-canary/package_length.omg)
+The [PkgLength encoder](../../../../tools/checks/acpi/method/objects/packages/package_length.omg)
 adapts both functions in the pin's `tools/aml-test-tools/src/pkglength.rs`.
 Raw lengths can reach 0x0fffffff. A package payload can reach 0x0ffffffb
 because the encoded size includes its own four bytes. The encoder returns
@@ -88,10 +88,10 @@ String and a Buffer with the expected String's bytes.
 ### Package names and String lookup
 
 All four [package name tests at the Rust pin](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/package_name_references.rs)
-now have native fixtures. The [method suite](../../../../tools/acpi-method-canary/pinned_package_reference.omg)
+now have native fixtures. The [method suite](../../../../tools/checks/acpi/method/fixtures/tables/pinned_package_reference.omg)
 reads the Rhino device's `LED0[1][3][1][0]` and verifies both the stored
 scope and the resolved target of `^LEDS`. The forward reference resolves
-to a different device under the same bus. The [EDU suite](../../../../tools/edu-register-canary/pinned_link_objects.omg)
+to a different device under the same bus. The [EDU suite](../../../../tools/checks/devices/edu-register/routing/pinned_link_objects.omg)
 covers routed link objects.
 
 At both AML widths the original `GET0` method returns the eight bytes
@@ -110,14 +110,14 @@ The original Rust tests pass at the pin. The following results were tested
 on Linux x86-64 with Omega `51901d1fca68` and ACPICA 20250404. All 22 TermLists
 assembled with `iasl -oa` at DSDT revisions 1 and 2 matched the native fixtures.
 
-In [three DerefOf methods](../../../../tools/acpi-method-canary/pinned_returns.omg)
+In [three DerefOf methods](../../../../tools/checks/acpi/method/fixtures/tables/pinned_returns.omg)
 the Rust pin accepts a numeric BufferField and returns zero. ACPICA reports
 `AE_AML_OPERAND_TYPE`. Cathedral returns `UnsupportedValue` with no result at
 offsets 35 (direct), 36 (local after Store) and 34 (saved to Local0).
 Supplying `RefOf(BF00)` instead gives zero in both interpreters. Changing
 the source byte from `0xaa` to `0xab` then gives one.
 
-Both [IndexField methods](../../../../tools/acpi-method-canary/indirect_field_traces.omg)
+Both [IndexField methods](../../../../tools/checks/acpi/method/fields/buffers/indirect_field_traces.omg)
 return zero. In the mixed-width method, ACPICA and Cathedral use 16-bit
 transactions for the declared WordAcc register. The Rust handler supplies
 8-bit data, so only its first selector matches. In the misaligned method,
@@ -135,7 +135,7 @@ buffers, convert a five-byte buffer to an Integer, extract nine unaligned bits,
 and convert a 36-bit field from each of the two original backing buffers.
 The resulting five-byte copy is `fd de 01 00 00`. The 36-bit fields yield zero
 at the 32-bit Integer width and `0xf00000000` at the 64-bit width.
-[Original Rust module](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/object.rs#L608) · [Omega operator fixtures](../../../../tools/acpi-operator-canary/pinned_objects.omg) · [AML methods](../../../../tools/acpi-method-canary/pinned_object_fields.omg)
+[Original Rust module](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/object.rs#L608) · [Omega operator fixtures](../../../../tools/checks/acpi/operator/pinned/pinned_objects.omg) · [AML methods](../../../../tools/checks/acpi/method/fixtures/tables/pinned_object_fields.omg)
 
 All five original Rust unit tests passed. The public Cathedral runner, the
 pinned Rust interpreter and ACPICA 20250404 also agreed on 30 method results
@@ -146,7 +146,7 @@ source and destination bytes.
 The ACPI-001 header milestone passed 65 original semantic scenarios and
 three negative controls. The subsequent q35 firmware checks cover the table
 discovery path used by the EDU guest.
-[Header verification](tables/headers.PORT.md) · [Firmware checks](../../../../tools/edu-register-canary/README.md)
+[Header verification](tables/headers.PORT.md) · [Firmware checks](../../../tools/checks/devices/edu-register.md)
 
 The implemented ACPI-001 slice covers initialized-byte RSDP/SDT headers,
 checksums and RSDT/XSDT entries within its explicit 4096-byte input profile.
@@ -219,7 +219,7 @@ translation must retain the origin of every imported dependency or fixture.
   and observed allocation/concurrency/unsafe/host-I/O indicators.
 - [test-scenarios.json](test-scenarios.json): **66 Rust tests, three ignored**,
   **19 ASL/AML assets**, hashes, named ASL methods and provenance exceptions.
-  The [native upstream fixture results](../../../../tools/acpi-method-canary/upstream/README.md)
+  The [native upstream fixture results](../../../tools/checks/acpi/method-upstream.md)
   identify the assembled TermLists that have run through the public Program API.
 
 The lexical index binds complete file hashes but does not expand macros or
@@ -294,7 +294,7 @@ at 257aa561 with iASL 20250404. The inventory retains the ignore flags.
 | `reference_rebind_semantics` | InvalidOperationOnObject at Store on a Reference | Local0 remains 123 and Local1 becomes 321 |
 | `increment_decrement` | ObjectNotOfExpectedType, expected Integer and got Reference | Stops at offset 10 |
 
-The [region fixture](../../../../tools/acpi-method-canary/module_regions.omg)
+The [region fixture](../../../../tools/checks/acpi/method/namespace/module/module_regions.omg)
 retains the entire TermList of the 96-byte SSDT. At both AML widths,
 changing ADAT[4] to 0xa7 changes the base to 0xa7 even with nonzero
 neighbors. Index 16 fails with Bounds. The field binds to A053 without
@@ -321,7 +321,7 @@ Linux x86-64 at `257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5`. Cargo ran
 to their original source path and function. The adapter’s single passing
 test checks filename replacement. [Test inventory](test-scenarios.json)
 
-The [host path fixture](../../../../tools/acpi-method-canary/adapter_path.omg)
+The [host path fixture](../../../../tools/checks/acpi/method/fixtures/adapter_path.omg)
 translates `change_exec_name` and its test from
 [`tools/uacpi-test-adapter/src/main.rs`](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tools/uacpi-test-adapter/src/main.rs#L91).
 The pinned Rust test and Linux x86-64 Omega fixture both replace
@@ -341,7 +341,7 @@ cargo test --workspace --lib --tests
 
 The separate Cathedral runner checks assembled AML through the Omega Program.
 For the touchpad _CRS method it returned all 47 ACPIExec bytes and satisfied
-both assertions from the Rust regression. [Named-method verification](../../../../tools/acpi-method-canary/upstream/README.md#named-methods-in-pinned-fixtures)
+both assertions from the Rust regression. [Named-method verification](../../../tools/checks/acpi/method-upstream.md#named-methods-in-pinned-fixtures)
 
 ## Verification
 
@@ -364,13 +364,13 @@ The current Linux method suite runs the AML interpreter at both integer widths.
 The larger native fixtures use an unlimited stack for this process.
 
 ```sh
-omega --target linux_x86_64 --build-dir build/acpi-method-canary tools/acpi-method-canary/build.omg
+omega --target linux_x86_64 --build-dir build/acpi-method-canary tools/checks/acpi/method/build.omg
 (ulimit -s unlimited && build/acpi-method-canary/omega-program)
 ```
 
 The loader and scalar operator suites have their own Linux build roots. The
 resource canary accepts original byte vectors on standard input, and the public
-method runner accepts assembled firmware tables. [Loader](../../../../tools/acpi-loader-canary/build.omg) · [Operators](../../../../tools/acpi-operator-canary/build.omg) · [Resource vectors](../../../../tools/acpi-resource-canary/README.md) · [Public AML runner](../../../../tools/acpi-method-canary/upstream/README.md)
+method runner accepts assembled firmware tables. [Loader](../../../../tools/checks/acpi/loader/build.omg) · [Operators](../../../../tools/checks/acpi/operator/build.omg) · [Resource vectors](../../../tools/checks/acpi/resource.md) · [Public AML runner](../../../tools/checks/acpi/method-upstream.md)
 
 The original source-anchor and partition audits are available with their
 historical tooling. [ACPI inventory audit](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/inventory.py) · [Source-anchor audit](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/inventory.py)
@@ -737,7 +737,7 @@ The ACPICA column uses acpiexec 20250404.
 | Implicit cast on Store | 0xffffffff | 0 | 0xffffffff |
 | Existing String extent | 0 | 0 | 0 |
 
-The [native checks](../../../../tools/acpi-method-canary/readme_examples.omg)
+The [native checks](../../../../tools/checks/acpi/method/fixtures/readme_examples.omg)
 also run the same AML at the 64-bit Integer width. The two true comparisons
 return 0xffffffffffffffff. The original comparisons alone cannot prove what
 the Store wrote. Two controls keep the Store and return its destination.
@@ -771,9 +771,9 @@ made the comparison return zero in both engines. In the module-level
 reported AE_AML_OPERAND_TYPE at Increment. The Rust pin ignores this test.
 Incrementing the Integer local directly produced 124 in an authored
 module-initialization control. The two original DSDTs are 65 and 46 bytes.
-[Native tests](../../../../tools/acpi-method-canary/readme_examples.omg) · [ACPI 6.6 DerefOf](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#derefof-dereference-an-object-reference)
+[Native tests](../../../../tools/checks/acpi/method/fixtures/readme_examples.omg) · [ACPI 6.6 DerefOf](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#derefof-dereference-an-object-reference)
 
-The [native fixtures](../../../../tools/acpi-method-canary/readme_examples.omg)
+The [native fixtures](../../../../tools/checks/acpi/method/fixtures/readme_examples.omg)
 cover these seven examples, including the two tests ignored at the Rust pin.
 The original Rust execution status and each outcome difference remain in
 the [test inventory](test-scenarios.json). The global lock example and the
@@ -811,7 +811,7 @@ coverage. A live Global Lock needs a granted FACS mapping, atomic exchange,
 a thread-aware mutex and firmware notification on release when Pending is set.
 [Global Lock adapter requirements](ADAPTER.md#facs-global-lock-exchange)
 
-The [method canary](../../../../tools/acpi-method-canary/pinned_global_lock.omg)
+The [method canary](../../../../tools/checks/acpi/method/synchronization/pinned_global_lock.omg)
 retains the 157-byte TermList from that DSDT. At both Integer widths it checks
 the request to serialize MAIN at level 0, then the firmware mutex target
 and timeout 65535 after clearing the flag. A separate iASL control moves
@@ -824,13 +824,13 @@ namespace count after each call.
 The [pure ownership model](../../../../source/platform/libraries/acpi/tables/fixed/global_lock.omg) adapts the acquisition
 count in `src/aml/mod.rs` and the [ordered cases from tests/global_lock.rs](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/global_lock.rs).
 All four original tests passed at the Rust pin. On Linux x86-64 with Omega
-`51901d1fca68`, the [operator suite](../../../../tools/acpi-operator-canary/global_lock_sequences.omg)
+`51901d1fca68`, the [operator suite](../../../../tools/checks/acpi/operator/fields/global_lock_sequences.omg)
 verified uncontended and nested ownership with simulated FACS words.
 It also replayed the two callers' ordered requests, including the failed poll
 and a 10,000 ms wait request. This replay does not test concurrent execution.
 A failed compare on either acquisition or release returns only a retry decision.
 
-The [threaded handoff](../../../../tools/acpi-lock-canary/main.omg) runs
+The [threaded handoff](../../../../tools/checks/acpi/lock/main.omg) runs
 the pinned A/B schedule in a separate Linux x86-64 process. A acquires
 before starting the single resident worker B. The first dispatch completes
 only after B observes A holding the word, checks its own zero-timeout poll
@@ -849,11 +849,11 @@ worker-pool example with no ACPI calls. Omega `f60505df4a11` also
 refused the threaded handoff at machine 0, tag 152.
 
 ```sh
-omega build --target linux_x86_64 --build-dir "$PWD/build/native-lock" tools/acpi-lock-canary/build.omg
+omega build --target linux_x86_64 --build-dir "$PWD/build/native-lock" tools/checks/acpi/lock/build.omg
 timeout 8 build/native-lock/omega-program
 ```
 
-The [single-caller simulation](../../../../tools/acpi-method-canary/global_lock_execution.omg)
+The [single-caller simulation](../../../../tools/checks/acpi/method/synchronization/global_lock_execution.omg)
 executes the original Rust fixture with both serialization flags intact.
 The harness admits MAIN at level 0 and each of four CHEK calls at level
 15. Each Acquire stops with timeout 65535 and contributes zero after the
@@ -894,7 +894,7 @@ Exact-command matching compares the read address and the write address and
 value. Listed-response matching supplies the byte from the script and
 requires a Skip entry for the write. Both report the first extra or wrong
 operation and an unfinished sequence. The original case uses ports 2 and 3.
-[Trace matcher](../../../../tools/acpi-method-canary/port_trace.omg) · [Ten scenarios](../../../../tools/acpi-method-canary/port_handler_cases.omg)
+[Trace matcher](../../../../tools/checks/acpi/method/fields/regions/port_trace.omg) · [Ten scenarios](../../../../tools/checks/acpi/method/fields/regions/port_handler_cases.omg)
 
 A separate AML fixture requests a byte at port 2 and a naturally aligned
 word Store of 4 at port 4. Two independent method calls expose those requests
