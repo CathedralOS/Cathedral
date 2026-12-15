@@ -1,5 +1,5 @@
 // Bounded text, formatting, UTF-16 BOM decoding, and file reading helpers
-// for `tools/boot/timing/report`.
+// for all serial timing reports.
 
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/collections/byte_observation.omg as byte_obs;
@@ -26,6 +26,18 @@ public data OutBuf {
 public data U64Res [copy] {
     ok: bool;
     val: u64;
+    next: u64;
+}
+
+public data FindRes [copy] {
+    found: bool;
+    pos: u64;
+}
+
+public data I64Res [copy] {
+    ok: bool;
+    neg: bool;
+    mag: u64;
     next: u64;
 }
 
@@ -1005,5 +1017,111 @@ public machine read_file_into(
             |fs|::IoResult::Ok { count } -> (count == 0),
             |fs|::IoResult::Error { .. } -> false
         }
+    }
+}
+
+// Round `num / den` to nearest integer, half to even (matching Python `round()`).
+public machine round_div_even(
+    num: u64,
+    den: u64
+) -> u64
+    requires den > 0
+    reaches none
+{
+    let q: u64 = num / den;
+    let r: u64 = num % den;
+    let half_lo: u64 = den / 2;
+    let even_den: bool = (den & 1) == 0;
+    let above: bool = r > half_lo;
+    let exact_half: bool = even_den && r == half_lo;
+    let bump: bool = above || (exact_half && (q & 1) == 1);
+    transition bump {
+        true -> inc(q),
+        false -> q
+    }
+    machine inc(
+        q: u64
+    ) -> u64 {
+        transition q < 0xFFFF_FFFF_FFFF_FFFF {
+            true -> (q + 1),
+            false -> q
+        }
+    }
+}
+
+// Format `us / 1000` with 1 decimal place (`:.1f`), right-aligned to `width`.
+public machine out_ms_1(
+    buf: @mutable OutBuf,
+    us: u64,
+    width: u64
+)
+    reaches none
+    terminates?
+{
+    let tenths: u64 = round_div_even(us, 100);
+    let whole: u64 = tenths / 10;
+    let frac: u64 = tenths % 10;
+    let total_len: u64 = u64_digits_len(whole) + 2;
+    let pad: u64 = match width > total_len {
+        true -> width - total_len,
+        false -> 0
+    };
+    out_spaces(buf, pad);
+    out_u64(buf, whole);
+    out_byte(buf, 46);
+    out_byte(buf, (48 + frac) as u8)
+}
+
+public machine find_substr(
+    hay: @[u8],
+    needle: @[u8],
+    start: u64
+) -> FindRes
+    requires start <= hay.length
+    ensures result.pos <= hay.length
+    reaches none
+    terminates?
+{
+    let pos: u64 = find_subslice(hay, needle, start);
+    FindRes { found: needle.length == 0 || pos < hay.length, pos: pos }
+}
+
+public machine parse_i64_at(
+    src: @[u8],
+    pos: u64
+) -> I64Res
+    requires pos <= src.length
+    ensures result.next <= src.length
+    reaches none
+    terminates?
+{
+    transition pos < src.length {
+        true -> chk_sign(src, pos),
+        false -> I64Res { ok: false, neg: false, mag: 0, next: pos }
+    }
+    machine chk_sign(
+        src: @[u8],
+        pos: u64
+    ) -> I64Res
+        requires pos < src.length
+        ensures result.next <= src.length
+        terminates?
+    {
+        transition src[pos] == 45 {
+            true -> parse_mag(src, pos + 1, true),
+            false -> parse_mag(src, pos, false)
+        }
+    }
+    machine parse_mag(
+        src: @[u8],
+        p: u64,
+        neg: bool
+    ) -> I64Res
+        requires p <= src.length
+        ensures result.next <= src.length
+        terminates?
+    {
+        let r: U64Res = parse_u64_at(src, p);
+        I64Res { ok: r.ok, neg: neg, mag: r.val, next: r.next }
     }
 }

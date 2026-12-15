@@ -114,7 +114,7 @@ Owner control enters [program/commands.omg](../../../source/distribution/matrix/
 
 A forwarded timeout reports an unknown outcome rather than cancelling accepted work, and the control link keeps the pending exchange until its late reply drains. Nested selection with a held commit can time out STOP. Recovery requires eventual cancellation, scene restoration, reclamation, and a separate storage-binding reply on the same route.
 
-Sparse control timing pairs each `Matrix control:` entry with a `Matrix t:` sample of monotonic and account-CPU microseconds. The leading stamp correlates one instance within a boot (not a process ID or permission token). Events 8 and 9 record SELECT_APP/CLOSE dispatch and scene queueing. Run `omega run --psi-work-budget 100000000 tools/boot/timing/control/build.omg -- SERIAL_LOG` to inspect question and queue intervals; logging perturbs execution, spans include other work by this matrix, and off-CPU time alone cannot show what it waited on.
+Sparse control timing pairs each `Matrix control:` entry with a `Matrix t:` sample of monotonic and account-CPU microseconds. The leading stamp correlates one instance within a boot (not a process ID or permission token). Events 8 and 9 record SELECT_APP/CLOSE dispatch and scene queueing. Run `omega run --psi-work-budget 100000000 tools/boot/timing/serial/build.omg -- control SERIAL_LOG` to inspect question and queue intervals; logging perturbs execution, spans include other work by this matrix, and off-CPU time alone cannot show what it waited on.
 
 ## Files and named documents in the installed Matrix
 

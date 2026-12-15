@@ -4,6 +4,11 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+Use [timing-report](wiki/tools/boot/harness.md) for kernel phases, waits,
+control, hop latency and startup timelines. The harness resolves tool names
+from one registry. All four report modes matched previous output and exit
+status on six logs each.
+
 The harness checks kernel-arch and hardware-facts directly. Nine import-only
 projects and a constant-return paging stub have been retired. The behavioral
 [page table checks](wiki/tools/checks/canaries.md) remain.
