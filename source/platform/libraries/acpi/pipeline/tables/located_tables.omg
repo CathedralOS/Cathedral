@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Record the declared physical location of a supplied, checksummed SDT.
+use {aml}/encoding/table_locations.omg as locations;
+use {tables}/headers.omg;
+use {tables}/sdt.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/tables/table_buffer.omg;
+use {omega}/language/core/collections/byte_observation.omg;
+
+public machine empty(
+) -> |locations|::Locations {
+    mutable result: |locations|::Locations;
+    result.supplied = true;
+    result
+}
+public machine add(
+    tables: @mutable |locations|::Locations,
+    bytes: @[u8],
+    base: u64,
+    range: |locations|::MemoryRange
+) -> |exec|::ExecutionOutcome {
+    let at: u64 = tables.count;
+    transition {
+        !tables.supplied || at > 16 -> |exec|::ExecutionOutcome::InvalidState,
+        at == 16 -> |exec|::ExecutionOutcome::Capacity,
+        _ -> {
+            let status: |exec|::ExecutionOutcome = validate(bytes, base, range);
+            transition status == |exec|::ExecutionOutcome::Success {
+                true -> {
+                    mutable entry: |locations|::Table;
+                    entry.base = base;
+                    entry.length = bytes.length;
+                    entry.range = range;
+                    copy(@mutable entry.identity, bytes, 0);
+                    tables.tables[at] = entry;
+                    tables.count = at + 1;
+                    status
+                },
+                false -> status
+            }
+        }
+    }
+}
+public machine validate(
+    bytes: @[u8],
+    base: u64,
+    range: |locations|::MemoryRange
+) -> |exec|::ExecutionOutcome {
+    transition {
+        bytes.length > |headers|::INPUT_CAPACITY -> |exec|::ExecutionOutcome::Capacity,
+        bytes.length < 36 -> |exec|::ExecutionOutcome::Truncated,
+        !|locations|::contains (range, base, bytes.length) -> |exec|::ExecutionOutcome::Bounds,
+        _ -> {
+            let signature: |headers|::Signature = |headers|::Signature { raw: |byte_observation|::load_u32_le(bytes, 0) };
+            let parsed: |headers|::SdtResult = |sdt|::parse(bytes, signature);
+            transition {
+                parsed.error != |headers|::ERROR_OK -> |table_buffer|::header_outcome(parsed.error),
+                (parsed.value.length as u64) != bytes.length -> |exec|::ExecutionOutcome::BadEncoding,
+                _ -> |exec|::ExecutionOutcome::Success
+            }
+        }
+    }
+}
+machine copy(
+    dst: @mutable [u8; 24],
+    bytes: @[u8],
+    at: u64
+)
+    requires at <= 24
+    terminates by 24 - at
+{
+    transition at < 24 && at < bytes.length {
+        true -> {
+            dst[at] = bytes[at];
+            copy(dst, bytes, at + 1)
+        },
+        false -> {}
+    }
+}

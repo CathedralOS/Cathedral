@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// DefLoadTable evaluates five String selectors and one parameter object before
+// a supplied table catalog can look up and install a secondary definition block.
+use {aml}/model.omg;
+use {aml}/operators/implicit_conversions.omg as conversions;
+use execution_model.omg as execution;
+use targets/generic_values.omg;
+use storage/named_store.omg;
+use operands/supername_operands.omg;
+use tables/table_buffer.omg;
+
+public data Selector [copy] {
+    length: u64;
+    bytes: [u8; 256];
+}
+public data Query [copy] {
+    selectors: [Selector; 5];
+    parameter: |execution|::Operand;
+    scope: |model|::Path;
+}
+
+public machine load_table(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    op: |execution|::Operation,
+    at: u64
+) -> |execution|::ExecutionOutcome
+    requires at <= 5
+    terminates by 5 - at
+{
+    mutable result: Query;
+    let status: |execution|::ExecutionOutcome = read_query(input, store, frame, op, @mutable result, at);
+    transition status == |execution|::ExecutionOutcome::Success {
+        true -> |execution|::ExecutionOutcome::UnresolvedService,
+        false -> status
+    }
+}
+
+public machine read_query(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    op: |execution|::Operation,
+    result: @mutable Query,
+    at: u64
+) -> |execution|::ExecutionOutcome
+    requires at <= 5
+    terminates by 5 - at
+{
+    transition at < 5 {
+        true -> {
+            let operand: |execution|::Operand = op.operands[at];
+            let checked: |execution|::ExecutionOutcome = |generic_values|::validate_operand(input, frame.source_length, frame.body.unit, store, operand);
+            transition checked == |execution|::ExecutionOutcome::Success {
+                false -> checked,
+                true -> {
+                    let read: |execution|::ValueResult = |generic_values|::read_value(store, operand);
+                    transition read.outcome == |execution|::ExecutionOutcome::Success {
+                        false -> read.outcome,
+                        true ->
+                            match |generic_values|::convert_value(input, store, frame, read, |conversions|::ConversionTarget::String) {
+                                |conversions|::ImplicitResult::String { length, bytes } ->
+                                    match {
+                                        (at == 0 && length > 4) || (at == 1 && length > 6) || (at == 2 && length > 8) -> |execution|::ExecutionOutcome::Bounds,
+                                        _ -> {
+                                            result.selectors[at] = Selector { length: length, bytes: bytes };
+                                            read_query(input, store, frame, op, result, at + 1)
+                                        }
+                                    },
+                                |conversions|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
+                                _ -> |execution|::ExecutionOutcome::InvalidState
+                            }
+                    }
+                }
+            }
+        },
+        false -> {
+            let parameter: |execution|::ExecutionOutcome = |generic_values|::validate_operand(
+                input,
+                frame.source_length,
+                frame.body.unit,
+                store,
+                op.operands[5]
+            );
+            result.parameter = op.operands[5];
+            result.scope = frame.scope;
+            parameter
+        }
+    }
+}
+
+// ACPI 6.6 19.6.77. A live region needs an independently granted reader.
+// A Buffer has no hardware dependency but installing it during a method
+// requires the active Program's table installer.
+public machine load(
+    input: @[u8; 1024],
+    frame: @|execution|::Frame,
+    store: @|model|::ObjectStore,
+    source: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    transition definition(input, frame, store, source) {
+        |table_buffer|::DefinitionBlock::Valid { bytes, length } -> |execution|::ExecutionOutcome::UnresolvedService,
+        |table_buffer|::DefinitionBlock::HeaderError { error } -> |table_buffer|::header_outcome(error),
+        |table_buffer|::DefinitionBlock::Failure { reason } -> reason
+    }
+}
+machine definition(
+    input: @[u8; 1024],
+    frame: @|execution|::Frame,
+    store: @|model|::ObjectStore,
+    source: |execution|::Operand
+) -> |table_buffer|::DefinitionBlock {
+    let found: |execution|::ValueResult = |supername_operands|::object(store, source);
+    transition found.outcome == |execution|::ExecutionOutcome::Success {
+        false -> |table_buffer|::DefinitionBlock::Failure { reason: found.outcome },
+        true ->
+            match found.value {
+                |model|::Value::Buffer { buffer_storage } -> |table_buffer|::read(input, frame.source_length, frame.body.unit, store, found.object),
+                |model|::Value::FieldUnit { binding, declaration, field } ->
+                    |table_buffer|::DefinitionBlock::Failure { reason: |execution|::ExecutionOutcome::UnresolvedRegion },
+                |model|::Value::OperationRegion { space, base, length, scope } ->
+                    match space == 0 {
+                        true -> |table_buffer|::DefinitionBlock::Failure { reason: |execution|::ExecutionOutcome::UnresolvedRegion },
+                        false -> |table_buffer|::DefinitionBlock::Failure { reason: |execution|::ExecutionOutcome::UnsupportedValue }
+                    },
+                _ -> |table_buffer|::DefinitionBlock::Failure { reason: |execution|::ExecutionOutcome::UnsupportedValue }
+            }
+    }
+}

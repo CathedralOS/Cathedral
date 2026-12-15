@@ -1,5 +1,14 @@
 # Cathedral OS tasks and handoff
 
+Hardware translations now follow the [hardware guide](wiki/architecture/platform/hardware.md).
+[Port evidence](wiki/history/hardware/index.md) retains the original inventory
+bytes. Smoke, chat-siblings and network-test passed on the rebuilt alpha.5
+kernel. Linux ACPI loader, APIC, method and operator canaries, all five pinned
+resource vectors, UEFI data and table image checks passed. Use alpha.5 for
+the ACPI lock and x86 schema checks. Both passed there. The development
+compiler rejected synchronization admission (tags 152 and 38 respectively).
+The lock rejection also reproduced before the hardware reorganization.
+
 The [UEFI runtime](wiki/architecture/kernel/runtime.md) now separates interrupt
 entry, session execution, device adapters and syscall families. The release
 alpha.5 compiler built the kernel. QEMU 10.0.13 passed smoke, chat-siblings
@@ -124,7 +133,7 @@ before interpreting the original Q35 methods. Its answer is diagnostic.
 There is no route installation, Operation Region provider or general AML
 service. The desktop supplies no interpreter.
 
-The hosted [native profile](source/platform/libraries/acpi/pipeline/PORT.md#native-identity)
+The hosted [native profile](wiki/history/hardware/acpi/pipeline/PORT.md#native-identity)
 can install a read-only `_OS` of `"Cathedral"` and an `_OSI` that claims no
 interface groups before loading any firmware. On Linux x86-64 with Omega
 `51901d1fca68`, the method suite checked both Integer widths, including a

@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Locate a Name initializer or Method declaration in a caller-owned TermList.
+// Only declaration boundaries are traversed. Nested method code stays opaque.
+use model.omg;
+use encoding/bytes.omg;
+use namespace/names.omg;
+use declarations/static_data.omg;
+use declarations/static_fields.omg;
+use external_metadata.omg;
+use encoding/opcodes.omg;
+
+data Level [copy] {
+    scope: |model|::Path;
+    end: u64;
+    externals_only: bool;
+}
+data Cursor [copy] {
+    level: [Level; 16];
+    count: u64;
+    pc: u64;
+    remaining: u64;
+    alias_scope: |model|::Path;
+    wanted: u64;
+    whole: bool;
+    seen: bool;
+    found: bool;
+    start: u64;
+    end: u64;
+}
+
+public machine find_name(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64
+) -> |model|::Envelope {
+    find(input, start, end, target, fuel, 0x08, false)
+}
+
+// The returned span starts at MethodFlags and ends immediately after the method body.
+public machine find_method(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64
+) -> |model|::Envelope {
+    find(input, start, end, target, fuel, 0x14, false)
+}
+
+public data DeclarationKind [copy] {
+    case Alias;
+    case Name;
+    case Method;
+    case Device;
+    case Processor;
+    case PowerResource;
+    case ThermalZone;
+    case DataTableRegion;
+    case Event;
+    case Mutex;
+}
+
+// Look up any named declaration recognized by this scanner. Callers that
+// search enclosing scopes must distinguish a nearer binding of the wrong
+// kind from an absent binding.
+public machine binding(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64
+) -> |model|::Envelope {
+    find(input, start, end, target, fuel, 0, true)
+}
+
+// A complete encoded declaration for a caller building an owned AML snapshot.
+public machine declaration(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    kind: DeclarationKind,
+    fuel: u64
+) -> |model|::Envelope {
+    let opcode: u64 = match kind {
+        DeclarationKind::Alias -> |opcodes|::OP_Alias as u64,
+        DeclarationKind::Name -> 0x08,
+        DeclarationKind::Method -> 0x14,
+        DeclarationKind::Device -> |opcodes|::OP_Device as u64,
+        DeclarationKind::Processor -> |opcodes|::OP_Processor as u64,
+        DeclarationKind::PowerResource -> |opcodes|::OP_PowerRes as u64,
+        DeclarationKind::ThermalZone -> |opcodes|::OP_ThermalZone as u64,
+        DeclarationKind::DataTableRegion -> |opcodes|::OP_DataRegion as u64,
+        DeclarationKind::Event -> |opcodes|::OP_Event as u64,
+        DeclarationKind::Mutex -> |opcodes|::OP_Mutex as u64
+    };
+    find(input, start, end, target, fuel, opcode, true)
+}
+
+machine find(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64,
+    wanted: u64,
+    whole: bool
+) -> |model|::Envelope {
+    let result: Located = locate(input, start, end, target, fuel, wanted, whole);
+    result.span
+}
+
+// remaining carries the unspent scanner budget across alias and parent lookups.
+public data Located [copy] {
+    span: |model|::Envelope;
+    alias_scope: |model|::Path;
+    remaining: u64;
+}
+public machine locate_binding(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64
+) -> Located {
+    locate(input, start, end, target, fuel, 0, true)
+}
+machine locate(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64,
+    wanted: u64,
+    whole: bool
+) -> Located {
+    mutable cursor: Cursor;
+    cursor.alias_scope = |names|::root();
+    cursor.remaining = fuel;
+    cursor.count = 1;
+    cursor.wanted = wanted;
+    cursor.whole = whole;
+    cursor.seen = false;
+    cursor.found = false;
+    cursor.pc = start;
+    cursor.level[0] = Level { scope: |names|::root(), end: end, externals_only: false };
+    let span: |model|::Envelope = match {
+        start > end || end > input.length || !target.absolute || !|names|::path_valid(target) || target.count == 0 ->
+            failed(|model|::Outcome::InvalidState, start),
+        _ -> walk(input, @mutable cursor, target, fuel)
+    };
+    Located {
+        span: span,
+        alias_scope: cursor.alias_scope,
+        remaining: cursor.remaining
+    }
+}
+
+machine walk(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    target: |model|::Path,
+    fuel: u64
+) -> |model|::Envelope
+    terminates by fuel
+{
+    cursor.remaining = fuel;
+    let n: u64 = cursor.count;
+    transition {
+        n == 0 && cursor.found -> |model|::Envelope {
+                outcome: |model|::Outcome::Success,
+                body: cursor.start,
+                end: cursor.end,
+                offset: 0
+            },
+        n == 0 -> failed(|model|::Outcome::MissingObject, cursor.pc),
+        n > 16 -> failed(|model|::Outcome::Depth, cursor.pc),
+        fuel == 0 -> failed(|model|::Outcome::WorkLimit, cursor.pc),
+        _ -> {
+            let current: Level = cursor.level[n - 1];
+            let status: |model|::Outcome = step(input, cursor, current, target);
+            transition status == |model|::Outcome::Success {
+                true -> walk(input, cursor, target, fuel - 1),
+                false -> failed(status, cursor.pc)
+            }
+        }
+    }
+}
+
+machine step(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    target: |model|::Path
+) -> |model|::Outcome {
+    transition {
+        cursor.pc == current.end && cursor.count > 0 -> {
+            cursor.count = cursor.count - 1;
+            |model|::Outcome::Success
+        },
+        cursor.pc >= current.end -> |model|::Outcome::BadEncoding,
+        _ -> {
+            let op: |model|::Read = |bytes|::opcode_slice(input, current.end, cursor.pc);
+            transition {
+                op.outcome != |model|::Outcome::Success -> op.outcome,
+                op.value == |opcodes|::OP_External as u64 -> external(input, cursor, current, op.next),
+                current.externals_only -> |model|::Outcome::UnsupportedSyntax,
+                op.value == |opcodes|::OP_Noop as u64 -> {
+                    cursor.pc = op.next;
+                    |model|::Outcome::Success
+                },
+                op.value == |opcodes|::OP_If as u64 -> external_block(input, cursor, current, op.next),
+                op.value == 0x10 || op.value == 0x14 || (op.value >= |opcodes|::OP_Field as u64 && op.value <= |opcodes|::OP_BankField as u64) ->
+                    packaged(input, cursor, current, op, target),
+                (op.value >= 0x8a && op.value <= 0x8d) || op.value == 0x8f || op.value == 0x5b13 -> buffer_field(input, cursor, current, op, target),
+                op.value == |opcodes|::OP_Alias as u64 -> alias(input, cursor, current, op, target),
+                op.value == 0x08 || op.value == |opcodes|::OP_DataRegion as u64 || op.value == |opcodes|::OP_OpRegion as u64 || op.value == |opcodes|::OP_Mutex as u64 || op.value == |opcodes|::OP_Event as u64 ->
+                    named(input, cursor, current, op, target),
+                _ -> |model|::Outcome::UnsupportedSyntax
+            }
+        }
+    }
+}
+
+// The scanner needs the namespace binding and the end of the declaration.
+// The loader evaluates the backing reference and checks the field extent.
+machine buffer_field(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    op: |model|::Read,
+    target: |model|::Path
+) -> |model|::Outcome {
+    let source: |model|::ValueRead = |static_data|::field_source(input, current.end, op.next, 0, current.scope);
+    transition {
+        source.outcome != |model|::Outcome::Success -> source.outcome,
+        _ -> {
+            let index: |model|::Read = |static_data|::integer(input, current.end, source.next);
+            let last: |model|::Read = match index.outcome == |model|::Outcome::Success && op.value == 0x5b13 {
+                true -> |static_data|::integer(input, current.end, index.next),
+                false -> index
+            };
+            transition last.outcome {
+                |model|::Outcome::Success -> {
+                    let field: |model|::PathResult = |names|::declared(input, current.end, last.next, current.scope);
+                    transition field.outcome {
+                        |model|::Outcome::Success -> remember(cursor, field.value, target, op.value, op.next, field.next),
+                        _ -> field.outcome
+                    }
+                },
+                _ -> last.outcome
+            }
+        }
+    }
+}
+
+// iASL puts External metadata inside a module-level If (Zero). Walk only
+// External declarations in this envelope, charging each one to the shared fuel.
+machine external_block(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    at: u64
+) -> |model|::Outcome {
+    let pkg: |model|::Envelope = |external_metadata|::block(input, current.end, at);
+    transition pkg.outcome {
+        |model|::Outcome::Success -> enter(cursor, current.scope, pkg.body, pkg.end, true),
+        _ -> pkg.outcome
+    }
+}
+
+machine external(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    at: u64
+) -> |model|::Outcome {
+    let name: |model|::PathResult = |names|::namestring_slice(input, current.end, at);
+    let path: |model|::PathResult = |names|::resolve(name.value, current.scope);
+    transition {
+        name.outcome != |model|::Outcome::Success -> name.outcome,
+        name.value.count == 0 -> |model|::Outcome::InvalidName,
+        path.outcome != |model|::Outcome::Success -> path.outcome,
+        _ -> {
+            let fields: |model|::Read = |bytes|::read_le_slice(input, current.end, name.next, 2);
+            transition {
+                fields.outcome != |model|::Outcome::Success -> fields.outcome,
+                !|external_metadata|::valid(fields.value & 255, fields.value >> 8) -> |model|::Outcome::BadEncoding,
+                _ -> {
+                    cursor.pc = fields.next;
+                    |model|::Outcome::Success
+                }
+            }
+        }
+    }
+}
+
+machine packaged(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    op: |model|::Read,
+    target: |model|::Path
+) -> |model|::Outcome {
+    let pkg: |model|::Envelope = |bytes|::envelope_slice(input, current.end, op.next);
+    transition {
+        pkg.outcome != |model|::Outcome::Success -> pkg.outcome,
+        op.value == |opcodes|::OP_Field as u64 || op.value == |opcodes|::OP_IndexField as u64 || op.value == |opcodes|::OP_BankField as u64 -> {
+            let field_start: u64 = cursor.pc;
+            let member: |model|::Outcome = |static_fields|::member(input, field_start, pkg.end, current.scope, target);
+            transition member {
+                |model|::Outcome::Success -> remember(cursor, target, target, op.value, field_start, pkg.end),
+                |model|::Outcome::MissingObject -> {
+                    cursor.pc = pkg.end;
+                    |model|::Outcome::Success
+                },
+                _ -> member
+            }
+        },
+        _ -> {
+            let name: |model|::PathResult = |names|::namestring_slice(input, pkg.end, pkg.body);
+            let scope: |model|::PathResult = |names|::resolve(name.value, current.scope);
+            transition {
+                name.outcome != |model|::Outcome::Success -> name.outcome,
+                name.value.count == 0 && op.value != 0x10 -> |model|::Outcome::InvalidName,
+                scope.outcome != |model|::Outcome::Success -> scope.outcome,
+                name.next > pkg.end -> |model|::Outcome::Truncated,
+                op.value == 0x14 && name.next < pkg.end -> remember(cursor, scope.value, target, op.value, name.next, pkg.end),
+                op.value == 0x14 -> |model|::Outcome::Truncated,
+                op.value == |opcodes|::OP_Processor as u64 || op.value == |opcodes|::OP_PowerRes as u64 -> {
+                    // Processor has ProcID, PblkAddr and PblkLen. PowerResource
+                    // has SystemLevel and ResourceOrder before its TermList.
+                    let size: u64 = match op.value == |opcodes|::OP_Processor as u64 {
+                        true -> 6,
+                        false -> 3
+                    };
+                    let prefix: |model|::Read = |bytes|::read_le_slice(input, pkg.end, name.next, size);
+                    transition prefix.outcome == |model|::Outcome::Success {
+                        true -> enter_named(cursor, scope.value, target, op.value, prefix.next, pkg.end),
+                        false -> prefix.outcome
+                    }
+                },
+                op.value == |opcodes|::OP_Device as u64 || op.value == |opcodes|::OP_ThermalZone as u64 ->
+                    enter_named(cursor, scope.value, target, op.value, name.next, pkg.end),
+                _ -> enter(cursor, scope.value, name.next, pkg.end, false)
+            }
+        }
+    }
+}
+
+// Named containers introduce namespace entries. Reopening a Scope does not.
+machine enter_named(
+    cursor: @mutable Cursor,
+    path: |model|::Path,
+    target: |model|::Path,
+    opcode: u64,
+    body: u64,
+    end: u64
+) -> |model|::Outcome {
+    let status: |model|::Outcome = remember(cursor, path, target, opcode, body, end);
+    transition status {
+        |model|::Outcome::Success -> enter(cursor, path, body, end, false),
+        _ -> status
+    }
+}
+
+machine enter(
+    cursor: @mutable Cursor,
+    scope: |model|::Path,
+    at: u64,
+    end: u64,
+    externals_only: bool
+) -> |model|::Outcome {
+    let n: u64 = cursor.count;
+    transition {
+        n >= 16 -> |model|::Outcome::Depth,
+        _ -> {
+            cursor.level[n] = Level { scope: scope, end: end, externals_only: externals_only };
+            cursor.count = n + 1;
+            cursor.pc = at;
+            |model|::Outcome::Success
+        }
+    }
+}
+
+machine remember(
+    cursor: @mutable Cursor,
+    path: |model|::Path,
+    target: |model|::Path,
+    opcode: u64,
+    start: u64,
+    end: u64
+) -> |model|::Outcome {
+    let term: u64 = cursor.pc;
+    cursor.pc = end;
+    transition {
+        !|names|::path_equal(path, target) -> |model|::Outcome::Success,
+        cursor.seen -> |model|::Outcome::NameCollision,
+        _ -> {
+            cursor.seen = true;
+            cursor.found = cursor.wanted == 0 || opcode == cursor.wanted;
+            cursor.start = match cursor.whole {
+                true -> term,
+                false -> start
+            };
+            cursor.end = end;
+            |model|::Outcome::Success
+        }
+    }
+}
+
+// The alias destination is declared relative to this scope. Its source is a
+// reference and can use a different base during enclosing-scope lookup.
+machine alias(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    op: |model|::Read,
+    target: |model|::Path
+) -> |model|::Outcome {
+    let source: |model|::PathResult = |names|::namestring_slice(input, current.end, op.next);
+    transition {
+        source.outcome != |model|::Outcome::Success -> source.outcome,
+        source.value.count == 0 -> |model|::Outcome::InvalidName,
+        _ -> {
+            let dest: |model|::PathResult = |names|::namestring_slice(input, current.end, source.next);
+            let path: |model|::PathResult = |names|::resolve(dest.value, current.scope);
+            transition {
+                dest.outcome != |model|::Outcome::Success -> dest.outcome,
+                dest.value.count == 0 -> |model|::Outcome::InvalidName,
+                path.outcome != |model|::Outcome::Success -> path.outcome,
+                _ -> {
+                    cursor.alias_scope = match |names|::path_equal(path.value, target) {
+                        true -> current.scope,
+                        false -> cursor.alias_scope
+                    };
+                    remember(cursor, path.value, target, op.value, op.next, dest.next)
+                }
+            }
+        }
+    }
+}
+machine named(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    op: |model|::Read,
+    target: |model|::Path
+) -> |model|::Outcome {
+    let name: |model|::PathResult = |names|::namestring_slice(input, current.end, op.next);
+    let path: |model|::PathResult = |names|::resolve(name.value, current.scope);
+    transition {
+        name.outcome != |model|::Outcome::Success -> name.outcome,
+        name.value.count == 0 -> |model|::Outcome::InvalidName,
+        path.outcome != |model|::Outcome::Success -> path.outcome,
+        op.value == |opcodes|::OP_Event as u64 -> remember(cursor, path.value, target, op.value, name.next, name.next),
+        op.value == 0x08 || op.value == |opcodes|::OP_DataRegion as u64 -> {
+            let data: |model|::Read = match op.value == 0x08 {
+                true -> |static_data|::span(input, current.end, name.next),
+                false -> table_identifiers(input, current.end, name.next, 3)
+            };
+            transition {
+                data.outcome != |model|::Outcome::Success -> data.outcome,
+                _ -> remember(cursor, path.value, target, op.value, name.next, data.next)
+            }
+        },
+        _ -> {
+            let flags: |model|::Read = |bytes|::read_le_slice(input, current.end, name.next, 1);
+            transition {
+                flags.outcome != |model|::Outcome::Success -> flags.outcome,
+                op.value == |opcodes|::OP_Mutex as u64 -> remember(cursor, path.value, target, op.value, name.next, flags.next),
+                _ -> {
+                    let address_term: |model|::Read = |static_data|::integer(input, current.end, flags.next);
+                    transition address_term.outcome == |model|::Outcome::Success {
+                        true -> {
+                            let size: |model|::Read = |static_data|::integer(input, current.end, address_term.next);
+                            transition size.outcome {
+                                |model|::Outcome::Success -> remember(cursor, path.value, target, op.value, name.next, size.next),
+                                _ -> size.outcome
+                            }
+                        },
+                        false -> address_term.outcome
+                    }
+                }
+            }
+        }
+    }
+}
+
+// DataTableRegion has three String TermArgs. Only literal boundaries can be
+// determined here without the method arities of a live namespace.
+machine table_identifiers(
+    input: @[u8],
+    end: u64,
+    at: u64,
+    remaining: u64
+) -> |model|::Read
+    terminates by remaining
+{
+    transition remaining == 0 {
+        true -> |model|::Read {
+                outcome: |model|::Outcome::Success,
+                value: 0,
+                next: at,
+                offset: 0
+            },
+        false -> {
+            let tag: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
+            transition {
+                tag.outcome != |model|::Outcome::Success -> tag,
+                tag.value != |opcodes|::OP_StringPrefix as u64 -> |model|::Read {
+                        outcome: |model|::Outcome::UnsupportedSyntax,
+                        value: 0,
+                        next: 0,
+                        offset: at
+                    },
+                _ -> {
+                    let text: |model|::Read = |static_data|::span(input, end, at);
+                    transition text.outcome == |model|::Outcome::Success {
+                        true -> table_identifiers(input, end, text.next, remaining - 1),
+                        false -> text
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine failed(
+    reason: |model|::Outcome,
+    offset: u64
+) -> |model|::Envelope {
+    |model|::Envelope { outcome: reason, body: 0, end: 0, offset: offset }
+}

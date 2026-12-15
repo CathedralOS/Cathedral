@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Direct Object accessors adapted from rust-osdev/acpi
+// 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5, copyright 2018 Isaac Woods.
+use model.omg;
+use objects/object_types.omg as types;
+use storage/byte_storage.omg as storage;
+use {integer_helpers}/conversions.omg;
+use {integer_helpers}/integers.omg;
+
+public data Read [copy] {
+    case InvalidState;
+    case WrongType(expected: |types|::ObjectType, actual: |types|::ObjectType);
+    case Storage(reason: |storage|::ByteOutcome);
+    case Integer(number: u64);
+    case Bytes(length: u64, bytes: [u8; 256]);
+}
+
+public machine as_integer(
+    value: |model|::Value
+) -> Read {
+    transition value {
+        |model|::Value::Integer { number } -> Read::Integer { number: number },
+        _ -> mismatch(|types|::ObjectType::Integer, value)
+    }
+}
+
+machine mismatch(
+    expected: |types|::ObjectType,
+    value: |model|::Value
+) -> Read {
+    let actual: |types|::ObjectType = |types|::raw_type(value);
+    Read::WrongType { expected: expected, actual: actual }
+}
+
+public machine as_string(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    object: u64
+) -> Read {
+    read_exact(input, length, unit, store, object, |types|::ObjectType::String)
+}
+
+public machine as_buffer(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    object: u64
+) -> Read {
+    read_exact(input, length, unit, store, object, |types|::ObjectType::Buffer)
+}
+
+// Inspect the raw slot before entering storage, which otherwise follows
+// Named, Local and Arg references. No conversion or reference lookup here.
+machine read_exact(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    object: u64,
+    expected: |types|::ObjectType
+) -> Read {
+    let count: u64 = store.space.object_count;
+    transition count <= 64 && object < count && object < 64 {
+        true -> {
+            let actual: |types|::ObjectType = |types|::raw_type(store.space.objects[object].value);
+            transition actual == expected {
+                true -> snapshot(input, length, unit, store, object),
+                _ -> Read::WrongType { expected: expected, actual: actual }
+            }
+        },
+        _ -> Read::InvalidState
+    }
+    machine snapshot(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64
+    ) -> Read {
+        let result: |storage|::ByteRead = |storage|::read_bytes(input, length, unit, store, object);
+        transition result.outcome == |storage|::ByteOutcome::Success {
+            true -> logical_bytes(result),
+            _ -> Read::Storage { reason: result.outcome }
+        }
+    }
+    machine logical_bytes(
+        snapshot: |storage|::ByteRead
+    ) -> Read {
+        // The tail of an owned block can contain unrelated initialized data.
+        mutable output: [u8; 256];
+        let count: u64 = snapshot.length;
+        let result: |integers|::IntegerResult = |conversions|::mid(@snapshot.bytes, count, 0, count, @mutable output);
+        transition result.error == 0 {
+            true -> Read::Bytes { length: count, bytes: output },
+            _ -> Read::Storage { reason: |storage|::ByteOutcome::Capacity }
+        }
+    }
+}

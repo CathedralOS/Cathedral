@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Modified numeric mem_encrypt.rs/page_table.rs algorithms from x86_64
+// cc35c876d3badb57df54a66e22f7768a52be95f2. See wiki/history/hardware/x86_64/encryption/memory-encryption.PORT.md.
+// Explicit simulation state; no global configuration, CPU discovery or mapping grant.
+use addresses.omg;
+use paging/page_entries.omg;
+
+public data Configuration [copy] {
+    case EncryptedBit(position: u8);
+    case SharedBit(position: u8);
+}
+public data State [copy] {
+    address_mask: u64;
+    bit_mask: u64;
+    reversed: bool;
+}
+public machine initial(
+) -> State {
+    State {
+        address_mask: |page_entries|::ADDRESS_MASK,
+        bit_mask: 0,
+        reversed: false
+    }
+}
+// Positions 0..63 preserve the representable pinned arithmetic, not a claim that
+// any position is valid for a CPU. Invalid shift positions leave state unchanged.
+public machine configure(
+    state: @mutable State,
+    configuration: Configuration
+) -> bool {
+    transition configuration {
+        Configuration::EncryptedBit { position } -> set(state, position, false),
+        Configuration::SharedBit { position } -> set(state, position, true)
+    }
+    machine set(
+        state: @mutable State,
+        position: u8,
+        reversed: bool
+    ) -> bool {
+        transition position < 64 {
+            true -> apply(state, position, reversed),
+            _ -> (false)
+        }
+    }
+    machine apply(
+        state: @mutable State,
+        position: u8,
+        reversed: bool
+    ) -> bool {
+        let one: u64 = 1;
+        let bit: u64 = one << (position as u64);
+        state.address_mask = state.address_mask & ~bit;
+        state.bit_mask = bit;
+        state.reversed = reversed;
+        true
+    }
+}
+public machine encryption_flag(
+    state: @State
+) -> |addresses|::NumberResult {
+    transition state.bit_mask != 0 {
+        true -> (|addresses|::NumberResult::Value { value: state.bit_mask }),
+        _ -> (|addresses|::NumberResult::Rejected)
+    }
+}
+public machine set_encrypted(
+    state: @State,
+    flags: u64,
+    encrypted: bool
+) -> |addresses|::NumberResult {
+    transition state.bit_mask != 0 {
+        true -> selected(state, flags, encrypted),
+        _ -> (|addresses|::NumberResult::Rejected)
+    }
+    machine selected(
+        state: @State,
+        flags: u64,
+        encrypted: bool
+    ) -> |addresses|::NumberResult {
+        let set_bit: bool = encrypted != state.reversed;
+        transition set_bit {
+            true -> (|addresses|::NumberResult::Value { value: flags | state.bit_mask }),
+            _ -> (|addresses|::NumberResult::Value { value: flags & ~state.bit_mask })
+        }
+    }
+}
+public machine is_encrypted(
+    state: @State,
+    flags: u64
+) -> bool {
+    let bit: u64 = state.bit_mask;
+    transition bit != 0 {
+        true -> observed(state, flags, bit),
+        _ -> (false)
+    }
+    machine observed(
+        state: @State,
+        flags: u64,
+        bit: u64
+    ) -> bool {
+        let present: bool = (flags & bit) == bit;
+        present != state.reversed
+    }
+}
+// Mask high encryption positions out of the input to the existing strict
+// physical52 helper: those bits are already absent from every physical52 value.
+public machine physical_check(
+    state: @State,
+    value: u64
+) -> |addresses|::NumberResult {
+    let mask: u64 = state.bit_mask & |addresses|::PHYSICAL_MAX;
+    |addresses|::physical_check(value, mask)
+}
+public machine physical_truncate(
+    state: @State,
+    value: u64
+) -> |addresses|::NumberResult {
+    let mask: u64 = state.bit_mask & |addresses|::PHYSICAL_MAX;
+    |addresses|::physical_truncate(value, mask)
+}
+public machine entry_address(
+    state: @State,
+    word: u64
+) -> u64 {
+    word & state.address_mask
+}
+public machine entry_flags(
+    state: @State,
+    word: u64
+) -> u64 {
+    word & ~state.address_mask
+}
+public machine entry_frame(
+    state: @State,
+    word: u64
+) -> |page_entries|::FrameResult {
+    let flags: u64 = entry_flags(state, word);
+    let base: u64 = entry_address(state, word);
+    let present: bool = (flags & 1) != 0;
+    let huge: bool = (flags & 128) != 0;
+    transition {
+        !present -> (|page_entries|::FrameResult::NotPresent),
+        huge -> (|page_entries|::FrameResult::HugeFrame),
+        _ -> (|page_entries|::FrameResult::Value { address: base })
+    }
+}
+public machine set_address(
+    state: @State,
+    base: u64,
+    flags: u64
+) -> |addresses|::NumberResult {
+    let checked: |addresses|::NumberResult = physical_check(state, base);
+    transition checked {
+        |addresses|::NumberResult::Value { value } -> aligned(value, flags),
+        _ -> (|addresses|::NumberResult::Rejected)
+    }
+    machine aligned(
+        value: u64,
+        flags: u64
+    ) -> |addresses|::NumberResult {
+        let result: |addresses|::NumberResult = |page_entries|::set_address(value, flags);
+        result
+    }
+}
+public machine set_frame(
+    state: @State,
+    base: u64,
+    flags: u64
+) -> |addresses|::NumberResult {
+    let result: |addresses|::NumberResult = set_address(state, base, flags);
+    transition (flags & 128) == 0 {
+        true -> (result),
+        _ -> (|addresses|::NumberResult::Rejected)
+    }
+}
+public machine set_flags(
+    state: @State,
+    word: u64,
+    flags: u64
+) -> u64 {
+    (word & state.address_mask) | flags
+}

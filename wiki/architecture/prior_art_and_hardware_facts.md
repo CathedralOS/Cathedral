@@ -50,7 +50,7 @@ Do not commit a Rust vendor tree or link it into Cathedral. Host inventory
 checks and fixture generators may read or build a pinned checkout; record those
 commands and keep their results separate from Omega verification. If an optional
 checkout is missing, the check must fail clearly, never pass. Committed Omega
-translations live in their final ownership layer alongside `PORT.md`,
+translations live in their final ownership layer. The [hardware archive](../history/hardware/index.md) holds port records,
 source/symbol manifests, and translated tests or static vectors. Ignoring
 `reference_code/` does not make committed code original.
 

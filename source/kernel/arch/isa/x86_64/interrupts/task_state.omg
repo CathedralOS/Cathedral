@@ -1,7 +1,7 @@
 use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/hardware/task_register.omg;
-use {facts}/x86_descriptors.omg;
-use {facts}/x86_descriptor_bytes.omg;
+use {facts}/descriptors/x86_descriptors.omg;
+use {facts}/descriptors/x86_descriptor_bytes.omg;
 
 // The kernel owns this storage for the rest of its bootstrap continuation.
 // Activation runs inside that continuation's whole-owner borrow. No address
@@ -16,20 +16,26 @@ use {facts}/x86_descriptor_bytes.omg;
 // complete exception floor is installed. This call itself leaves cached code
 // and data selections unchanged.
 public boundary trait TaskStatePreparation {
-    machine activate(storage: @mutable TaskStateStorage) -> bool
-    requires address::Bound == 18446744073709551616
-    reaches |assembly|::MachineControl
-    invokes |task_register|::TaskRegisterControl
-    crashes? Abort;
+    machine activate(
+        storage: @mutable TaskStateStorage
+    ) -> bool
+        requires address::Bound == 18446744073709551616
+        reaches |assembly|::MachineControl
+        invokes |task_register|::TaskRegisterControl
+        crashes? Abort;
 }
 
 public BootstrapTaskStatePreparation satisfies TaskStatePreparation {
-    machine activate(storage: @mutable TaskStateStorage) -> bool
-    requires address::Bound == 18446744073709551616
-    reaches |assembly|::MachineControl
-    invokes |task_register|::TaskRegisterControl
-    crashes? Abort
-    { activate_task(storage) }
+    machine activate(
+        storage: @mutable TaskStateStorage
+    ) -> bool
+        requires address::Bound == 18446744073709551616
+        reaches |assembly|::MachineControl
+        invokes |task_register|::TaskRegisterControl
+        crashes? Abort
+    {
+        activate_task(storage)
+    }
 }
 
 public data TaskStateStorage {
@@ -47,11 +53,13 @@ public data TaskStateStorage {
     after: u64;
 }
 
-machine activate_task(storage: @mutable TaskStateStorage) -> bool
-requires address::Bound == 18446744073709551616
-reaches |assembly|::MachineControl
-invokes |task_register|::TaskRegisterControl
-crashes? Abort
+machine activate_task(
+    storage: @mutable TaskStateStorage
+) -> bool
+    requires address::Bound == 18446744073709551616
+    reaches |assembly|::MachineControl
+    invokes |task_register|::TaskRegisterControl
+    crashes? Abort
 {
     // Keep the four Rust bootstrap stack roles separate. Interrupt delivery
     // remains disabled; these capacities still need the handler stack analysis.
@@ -70,15 +78,16 @@ crashes? Abort
         privilege_stack_table: [irq_top, 0, 0],
         reserved_2: 0,
         interrupt_stack_table: [double_fault_top, nmi_top, machine_check_top, irq_top, 0, 0, 0],
-        reserved_3: 0, reserved_4: 0, iomap_base: 104,
+        reserved_3: 0,
+        reserved_4: 0,
+        iomap_base: 104
     };
     storage.task_bytes = |x86_descriptor_bytes|::encode_TaskStateSegment(@storage.task);
     let task_base: u64 = address_offset(address_of(@storage.task_bytes[0]));
     storage.gdt[0] = 0;
     storage.gdt[1] = 0x00AF9B000000FFFF;
     storage.gdt[2] = 0x00CF93000000FFFF;
-    storage.gdt[3] = 103 | ((task_base & 0xFFFFFF) <<% 16)
-        | (0x89u64 <<% 40) | (((task_base >> 24) & 255) <<% 56);
+    storage.gdt[3] = 103 | ((task_base & 0xFFFFFF) <<% 16) | (0x89u64 <<% 40) | (((task_base >> 24) & 255) <<% 56);
     storage.gdt[4] = task_base >> 32;
     storage.gdt[5] = 0x00AFFB000000FFFF;
     storage.gdt[6] = 0x00CFF3000000FFFF;
@@ -89,48 +98,50 @@ crashes? Abort
 
     // The compiler operation checks the current GDTR and this descriptor
     // against these exact borrowed owners before it can issue LTR.
-    let activated: bool = |task_register|::TaskRegisterControl::activate::<7>(
-        @mutable storage.gdt, @storage.task_bytes, 24);
+    let activated: bool = |task_register|::TaskRegisterControl::activate::<7>(@mutable storage.gdt, @storage.task_bytes, 24);
     activated && task_state_selected(storage)
 }
 
 // Later bootstrap operations recheck the same retained table and guards after
 // changing CPU selections; an earlier observation cannot stand in for this read.
-public machine task_state_selected(storage: @TaskStateStorage) -> bool
-requires address::Bound == 18446744073709551616
-reaches |assembly|::MachineControl
-invokes |task_register|::TaskRegisterControl
+public machine task_state_selected(
+    storage: @TaskStateStorage
+) -> bool
+    requires address::Bound == 18446744073709551616
+    reaches |assembly|::MachineControl
+    invokes |task_register|::TaskRegisterControl
 {
     let selected: u16 = |task_register|::TaskRegisterControl::selector();
     let task_base: u64 = address_offset(address_of(@storage.task_bytes[0]));
-    let busy_descriptor: u64 = 103 | ((task_base & 0xFFFFFF) <<% 16)
-        | (0x8Bu64 <<% 40) | (((task_base >> 24) & 255) <<% 56);
-    selected == 24
-        && storage.gdt[0] == 0
-        && storage.gdt[1] == 0x00AF9B000000FFFF
-        && storage.gdt[2] == 0x00CF93000000FFFF
-        && storage.gdt[3] == busy_descriptor
-        && storage.gdt[4] == (task_base >> 32)
-        && storage.gdt[5] == 0x00AFFB000000FFFF
-        && storage.gdt[6] == 0x00CFF3000000FFFF
-        && storage.gdt_after == 0xBADC0FFEE0DDF00D
-        && storage.before == 0x13579BDF2468ACE0
-        && storage.after == 0xFEDCBA9876543210
+    let busy_descriptor: u64 = 103 | ((task_base & 0xFFFFFF) <<% 16) | (0x8Bu64 <<% 40) | (((task_base >> 24) & 255) <<% 56);
+    selected == 24 && storage.gdt[0] == 0 && storage.gdt[1] == 0x00AF9B000000FFFF && storage.gdt[2] == 0x00CF93000000FFFF && storage.gdt[3] == busy_descriptor
+        && storage.gdt[4] == (task_base >> 32) && storage.gdt[5] == 0x00AFFB000000FFFF && storage.gdt[6] == 0x00CFF3000000FFFF && storage.gdt_after == 0xBADC0FFEE0DDF00D
+        && storage.before == 0x13579BDF2468ACE0 && storage.after == 0xFEDCBA9876543210
 }
 
-machine address_offset(value: address) -> u64
-requires address::Bound == 18446744073709551616
+machine address_offset(
+    value: address
+) -> u64
+    requires address::Bound == 18446744073709551616
 {
     let origin: address = 0;
     value - origin
 }
 
-machine gdtr_bytes(limit: u16, base: u64) -> [u8; 10] {
+machine gdtr_bytes(
+    limit: u16,
+    base: u64
+) -> [u8; 10] {
     [
-        (limit & 255) as u8, (limit >> 8) as u8,
-        (base & 255) as u8, ((base >> 8) & 255) as u8,
-        ((base >> 16) & 255) as u8, ((base >> 24) & 255) as u8,
-        ((base >> 32) & 255) as u8, ((base >> 40) & 255) as u8,
-        ((base >> 48) & 255) as u8, (base >> 56) as u8
+        (limit & 255) as u8,
+        (limit >> 8) as u8,
+        (base & 255) as u8,
+        ((base >> 8) & 255) as u8,
+        ((base >> 16) & 255) as u8,
+        ((base >> 24) & 255) as u8,
+        ((base >> 32) & 255) as u8,
+        ((base >> 40) & 255) as u8,
+        ((base >> 48) & 255) as u8,
+        (base >> 56) as u8
     ]
 }

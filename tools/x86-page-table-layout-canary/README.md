@@ -1,13 +1,13 @@
 # x86 page-table policy field canary
 
-The canonical PTE schema remains in `source/platform/drivers/facts/x86_page_table_entry.omg`.
+The canonical PTE schema remains in `source/platform/drivers/facts/paging/x86_page_table_entry.omg`.
 Its stateless policy now lives in `x86_page_table_layout.omg`. This canary demands
 all fourteen field projections on the canonical schema through its actual
 policy. `check-schema/build.omg` (run via `omega run`) audits the field order, all 64 requested bit
 positions, eight-byte size and eight-byte alignment.
 
 ```sh
-OMEGA_BIN=/path/to/omega tools/x86-page-table-layout-canary/run.sh
+omega run --psi-work-budget 100000000 tools/x86-page-table-layout-canary/check-schema/build.omg
 ```
 
 The canary imports the current hardware-facts package and applies its policy

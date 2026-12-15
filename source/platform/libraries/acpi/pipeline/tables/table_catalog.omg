@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Explicit, detached copies of OEM definition blocks available for LoadTable.
+use {execution}/tables/table_requests.omg;
+use {aml}/encoding/table_locations.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/tables/table_buffer.omg;
+use {tables}/sdt.omg;
+use {tables}/headers.omg;
+use {omega}/language/core/collections/byte_observation.omg;
+
+public data Image [copy] {
+    bytes: [u8; 256];
+    length: u64;
+}
+public data Catalog [copy] {
+    supplied: bool;
+    count: u64;
+    images: [Image; 16];
+}
+public data Found [copy] {
+    case Missing;
+    case Match(index: u64);
+    case Invalid;
+}
+
+public machine empty(
+) -> Catalog {
+    mutable catalog: Catalog;
+    catalog.supplied = true;
+    catalog
+}
+// Registration order is the search order. The caller supplies complete OEMx
+// Definition Blocks, including the SDT header, separately from installed SSDTs.
+public machine add(
+    catalog: @mutable Catalog,
+    bytes: @[u8]
+) -> |exec|::ExecutionOutcome {
+    transition {
+        !catalog.supplied || catalog.count > 16 -> |exec|::ExecutionOutcome::InvalidState,
+        catalog.count == 16 || bytes.length > 256 -> |exec|::ExecutionOutcome::Capacity,
+        _ -> {
+            let status: |exec|::ExecutionOutcome = validate(bytes);
+            transition status == |exec|::ExecutionOutcome::Success {
+                false -> status,
+                true -> {
+                    mutable image: Image;
+                    copy(@mutable image.bytes, bytes, 0);
+                    image.length = bytes.length;
+                    let index: u64 = catalog.count;
+                    transition index < 16 {
+                        true -> {
+                            catalog.images[index] = image;
+                            catalog.count = index + 1;
+                            |exec|::ExecutionOutcome::Success
+                        },
+                        false -> |exec|::ExecutionOutcome::Capacity
+                    }
+                }
+            }
+        }
+    }
+}
+machine validate(
+    bytes: @[u8]
+) -> |exec|::ExecutionOutcome {
+    transition {
+        bytes.length > 256 -> |exec|::ExecutionOutcome::Capacity,
+        bytes.length < 36 -> |exec|::ExecutionOutcome::Truncated,
+        bytes[0] != 79 || bytes[1] != 69 || bytes[2] != 77 -> |exec|::ExecutionOutcome::UnsupportedValue,
+        _ -> {
+            let signature: |headers|::Signature = |headers|::Signature { raw: |byte_observation|::load_u32_le(bytes, 0) };
+            let checked: |headers|::SdtResult = |sdt|::parse(bytes, signature);
+            transition {
+                checked.error != |headers|::ERROR_OK -> |table_buffer|::header_outcome(checked.error),
+                (checked.value.length as u64) != bytes.length -> |exec|::ExecutionOutcome::BadEncoding,
+                _ -> |exec|::ExecutionOutcome::Success
+            }
+        }
+    }
+}
+machine copy(
+    dst: @mutable [u8; 256],
+    src: @[u8],
+    at: u64
+)
+    requires at <= src.length
+    terminates by src.length - at
+{
+    transition at < src.length && at < 256 {
+        true -> {
+            dst[at] = src[at];
+            copy(dst, src, at + 1)
+        },
+        false -> {}
+    }
+}
+machine find(
+    catalog: @Catalog,
+    query: @|table_requests|::Query,
+    at: u64
+) -> Found
+    requires at <= 16
+    terminates by 16 - at
+{
+    transition {
+        !catalog.supplied || catalog.count > 16 -> Found::Invalid,
+        at >= catalog.count || at >= 16 -> Found::Missing,
+        _ -> {
+            let image: Image = catalog.images[at];
+            transition {
+                image.length < 36 || image.length > 256 -> Found::Invalid,
+                |table_locations|::matches(@query.selectors[0].bytes, query.selectors[0].length, @image.bytes[0..4], false) && |table_locations|::matches(@query.selectors[1].bytes, query.selectors[1].length, @image.bytes[10..16], true) && |table_locations|::matches(@query.selectors[2].bytes, query.selectors[2].length, @image.bytes[16..24], true) ->
+                    Found::Match { index: at },
+                _ -> find(catalog, query, at + 1)
+            }
+        }
+    }
+}

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Package construction portion of rust-osdev/acpi do_index, pin
+// 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5. Copyright 2018 Isaac Woods.
+// Ordinary stable identities only; no AML evaluation, target Store or authority.
+use model.omg;
+use objects/object_references.omg;
+
+// Complete advertised chain admission precedes allocation. The selected payload
+// remains untouched and unresolved. A RefOf wrapper consumes one fresh slot;
+// even that slot's old byte block is retained, unused by the Reference payload.
+public machine make_package_index(
+    store: @mutable |model|::ObjectStore,
+    package: u64,
+    index: u64
+) -> |model|::Read {
+    select(store, package, index, |model|::ReferenceKind::RefOf)
+}
+public machine package_index_reference(
+    store: @mutable |model|::ObjectStore,
+    package: u64,
+    index: u64
+) -> |model|::Read {
+    select(store, package, index, |model|::ReferenceKind::Index)
+}
+machine select(
+    store: @mutable |model|::ObjectStore,
+    package: u64,
+    index: u64,
+    kind: |model|::ReferenceKind
+) -> |model|::Read {
+    let selected: |model|::ReferenceState = |object_references|::package_element(@store.space, package, index, 64);
+    transition selected.outcome == |model|::Outcome::Success {
+        true -> allocate(store, selected.object, kind),
+        _ -> (|model|::Read { outcome: selected.outcome, value: 0, next: 0, offset: 0 })
+    }
+    machine allocate(
+        store: @mutable |model|::ObjectStore,
+        target: u64,
+        kind: |model|::ReferenceKind
+    ) -> |model|::Read {
+        let allocated: |model|::NamespaceResult = |object_references|::allocate_reference(store.space, kind, target);
+        transition allocated.outcome == |model|::Outcome::Success {
+            true -> commit(store, allocated),
+            _ -> (|model|::Read { outcome: allocated.outcome, value: 0, next: 0, offset: 0 })
+        }
+    }
+    machine commit(
+        store: @mutable |model|::ObjectStore,
+        allocated: |model|::NamespaceResult
+    ) -> |model|::Read {
+        store.space = allocated.space;
+        |model|::Read {
+            outcome: |model|::Outcome::Success,
+            value: allocated.object,
+            next: 0,
+            offset: 0
+        }
+    }
+}

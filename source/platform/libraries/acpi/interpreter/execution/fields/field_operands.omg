@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {aml}/model.omg;
+use {aml}/storage/buffer_field_values.omg as fields;
+use execution_model.omg as execution;
+use operands/byte_result.omg;
+use operands/operands.omg;
+use {integer_helpers}/conversions.omg;
+use {integer_helpers}/integers.omg;
+use fields/named_field_store.omg;
+
+machine read(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    id: u64
+) -> |execution|::ExecutionOutcome {
+    let result: |fields|::FieldValueRead = |fields|::read(input, frame.source_length, frame.body.unit, store, id, frame.size);
+    transition result {
+        |fields|::FieldValueRead::Integer { number } -> |operands|::contribute_integer(frame, number),
+        |fields|::FieldValueRead::Buffer { length, bytes } ->
+            match frame.operation_count == 0 {
+                true -> |execution|::ExecutionOutcome::Success,
+                false -> |byte_result|::explicit(input, store, frame, |execution|::Target::Null, false, length, bytes)
+            },
+        |fields|::FieldValueRead::Failure { reason } -> failure(reason)
+    }
+}
+
+// DerefOf(RefOf(Field)) may pass a field identity through several Returns.
+// ObjectType and SizeOf inspect that identity. Value consumers read the backing bytes.
+machine contribute(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    operand: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    transition operand {
+        |execution|::Operand::Object { object_id } ->
+            match identity(store, operand) {
+                true -> {
+                    let parent: |execution|::Operation = |operands|::current_operation(frame);
+                    transition frame.operation_count == 0 || parent.opcode == 0xa4 || parent.opcode == 0x87 || parent.opcode == 0x8e {
+                        true -> |operands|::contribute_operand(frame, operand),
+                        false ->
+                            match region_field(store, object_id) {
+                                true -> pending_read(frame, object_id),
+                                false -> read(input, store, frame, object_id)
+                            }
+                    }
+                },
+                false -> |operands|::contribute_operand(frame, operand)
+            },
+        _ -> |operands|::contribute_operand(frame, operand)
+    }
+}
+
+machine identity(
+    store: @|model|::ObjectStore,
+    operand: |execution|::Operand
+) -> bool {
+    match operand {
+        |execution|::Operand::Object { object_id } -> |named_field_store|::is_field(store, object_id) || region_field(store, object_id),
+        _ -> false
+    }
+}
+
+machine region_field(
+    store: @|model|::ObjectStore,
+    id: u64
+) -> bool {
+    match id < 64 && id < store.space.object_count && store.space.object_count <= 64 {
+        true -> store.space.objects[id].value in |model|::Value::FieldUnit,
+        false -> false
+    }
+}
+machine pending_read(
+    frame: @mutable |execution|::Frame,
+    id: u64
+) -> |execution|::ExecutionOutcome {
+    frame.field_operand = |execution|::FieldOperand::Read { object: id };
+    frame.field_value_resume = |execution|::FieldValueResume::Contribute;
+    |execution|::ExecutionOutcome::UnresolvedRegion
+}
+
+machine failure(
+    reason: |fields|::FieldReadFailure
+) -> |execution|::ExecutionOutcome {
+    match reason {
+        |fields|::FieldReadFailure::Bounds -> |execution|::ExecutionOutcome::Bounds,
+        |fields|::FieldReadFailure::Capacity -> |execution|::ExecutionOutcome::Capacity,
+        |fields|::FieldReadFailure::Encoding -> |execution|::ExecutionOutcome::Encoding,
+        |fields|::FieldReadFailure::ReferenceCycle -> |execution|::ExecutionOutcome::ReferenceCycle,
+        |fields|::FieldReadFailure::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
+        |fields|::FieldReadFailure::UnsupportedValue -> |execution|::ExecutionOutcome::UnsupportedValue,
+        _ -> |execution|::ExecutionOutcome::InvalidState
+    }
+}
+
+// Increment and Decrement read a field as an Integer before writing the
+// result through the same field. Wide Buffer reads use implicit conversion.
+machine integer(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    id: u64
+) -> |execution|::SlotResult {
+    let field: |fields|::FieldValueRead = |fields|::read(input, frame.source_length, frame.body.unit, store, id, frame.size);
+    transition field {
+        |fields|::FieldValueRead::Integer { number } -> integer_result(|execution|::ExecutionOutcome::Success, number),
+        |fields|::FieldValueRead::Buffer { length, bytes } -> {
+            let read: |integers|::IntegerResult = |conversions|::buffer_to_integer(frame.size, @bytes, length, |conversions|::EmptyPolicy::Reject);
+            transition read.error == 0 {
+                true -> integer_result(|execution|::ExecutionOutcome::Success, read.value),
+                false -> integer_result(|execution|::ExecutionOutcome::UnsupportedValue, 0)
+            }
+        },
+        |fields|::FieldValueRead::Failure { reason } -> integer_result(failure(reason), 0)
+    }
+}
+machine integer_result(
+    status: |execution|::ExecutionOutcome,
+    number: u64
+) -> |execution|::SlotResult {
+    |execution|::SlotResult {
+        outcome: status,
+        slot: |execution|::Slot {
+            initialized: status == |execution|::ExecutionOutcome::Success,
+            number: number
+        }
+    }
+}

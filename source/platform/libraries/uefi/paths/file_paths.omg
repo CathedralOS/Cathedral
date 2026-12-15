@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) The uefi-rs contributors
+// Modified Omega translation of rust-osdev/uefi-rs c0facddf9ba42b74906a37fca2869e6cdbc8da6a.
+// uefi/src/fs/path/{mod,path,pathbuf,validation}.rs. See wiki/history/hardware/uefi/file_paths.PORT.md. No firmware pointers or protocol calls.
+use text/strings.omg;
+
+public const SEPARATOR: u16 = 92;
+public data Path [copy] {
+    case InvalidText;
+    case Empty;
+    case EmptyComponent(at: u64);
+    case Illegal(at: u64, code: u16);
+    case Valid(start: u64, end: u64, components: u64, parent_end: u64);
+}
+
+// All offsets are in UCS-2 code units. Exclude a leading separator and
+// the terminator from the component range. Root has zero components.
+public machine validate(
+    input: @[u16]
+) -> Path {
+    transition |strings|::cstr16(input, |strings|::Termination::Exact) {
+        |strings|::Inspection::Text { characters,.. } ->
+            match {
+                characters == 0 -> Path::Empty,
+                characters >= input.length -> Path::InvalidText,
+                characters == 1 && input[0] == SEPARATOR -> Path::Valid { start: 1, end: 1, components: 0, parent_end: 1 },
+                input[0] == SEPARATOR -> scan(input, 1, 1, 1, 1, 0),
+                _ -> scan(input, 0, 0, 0, 0, 0)
+            },
+        _ -> Path::InvalidText
+    }
+}
+
+machine denied(
+    code: u16
+) -> bool {
+    code == 34 || code == 42 || code == 47 || code == 58 || code == 60 || code == 62 || code == 63 || code == 124
+}
+
+machine scan(
+    input: @[u16],
+    at: u64,
+    start: u64,
+    current: u64,
+    parent: u64,
+    count: u64
+) -> Path
+    requires at <= input.length && count <= at
+    terminates by input.length - at
+{
+    transition {
+        at >= input.length -> Path::InvalidText,
+        (input[at] == SEPARATOR || input[at] == 0) && at == current -> Path::EmptyComponent { at: at },
+        input[at] == 0 -> Path::Valid {
+                start: start,
+                end: at,
+                components: count + 1,
+                parent_end: parent
+            },
+        input[at] == SEPARATOR -> scan(input, at + 1, start, at + 1, at, count + 1),
+        denied(input[at]) -> Path::Illegal { at: at, code: input[at] },
+        _ -> scan(input, at + 1, start, current, parent, count)
+    }
+}
+
+public machine same(
+    a: @[u16],
+    b: @[u16]
+) -> bool {
+    transition validate(a) {
+        Path::Valid { start,.. } ->
+            match validate(b) {
+                Path::Valid { start as other,.. } ->
+                    match start <= a.length && other <= b.length {
+                        true -> equal(@a[start..], @b[other..], 0),
+                        false -> false
+                    },
+                _ -> false
+            },
+        _ -> false
+    }
+}
+machine equal(
+    a: @[u16],
+    b: @[u16],
+    at: u64
+) -> bool
+    requires at <= a.length
+    terminates by a.length - at
+{
+    transition {
+        a.length != b.length -> false,
+        at >= a.length -> true,
+        at >= b.length || a[at] != b[at] -> false,
+        _ -> equal(a, b, at + 1)
+    }
+}
+
+// Join exact C strings into separate caller storage. This is a lexical
+// operation, including slash conversion. Validate the result before use.
+public data Joined [copy] {
+    case InvalidText;
+    case Capacity;
+    case Written(units: u64);
+}
+public machine join(
+    base: @[u16],
+    tail: @[u16],
+    output: @mutable [u16]
+) -> Joined {
+    transition |strings|::cstr16(base, |strings|::Termination::Exact) in |strings|::Inspection::Text && |strings|::cstr16(tail, |strings|::Termination::Exact) in |strings|::Inspection::Text
+            && base.length > 0 && tail.length > 0 {
+        false -> Joined::InvalidText,
+        true -> {
+            let left: u64 = base.length - 1;
+            let right: u64 = tail.length - 1;
+            let insert: bool = left > 0 && right > 0 && base[left - 1] != SEPARATOR && base[left - 1] != 47;
+            let gap: u64 = match insert {
+                true -> 1,
+                false -> 0
+            };
+            transition left < output.length && left < 0x7fffffffffffffff && right < 0x7fffffffffffffff {
+                false -> Joined::Capacity,
+                true -> {
+                    let offset: u64 = left + gap;
+                    transition offset < output.length && tail.length <= output.length - offset {
+                        false -> Joined::Capacity,
+                        true -> {
+                            write(@base[0..left], @mutable output[0..left], 0);
+                            output[left] = SEPARATOR;
+                            write(tail, @mutable output[offset..], 0);
+                            Joined::Written { units: offset + tail.length }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine write(
+    input: @[u16],
+    output: @mutable [u16],
+    at: u64
+)
+    requires at <= input.length && input.length <= output.length
+    terminates by input.length - at
+{
+    transition at < input.length {
+        true -> {
+            output[at] = match input[at] == 47 {
+                true -> SEPARATOR,
+                false -> input[at]
+            };
+            write(input, output, at + 1)
+        },
+        false -> {}
+    }
+}

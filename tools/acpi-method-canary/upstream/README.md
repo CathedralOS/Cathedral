@@ -7,7 +7,7 @@ table checksum, signature, exact length and 1024-byte TermList limit before
 loading it. Fault offsets start at the first byte following the table header.
 
 Use iASL and ACPIExec 20250404 and the ACPI revision pinned in the
-[test inventory](../../../source/platform/libraries/acpi/test-scenarios.json).
+[test inventory](../../../wiki/history/hardware/acpi/test-scenarios.json).
 Set `ACPI_PIN` to that checkout. For example,
 
 ```sh
@@ -69,7 +69,7 @@ Only a fully loaded set reaches the query or device walk.
 In both table-set modes the checks cover every incoming image. A second
 byte-identical SSDT has no module effects. A different OEM revision with
 a corrected checksum makes the image distinct even with identical AML.
-[Constructor and comparison cases](../../../source/platform/libraries/acpi/pipeline/PORT.md#copied-platform-tables)
+[Constructor and comparison cases](../../../wiki/history/hardware/acpi/pipeline/PORT.md#copied-platform-tables)
 
 ### Running device initialization
 
@@ -87,7 +87,7 @@ initializer path and fault offset before any subsequent query runs. A serial
 Store includes the payload and connection descriptor. With `--debugger`, a
 write to Debug includes the detached value. The library retains changes made
 before the stop and refuses a second initialization of that Program.
-[Initialization order and bounds](../../../source/platform/libraries/acpi/pipeline/PORT.md#device-initialization)
+[Initialization order and bounds](../../../wiki/history/hardware/acpi/pipeline/PORT.md#device-initialization)
 
 ### Selecting package members
 
@@ -134,7 +134,7 @@ GET0 returns the Device object in Cathedral and the pinned Rust interpreter.
 ACPIExec’s debugger reported AE_TYPE for that return. The native suite checks
 the raw relative NamePath and its declaration scope, the returned Device's
 exact namespace identity, TYP0 and SIZ0 at both widths.
-[Original forward-reference regression](../pinned_package_reference.omg) [Per-fixture results](../../../source/platform/libraries/acpi/test-scenarios.json)
+[Original forward-reference regression](../pinned_package_reference.omg) [Per-fixture results](../../../wiki/history/hardware/acpi/test-scenarios.json)
 
 ### Root MAIN methods
 
@@ -154,8 +154,8 @@ Cathedral enforces the ACPI 6.6 prohibition on implicit conversion of a
 zero-length String to Integer. Its explicit ToInteger path selects the
 documented strict decimal/hex parsing profile. The submitted DSDT or SSDT
 cannot grant access to a memory or I/O region.
-[Implicit conversion](../../../source/platform/libraries/acpi/interpreter/implicit-integer.PORT.md) ·
-[Explicit conversion](../../../source/platform/libraries/acpi/interpreter/string_numbers.PORT.md)
+[Implicit conversion](../../../wiki/history/hardware/acpi/interpreter/values/implicit-integer.PORT.md) ·
+[Explicit conversion](../../../wiki/history/hardware/acpi/interpreter/values/string_numbers.PORT.md)
 
 The native method suite retains the assembled TermLists for `buffer_logic`, `to_x`, `logical_not` and `complex_package`. All four original MAIN methods return zero at their declared DSDT widths. Changing the initial failure count to one in the first two tables changes MAIN to one. Replacing the operand of LNot with zero returns Ones at the selected width. The nested package test changes the innermost Integer from 999 to 1000 and follows all eight indices to verify it. [Original tests and controls](../original_main_tables.omg)
 
@@ -410,7 +410,7 @@ for the variable field. Both DSDT widths give the same results. An out-of-range
 position rejects the table and discards the counter increment.
 [Native checks](../module_buffer_fields.omg)
 
-The DSDT runner starts with the standard scopes, the predefined `\_REV` Integer and the `\_GL` Mutex identity. The selected DSDT width applies to all input tables. [Initial namespace](../../../source/platform/libraries/acpi/pipeline/PORT.md#initial-firmware-namespace)
+The DSDT runner starts with the standard scopes, the predefined `\_REV` Integer and the `\_GL` Mutex identity. The selected DSDT width applies to all input tables. [Initial namespace](../../../wiki/history/hardware/acpi/pipeline/PORT.md#initial-firmware-namespace)
 
 ### PCI configuration address declarations
 
@@ -422,7 +422,7 @@ input and reports 0x0000000000040311. The packed value places the segment
 in bits 31–16, the bus in 15–8, the device in 7–3 and the function in 2–0.
 The runner lists any absent properties that defaulted to zero. This mode
 also accepts a table set via the existing leading `--tables` option.
-[Evaluation semantics](../../../source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-region-address-metadata)
+[Evaluation semantics](../../../wiki/history/hardware/acpi/pipeline/PORT.md#pci-configuration-region-address-metadata)
 
 Use `--pci-field` with an absolute normal Field path to inspect the declared
 function, first configuration byte, exclusive end, native width and count.
@@ -466,7 +466,7 @@ The `--linear-field` query prints the address space, first and last byte, access
 upstream-method 32 '\B' --linear-field < test_narrow_access_store_and_load.aml
 ~~~
 
-[Reference tables and limits](../../../source/platform/libraries/acpi/pipeline/PORT.md#systemmemory-and-systemio-field-addresses)
+[Reference tables and limits](../../../wiki/history/hardware/acpi/pipeline/PORT.md#systemmemory-and-systemio-field-addresses)
 
 ### Inspecting a method's unresolved Field access
 
@@ -474,7 +474,7 @@ If an initializer stops before the requested method can run, `--field-request`
 prints the module failure followed by the captured field details and exits 3.
 For a method that fails while loading a child SSDT, it prints the method's
 Load offset and the child's field details and exits 4.
-[Table initialization and rollback](../../../source/platform/libraries/acpi/pipeline/PORT.md#field-requests-during-table-initialization)
+[Table initialization and rollback](../../../wiki/history/hardware/acpi/pipeline/PORT.md#field-requests-during-table-initialization)
 
 Use `--field-request` with a zero-argument method to inspect a named Field, BankField or IndexField read or direct integer Store that stopped the method. The diagnostic includes the region address space, base, length and declaring scope. A Store also reports the evaluated Integer. SystemMemory and SystemIO also show the checked access geometry. The method retains its normal failure offset and the query exits with status 4.
 
@@ -482,18 +482,18 @@ Use `--field-request` with a zero-argument method to inspect a named Field, Bank
 upstream-method 32 '\MAIN' --field-request < test_region_in_method.aml
 ~~~
 
-This original method reports a one-byte Store of 0xa5 at 0x40000, in the private scope `\RDWR`. [Original reference and scope lifetime](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#normal-field-requests-at-the-region-boundary)
+This original method reports a one-byte Store of 0xa5 at 0x40000, in the private scope `\RDWR`. [Original reference and scope lifetime](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md#normal-field-requests-at-the-region-boundary)
 
 For a BankField, `--field-request` prints the bank selector Store followed
 by the payload operation. Running the original `test_basic_bank_store_and_load`
 MAIN reports a selector of zero at 0x40000 and a Store of 0xa55a at 0x40006.
-[BankField access and scope](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#bank-selection-at-the-field-service-boundary)
+[BankField access and scope](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md#bank-selection-at-the-field-service-boundary)
 
 For an IndexField, the same query shows the operation, first and last
 aligned index, byte stride, datum count and register declarations. With the
 pinned `test_index_narrower_than_data` DSDT, the first Store targets indices
 4 and 5 at a stride of one byte. The declared index and data registers both
-span two bytes. [Reference traces and bounds](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#indexed-field-requests)
+span two bytes. [Reference traces and bounds](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md#indexed-field-requests)
 
 ### Embedded-controller fields
 
@@ -503,7 +503,7 @@ to report the first outstanding read or Store. In the focused thermal-zone DSDT,
 `\_SB.EC0.TMP` describes two byte transfers starting at offset 1, and
 `\_SB.TZ0._TMP` requests those same bytes. The method exits with code 4
 and `UnresolvedRegion`. The initializer and table bounds for the complete
-upstream DSDT are recorded in the [port notes](../../../source/platform/libraries/acpi/pipeline/PORT.md#embedded-controller-field-offsets).
+upstream DSDT are recorded in the [port notes](../../../wiki/history/hardware/acpi/pipeline/PORT.md#embedded-controller-field-offsets).
 
 ### Connection buffers on an unresolved Field
 
@@ -511,12 +511,12 @@ For a normal GPIO or GenericSerialBus Field, `--field-request` prints
 `Connection Buffer` followed by the exact bytes captured at the failing
 access. A missing name, an unavailable Buffer and a deferred inline size
 each produce their own diagnostic. The method exits with code 4 for the
-unresolved region access. [Connection lookup and fixture](../../../source/platform/libraries/acpi/aml/field-namespace.PORT.md#connection-buffers-at-the-field-service-boundary)
+unresolved region access. [Connection lookup and fixture](../../../wiki/history/hardware/acpi/aml/namespace/field-namespace.PORT.md#connection-buffers-at-the-field-service-boundary)
 
 After the bytes, the runner reports the GPIO controller and its ordered
 descriptor pins, or the I²C controller, address and speed. A failed
 descriptor check prints its diagnostic without any decoded pins or bus
-address. [Resource and template checks](../../../source/platform/libraries/acpi/resources/PORT.md#resource-descriptors-on-connected-field-requests)
+address. [Resource and template checks](../../../wiki/history/hardware/acpi/resources/PORT.md#resource-descriptors-on-connected-field-requests)
 
 ### SMBus field requests
 
@@ -525,7 +525,7 @@ For a Word Field at byte offset 0x20 in region 0x4210, the runner reports
 slave address 0x42, AttribWord and command 0x30. A Store also prints the
 captured input Buffer. An invalid Field declaration leaves the address and
 command undecoded. A method awaiting the controller exits with code 4.
-[Protocol and Buffer checks](../../../source/platform/libraries/acpi/pipeline/PORT.md#smbus-field-protocols-and-buffers)
+[Protocol and Buffer checks](../../../wiki/history/hardware/acpi/pipeline/PORT.md#smbus-field-protocols-and-buffers)
 
 ### Timing and fatal service requests
 
@@ -535,7 +535,7 @@ microseconds for Stall and milliseconds for Sleep. Fatal prints its type,
 code and argument. Method failures exit with code 4. Initializer failures
 exit with code 3 and can report the same requests. The runner leaves the
 interpreter stopped at the pending operation.
-[Execution and argument checks](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#arguments-at-the-timing-and-fatal-service-boundary)
+[Execution and argument checks](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md#arguments-at-the-timing-and-fatal-service-boundary)
 
 ### Notification service requests
 
@@ -544,27 +544,27 @@ primary path when present, and the notification value. For example, an
 alias to a nested device can produce `Notify Device \PARN.CHD0
 0x0000000000000080` on one line. The request remains available after an
 initializer fails or a method's private names retire.
-[Receiver and alias checks](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#notification-receivers-at-the-service-boundary)
+[Receiver and alias checks](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md#notification-receivers-at-the-service-boundary)
 
 
 An empty Event with a positive timeout reports its resolved receiver and
 either a millisecond count or an indefinite wait under `--service-request`.
 Polling an empty Event and consuming an available signal complete immediately.
-[Event wait examples and limits](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#event-signals-and-waits)
+[Event wait examples and limits](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md#event-signals-and-waits)
 
 Shared mutex requests report Acquire or Release, the primary mutex name
 and its SyncLevel. Operations on the predefined firmware mutex report
 `Global Lock`. Acquire adds a line with the timeout in milliseconds or
 `indefinite`. The method or module retains its ordinary
 `UnresolvedSynchronization` result.
-[Lock semantics](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-mutex-requests)
+[Lock semantics](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md#shared-mutex-requests)
 
 A shared Serialized method can require synchronization at entry. With
 `--service-request`, the runner prints the method's absolute declaration path
 and its SyncLevel. A direct call to a method declared at level three produces
 `Serialized Method \GLOB level 0x0000000000000003`. Calls through aliases and
 methods in loaded tables retain the declaring name.
-[Entry and rollback checks](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-serialized-method-entry)
+[Entry and rollback checks](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md#shared-serialized-method-entry)
 
 ### Timer reads and debugger stops
 
@@ -586,7 +586,7 @@ For example, `upstream-method --debugger --tables 64 '\MAIN' --service-request`
 prints `BreakPoint` when the method reaches the statement. The switch selects
 the interpreter profile that requests a debugger service. The caller can
 inspect the pending operation before supplying any host response.
-[Clock and debugger semantics](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#timer-reads-and-debugger-stops)
+[Clock and debugger semantics](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md#timer-reads-and-debugger-stops)
 
 ### Inspecting the source of a Field Store
 
@@ -596,7 +596,7 @@ trailing zeroes. `Store string 4142` represents the two characters in "AB".
 BankField reports the selector write separately. IndexField also reports the
 index range, stride and Preserve-read count. The host can inspect these values
 after a method-local source retires. The interpreter remains stopped at the
-request. [Source and target coverage](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md)
+request. [Source and target coverage](../../../wiki/history/hardware/acpi/interpreter/execution/PORT.md)
 
 ### Inspect a pending field read in a supplied SDT
 
@@ -611,7 +611,7 @@ The runner prints the original method or module fault, followed by the
 snapshot Integer, Buffer or reason the read could not be satisfied. A read
 of the OEM1 signature prints `Snapshot Integer 0x00000000314d454f`. The
 exit status remains 4 for a stopped method and 3 for a stopped initializer.
-[Read scope and width handling](../../../source/platform/libraries/acpi/aml/operation-regions.PORT.md#reading-a-field-from-a-copied-table)
+[Read scope and width handling](../../../wiki/history/hardware/acpi/aml/namespace/operation-regions.PORT.md#reading-a-field-from-a-copied-table)
 
 For an ordinary SystemMemory, SystemIO or EmbeddedControl field Store,
 `--field-request` also prints the source pass count and the first native
@@ -620,14 +620,14 @@ operation. The original narrow SystemIO example reports a byte write of
 word. The diagnostic stops there until a caller supplies the corresponding
 completion. An empty String has zero passes. A Global Lock request or an
 invalid address produces no native operation.
-[Normal field transfer](../../../source/platform/libraries/acpi/pipeline/normal_store_pass.omg)
+[Normal field transfer](../../../source/platform/libraries/acpi/pipeline/fields/normal_store_pass.omg)
 
 For a BankField Store, `--field-request` prints the first pending selector
 operation after it validates both the selector and the payload. A partial
 selector can require a Preserve read. An oversized bank value or a Global
 Lock requirement prevents the first native request. A caller using the
 pipeline can supply the selector response and inspect the payload operation.
-[BankField Store completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#bankfield-store-completions)
+[BankField Store completions](../../../wiki/history/hardware/acpi/field_protocol/PORT.md#bankfield-store-completions)
 
 For an admitted IndexField read, `--field-request` prints the first native
 index-register request, including its address, width and value for a write.
@@ -635,18 +635,18 @@ The checked reader advances through the data register only after the selector
 has completed. The raw and table-catalog queries cover the five original
 index-field layouts, with read-only methods added to observe their first
 selection independently of earlier Stores.
-[IndexField read completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#indexfield-read-completions)
+[IndexField read completions](../../../wiki/history/hardware/acpi/field_protocol/PORT.md#indexfield-read-completions)
 
 An indexed Store reports its source pass count and the first native operation
 on IndexName. A partial field can require another selection between reading
 its previous value and writing its updated value. The native suite follows
 the whole sequence, including the independent update rule of DataName.
-[IndexField Store completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#indexfield-store-completions)
+[IndexField Store completions](../../../wiki/history/hardware/acpi/field_protocol/PORT.md#indexfield-store-completions)
 
 For a BankField read, `--field-request` exposes the first native selector
 operation. A partial Preserve selector begins with a read of its previous
 word. The reader completes that selector before exposing the data operand.
-[BankField read completions](../../../source/platform/libraries/acpi/field_protocol/PORT.md#bankfield-read-completions)
+[BankField read completions](../../../wiki/history/hardware/acpi/field_protocol/PORT.md#bankfield-read-completions)
 
 Use `--evaluate-table-fields` on a named method to continue its value reads
 from a supplied SDT. For example, append an OEM table to a DSDT and run
@@ -654,7 +654,7 @@ from a supplied SDT. For example, append an OEM table to a DSDT and run
 A method that returns reads from several fields can now finish and print its
 normal result. SystemIO, locked fields and writes remain pending. Choose
 `--table-field` to inspect the first read at the point where execution stops.
-[Copied-SDT method evaluation](../../../source/platform/libraries/acpi/aml/operation-regions.PORT.md#continuing-a-named-field-read-from-a-supplied-sdt)
+[Copied-SDT method evaluation](../../../wiki/history/hardware/acpi/aml/namespace/operation-regions.PORT.md#continuing-a-named-field-read-from-a-supplied-sdt)
 
 Combine the option with `--initialize-devices` to supply the same copy to
 the root and system bus initializers and the device walk before the query.

@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Install an independently supplied, header-checked AML TermList before device
+// initialization. The new table can call methods already present in the Program.
+use program.omg;
+use tables/table_sources.omg;
+use initialization/module_initialization.omg as initialization;
+use {aml}/model.omg;
+use {aml}/namespace/names.omg;
+use {execution}/tables/table_buffer.omg;
+use {execution}/execution_model.omg as exec;
+
+// BaseInterpreter::load_table, rust-osdev/acpi 257aa561, src/aml/mod.rs:228.
+// Copyright 2018 Isaac Woods. Each raw stream is a distinct invocation. Use
+// append for idempotent retries and install_checked for complete SDT images.
+public machine load_table(
+    state: @mutable |program|::Program,
+    terms: @[u8],
+    budget: u64
+) -> |initialization|::LoadResult {
+    let unit: u64 = |table_sources|::next_unit(@state.sources);
+    append(state, unit, terms, budget, budget)
+}
+
+public machine append(
+    state: @mutable |program|::Program,
+    unit: u64,
+    terms: @[u8],
+    term_budget: u64,
+    value_budget: u64
+) -> |initialization|::LoadResult {
+    mutable unknown: [u8; 36];
+    append_at(state, unit, terms, term_budget, value_budget, |names|::root(), @unknown)
+}
+// A checked platform stream can repeat an image. A repeated header and
+// identical AML must not execute its module effects a second time.
+public machine install_checked(
+    state: @mutable |program|::Program,
+    image: @[u8],
+    budget: u64
+) -> |initialization|::LoadResult
+    requires image.length >= 36
+{
+    transition {
+        !state.loaded || !state.initialized_for_width || state.device_initialization_started || budget > 1024 -> failure(|model|::Outcome::InvalidState),
+        |table_sources|::loaded_image(@state.sources, @state.source, image, image.length, 0) ->
+            |initialization|::result(|model|::Outcome::Success, |exec|::ExecutionOutcome::Success, 0, 0),
+        _ -> {
+            let unit: u64 = |table_sources|::next_unit(@state.sources);
+            append_checked_at(state, unit, image, budget, budget, |names|::root())
+        }
+    }
+}
+// The caller has validated this definition block and selected its declared extent.
+public machine append_checked_at(
+    state: @mutable |program|::Program,
+    unit: u64,
+    image: @[u8],
+    term_budget: u64,
+    value_budget: u64,
+    scope: |model|::Path
+) -> |initialization|::LoadResult
+    requires image.length >= 36
+{
+    mutable header: [u8; 36];
+    |table_sources|::keep_header(@mutable header, image, 0);
+    append_at(state, unit, @image[36..image.length], term_budget, value_budget, scope, @header)
+}
+machine append_at(
+    state: @mutable |program|::Program,
+    unit: u64,
+    terms: @[u8],
+    term_budget: u64,
+    value_budget: u64,
+    scope: |model|::Path,
+    header: @[u8; 36]
+) -> |initialization|::LoadResult {
+    transition {
+        !state.loaded || !state.initialized_for_width || term_budget > 1024 || value_budget > 1024 -> failure(|model|::Outcome::InvalidState),
+        _ -> {
+            let admit: |table_sources|::Admission = |table_sources|::admit(@state.sources, @state.source, state.length, state.unit, unit, terms);
+            transition admit {
+                |table_sources|::Admission::Failure { reason } -> failure(reason),
+                |table_sources|::Admission::Existing { slot } -> retry(state, slot, header),
+                |table_sources|::Admission::Append ->
+                    match state.device_initialization_started {
+                        true -> failure(|model|::Outcome::InvalidState),
+                        false -> install(state, unit, terms, term_budget, value_budget, scope, header)
+                    }
+            }
+        }
+    }
+}
+machine retry(
+    state: @mutable |program|::Program,
+    slot: u64,
+    header: @[u8; 36]
+) -> |initialization|::LoadResult {
+    transition {
+        slot >= 16 -> failure(|model|::Outcome::InvalidState),
+        header[0] != 0 && state.sources.headers[slot][0] != 0 && !|table_sources|::same_header(@state.sources.headers[slot], @header[..], 0) ->
+            failure(|model|::Outcome::NameCollision),
+        _ -> {
+            match header[0] != 0 {
+                true -> {
+                    state.sources.headers[slot] = $header;
+                },
+                false -> {}
+            };
+            |initialization|::result(|model|::Outcome::Success, |exec|::ExecutionOutcome::Success, 0, 0)
+        }
+    }
+}
+// Install the SSDT held by an existing AML Buffer. The caller supplies the
+// source identity, just as for a separately supplied TermList.
+public machine append_buffer(
+    state: @mutable |program|::Program,
+    unit: u64,
+    object: u64,
+    term_budget: u64,
+    value_budget: u64
+) -> |initialization|::LoadResult {
+    let block: |table_buffer|::DefinitionBlock = |table_buffer|::read(@state.source, state.length, state.unit, @state.store, object);
+    transition block {
+        |table_buffer|::DefinitionBlock::Failure { reason } -> input_failure(reason),
+        |table_buffer|::DefinitionBlock::HeaderError { error } -> input_failure(|table_buffer|::header_outcome(error)),
+        |table_buffer|::DefinitionBlock::Valid { bytes, length } ->
+            match length >= 36 && length <= 256 {
+                true -> append_checked_at(state, unit, @bytes[0..length], term_budget, value_budget, |names|::root()),
+                false -> failure(|model|::Outcome::InvalidState)
+            }
+    }
+}
+machine input_failure(
+    reason: |exec|::ExecutionOutcome
+) -> |initialization|::LoadResult {
+    |initialization|::result(|model|::Outcome::Success, reason, 0, 0)
+}
+machine failure(
+    reason: |model|::Outcome
+) -> |initialization|::LoadResult {
+    |initialization|::result(reason, |exec|::ExecutionOutcome::Success, 0, 0)
+}
+machine install(
+    state: @mutable |program|::Program,
+    unit: u64,
+    terms: @[u8],
+    term_budget: u64,
+    value_budget: u64,
+    scope: |model|::Path,
+    header: @[u8; 36]
+) -> |initialization|::LoadResult {
+    mutable staged: |program|::Program = $state;
+    let start: u64 = staged.length;
+    let saved: |model|::Outcome = reserve(@mutable staged, unit, terms, header);
+    transition saved == |model|::Outcome::Success {
+        false -> failure(saved),
+        true -> {
+            let loaded: |initialization|::LoadResult = |initialization|::load_scoped(@mutable staged, start, term_budget, value_budget, scope);
+            match loaded.outcome in |initialization|::InitializationOutcome::Loaded {
+                true -> {
+                    $state = staged;
+                },
+                false -> {}
+            };
+            loaded
+        }
+    }
+}
+// The entire enclosing load is transactional. Reserve the bytes and identity
+// before the first instruction so a nested load sees every active table.
+machine reserve(
+    state: @mutable |program|::Program,
+    unit: u64,
+    terms: @[u8],
+    header: @[u8; 36]
+) -> |model|::Outcome {
+    let start: u64 = state.length;
+    let slot: u64 = state.sources.count;
+    transition {
+        start > 1024 || slot >= 16 -> |model|::Outcome::Capacity,
+        terms.length > 1024 - start -> |model|::Outcome::Capacity,
+        _ -> {
+            let end: u64 = start + terms.length;
+            copy(@mutable state.source, start, terms, 0);
+            state.sources.ranges[slot] = |model|::Span { unit: unit, start: start, end: end };
+            state.sources.headers[slot] = $header;
+            state.sources.count = slot + 1;
+            state.length = end;
+            |model|::Outcome::Success
+        }
+    }
+}
+machine copy(
+    image: @mutable [u8; 1024],
+    start: u64,
+    terms: @[u8],
+    at: u64
+)
+    requires at <= terms.length
+    terminates by terms.length - at
+{
+    transition at < terms.length && start < 1024 && at < 1024 - start {
+        true -> {
+            image[start + at] = terms[at];
+            copy(image, start, terms, at + 1)
+        },
+        false -> {}
+    }
+}

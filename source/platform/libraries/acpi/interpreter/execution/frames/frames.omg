@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Bounded MethodContext adaptation. Table statements and methods use the
+// same byte coordinates in the retained source. Only methods bind arguments.
+use {omega}/language/core/math/nat.omg;
+use {aml}/model.omg;
+use {aml}/namespace/names.omg;
+use {aml}/objects/object_metadata.omg;
+use {integer_helpers}/integers.omg;
+use execution_model.omg;
+public machine scalar_slot(
+    size: |integers|::IntegerSize,
+    value: |model|::Value
+) -> |execution_model|::SlotResult {
+    transition value {
+        |model|::Value::Integer { number } -> scalar(size, number),
+        |model|::Value::Uninitialized ->
+            (|execution_model|::SlotResult {
+                outcome: |execution_model|::ExecutionOutcome::Uninitialized,
+                slot: |execution_model|::Slot { initialized: false, number: 0 }
+            }),
+        |model|::Value::FieldUnit { binding, declaration, field } ->
+            (|execution_model|::SlotResult {
+                outcome: |execution_model|::ExecutionOutcome::UnresolvedRegion,
+                slot: |execution_model|::Slot { initialized: false, number: 0 }
+            }),
+        |model|::Value::OperationRegion { space, base, length, scope } ->
+            (|execution_model|::SlotResult {
+                outcome: |execution_model|::ExecutionOutcome::UnresolvedRegion,
+                slot: |execution_model|::Slot { initialized: false, number: 0 }
+            }),
+        _ ->
+            (|execution_model|::SlotResult {
+                outcome: |execution_model|::ExecutionOutcome::UnsupportedValue,
+                slot: |execution_model|::Slot { initialized: false, number: 0 }
+            })
+    }
+    machine scalar(
+        size: |integers|::IntegerSize,
+        number: u64
+    ) -> |execution_model|::SlotResult {
+        let value: u64 = |integers|::normalize(size, number);
+        |execution_model|::SlotResult {
+            outcome: |execution_model|::ExecutionOutcome::Success,
+            slot: |execution_model|::Slot { initialized: true, number: value }
+        }
+    }
+}
+public machine new_frame(
+    method: |model|::Value,
+    scope: |model|::Path,
+    arguments: @[|execution_model|::Operand; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    unit: u64,
+    length: u64
+) -> |execution_model|::FrameResult {
+    mutable frame: |execution_model|::Frame;
+    let outcome: |execution_model|::ExecutionOutcome = match length <= 1024 && count <= 7 && |names|::path_valid(scope) && scope.absolute {
+        true ->
+            match method {
+                |model|::Value::Method { flags, body } -> prepare(@mutable frame, scope, arguments, count, size, unit, length, flags, body),
+                _ -> |execution_model|::ExecutionOutcome::UnsupportedValue
+            },
+        false -> |execution_model|::ExecutionOutcome::InvalidState
+    };
+    |execution_model|::FrameResult { outcome: outcome, frame: frame }
+
+    machine prepare(
+        frame: @mutable |execution_model|::Frame,
+        scope: |model|::Path,
+        arguments: @[|execution_model|::Operand; 7],
+        count: u64,
+        size: |integers|::IntegerSize,
+        unit: u64,
+        length: u64,
+        flags: u8,
+        body: |model|::Span
+    ) -> |execution_model|::ExecutionOutcome {
+        // Stage record values as typed scalars before unsigned ordering. The
+        // pinned evaluator miscompares a direct field carrying u64::MAX.
+        let start: u64 = body.start;
+        let end: u64 = body.end;
+        let source_unit: u64 = body.unit;
+        let facts: |object_metadata|::MethodFacts = |object_metadata|::method_flags(flags);
+        transition {
+            source_unit != unit -> |execution_model|::ExecutionOutcome::SourceUnit,
+            start > end || end > length -> |execution_model|::ExecutionOutcome::Truncated,
+            (facts.argument_count as u64) != count -> |execution_model|::ExecutionOutcome::ArgumentCount,
+            facts.serialized -> {
+                // A waiting frame retains the evaluated arguments, but is inactive.
+                initialize(frame, scope, arguments, count, size, body, length);
+                frame.host_request = |execution_model|::HostRequest::SerializedMethod { path: scope, sync_level: facts.sync_level };
+                |execution_model|::ExecutionOutcome::UnresolvedSynchronization
+            },
+            _ -> {
+                initialize(frame, scope, arguments, count, size, body, length);
+                |execution_model|::ExecutionOutcome::Success
+            }
+        }
+    }
+}
+
+machine initialize(
+    frame: @mutable |execution_model|::Frame,
+    scope: |model|::Path,
+    arguments: @[|execution_model|::Operand; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    body: |model|::Span,
+    length: u64
+) {
+    begin_body(frame, scope, size, body, length);
+    frame_arguments(arguments, 0, count, frame)
+}
+// Both callers pass a fresh frame after validating the scope and span.
+machine begin_body(
+    frame: @mutable |execution_model|::Frame,
+    scope: |model|::Path,
+    size: |integers|::IntegerSize,
+    body: |model|::Span,
+    length: u64
+) {
+    frame.scope = scope;
+    frame.body = body;
+    frame.source_length = length;
+    frame.size = size;
+    frame.pc = body.start;
+    frame.end = body.end;
+}
+// Fill the seven binding slots in place. A frame also owns all operand,
+// block and lookup stacks, which must not be copied once per argument.
+machine frame_arguments(
+    arguments: @[|execution_model|::Operand; 7],
+    index: u64,
+    count: u64,
+    frame: @mutable |execution_model|::Frame
+)
+    terminates by (index, count) -> |nat|::Nat::BoundedDistance
+{
+    transition index < count && index < 7 {
+        true -> {
+            frame.arguments[index] = argument_binding(frame.size, arguments[index]);
+            frame_arguments(arguments, index + 1, count, frame)
+        },
+        false -> {}
+    }
+}
+public machine argument_binding(
+    size: |integers|::IntegerSize,
+    operand: |execution_model|::Operand
+) -> |execution_model|::Binding {
+    transition operand {
+        |execution_model|::Operand::Uninitialized -> (|execution_model|::Binding::Uninitialized),
+        |execution_model|::Operand::Integer { number } -> scalar(size, number),
+        |execution_model|::Operand::Object { object_id } -> (|execution_model|::Binding::Shared { shared_id: object_id })
+    }
+    machine scalar(
+        size: |integers|::IntegerSize,
+        number: u64
+    ) -> |execution_model|::Binding {
+        let value: u64 = |integers|::normalize(size, number);
+        |execution_model|::Binding::Integer { number: value }
+    }
+}
+
+// Definition observations must be retained with their source unit when methods
+// are declared. The namespace lookup path is deliberately not a scope input.
+public machine observed_frame(
+    method: |model|::Value,
+    object_id: u64,
+    definitions: @[|model|::MethodDefinition; 64],
+    arguments: @[|execution_model|::Operand; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    unit: u64,
+    length: u64
+) -> |execution_model|::FrameResult {
+    transition object_id < 64 {
+        true -> {
+            let observation: |model|::MethodDefinition = definitions[object_id];
+            let checked: |execution_model|::ExecutionOutcome = validate(method, object_id, observation);
+            transition checked == |execution_model|::ExecutionOutcome::Success {
+                true -> new_frame(method, observation.scope, arguments, count, size, unit, length),
+                false -> |execution_model|::FrameResult { outcome: checked, frame: empty_frame() }
+            }
+        },
+        false -> |execution_model|::FrameResult {
+                outcome: |execution_model|::ExecutionOutcome::MethodDefinition,
+                frame: empty_frame()
+            }
+    }
+    // Only construct a frame after matching the retained definition.
+    machine validate(
+        method: |model|::Value,
+        object_id: u64,
+        observation: |model|::MethodDefinition
+    ) -> |execution_model|::ExecutionOutcome {
+        transition method {
+            |model|::Value::Method { flags, body } ->
+                match observation.present && observation.object_id == object_id && observation.flags == flags && observation.body.unit == body.unit
+                        && observation.body.start == body.start && observation.body.end == body.end {
+                    true -> |execution_model|::ExecutionOutcome::Success,
+                    false -> |execution_model|::ExecutionOutcome::MethodDefinition
+                },
+            _ -> |execution_model|::ExecutionOutcome::UnsupportedValue
+        }
+    }
+}
+
+public machine empty_frame(
+) -> |execution_model|::Frame {
+    mutable frame: |execution_model|::Frame;
+    frame
+}

@@ -188,13 +188,13 @@ and both queue status records reported 1,024. The previous kernel stopped
 with code 12 before Chat transmitted. Debian QEMU 7.2.22 advertised 256
 and the same guest passed.
 
-Each direction has an independent 32 KiB region. The [layout](../../source/platform/drivers/facts/legacy_net.omg)
+Each direction has an independent 32 KiB region. The [layout](../../source/platform/drivers/facts/pc/legacy_net.omg)
 keeps the device's full used ring separate from the 2 KiB packet buffer
 and the kernel's size field. The kernel still owns both PFNs, reuses
 descriptor zero after completion and denies every other size before
 enabling bus mastering. The userspace grant remains 2,064 bytes. The
 [hosted test](queues/main.omg) compares both layouts and every wrapping
-16-bit completion index with the [split queue port](../../source/platform/libraries/virtio/split.omg).
+16-bit completion index with the [split queue port](../../source/platform/libraries/virtio/queues/split.omg).
 It also tests every 16-bit queue size with Omega 51901d1fca68 and 7c4e09cba19.
 
 ```sh

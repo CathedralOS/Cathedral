@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A NameString advances past its operand. A retired DerefOf or method call
+// has already advanced and needs only the value for its parent.
+// Field targets, package initialization and Store have different continuations.
+use {aml}/model.omg;
+use {aml}/encoding/table_locations.omg;
+use {execution}/runtime_model.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/fields/field_request.omg;
+use fields/field_completion.omg;
+use fields/normal_field_read.omg as reads;
+use execution/table_field_read.omg as reader;
+
+machine resume(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    runtime: @mutable |runtime_model|::Runtime,
+    snapshot: @[u8],
+    range: |table_locations|::MemoryRange
+) -> |exec|::ExecutionOutcome {
+    let n: u64 = runtime.count;
+    transition n > 0 && n <= 4 && runtime.outcome == |exec|::ExecutionOutcome::UnresolvedRegion {
+        true -> frame(input, store, @mutable runtime.frames[n - 1], snapshot, range),
+        false -> |exec|::ExecutionOutcome::UnresolvedRegion
+    }
+}
+machine frame(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    current: @mutable |exec|::Frame,
+    snapshot: @[u8],
+    range: |table_locations|::MemoryRange
+) -> |exec|::ExecutionOutcome {
+    transition |field_completion|::readable(current) {
+        false -> |exec|::ExecutionOutcome::UnresolvedRegion,
+        true -> {
+            let request: |field_request|::Request = |field_request|::snapshot(@store.space, current.field_operand);
+            let result: |reads|::Step = match |reader|::decode(@request, current.size, snapshot, range.base, range) {
+                |reader|::Result::Integer { value } -> |reads|::Step::Integer { value: value },
+                |reader|::Result::Buffer { length, bytes } -> |reads|::Step::Buffer { length: length, bytes: bytes },
+                _ -> |reads|::Step::Invalid
+            };
+            |field_completion|::read(input, store, current, result)
+        }
+    }
+}

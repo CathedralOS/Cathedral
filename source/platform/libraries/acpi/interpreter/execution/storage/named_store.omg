@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Modified do_store composition from rust-osdev/acpi
+// 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5. Copyright 2018 Isaac Woods.
+// ACPI 6.6 19.3.5.5/19.3.5.8: named fixed-type result conversion.
+use {aml}/model.omg;
+use {aml}/objects/object_references.omg;
+use {aml}/operators/object_conversions.omg;
+use {aml}/storage/named_value_store.omg;
+use execution_model.omg;
+use {integer_helpers}/integers.omg;
+
+// Selection alone does not mutate anything: revalidate the destination before
+// reading the source. Transparent aliases unwrap to data; explicit RefOf/Index
+// references keep their type and are rejected by the conversion step.
+public machine store_named_operand(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    size: |integers|::IntegerSize,
+    store: @mutable |model|::ObjectStore,
+    destination: u64,
+    operand: |execution_model|::Operand
+) -> |execution_model|::ExecutionOutcome {
+    let admitted: |named_value_store|::DestinationResult = |named_value_store|::admit_destination(input, length, unit, store, destination);
+    transition admitted {
+        |named_value_store|::DestinationResult::Failure { reason } -> failure(reason),
+        |named_value_store|::DestinationResult::Target { target, extent } -> source(input, length, unit, size, store, destination, operand)
+    }
+    machine failure(
+        reason: |object_conversions|::ConversionFailure
+    ) -> |execution_model|::ExecutionOutcome {
+        let result: |execution_model|::ExecutionOutcome = conversion_outcome(reason);
+        result
+    }
+    machine source(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        size: |integers|::IntegerSize,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        operand: |execution_model|::Operand
+    ) -> |execution_model|::ExecutionOutcome {
+        transition operand {
+            |execution_model|::Operand::Uninitialized -> (|execution_model|::ExecutionOutcome::Uninitialized),
+            |execution_model|::Operand::Integer { number } -> integer(input, length, unit, size, store, destination, number),
+            |execution_model|::Operand::Object { object_id } -> object(input, length, unit, size, store, destination, object_id)
+        }
+    }
+    machine integer(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        size: |integers|::IntegerSize,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        number: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        let stored: |named_value_store|::StoreResult = |named_value_store|::store_integer(input, length, unit, store, destination, number, size);
+        let result: |execution_model|::ExecutionOutcome = store_outcome(stored);
+        result
+    }
+    machine object(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        size: |integers|::IntegerSize,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        id: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        let found: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, id, 64);
+        transition found.outcome {
+            |model|::Outcome::Success -> resolved(input, length, unit, size, store, destination, found.object),
+            |model|::Outcome::ReferenceCycle -> (|execution_model|::ExecutionOutcome::ReferenceCycle),
+            |model|::Outcome::WorkLimit -> (|execution_model|::ExecutionOutcome::WorkLimit),
+            _ -> (|execution_model|::ExecutionOutcome::InvalidState)
+        }
+    }
+    machine resolved(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        size: |integers|::IntegerSize,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        id: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        let stored: |named_value_store|::StoreResult = |named_value_store|::store_value(input, length, unit, store, destination, id, size);
+        let result: |execution_model|::ExecutionOutcome = store_outcome(stored);
+        result
+    }
+}
+machine store_outcome(
+    result: |named_value_store|::StoreResult
+) -> |execution_model|::ExecutionOutcome {
+    transition result {
+        |named_value_store|::StoreResult::Stored { object } -> (|execution_model|::ExecutionOutcome::Success),
+        |named_value_store|::StoreResult::Failure { reason } -> failure(reason)
+    }
+    machine failure(
+        reason: |object_conversions|::ConversionFailure
+    ) -> |execution_model|::ExecutionOutcome {
+        let result: |execution_model|::ExecutionOutcome = conversion_outcome(reason);
+        result
+    }
+}
+public machine conversion_outcome(
+    reason: |object_conversions|::ConversionFailure
+) -> |execution_model|::ExecutionOutcome {
+    transition reason {
+        |object_conversions|::ConversionFailure::InvalidState -> (|execution_model|::ExecutionOutcome::InvalidState),
+        |object_conversions|::ConversionFailure::UnsupportedValue -> (|execution_model|::ExecutionOutcome::UnsupportedValue),
+        |object_conversions|::ConversionFailure::Bounds -> (|execution_model|::ExecutionOutcome::Bounds),
+        |object_conversions|::ConversionFailure::Capacity -> (|execution_model|::ExecutionOutcome::Capacity),
+        |object_conversions|::ConversionFailure::Empty -> (|execution_model|::ExecutionOutcome::Empty),
+        |object_conversions|::ConversionFailure::Encoding -> (|execution_model|::ExecutionOutcome::Encoding),
+        |object_conversions|::ConversionFailure::Overflow -> (|execution_model|::ExecutionOutcome::Overflow),
+        |object_conversions|::ConversionFailure::ReferenceCycle -> (|execution_model|::ExecutionOutcome::ReferenceCycle),
+        |object_conversions|::ConversionFailure::WorkLimit -> (|execution_model|::ExecutionOutcome::WorkLimit)
+    }
+}

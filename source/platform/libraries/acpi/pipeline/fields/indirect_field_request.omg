@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Bind actual detached registers to the existing ACPI Bank/Index transfer planner.
+use {execution}/fields/field_request.omg as requests;
+use {field_protocol}/model.omg as protocol;
+use {field_protocol}/protocol.omg as planner;
+use {field_access}/model.omg as fields;
+use {aml}/field_layout/field_model.omg;
+use {integer_helpers}/integers.omg;
+
+public machine plan(
+    request: @|requests|::Request,
+    size: |integers|::IntegerSize
+) -> |protocol|::ProtocolResult {
+    mutable input: |protocol|::Request;
+    input.size = size;
+    transition $request {
+        |requests|::Request::Bank { selector, bank_value, payload, access } -> {
+            input.kind = |field_model|::DeclarationKind::Bank;
+            input.direction = direction(access);
+            input.field = payload.field;
+            input.region_bytes = payload.region.length;
+            input.bank_value = bank_value;
+            input.selector = register(selector);
+            |planner|::plan(@input)
+        },
+        |requests|::Request::Index { selector, data_register, field, access } -> {
+            input.kind = |field_model|::DeclarationKind::Index;
+            input.direction = direction(access);
+            input.field = field;
+            input.selector = register(selector);
+            input.data_reg = register(data_register);
+            |planner|::plan(@input)
+        },
+        _ -> |protocol|::ProtocolResult::Failure {
+                component: |protocol|::Component::Field,
+                error: |fields|::Error::UnsupportedKind
+            }
+    }
+}
+machine register(
+    value: |requests|::Register
+) -> |protocol|::Register {
+    |protocol|::Register {
+        kind: |field_model|::DeclarationKind::Field,
+        field: value.field,
+        region_bytes: value.region.length
+    }
+}
+machine direction(
+    access: |requests|::Access
+) -> |protocol|::Direction {
+    match access in |requests|::Access::Read {
+        true -> |protocol|::Direction::Read,
+        false -> |protocol|::Direction::Write
+    }
+}
