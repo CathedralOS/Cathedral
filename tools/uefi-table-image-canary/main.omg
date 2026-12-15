@@ -1,6 +1,7 @@
 use {cathedral_uefi_raw}/tables.omg;
 use {cathedral_uefi_raw}/tables_layouts.omg;
 use {omega}/language/core/memory/layout.omg;
+use {cathedral_uefi}/checksums.omg;
 use {cathedral_uefi}/table_images.omg;
 use golden.omg;
 
@@ -25,6 +26,15 @@ public machine entry() crashes? Trap {
         |table_images|::consume_mock_stall(@image, 1000001) == 0x8000000000000002;
     image.bytes[375] = 1;
     require(!|golden|::matches(@image));
+    require(|table_images|::mock_header_matches(@image));
+    require(!|checksums|::table_matches(@image.bytes[..]));
+    require(|table_images|::consume_mock_stall(@image, 0) == 0x8000000000000003);
+    require(|checksums|::seal_table(@mutable image.bytes[..]));
+    require(|checksums|::table_matches(@image.bytes[..]) && !|table_images|::mock_header_matches(@image));
+    image.bytes[375] = 0;
+    require(|checksums|::seal_table(@mutable image.bytes[..]));
+    require(|golden|::matches(@image));
+    require(crc_cases());
     image.bytes[0] = 0;
     let bad_header: bool = !|table_images|::mock_header_matches(@image) &&
         |table_images|::consume_mock_stall(@image, 0) == 0x8000000000000003;
@@ -36,4 +46,35 @@ public machine entry() crashes? Trap {
     require(bad_header);
     require(next);
     require(exhausted.status == 0x8000000000000009 && exhausted.next_value == 0xffffffffffffffff);
+}
+
+machine crc_cases() -> bool {
+    let message: [u8; 9] = [49, 50, 51, 52, 53, 54, 55, 56, 57];
+    let vector: bool = match |checksums|::calculate_crc32(@message[..]) {
+        |checksums|::Result::Checksum { value } -> value == 0xcbf43926,
+        _ -> false
+    };
+    let empty: bool = match |checksums|::calculate_crc32(@message[0..0]) {
+        |checksums|::Result::Failure { status } -> status.raw == 0x8000000000000002,
+        _ -> false
+    };
+    mutable table: [u8; 33];
+    table[12] = 32;
+    table[16] = 99;
+    let sealed: bool = |checksums|::seal_table(@mutable table[..]);
+    table[32] = 0xff;
+    let trailing: bool = |checksums|::table_matches(@table[..]) && |checksums|::table_matches(@table[0..32]);
+    table[31] = 9;
+    let body: bool = !|checksums|::table_matches(@table[..]);
+    table[31] = 0;
+    table[19] = table[19] ^ 1;
+    let checksum: bool = !|checksums|::table_matches(@table[..]) && |checksums|::seal_table(@mutable table[..])
+        && |checksums|::table_matches(@table[..]);
+    table[16] = 41;
+    table[12] = 23;
+    let short: bool = !|checksums|::seal_table(@mutable table[..]) && table[16] == 41;
+    table[12] = 34;
+    vector && empty && sealed && trailing && body && checksum && short
+        && !|checksums|::seal_table(@mutable table[..]) && table[16] == 41
+        && !|checksums|::table_matches(@table[0..23])
 }

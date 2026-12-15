@@ -1,6 +1,7 @@
 // Independently authored inert UEFI producer/consumer fixtures, UEFI-010.
 // Numerical slot tokens are fixture IDs, never native addresses or authority.
 use {cathedral_uefi_raw}/tables.omg;
+use checksums.omg;
 
 public const BOOT_IMAGE_SIZE: u64 = 376;
 public const MOCK_STALL_TOKEN: u64 = 0xcafe0001;
@@ -86,13 +87,7 @@ public machine produce_boot_image(
     image.bytes[245] = encoded5[5];
     image.bytes[246] = encoded5[6];
     image.bytes[247] = encoded5[7];
-    // Exact fixed-image checksum, independently generated with Python zlib.
-    let checksum: u32 = 472562399;
-    let encoded6: [u8; 4] = encode_u32_le(checksum);
-    image.bytes[16] = encoded6[0];
-    image.bytes[17] = encoded6[1];
-    image.bytes[18] = encoded6[2];
-    image.bytes[19] = encoded6[3];
+    _ = |checksums|::seal_table(@mutable image.bytes[..]);
     image
 }
 
@@ -124,18 +119,16 @@ public machine read_boot_slot(
     requires slot < 44
 {
     let offset: u64 = 24 + slot * 8;
-    let i1: u64 = offset + 1;
-    let i2: u64 = offset + 2;
-    let i3: u64 = offset + 3;
-    let i4: u64 = offset + 4;
-    let i5: u64 = offset + 5;
-    let i6: u64 = offset + 6;
-    let i7: u64 = offset + 7;
-    transition {
-        offset < 376 && i1 < 376 && i2 < 376 && i3 < 376 && i4 < 376 && i5 < 376 && i6 < 376 && i7 < 376 ->
-            (((image.bytes[offset] as u64) << 0) | ((image.bytes[i1] as u64) << 8) | ((image.bytes[i2] as u64) << 16) | ((image.bytes[i3] as u64) << 24) | ((image.bytes[i4] as u64) << 32) | ((image.bytes[i5] as u64) << 40) | ((image.bytes[i6] as u64) << 48) | ((image.bytes[i7] as u64) << 56)),
-        _ -> (0)
-    }
+    read_u64_le([
+        image.bytes[offset],
+        image.bytes[offset + 1],
+        image.bytes[offset + 2],
+        image.bytes[offset + 3],
+        image.bytes[offset + 4],
+        image.bytes[offset + 5],
+        image.bytes[offset + 6],
+        image.bytes[offset + 7]
+    ])
 }
 
 // Checked Omega mocks. Tokens dispatch only inside this fixture model.
@@ -152,7 +145,7 @@ public machine consume_mock_stall(
     image: @BootServicesImage,
     microseconds: u64
 ) -> u64 {
-    let valid: bool = mock_header_matches(image);
+    let valid: bool = mock_header_matches(image) && |checksums|::table_matches(@image.bytes[..]);
     let slot: u64 = read_boot_slot(image, |tables|::BOOTSERVICES_STALL_SLOT);
     let result: u64 = mock_stall(microseconds);
     transition valid && slot == MOCK_STALL_TOKEN {

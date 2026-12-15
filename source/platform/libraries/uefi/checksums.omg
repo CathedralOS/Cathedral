@@ -1,0 +1,125 @@
+// Omega-authored UEFI 2.11 EFI_TABLE_HEADER and CalculateCrc32.
+// Reads only caller-supplied data. Slot 40 has no callable binding here.
+use {cathedral_uefi_raw}/tables.omg;
+use {cathedral_uefi_raw}/status.omg;
+
+public data Result [copy] {
+    case Failure(status: |status|::Status);
+    case Checksum(value: u32);
+}
+public machine calculate_crc32(
+    bytes: @[u8]
+) -> Result {
+    transition bytes.length == 0 {
+        true -> Result::Failure { status: |status|::STATUS_INVALID_PARAMETER },
+        false -> Result::Checksum { value: checksum(bytes, false) }
+    }
+}
+
+// Compute over exactly HeaderSize bytes with the CRC32 field logically zero.
+// Input may be a larger initialized buffer containing the table.
+public machine table_crc(
+    bytes: @[u8]
+) -> Result {
+    transition bytes.length >= 24 {
+        false -> Result::Failure { status: |status|::STATUS_INVALID_PARAMETER },
+        true -> {
+            let size: u64 = (bytes[12] as u64) | ((bytes[13] as u64) << 8) | ((bytes[14] as u64) << 16) | ((bytes[15] as u64) << 24);
+            transition size >= 24 && size <= bytes.length {
+                true -> Result::Checksum { value: checksum(@bytes[0..size], true) },
+                false -> Result::Failure { status: |status|::STATUS_INVALID_PARAMETER }
+            }
+        }
+    }
+}
+
+public machine table_matches(
+    bytes: @[u8]
+) -> bool {
+    transition table_crc(bytes) {
+        Result::Failure { .. } -> false,
+        Result::Checksum { value } ->
+            match bytes.length >= 24 {
+                true -> value == ((bytes[16] as u32) | ((bytes[17] as u32) << 8) | ((bytes[18] as u32) << 16) | ((bytes[19] as u32) << 24)),
+                false -> false
+            }
+    }
+}
+
+public machine seal_table(
+    bytes: @mutable [u8]
+) -> bool {
+    transition table_crc(bytes) {
+        Result::Failure { .. } -> false,
+        Result::Checksum { value } ->
+            match bytes.length >= 24 {
+                true -> {
+                    bytes[16] = (value & 255) as u8;
+                    bytes[17] = ((value >> 8) & 255) as u8;
+                    bytes[18] = ((value >> 16) & 255) as u8;
+                    bytes[19] = ((value >> 24) & 255) as u8;
+                    true
+                },
+                false -> false
+            }
+    }
+}
+
+machine checksum(
+    bytes: @[u8],
+    table: bool
+) -> u32 {
+    let polynomial: u32 = reflect(|tables|::TABLE_CRC32_POLYNOMIAL, 0, 32);
+    scan(bytes, table, polynomial, 0, 0xffffffff)
+}
+machine reflect(
+    value: u32,
+    result: u32,
+    left: u64
+) -> u32
+    terminates by left
+{
+    transition left > 0 {
+        true -> reflect(value >> 1, ((result & 0x7fffffff) << 1) | (value & 1), left - 1),
+        false -> result
+    }
+}
+machine scan(
+    bytes: @[u8],
+    table: bool,
+    polynomial: u32,
+    at: u64,
+    crc: u32
+) -> u32
+    requires at <= bytes.length
+    terminates by bytes.length - at
+{
+    transition at < bytes.length {
+        true -> {
+            let octet: u8 = match table && at >= 16 && at < 20 {
+                true -> 0,
+                false -> bytes[at]
+            };
+            scan(bytes, table, polynomial, at + 1, octet_crc(crc ^ (octet as u32), polynomial, 8))
+        },
+        false -> crc ^ 0xffffffff
+    }
+}
+machine octet_crc(
+    crc: u32,
+    polynomial: u32,
+    left: u64
+) -> u32
+    terminates by left
+{
+    transition left > 0 {
+        true -> {
+            let reduce: u32 = match (crc & 1) == 1 {
+                true -> polynomial,
+                false -> 0
+            };
+            octet_crc((crc >> 1) ^ reduce, polynomial, left - 1)
+        },
+        false -> crc
+    }
+}
