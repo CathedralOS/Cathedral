@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) The uefi-rs contributors
+// Modified Omega translation from rust-osdev/uefi-rs
+// c0facddf9ba42b74906a37fca2869e6cdbc8da6a. See the device paths port report.
+// uefi/src/proto/device_path/{mod,device_path_gen}.rs. UEFI 2.10 §10.
+use {uefi}/device_paths.omg as paths;
+use {uefi}/strings.omg;
+
+const PATH: [u8; 36] = [
+    0xa0, 0xb0, 6, 0, 10, 11,
+    0xa1, 0xb1, 8, 0, 20, 21, 22, 23,
+    0x7f, 1, 4, 0,
+    0xa2, 0xb2, 6, 0, 30, 31,
+    0xa3, 0xb3, 8, 0, 40, 41, 42, 43,
+    0x7f, 0xff, 4, 0
+];
+
+machine check() -> bool {
+    let full: bool = match |paths|::inspect(@PATH[..], 0, |paths|::Mode::Exact) {
+        |paths|::Extent::Found { next, nodes, instances, last } -> next == 36 && nodes == 5 && instances == 2 && last,
+        _ -> false
+    };
+    full && instance(0, 18, false) && instance(18, 36, true)
+        && data(0, 0xa0, 0xb0, 6, 10, 11) && data(6, 0xa1, 0xb1, 14, 20, 23)
+        && data(18, 0xa2, 0xb2, 24, 30, 31) && data(24, 0xa3, 0xb3, 32, 40, 43)
+        && end_node(14, |paths|::Kind::EndInstance) && end_node(32, |paths|::Kind::EndEntire)
+        && prefixes(0) && errors() && file() && long_node()
+}
+
+machine instance(at: u64, after: u64, final_part: bool) -> bool {
+    transition |paths|::inspect(@PATH[..], at, |paths|::Mode::Instance) {
+        |paths|::Extent::Found { next, nodes, instances, last } -> next == after && nodes == 2 && instances == 1 && last == final_part,
+        _ -> false
+    }
+}
+machine data(at: u64, major: u8, minor: u8, after: u64, first: u8, last: u8) -> bool {
+    transition |paths|::node(@PATH[..], at) {
+        |paths|::Node::Found { header, payload, next, kind } -> kind == |paths|::Kind::Data && next == after
+            && header.major_type.raw == major && header.sub_type.raw == minor
+            && payload < next && next <= 36 && PATH[payload] == first && PATH[next - 1] == last,
+        _ -> false
+    }
+}
+machine end_node(at: u64, expected: |paths|::Kind) -> bool {
+    transition |paths|::node(@PATH[..], at) {
+        |paths|::Node::Found { kind, next, payload,.. } -> kind == expected && next == payload,
+        _ -> false
+    }
+}
+
+machine prefixes(size: u64) -> bool
+    requires size <= 36
+    terminates by 36 - size
+{
+    transition {
+        size == 36 -> true,
+        |paths|::inspect(@PATH[0..size], 0, |paths|::Mode::Prefix) in |paths|::Extent::Invalid -> prefixes(size + 1),
+        _ -> false
+    }
+}
+machine refused(input: @[u8], expected: |paths|::Error, at: u64) -> bool {
+    transition |paths|::inspect(input, 0, |paths|::Mode::Exact) {
+        |paths|::Extent::Invalid { reason, offset } -> reason == expected && offset == at,
+        _ -> false
+    }
+}
+machine errors() -> bool {
+    mutable changed: [u8; 36] = PATH;
+    changed[2] = 7;
+    let over: bool = |paths|::node(@changed[0..6], 0) in |paths|::Node::Invalid;
+    changed[2] = 3;
+    let short: bool = refused(@changed[..], |paths|::Error::Length, 0);
+    changed[2] = 0;
+    let zero: bool = refused(@changed[..], |paths|::Error::Length, 0);
+    changed = PATH;
+    changed[16] = 5;
+    let long_end: bool = refused(@changed[..], |paths|::Error::EndNode, 14);
+    changed[16] = 4;
+    changed[15] = 2;
+    let unknown: bool = refused(@changed[..], |paths|::Error::EndNode, 14);
+    changed[15] = 0xff;
+    let prefix: bool = match |paths|::inspect(@changed[..], 0, |paths|::Mode::Prefix) {
+        |paths|::Extent::Found { next, nodes, instances, last } -> next == 18 && nodes == 2 && instances == 1 && last,
+        _ -> false
+    };
+    over && short && zero && long_end && unknown && prefix
+        && refused(@changed[..], |paths|::Error::TrailingBytes, 18)
+        && refused(@PATH[0..18], |paths|::Error::MissingEnd, 18)
+        && refused(@PATH[0..19], |paths|::Error::Header, 18)
+        && |paths|::node(@PATH[..], 0xffffffffffffffff) in |paths|::Node::Invalid
+}
+
+machine long_node() -> bool {
+    mutable bytes: [u8; 261];
+    bytes[0] = 1;
+    bytes[1] = 4;
+    bytes[2] = 1;
+    bytes[3] = 1;
+    bytes[257] = 0x7f;
+    bytes[258] = 0xff;
+    bytes[259] = 4;
+    let valid: bool = match |paths|::inspect(@bytes[..], 0, |paths|::Mode::Exact) {
+        |paths|::Extent::Found { next, nodes, instances, last } -> next == 261 && nodes == 1 && instances == 1 && last,
+        _ -> false
+    };
+    bytes[3] = 0xff;
+    valid && refused(@bytes[..], |paths|::Error::Length, 0)
+}
+
+machine file() -> bool {
+    mutable data: [u8; 15] = [0, 4, 4, 10, 0, 92, 0, 0xc3, 0xa2, 0, 0, 0x7f, 0xff, 4, 0];
+    mutable out: [u16; 3];
+    let path: bool = match |paths|::file_path(@data[..], 1, @mutable out[..]) {
+        |paths|::FilePath::Name { result } -> result in |strings|::Inspection::Text && out[0] == 92 && out[1] == 0xa2c3 && out[2] == 0,
+        _ -> false
+    };
+    data[9] = 1;
+    let missing: bool = match |paths|::file_path(@data[..], 1, @mutable out[..]) {
+        |paths|::FilePath::Name { result } -> result in |strings|::Inspection::MissingNul,
+        _ -> false
+    };
+    path && missing && |paths|::file_path(@data[..], 11, @mutable out[..]) in |paths|::FilePath::OtherNode
+}

@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) The uefi-rs contributors
+// Modified Omega translation from rust-osdev/uefi-rs
+// c0facddf9ba42b74906a37fca2869e6cdbc8da6a. See device_paths.PORT.md.
+// uefi/src/proto/device_path/{mod,device_path_gen}.rs. UEFI 2.10 §10.
+use {cathedral_uefi_raw}/device_path.omg as raw;
+use console_helpers.omg as helpers;
+use strings.omg;
+
+// Offsets refer to the supplied snapshot. Each next offset excludes the
+// following node. An instance includes its terminating four bytes.
+public data Kind [copy] {
+    case Data;
+    case EndInstance;
+    case EndEntire;
+}
+public data Error [copy] {
+    case Header;
+    case Length;
+    case EndNode;
+    case MissingEnd;
+    case TrailingBytes;
+}
+public data Node [copy] {
+    case Invalid(reason: Error);
+    case Found(header: |raw|::DevicePathProtocol, kind: Kind, payload: u64, next: u64);
+}
+
+public machine node(
+    input: @[u8],
+    at: u64
+) -> Node {
+    transition {
+        at >= input.length -> Node::Invalid { reason: Error::MissingEnd },
+        at + 1 >= input.length -> Node::Invalid { reason: Error::Header },
+        at + 2 >= input.length -> Node::Invalid { reason: Error::Header },
+        at + 3 >= input.length -> Node::Invalid { reason: Error::Header },
+        _ -> {
+            let header: |raw|::DevicePathProtocol = |raw|::DevicePathProtocol {
+                major_type: |raw|::DeviceType { raw: input[at] },
+                sub_type: |raw|::DeviceSubType { raw: input[at + 1] },
+                length: [input[at + 2], input[at + 3]]
+            };
+            let length: u16 = |helpers|::device_path_length(@header);
+            let extent: u64 = length as u64;
+            transition {
+                length < 4 || extent > input.length - at -> Node::Invalid { reason: Error::Length },
+                header.major_type.raw != |raw|::DEVICE_TYPE_END.raw -> Node::Found {
+                        header: header,
+                        kind: Kind::Data,
+                        payload: at + 4,
+                        next: at + extent
+                    },
+                length != 4 -> Node::Invalid { reason: Error::EndNode },
+                header.sub_type.raw == |raw|::DEVICE_SUB_TYPE_END_INSTANCE.raw ->
+                    Node::Found {
+                        header: header,
+                        kind: Kind::EndInstance,
+                        payload: at + 4,
+                        next: at + 4
+                    },
+                header.sub_type.raw == |raw|::DEVICE_SUB_TYPE_END_ENTIRE.raw ->
+                    Node::Found {
+                        header: header,
+                        kind: Kind::EndEntire,
+                        payload: at + 4,
+                        next: at + 4
+                    },
+                _ -> Node::Invalid { reason: Error::EndNode }
+            }
+        }
+    }
+}
+
+public data Extent [copy] {
+    case Invalid(reason: Error, offset: u64);
+    case Found(next: u64, nodes: u64, instances: u64, last: bool);
+}
+public data Mode [copy] {
+    case Instance;
+    case Prefix;
+    case Exact;
+}
+
+// A whole-path node walk includes EndInstance but excludes EndEntire.
+// A single-instance walk excludes both kinds of terminator.
+public machine inspect(
+    input: @[u8],
+    at: u64,
+    mode: Mode
+) -> Extent {
+    transition at <= input.length {
+        true -> walk(input, at, mode, 0, 0, (input.length - at) / 4),
+        false -> Extent::Invalid { reason: Error::Header, offset: at }
+    }
+}
+
+machine walk(
+    input: @[u8],
+    at: u64,
+    mode: Mode,
+    nodes: u64,
+    instances: u64,
+    remaining: u64
+) -> Extent
+    requires at <= input.length && nodes <= at && instances <= at
+    terminates by remaining
+{
+    transition node(input, at) {
+        Node::Invalid { reason } -> Extent::Invalid { reason: reason, offset: at },
+        Node::Found { kind, next,.. } ->
+            match {
+                remaining == 0 || next <= at || next > input.length -> Extent::Invalid { reason: Error::Length, offset: at },
+                kind == Kind::EndEntire && mode == Mode::Exact && next != input.length -> Extent::Invalid { reason: Error::TrailingBytes, offset: next },
+                kind == Kind::EndEntire || (mode == Mode::Instance && kind == Kind::EndInstance) ->
+                    Extent::Found {
+                        next: next,
+                        nodes: nodes,
+                        instances: instances + 1,
+                        last: kind == Kind::EndEntire
+                    },
+                kind == Kind::EndInstance -> walk(input, next, mode, nodes + 1, instances + 1, remaining - 1),
+                _ -> walk(input, next, mode, nodes + 1, instances, remaining - 1)
+            }
+    }
+}
+
+public data FilePath [copy] {
+    case Invalid(reason: Error);
+    case OtherNode;
+    case Name(result: |strings|::Inspection);
+}
+public machine file_path(
+    input: @[u8],
+    at: u64,
+    scratch: @mutable [u16]
+) -> FilePath {
+    transition node(input, at) {
+        Node::Invalid { reason } -> FilePath::Invalid { reason: reason },
+        Node::Found { header, payload, next,.. } ->
+            match {
+                header.major_type.raw != |raw|::DEVICE_TYPE_MEDIA.raw || header.sub_type.raw != |raw|::DEVICE_SUB_TYPE_MEDIA_FILE_PATH.raw ->
+                    FilePath::OtherNode,
+                payload > next || next > input.length -> FilePath::Invalid { reason: Error::Length },
+                _ -> FilePath::Name {
+                        result: |strings|::unpack_cstr16(@input[payload..next], scratch)
+                    }
+            }
+    }
+}
