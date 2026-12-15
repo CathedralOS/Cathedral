@@ -177,6 +177,29 @@ resource initializer did not run. The 160-byte region fixture stops at
 `\\DEV0._STA` and retains the root initializer's change.
 [Cathedral fixtures](../../../../../tools/acpi-method-canary/device_initialization.omg)
 
+### Initializers reading a copied SDT
+
+The opt-in [initialize_with_table](device_initialization.omg) entry checks
+the supplied table and address range before the one-shot walk starts.
+A bad checksum leaves the walk available. The root, system bus and each
+device share the same immutable copy and the existing total step budget.
+Methods can consume a covered SystemMemory Field via nested calls. A
+pending write or uncovered read still returns its path and request.
+
+In [INITCOPY](../../../../../tools/acpi-method-canary/device_table_reads.omg)
+each initializer calls STEP, which increments a counter and returns the
+first byte of the OEM1 signature. The status method reads the low OEM
+revision byte. ACPICA 20250404 ran three initializers and one status
+method at both DSDT revisions. The counter reached 240. The hosted runner
+produced 240 with either a reserved or NVS copy. An alternate status method
+increments the revision byte. The walk stops with 160 in the counter and
+a pending write of 2 at offset 24.
+
+This is the bounded initialization sequence from
+[initialize_namespace](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L278),
+with the status and failure differences above. Both the pin and this
+adapter leave global handler notifications outside the walk.
+
 ## Field requests during table initialization
 
 A primary or secondary definition block that stops on a Field returns the
