@@ -2,9 +2,9 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 805
-translated, 21 omitted and 755 pending source anchors. The fixture inventory
-records a native translation for 58 of 66 Rust tests and compiled AML from
+The pinned corpus contains 52 Rust files. Its current source map records 807
+translated, 21 omitted and 753 pending source anchors. The fixture inventory
+records a native translation for 60 of 66 Rust tests and compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
@@ -691,6 +691,16 @@ the predefined mutex, it reports UnresolvedSynchronization at offset 0x53. The p
 coverage. A live Global Lock needs a granted FACS mapping, atomic exchange,
 a thread-aware mutex and firmware notification on release when Pending is set.
 [Global Lock adapter requirements](ADAPTER.md#facs-global-lock-exchange)
+
+The [pure ownership model](tables/global_lock.omg) adapts the acquisition
+count in `src/aml/mod.rs` and the [ordered cases from tests/global_lock.rs](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/global_lock.rs).
+All four original tests passed at the Rust pin. On Linux x86-64 with Omega
+`51901d1fca68`, the [operator suite](../../../../tools/acpi-operator-canary/global_lock_sequences.omg)
+verified uncontended and nested ownership with simulated FACS words.
+It also replayed the two callers' ordered requests, including the failed poll
+and a 10,000 ms wait request. This replay does not test concurrent execution.
+The multithreaded test and the serialized AML test remain pending. A failed
+compare on either acquisition or release returns only a retry decision.
 
 ### Hosted command and response traces
 

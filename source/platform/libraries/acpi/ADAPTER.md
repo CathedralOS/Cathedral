@@ -116,7 +116,22 @@ All four low-bit combinations matched the pinned Rust interpreter's two
 original FACS operations for five reserved-bit patterns. A test-only accessor
 in a scratch checkout supplied the initial value and observed the word and
 Boolean returned by each operation on the upstream synthetic FACS.
-[Exchange values](facs_lock.omg) · [Forty native checks](../../../../tools/acpi-operator-canary/firmware_lock.omg)
+[Exchange values](tables/facs_lock.omg) · [Forty native checks](../../../../tools/acpi-operator-canary/firmware_lock.omg)
+
+The [pure ownership model](tables/global_lock.omg) combines those word
+transitions with a provider's serialized local state. A provider must identify
+the caller from its own execution context. Keep the local mutex held while
+waiting for firmware or retrying a compare. A matching acquire that found
+Owned set has only requested a firmware release. Wait for that release and
+retry before recording local ownership.
+
+An acquisition by the current owner increases the local depth up to 64.
+Releasing an inner acquisition also stays local. A different caller gets
+`Timeout` on a poll or `WaitForOwner` with its supplied timeout. It cannot
+release the lock. A final release requires an observed Owned bit. Only a
+successful compare can return a new owner or a notification decision through
+`after_exchange`. On `Retry`, discard the proposal and read the word again.
+These decisions use plain data and do not implement synchronization.
 
 ## Lifetimes, revocation and recovery
 
