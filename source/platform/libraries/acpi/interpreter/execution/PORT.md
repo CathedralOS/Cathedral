@@ -42,6 +42,21 @@ to [execution](retire.omg) or method invocation.
 
 ### Pending operations
 
+The stack records the cursor before advancing past the opcode. On a
+failed AML retirement the [method result](engine.omg) keeps both the
+current cursor and the [opcode, start and source unit](execution_model.omg).
+Offsets index the retained AML snapshot. A decoder failure, a synthetic
+call or Package size operation, and a turn limit carry no such opcode.
+As in the pin's Operation and AmlError, this separates an operation
+from the reason it failed. Cathedral groups some object type failures
+as UnsupportedValue and reports routing and resource faults separately.
+
+In the [nested Divide test](../../../../../../tools/acpi-method-canary/operation_faults.omg),
+ACPIExec 20250404 reports opcode 0x78 at offset 3 inside FAIL.
+At both integer widths this is byte 16 of the TermList, with the cursor
+at byte 25 before the outer Add target. After GOOD sets the divisor
+to one, both evaluators return 18.
+
 The [operation constructor](operands.omg) starts each opcode with empty
 value and target slots. [Fixed arities](operator_specs.omg) describe the
 arguments still to decode. An internal method call records its identity,
