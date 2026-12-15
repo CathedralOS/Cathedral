@@ -12254,6 +12254,9 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   still stops in the compiler's structural checker at the selected interrupt
   registrar. The exact source and acceptance conditions are recorded in the
   [compiler qualification](tools/edu-register-canary/README.md#retaining-the-edu-register-view-on-omega-63ed2c66b718).
+  [Omega 7c4e09cba19](tools/edu-register-canary/README.md#edu-compiler-comparison-on-omega-7c4e09cba19)
+  passed both hosted callback controls and reproduced the registrar failure.
+  It also rejected the stock UEFI build during synchronization admission.
   Under the active kernel page tables, the dedicated profile also verifies
   identification and inverted liveness through four-byte grants, then restores
   liveness and PCI command. Pending interrupts and an occupied route remain
