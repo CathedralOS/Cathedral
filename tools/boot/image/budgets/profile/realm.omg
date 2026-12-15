@@ -1,0 +1,1313 @@
+use budgets.omg as bud;
+use profile/fields.omg;
+use profile/output.omg;
+
+const MAX_SEEN: u64 = 512;
+
+const SEEN_BUF_CAP: u64 = 32768;
+
+data SeenTable {
+    buf: [u8; 32768];
+    buf_len: u64;
+    off: [u64; 512];
+    len: [u64; 512];
+    count: u64;
+}
+
+data RealmItem {
+    err: u64;
+    next: u64;
+    has_path: bool;
+    path: |fields|::StrBuf;
+    has_pkg: bool;
+    pkg: |fields|::StrBuf;
+    has_folder: bool;
+    has_matrix_config: bool;
+    has_copy: bool;
+    copy_origin: |fields|::StrBuf;
+    has_bad_title: bool;
+}
+
+machine seen_contains(
+    st: @SeenTable,
+    needle: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
+    let cnt: u64 = |fields|::clamp_u64(st.count, MAX_SEEN);
+    walk(st, needle, 0, cnt)
+
+    machine walk(
+        st: @SeenTable,
+        needle: @[u8],
+        i: u64,
+        cnt: u64
+    ) -> bool
+        requires i <= cnt && cnt <= MAX_SEEN
+        terminates?
+    {
+        transition i < cnt {
+            true -> step(st, needle, i, cnt),
+            false -> false
+        }
+    }
+
+    machine step(
+        st: @SeenTable,
+        needle: @[u8],
+        i: u64,
+        cnt: u64
+    ) -> bool
+        requires i < cnt && cnt <= MAX_SEEN
+        terminates?
+    {
+        let o: u64 = |fields|::clamp_u64(st.off[i], SEEN_BUF_CAP);
+        let l: u64 = |fields|::clamp_u64(st.len[i], SEEN_BUF_CAP - o);
+        transition |bud|::slice_eq(@st.buf[o..(o + l)], needle) {
+            true -> true,
+            false -> walk(st, needle, i + 1, cnt)
+        }
+    }
+}
+
+machine seen_add(
+    st: @mutable SeenTable,
+    item: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
+    transition seen_contains(st, item) {
+        true -> true,
+        false -> append_new(st, item)
+    }
+
+    machine append_new(
+        st: @mutable SeenTable,
+        item: @[u8]
+    ) -> bool
+        terminates?
+    {
+        let cnt: u64 = st.count;
+        let bl: u64 = st.buf_len;
+        transition cnt < MAX_SEEN && bl <= SEEN_BUF_CAP && item.length <= SEEN_BUF_CAP - bl {
+            true -> copy_in(st, item, cnt, bl),
+            false -> false
+        }
+    }
+
+    machine copy_in(
+        st: @mutable SeenTable,
+        item: @[u8],
+        cnt: u64,
+        bl: u64
+    ) -> bool
+        requires cnt < MAX_SEEN && bl <= SEEN_BUF_CAP && item.length <= SEEN_BUF_CAP - bl
+        terminates?
+    {
+        copy_loop(st, item, bl, 0);
+        st.off[cnt] = bl;
+        st.len[cnt] = item.length;
+        st.buf_len = bl + item.length;
+        st.count = cnt + 1;
+        true
+    }
+
+    machine copy_loop(
+        st: @mutable SeenTable,
+        item: @[u8],
+        base: u64,
+        i: u64
+    )
+        requires base <= SEEN_BUF_CAP && item.length <= SEEN_BUF_CAP - base && i <= item.length
+        terminates?
+    {
+        transition i < item.length {
+            true -> copy_one(st, item, base, i),
+            false -> {}
+        }
+    }
+
+    machine copy_one(
+        st: @mutable SeenTable,
+        item: @[u8],
+        base: u64,
+        i: u64
+    )
+        requires base <= SEEN_BUF_CAP && item.length <= SEEN_BUF_CAP - base && i < item.length
+        terminates?
+    {
+        st.buf[base + i] = item[i];
+        copy_loop(st, item, base, i + 1);
+    }
+}
+
+// Expand copied subtree: for each existing entry starting with `origin + "/"`,
+// add `dest + entry[origin.length..]` into `st`.
+machine seen_expand_copy(
+    st: @mutable SeenTable,
+    dest: @[u8],
+    origin: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
+    let orig_cnt: u64 = |fields|::clamp_u64(st.count, MAX_SEEN);
+    walk(st, dest, origin, 0, orig_cnt)
+
+    machine walk(
+        st: @mutable SeenTable,
+        dest: @[u8],
+        origin: @[u8],
+        i: u64,
+        orig_cnt: u64
+    ) -> bool
+        requires i <= orig_cnt && orig_cnt <= MAX_SEEN
+        terminates?
+    {
+        transition i < orig_cnt {
+            true -> step(st, dest, origin, i, orig_cnt),
+            false -> true
+        }
+    }
+
+    machine step(
+        st: @mutable SeenTable,
+        dest: @[u8],
+        origin: @[u8],
+        i: u64,
+        orig_cnt: u64
+    ) -> bool
+        requires i < orig_cnt && orig_cnt <= MAX_SEEN
+        terminates?
+    {
+        let o: u64 = |fields|::clamp_u64(st.off[i], SEEN_BUF_CAP);
+        let l: u64 = |fields|::clamp_u64(st.len[i], SEEN_BUF_CAP - o);
+        let matches: bool = is_child_of(@st.buf[o..(o + l)], origin);
+        transition matches {
+            true -> build_and_add(st, dest, origin, o, l, i, orig_cnt),
+            false -> walk(st, dest, origin, i + 1, orig_cnt)
+        }
+    }
+
+    machine is_child_of(
+        entry: @[u8],
+        origin: @[u8]
+    ) -> bool
+        terminates?
+    {
+        transition entry.length > origin.length {
+            true -> chk_prefix(entry, origin),
+            false -> false
+        }
+    }
+
+    machine chk_prefix(
+        entry: @[u8],
+        origin: @[u8]
+    ) -> bool
+        requires entry.length > origin.length
+        terminates?
+    {
+        transition entry[origin.length] == 47 {
+            true -> |bud|::slice_eq(@entry[0..origin.length], origin),
+            false -> false
+        }
+    }
+
+    machine build_and_add(
+        st: @mutable SeenTable,
+        dest: @[u8],
+        origin: @[u8],
+        o: u64,
+        l: u64,
+        i: u64,
+        orig_cnt: u64
+    ) -> bool
+        requires o <= SEEN_BUF_CAP && l <= SEEN_BUF_CAP - o && i < orig_cnt && orig_cnt <= MAX_SEEN
+        terminates?
+    {
+        transition origin.length <= l {
+            true -> compose(st, dest, origin, o, l, i, orig_cnt),
+            false -> walk(st, dest, origin, i + 1, orig_cnt)
+        }
+    }
+
+    machine compose(
+        st: @mutable SeenTable,
+        dest: @[u8],
+        origin: @[u8],
+        o: u64,
+        l: u64,
+        i: u64,
+        orig_cnt: u64
+    ) -> bool
+        requires o <= SEEN_BUF_CAP && l <= SEEN_BUF_CAP - o && origin.length <= l && i < orig_cnt && orig_cnt <= MAX_SEEN
+        terminates?
+    {
+        let suffix_len: u64 = l - origin.length;
+        transition dest.length <= |fields|::STR_CAP && suffix_len <= |fields|::STR_CAP - dest.length {
+            true -> fill_buf(st, dest, origin, o, l, suffix_len, i, orig_cnt),
+            false -> false
+        }
+    }
+
+    machine fill_buf(
+        st: @mutable SeenTable,
+        dest: @[u8],
+        origin: @[u8],
+        o: u64,
+        l: u64,
+        suffix_len: u64,
+        i: u64,
+        orig_cnt: u64
+    ) -> bool
+        requires o <= SEEN_BUF_CAP
+            && l <= SEEN_BUF_CAP - o
+            && origin.length <= l
+            && suffix_len == l - origin.length
+            && dest.length <= |fields|::STR_CAP
+            && suffix_len <= |fields|::STR_CAP - dest.length
+            && i < orig_cnt
+            && orig_cnt <= MAX_SEEN
+        terminates?
+    {
+        mutable tmp: [u8; 512];
+        copy_slice(@mutable tmp, 0, dest);
+        copy_slice(@mutable tmp, dest.length, @st.buf[(o + origin.length)..(o + l)]);
+        let total: u64 = dest.length + suffix_len;
+        transition seen_add(st, @tmp[0..total]) {
+            true -> walk(st, dest, origin, i + 1, orig_cnt),
+            false -> false
+        }
+    }
+
+    machine copy_slice(
+        dst: @mutable [u8; 512],
+        base: u64,
+        src: @[u8]
+    )
+        requires base <= 512 && src.length <= 512 - base
+        terminates?
+    {
+        cloop(dst, base, src, 0);
+    }
+
+    machine cloop(
+        dst: @mutable [u8; 512],
+        base: u64,
+        src: @[u8],
+        k: u64
+    )
+        requires base <= 512 && src.length <= 512 - base && k <= src.length
+        terminates?
+    {
+        transition k < src.length {
+            true -> cstep(dst, base, src, k),
+            false -> {}
+        }
+    }
+
+    machine cstep(
+        dst: @mutable [u8; 512],
+        base: u64,
+        src: @[u8],
+        k: u64
+    )
+        requires base <= 512 && src.length <= 512 - base && k < src.length
+        terminates?
+    {
+        dst[base + k] = src[k];
+        cloop(dst, base, src, k + 1);
+    }
+}
+
+// Validate realm path segments: non-empty, not "." or "..", each <= 32 UTF-8 bytes.
+machine valid_realm_path(
+    name: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
+    transition name.length > 0 {
+        true -> scan(name, 0, 0),
+        false -> false
+    }
+
+    machine scan(
+        name: @[u8],
+        seg_start: u64,
+        i: u64
+    ) -> bool
+        requires seg_start <= i && i <= name.length
+        terminates?
+    {
+        transition i < name.length {
+            true -> step(name, seg_start, i),
+            false -> check_seg(@name[seg_start..i])
+        }
+    }
+
+    machine step(
+        name: @[u8],
+        seg_start: u64,
+        i: u64
+    ) -> bool
+        requires seg_start <= i && i < name.length
+        terminates?
+    {
+        transition name[i] == 47 {
+            true -> end_seg(name, seg_start, i),
+            false -> scan(name, seg_start, i + 1)
+        }
+    }
+
+    machine end_seg(
+        name: @[u8],
+        seg_start: u64,
+        i: u64
+    ) -> bool
+        requires seg_start <= i && i < name.length
+        terminates?
+    {
+        transition check_seg(@name[seg_start..i]) {
+            true -> scan(name, i + 1, i + 1),
+            false -> false
+        }
+    }
+
+    machine check_seg(
+        seg: @[u8]
+    ) -> bool
+        terminates?
+    {
+        seg.length >= 1 && seg.length <= 32 && !|bud|::slice_eq(seg, ".") && !|bud|::slice_eq(seg, "..")
+    }
+}
+
+// Return index of last '/' in `name`, or `name.length` if none.
+machine last_slash_pos(
+    name: @[u8]
+) -> u64
+    reaches none
+    ensures result <= name.length
+    terminates?
+{
+    walk(name, 0, name.length)
+
+    machine walk(
+        name: @[u8],
+        i: u64,
+        found: u64
+    ) -> u64
+        requires i <= name.length && found <= name.length
+        ensures result <= name.length
+        terminates?
+    {
+        transition i < name.length {
+            true -> step(name, i, found),
+            false -> found
+        }
+    }
+
+    machine step(
+        name: @[u8],
+        i: u64,
+        found: u64
+    ) -> u64
+        requires i < name.length && found <= name.length
+        ensures result <= name.length
+        terminates?
+    {
+        transition name[i] == 47 {
+            true -> walk(name, i + 1, i),
+            false -> walk(name, i + 1, found)
+        }
+    }
+}
+
+machine parse_realm_program(
+    s: @[u8],
+    pos: u64,
+    item: @mutable RealmItem
+)
+    reaches none
+    requires pos <= s.length
+    terminates?
+{
+    item.err = |output|::PERR_OK;
+    item.next = pos;
+    item.has_path = false;
+    item.path.len = 0;
+    item.path.ok = false;
+    item.has_pkg = false;
+    item.pkg.len = 0;
+    item.pkg.ok = false;
+    item.has_folder = false;
+    item.has_matrix_config = false;
+    item.has_copy = false;
+    item.copy_origin.len = 0;
+    item.copy_origin.ok = false;
+    item.has_bad_title = false;
+
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, item),
+        false -> set_err(item, |output|::PERR_JSON, p)
+    }
+
+    machine set_err(
+        item: @mutable RealmItem,
+        code: u64,
+        next: u64
+    ) {
+        item.err = code;
+        item.next = next;
+    }
+
+    machine chk_open(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 123 {
+            true -> start_fields(s, |bud|::skip_ws(s, p + 1), item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine start_fields(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_empty(s, p, item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 125 {
+            true -> set_err(item, |output|::PERR_OK, p + 1),
+            false -> read_field(s, p, item)
+        }
+    }
+
+    machine read_field(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), item),
+            false -> set_err(item, |output|::PERR_JSON, kr.next)
+        }
+    }
+
+    machine chk_colon(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires ks <= ke && ke <= s.length && p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> ver_colon(s, ks, ke, p, item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine ver_colon(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires ks <= ke && ke <= s.length && p < s.length
+        terminates?
+    {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine read_val(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires ks <= ke && ke <= s.length && p <= s.length
+        terminates?
+    {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "path") -> do_path(s, p, item),
+            |bud|::slice_eq(k, "package") -> do_pkg(s, p, item),
+            |bud|::slice_eq(k, "folder") -> do_folder(s, p, item),
+            |bud|::slice_eq(k, "matrix_config") -> do_matrix_config(s, p, item),
+            |bud|::slice_eq(k, "copy") -> do_copy(s, p, item),
+            |bud|::slice_eq(k, "display_title") -> do_title(s, p, item),
+            |fields|::is_store_resource_key(k) -> do_forbidden(s, p, item),
+            _ -> do_skip(s, p, item)
+        }
+    }
+
+    machine do_path(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> store_path(s, sr, item),
+            false -> set_err(item, |output|::PERR_JSON, sr.next)
+        }
+    }
+
+    machine store_path(
+        s: @[u8],
+        sr: |bud|::StrSpan,
+        item: @mutable RealmItem
+    )
+        requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+        terminates?
+    {
+        |fields|::decode_json_str(s, sr.start, sr.end, @mutable item.path);
+        transition item.path.ok {
+            true -> mark_path(s, sr.next, item),
+            false -> set_err(item, |output|::PERR_JSON, sr.next)
+        }
+    }
+
+    machine mark_path(
+        s: @[u8],
+        next: u64,
+        item: @mutable RealmItem
+    )
+        requires next <= s.length
+        terminates?
+    {
+        item.has_path = true;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_pkg(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> store_pkg(s, sr, item),
+            false -> set_err(item, |output|::PERR_JSON, sr.next)
+        }
+    }
+
+    machine store_pkg(
+        s: @[u8],
+        sr: |bud|::StrSpan,
+        item: @mutable RealmItem
+    )
+        requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+        terminates?
+    {
+        |fields|::decode_json_str(s, sr.start, sr.end, @mutable item.pkg);
+        transition item.pkg.ok {
+            true -> mark_pkg(s, sr.next, item),
+            false -> set_err(item, |output|::PERR_JSON, sr.next)
+        }
+    }
+
+    machine mark_pkg(
+        s: @[u8],
+        next: u64,
+        item: @mutable RealmItem
+    )
+        requires next <= s.length
+        terminates?
+    {
+        item.has_pkg = true;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_folder(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let tr: |fields|::TruthyRes = |fields|::json_value_truthy(s, p);
+        transition tr.ok {
+            true -> mark_folder(s, tr.truthy, tr.next, item),
+            false -> set_err(item, |output|::PERR_JSON, tr.next)
+        }
+    }
+
+    machine mark_folder(
+        s: @[u8],
+        f: bool,
+        next: u64,
+        item: @mutable RealmItem
+    )
+        requires next <= s.length
+        terminates?
+    {
+        item.has_folder = f;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_matrix_config(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let tr: |fields|::TruthyRes = |fields|::json_value_truthy(s, p);
+        transition tr.ok {
+            true -> mark_mc(s, tr.truthy, tr.next, item),
+            false -> set_err(item, |output|::PERR_JSON, tr.next)
+        }
+    }
+
+    machine mark_mc(
+        s: @[u8],
+        f: bool,
+        next: u64,
+        item: @mutable RealmItem
+    )
+        requires next <= s.length
+        terminates?
+    {
+        item.has_matrix_config = f;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_copy(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let vp: u64 = |bud|::skip_ws(s, p);
+        let nr: |bud|::PosRes = |bud|::starts_lit(s, vp, "null");
+        let fr: |bud|::PosRes = |bud|::starts_lit(s, vp, "false");
+        transition {
+            nr.ok -> after_val(s, |bud|::skip_ws(s, nr.next), item),
+            fr.ok -> after_val(s, |bud|::skip_ws(s, fr.next), item),
+            _ -> parse_copy_str(s, vp, item)
+        }
+    }
+
+    machine parse_copy_str(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> store_copy(s, sr, item),
+            false -> set_err(item, |output|::PERR_JSON, sr.next)
+        }
+    }
+
+    machine store_copy(
+        s: @[u8],
+        sr: |bud|::StrSpan,
+        item: @mutable RealmItem
+    )
+        requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+        terminates?
+    {
+        |fields|::decode_json_str(s, sr.start, sr.end, @mutable item.copy_origin);
+        transition item.copy_origin.ok {
+            true -> mark_copy(s, sr.next, item),
+            false -> set_err(item, |output|::PERR_JSON, sr.next)
+        }
+    }
+
+    machine mark_copy(
+        s: @[u8],
+        next: u64,
+        item: @mutable RealmItem
+    )
+        requires next <= s.length
+        terminates?
+    {
+        item.has_copy = item.copy_origin.len > 0;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_title(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let tr: |bud|::PosRes = |fields|::parse_display_title_val(s, p);
+        transition tr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, tr.next), item),
+            false -> mark_bad_title(s, p, item)
+        }
+    }
+
+    machine mark_bad_title(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> store_bad_title(s, vr.next, item),
+            false -> set_err(item, |output|::PERR_JSON, vr.next)
+        }
+    }
+
+    machine store_bad_title(
+        s: @[u8],
+        next: u64,
+        item: @mutable RealmItem
+    )
+        requires next <= s.length
+        terminates?
+    {
+        item.has_bad_title = true;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_forbidden(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let tr: |fields|::TruthyRes = |fields|::json_value_truthy(s, p);
+        transition {
+            !tr.ok -> set_err(item, |output|::PERR_JSON, tr.next),
+            tr.truthy -> set_err(item, |output|::PERR_REALM_RESOURCES, tr.next),
+            _ -> after_val(s, |bud|::skip_ws(s, tr.next), item)
+        }
+    }
+
+    machine do_skip(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, vr.next), item),
+            false -> set_err(item, |output|::PERR_JSON, vr.next)
+        }
+    }
+
+    machine after_val(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> sep_or_end(s, p, item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine sep_or_end(
+        s: @[u8],
+        p: u64,
+        item: @mutable RealmItem
+    )
+        requires p < s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> set_err(item, |output|::PERR_OK, p + 1),
+            c == 44 -> read_field(s, p + 1, item),
+            _ -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+}
+
+public machine plan_realm(
+    s: @[u8],
+    out: @mutable |output|::PlanOut
+)
+    reaches none
+    terminates?
+{
+    out.len = 0;
+    out.err = |output|::PERR_OK;
+    out.overflow = false;
+    transition |fields|::root_is_object(s) {
+        true -> locate_startup(s, out),
+        false -> fail_out(out, |output|::PERR_JSON)
+    }
+
+    machine fail_out(
+        out: @mutable |output|::PlanOut,
+        code: u64
+    ) {
+        out.err = code;
+    }
+
+    machine locate_startup(
+        s: @[u8],
+        out: @mutable |output|::PlanOut
+    )
+        terminates?
+    {
+        let st: |bud|::PosRes = |bud|::find_startup_field(s);
+        let base: u64 = pick_base(st);
+        let rr: |bud|::PosRes = |fields|::find_obj_field(s, base, "realm_programs");
+        transition rr.ok {
+            true -> parse_arr(s, |bud|::skip_ws(s, rr.next), out),
+            false -> {}
+        }
+    }
+
+    machine pick_base(
+        st: |bud|::PosRes
+    ) -> u64
+        ensures result == st.next || result == 0
+    {
+        transition st.ok {
+            true -> st.next,
+            false -> 0
+        }
+    }
+
+    machine parse_arr(
+        s: @[u8],
+        p: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_open(s, p, out),
+            false -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine chk_open(
+        s: @[u8],
+        p: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 91 {
+            true -> start_elems(s, |bud|::skip_ws(s, p + 1), out),
+            false -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine start_elems(
+        s: @[u8],
+        p: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_empty(s, p, out),
+            false -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine chk_empty(
+        s: @[u8],
+        p: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 93 {
+            true -> {},
+            false -> run_loop(s, p, out)
+        }
+    }
+
+    machine run_loop(
+        s: @[u8],
+        p: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p <= s.length
+        terminates?
+    {
+        mutable seen: SeenTable;
+        walk_elem(s, p, 0, @mutable seen, out);
+    }
+
+    machine walk_elem(
+        s: @[u8],
+        p: u64,
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    )
+        requires p <= s.length
+        terminates?
+    {
+        mutable item: RealmItem;
+        parse_realm_program(s, p, @mutable item);
+        let next_p: u64 = |fields|::clamp_u64(item.next, s.length);
+        let ok: bool = item.err == |output|::PERR_OK && validate_item(@item, idx, seen, out);
+        transition {
+            item.err != |output|::PERR_OK -> fail_out(out, item.err),
+            ok && idx < 10000 -> after_elem(s, |bud|::skip_ws(s, next_p), idx + 1, seen, out),
+            ok -> fail_out(out, |output|::PERR_OVERFLOW),
+            _ -> {}
+        }
+    }
+
+    machine fail_bool(
+        out: @mutable |output|::PlanOut,
+        code: u64
+    ) -> bool {
+        out.err = code;
+        false
+    }
+
+    machine bool_u64(
+        b: bool
+    ) -> u64
+        ensures result <= 1
+    {
+        transition b {
+            true -> 1,
+            false -> 0
+        }
+    }
+
+    machine validate_item(
+        item: @RealmItem,
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        transition item.has_path {
+            true -> check_name(item, idx, seen, out),
+            false -> fail_bool(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine check_name(
+        item: @RealmItem,
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        let path_sb: |fields|::StrBuf = item.path;
+        let nlen: u64 = |fields|::clamp_u64(path_sb.len, |fields|::STR_CAP);
+        let name: @[u8] = @path_sb.bytes[0..nlen];
+        let ok_seg: bool = valid_realm_path(name) && !seen_contains(seen, name);
+        transition ok_seg {
+            true -> check_parent(item, name, idx, seen, out),
+            false -> fail_bool(out, |output|::PERR_REALM_PATH)
+        }
+    }
+
+    machine check_parent(
+        item: @RealmItem,
+        name: @[u8],
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        let slash: u64 = last_slash_pos(name);
+        transition slash < name.length {
+            true -> verify_parent(item, name, slash, idx, seen, out),
+            false -> check_source(item, name, idx, seen, out)
+        }
+    }
+
+    machine verify_parent(
+        item: @RealmItem,
+        name: @[u8],
+        slash: u64,
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        requires slash < name.length
+        terminates?
+    {
+        transition seen_contains(seen, @name[0..slash]) {
+            true -> check_source(item, name, idx, seen, out),
+            false -> fail_bool(out, |output|::PERR_REALM_PARENT)
+        }
+    }
+
+    machine check_source(
+        item: @RealmItem,
+        name: @[u8],
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        let dcnt: u64 = bool_u64(item.has_folder) + bool_u64(item.has_matrix_config) + bool_u64(item.has_copy);
+        transition item.has_pkg {
+            true -> handle_pkg(item, name, dcnt, idx, seen, out),
+            false -> handle_dir(item, name, dcnt, idx, seen, out)
+        }
+    }
+
+    machine handle_pkg(
+        item: @RealmItem,
+        name: @[u8],
+        dcnt: u64,
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        transition {
+            dcnt > 0 -> fail_bool(out, |output|::PERR_REALM_BOTH),
+            item.has_bad_title -> fail_bool(out, |output|::PERR_TITLE),
+            _ -> emit_pkg(item, name, idx, seen, out)
+        }
+    }
+
+    machine emit_pkg(
+        item: @RealmItem,
+        name: @[u8],
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        let pkg_sb: |fields|::StrBuf = item.pkg;
+        let plen: u64 = |fields|::clamp_u64(pkg_sb.len, |fields|::STR_CAP);
+        |output|::pout_u64(out, idx);
+        |output|::pout_byte(out, 9);
+        |output|::pout_slice(out, name);
+        |output|::pout_slice(out, "\tpkg\t");
+        |output|::pout_slice(out, @pkg_sb.bytes[0..plen]);
+        |output|::pout_byte(out, 10);
+        record_name(name, seen, out)
+    }
+
+    machine handle_dir(
+        item: @RealmItem,
+        name: @[u8],
+        dcnt: u64,
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        transition dcnt == 1 {
+            true -> dispatch_dir(item, name, idx, seen, out),
+            false -> fail_bool(out, |output|::PERR_REALM_NO_DIR)
+        }
+    }
+
+    machine dispatch_dir(
+        item: @RealmItem,
+        name: @[u8],
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        transition {
+            item.has_folder -> emit_simple_dir(name, "@folder", idx, seen, out),
+            item.has_matrix_config -> emit_simple_dir(name, "@matrix-config", idx, seen, out),
+            _ -> handle_copy(item, name, idx, seen, out)
+        }
+    }
+
+    machine emit_simple_dir(
+        name: @[u8],
+        tag: @[u8],
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        |output|::pout_u64(out, idx);
+        |output|::pout_byte(out, 9);
+        |output|::pout_slice(out, name);
+        |output|::pout_slice(out, "\tdir\t");
+        |output|::pout_slice(out, tag);
+        |output|::pout_byte(out, 10);
+        record_name(name, seen, out)
+    }
+
+    machine handle_copy(
+        item: @RealmItem,
+        name: @[u8],
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        let orig_sb: |fields|::StrBuf = item.copy_origin;
+        let olen: u64 = |fields|::clamp_u64(orig_sb.len, |fields|::STR_CAP);
+        let origin: @[u8] = @orig_sb.bytes[0..olen];
+        let ok: bool = seen_contains(seen, origin) && !|bud|::slice_eq(name, origin);
+        transition ok {
+            true -> expand_copy(name, origin, idx, seen, out),
+            false -> fail_bool(out, |output|::PERR_REALM_COPY)
+        }
+    }
+
+    machine expand_copy(
+        name: @[u8],
+        origin: @[u8],
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        transition seen_expand_copy(seen, name, origin) {
+            true -> emit_copy(name, origin, idx, seen, out),
+            false -> fail_bool(out, |output|::PERR_OVERFLOW)
+        }
+    }
+
+    machine emit_copy(
+        name: @[u8],
+        origin: @[u8],
+        idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        |output|::pout_u64(out, idx);
+        |output|::pout_byte(out, 9);
+        |output|::pout_slice(out, name);
+        |output|::pout_slice(out, "\tdir\t@copy=");
+        |output|::pout_slice(out, origin);
+        |output|::pout_byte(out, 10);
+        record_name(name, seen, out)
+    }
+
+    machine record_name(
+        name: @[u8],
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        transition seen_add(seen, name) {
+            true -> true,
+            false -> fail_bool(out, |output|::PERR_OVERFLOW)
+        }
+    }
+
+    machine after_elem(
+        s: @[u8],
+        p: u64,
+        next_idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition {
+            out.overflow -> fail_out(out, |output|::PERR_OVERFLOW),
+            p < s.length -> sep_or_end(s, p, next_idx, seen, out),
+            _ -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine sep_or_end(
+        s: @[u8],
+        p: u64,
+        next_idx: u64,
+        seen: @mutable SeenTable,
+        out: @mutable |output|::PlanOut
+    )
+        requires p < s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> {},
+            c == 44 -> walk_elem(s, p + 1, next_idx, seen, out),
+            _ -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+}
+
+// `--plan-startup`: validate full startup contract (budgets, initial,
+//    executables, launches/launch, links, dynamic_tasks) and emit KEY=VALUE.
+// =========================================================================

@@ -1,0 +1,610 @@
+use budgets.omg as bud;
+use profile/fields.omg;
+use profile/output.omg;
+
+data ProgItem {
+    err: u64;
+    next: u64;
+    has_inside: bool;
+    inside: u64;
+    is_folder: bool;
+    has_pkg: bool;
+    pkg: |fields|::StrBuf;
+}
+
+machine parse_store_program(
+    s: @[u8],
+    pos: u64,
+    index: u64,
+    item: @mutable ProgItem
+)
+    reaches none
+    requires pos <= s.length
+    terminates?
+{
+    item.err = |output|::PERR_OK;
+    item.next = pos;
+    item.has_inside = false;
+    item.inside = 0;
+    item.is_folder = false;
+    item.has_pkg = false;
+    item.pkg.len = 0;
+    item.pkg.ok = false;
+
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, index, item),
+        false -> set_err(item, |output|::PERR_JSON, p)
+    }
+
+    machine set_err(
+        item: @mutable ProgItem,
+        code: u64,
+        next: u64
+    ) {
+        item.err = code;
+        item.next = next;
+    }
+
+    machine chk_open(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 123 {
+            true -> start_fields(s, |bud|::skip_ws(s, p + 1), index, item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine start_fields(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_empty(s, p, index, item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 125 {
+            true -> set_err(item, |output|::PERR_OK, p + 1),
+            false -> read_field(s, p, index, item)
+        }
+    }
+
+    machine read_field(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), index, item),
+            false -> set_err(item, |output|::PERR_JSON, kr.next)
+        }
+    }
+
+    machine chk_colon(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires ks <= ke && ke <= s.length && p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> ver_colon(s, ks, ke, p, index, item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine ver_colon(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires ks <= ke && ke <= s.length && p < s.length
+        terminates?
+    {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, index, item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine read_val(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires ks <= ke && ke <= s.length && p <= s.length
+        terminates?
+    {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "display_title") -> do_title(s, p, index, item),
+            |bud|::slice_eq(k, "inside") -> do_inside(s, p, index, item),
+            |bud|::slice_eq(k, "folder") -> do_folder(s, p, index, item),
+            |bud|::slice_eq(k, "package") -> do_pkg(s, p, index, item),
+            |fields|::is_store_resource_key(k) -> do_forbidden(s, p, index, item),
+            _ -> do_skip(s, p, index, item)
+        }
+    }
+
+    machine do_title(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let tr: |bud|::PosRes = |fields|::parse_display_title_val(s, p);
+        transition tr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, tr.next), index, item),
+            false -> set_err(item, |output|::PERR_TITLE, tr.next)
+        }
+    }
+
+    machine do_inside(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let vp: u64 = |bud|::skip_ws(s, p);
+        let nr: |bud|::PosRes = |bud|::starts_lit(s, vp, "null");
+        transition nr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, nr.next), index, item),
+            false -> parse_inside_int(s, vp, index, item)
+        }
+    }
+
+    machine parse_inside_int(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, |fields|::MAX_U64);
+        transition ir.ok && ir.val < index {
+            true -> store_inside(s, ir.val, ir.next, index, item),
+            false -> set_err(item, |output|::PERR_INSIDE, ir.next)
+        }
+    }
+
+    machine store_inside(
+        s: @[u8],
+        v: u64,
+        next: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires next <= s.length
+        terminates?
+    {
+        item.has_inside = true;
+        item.inside = v;
+        after_val(s, |bud|::skip_ws(s, next), index, item);
+    }
+
+    machine do_folder(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let tr: |fields|::TruthyRes = |fields|::json_value_truthy(s, p);
+        transition tr.ok {
+            true -> store_folder(s, tr.truthy, tr.next, index, item),
+            false -> set_err(item, |output|::PERR_JSON, tr.next)
+        }
+    }
+
+    machine store_folder(
+        s: @[u8],
+        f: bool,
+        next: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires next <= s.length
+        terminates?
+    {
+        item.is_folder = f;
+        after_val(s, |bud|::skip_ws(s, next), index, item);
+    }
+
+    machine do_pkg(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> store_pkg(s, sr, index, item),
+            false -> set_err(item, |output|::PERR_JSON, sr.next)
+        }
+    }
+
+    machine store_pkg(
+        s: @[u8],
+        sr: |bud|::StrSpan,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+        terminates?
+    {
+        |fields|::decode_json_str(s, sr.start, sr.end, @mutable item.pkg);
+        transition item.pkg.ok {
+            true -> mark_pkg(s, sr.next, index, item),
+            false -> set_err(item, |output|::PERR_JSON, sr.next)
+        }
+    }
+
+    machine mark_pkg(
+        s: @[u8],
+        next: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires next <= s.length
+        terminates?
+    {
+        item.has_pkg = true;
+        after_val(s, |bud|::skip_ws(s, next), index, item);
+    }
+
+    machine do_forbidden(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let tr: |fields|::TruthyRes = |fields|::json_value_truthy(s, p);
+        transition {
+            !tr.ok -> set_err(item, |output|::PERR_JSON, tr.next),
+            tr.truthy -> set_err(item, |output|::PERR_STORE_RESOURCES, tr.next),
+            _ -> after_val(s, |bud|::skip_ws(s, tr.next), index, item)
+        }
+    }
+
+    machine do_skip(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, vr.next), index, item),
+            false -> set_err(item, |output|::PERR_JSON, vr.next)
+        }
+    }
+
+    machine after_val(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> sep_or_end(s, p, index, item),
+            false -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+
+    machine sep_or_end(
+        s: @[u8],
+        p: u64,
+        index: u64,
+        item: @mutable ProgItem
+    )
+        requires p < s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> set_err(item, |output|::PERR_OK, p + 1),
+            c == 44 -> read_field(s, p + 1, index, item),
+            _ -> set_err(item, |output|::PERR_JSON, p)
+        }
+    }
+}
+
+public machine plan_programs(
+    s: @[u8],
+    out: @mutable |output|::PlanOut
+)
+    reaches none
+    terminates?
+{
+    out.len = 0;
+    out.err = |output|::PERR_OK;
+    out.overflow = false;
+    transition |fields|::root_is_object(s) {
+        true -> locate_startup(s, out),
+        false -> fail_out(out, |output|::PERR_JSON)
+    }
+
+    machine fail_out(
+        out: @mutable |output|::PlanOut,
+        code: u64
+    ) {
+        out.err = code;
+    }
+
+    machine locate_startup(
+        s: @[u8],
+        out: @mutable |output|::PlanOut
+    )
+        terminates?
+    {
+        let st: |bud|::PosRes = |bud|::find_startup_field(s);
+        let base: u64 = pick_base(st);
+        let pr: |bud|::PosRes = |fields|::find_obj_field(s, base, "programs");
+        transition pr.ok {
+            true -> parse_arr(s, |bud|::skip_ws(s, pr.next), out),
+            false -> {}
+        }
+    }
+
+    machine pick_base(
+        st: |bud|::PosRes
+    ) -> u64
+        ensures result == st.next || result == 0
+    {
+        transition st.ok {
+            true -> st.next,
+            false -> 0
+        }
+    }
+
+    machine parse_arr(
+        s: @[u8],
+        p: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_open(s, p, out),
+            false -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine chk_open(
+        s: @[u8],
+        p: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 91 {
+            true -> start_elems(s, |bud|::skip_ws(s, p + 1), out),
+            false -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine start_elems(
+        s: @[u8],
+        p: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_empty(s, p, out),
+            false -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine chk_empty(
+        s: @[u8],
+        p: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p < s.length
+        terminates?
+    {
+        transition s[p] == 93 {
+            true -> {},
+            false -> walk_elem(s, p, 0, out)
+        }
+    }
+
+    machine walk_elem(
+        s: @[u8],
+        p: u64,
+        idx: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p <= s.length
+        terminates?
+    {
+        mutable item: ProgItem;
+        parse_store_program(s, p, idx, @mutable item);
+        let next_p: u64 = |fields|::clamp_u64(item.next, s.length);
+        let ok: bool = item.err == |output|::PERR_OK && emit_elem(@item, idx, out);
+        transition {
+            item.err != |output|::PERR_OK -> fail_out(out, item.err),
+            ok && idx < 10000 -> after_elem(s, |bud|::skip_ws(s, next_p), idx + 1, out),
+            ok -> fail_out(out, |output|::PERR_OVERFLOW),
+            _ -> {}
+        }
+    }
+
+    machine emit_elem(
+        item: @ProgItem,
+        idx: u64,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        let parent: u64 = compute_parent(item);
+        transition item.is_folder {
+            true -> emit_folder(idx, parent, out),
+            false -> check_pkg(item, idx, parent, out)
+        }
+    }
+
+    machine compute_parent(
+        item: @ProgItem
+    ) -> u64 {
+        transition item.has_inside && item.inside < |fields|::MAX_U64 {
+            true -> (item.inside + 1),
+            false -> 0
+        }
+    }
+
+    machine emit_folder(
+        idx: u64,
+        parent: u64,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        |output|::pout_u64(out, idx);
+        |output|::pout_byte(out, 9);
+        |output|::pout_u64(out, parent);
+        |output|::pout_slice(out, "\t1\t\n");
+        true
+    }
+
+    machine check_pkg(
+        item: @ProgItem,
+        idx: u64,
+        parent: u64,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        transition item.has_pkg {
+            true -> emit_pkg(item, idx, parent, out),
+            false -> fail_bool(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine fail_bool(
+        out: @mutable |output|::PlanOut,
+        code: u64
+    ) -> bool {
+        out.err = code;
+        false
+    }
+
+    machine emit_pkg(
+        item: @ProgItem,
+        idx: u64,
+        parent: u64,
+        out: @mutable |output|::PlanOut
+    ) -> bool
+        terminates?
+    {
+        let pkg: |fields|::StrBuf = item.pkg;
+        let plen: u64 = |fields|::clamp_u64(pkg.len, |fields|::STR_CAP);
+        |output|::pout_u64(out, idx);
+        |output|::pout_byte(out, 9);
+        |output|::pout_u64(out, parent);
+        |output|::pout_slice(out, "\t0\t");
+        |output|::pout_slice(out, @pkg.bytes[0..plen]);
+        |output|::pout_byte(out, 10);
+        true
+    }
+
+    machine after_elem(
+        s: @[u8],
+        p: u64,
+        next_idx: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p <= s.length
+        terminates?
+    {
+        transition {
+            out.overflow -> fail_out(out, |output|::PERR_OVERFLOW),
+            p < s.length -> sep_or_end(s, p, next_idx, out),
+            _ -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+
+    machine sep_or_end(
+        s: @[u8],
+        p: u64,
+        next_idx: u64,
+        out: @mutable |output|::PlanOut
+    )
+        requires p < s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> {},
+            c == 44 -> walk_elem(s, p + 1, next_idx, out),
+            _ -> fail_out(out, |output|::PERR_JSON)
+        }
+    }
+}
+
+// `--plan-realm`: validate `startup.realm_programs` and emit TSV rows:
+//    `<index>\t<path>\t<pkg|dir>\t<package-or-directive>\n`
+// =========================================================================

@@ -19,8 +19,12 @@ use {system}/filesystem_host.omg as paths;
 use {system}/stderr.omg;
 
 use budgets.omg as bud;
-use entries.omg as ent;
-use profile.omg as prof;
+use profile/entries.omg as ent;
+use profile/checks.omg;
+use profile/output.omg;
+use profile/programs.omg;
+use profile/realm.omg;
+use profile/startup.omg;
 
 const FILE_CAP: u64 = 65536;
 const OUT_CAP: u64 = 4096;
@@ -527,9 +531,9 @@ machine run_plan(
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
         terminates?
     {
-        mutable pout: |prof|::PlanOut;
+        mutable pout: |output|::PlanOut;
         run_mode(mode, src, @mutable pout);
-        transition pout.err == |prof|::PERR_OK {
+        transition pout.err == |output|::PERR_OK {
             true -> emit_plan(@pout),
             false -> emit_plan_err(pout.err)
         }
@@ -538,24 +542,24 @@ machine run_plan(
     machine run_mode(
         mode: u64,
         src: @[u8],
-        pout: @mutable |prof|::PlanOut
+        pout: @mutable |output|::PlanOut
     )
         terminates?
     {
         transition mode {
-            0 -> |prof|::plan_programs(src, pout),
-            1 -> |prof|::plan_realm(src, pout),
-            2 -> |prof|::plan_startup(src, pout),
+            0 -> |programs|::plan_programs(src, pout),
+            1 -> |realm|::plan_realm(src, pout),
+            2 -> |startup|::plan_startup(src, pout),
             _ -> |ent|::plan_entries(src, pout)
         }
     }
 
     machine emit_plan(
-        pout: @|prof|::PlanOut
+        pout: @|output|::PlanOut
     ) -> i32
         reaches |proc_auth|::StandardOutput
     {
-        let len: u64 = clamp_u64(pout.len, |prof|::PLAN_OUT_CAP);
+        let len: u64 = clamp_u64(pout.len, |output|::PLAN_OUT_CAP);
         |console|::Console::write(@pout.bytes[0..len]);
         0
     }
@@ -565,7 +569,7 @@ machine run_plan(
     ) -> i32
         reaches |proc_auth|::StandardError
     {
-        |stderr|::ErrorConsole::write(|prof|::plan_err_message(code));
+        |stderr|::ErrorConsole::write(|output|::plan_err_message(code));
         |stderr|::ErrorConsole::write("\n");
         1
     }
@@ -650,7 +654,7 @@ public machine main()
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
         terminates?
     {
-        let ok: bool = |bud|::self_test() && |prof|::profile_self_test() && |ent|::entries_self_test();
+        let ok: bool = |bud|::self_test() && |checks|::profile_self_test() && |ent|::entries_self_test();
         transition ok {
             true -> ok_st(),
             false -> bad_st()

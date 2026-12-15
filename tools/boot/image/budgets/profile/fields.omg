@@ -1,0 +1,753 @@
+use budgets.omg as bud;
+
+public const STR_CAP: u64 = 512;
+
+public const MAX_U64: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
+public data StrBuf [copy] {
+    bytes: [u8; 512];
+    len: u64;
+    ok: bool;
+}
+
+public data TruthyRes [copy] {
+    ok: bool;
+    truthy: bool;
+    next: u64;
+}
+
+public machine clamp_u64(
+    v: u64,
+    hi: u64
+) -> u64
+    reaches none
+    ensures result <= v && result <= hi
+{
+    transition v <= hi {
+        true -> v,
+        false -> hi
+    }
+}
+
+machine hex_val(
+    c: u8
+) -> u64
+    reaches none
+{
+    transition {
+        c >= 48 && c <= 57 -> ((c - 48) as u64),
+        c >= 65 && c <= 70 -> ((c - 55) as u64),
+        c >= 97 && c <= 102 -> ((c - 87) as u64),
+        _ -> 255
+    }
+}
+
+machine sbuf_push(
+    dst: @mutable StrBuf,
+    b: u8
+) -> bool
+    reaches none
+{
+    let n: u64 = dst.len;
+    transition n < STR_CAP {
+        true -> store(dst, n, b),
+        false -> false
+    }
+    machine store(
+        dst: @mutable StrBuf,
+        n: u64,
+        b: u8
+    ) -> bool
+        requires n < STR_CAP
+    {
+        dst.bytes[n] = b;
+        dst.len = n + 1;
+        true
+    }
+}
+
+// Decode a raw JSON string slice (between quotes) into `dst`.
+public machine decode_json_str(
+    s: @[u8],
+    start: u64,
+    end: u64,
+    dst: @mutable StrBuf
+)
+    reaches none
+    requires start <= end && end <= s.length
+    terminates?
+{
+    dst.len = 0;
+    dst.ok = true;
+    walk(s, start, end, dst);
+
+    machine fail_sb(
+        dst: @mutable StrBuf
+    ) {
+        dst.ok = false;
+    }
+
+    machine walk(
+        s: @[u8],
+        i: u64,
+        end: u64,
+        dst: @mutable StrBuf
+    )
+        requires i <= end && end <= s.length
+        terminates?
+    {
+        transition i < end {
+            true -> step(s, i, end, dst),
+            false -> {}
+        }
+    }
+
+    machine step(
+        s: @[u8],
+        i: u64,
+        end: u64,
+        dst: @mutable StrBuf
+    )
+        requires i < end && end <= s.length
+        terminates?
+    {
+        let c: u8 = s[i];
+        transition {
+            c == 92 -> esc(s, i + 1, end, dst),
+            c < 32 -> fail_sb(dst),
+            _ -> push_plain(s, i, end, c, dst)
+        }
+    }
+
+    machine push_plain(
+        s: @[u8],
+        i: u64,
+        end: u64,
+        c: u8,
+        dst: @mutable StrBuf
+    )
+        requires i < end && end <= s.length
+        terminates?
+    {
+        transition sbuf_push(dst, c) {
+            true -> walk(s, i + 1, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine esc(
+        s: @[u8],
+        i: u64,
+        end: u64,
+        dst: @mutable StrBuf
+    )
+        requires i <= end && end <= s.length
+        terminates?
+    {
+        transition i < end {
+            true -> esc_ch(s, i, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine esc_ch(
+        s: @[u8],
+        i: u64,
+        end: u64,
+        dst: @mutable StrBuf
+    )
+        requires i < end && end <= s.length
+        terminates?
+    {
+        let c: u8 = s[i];
+        transition {
+            c == 34 -> push_esc(s, i, end, 34, dst),
+            c == 92 -> push_esc(s, i, end, 92, dst),
+            c == 47 -> push_esc(s, i, end, 47, dst),
+            c == 98 -> push_esc(s, i, end, 8, dst),
+            c == 102 -> push_esc(s, i, end, 12, dst),
+            c == 110 -> push_esc(s, i, end, 10, dst),
+            c == 114 -> push_esc(s, i, end, 13, dst),
+            c == 116 -> push_esc(s, i, end, 9, dst),
+            c == 117 -> esc_u(s, i + 1, end, dst),
+            _ -> fail_sb(dst)
+        }
+    }
+
+    machine push_esc(
+        s: @[u8],
+        i: u64,
+        end: u64,
+        b: u8,
+        dst: @mutable StrBuf
+    )
+        requires i < end && end <= s.length
+        terminates?
+    {
+        transition sbuf_push(dst, b) {
+            true -> walk(s, i + 1, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine esc_u(
+        s: @[u8],
+        i: u64,
+        end: u64,
+        dst: @mutable StrBuf
+    )
+        requires i <= end && end <= s.length
+        terminates?
+    {
+        esc_u_loop(s, i, end, 4, 0, dst);
+    }
+
+    machine esc_u_loop(
+        s: @[u8],
+        i: u64,
+        end: u64,
+        rem: u64,
+        acc: u64,
+        dst: @mutable StrBuf
+    )
+        requires i <= end && end <= s.length && rem <= 4 && acc <= 65535
+        terminates?
+    {
+        transition {
+            rem == 0 -> emit_cp(s, i, end, acc, dst),
+            i < end && acc <= 4095 -> esc_u_digit(s, i, end, rem, acc, dst),
+            _ -> fail_sb(dst)
+        }
+    }
+
+    machine esc_u_digit(
+        s: @[u8],
+        i: u64,
+        end: u64,
+        rem: u64,
+        acc: u64,
+        dst: @mutable StrBuf
+    )
+        requires i < end && end <= s.length && rem >= 1 && rem <= 4 && acc <= 4095
+        terminates?
+    {
+        let d: u64 = hex_val(s[i]);
+        transition d < 16 {
+            true -> esc_u_loop(s, i + 1, end, rem - 1, acc * 16 + d, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine emit_cp(
+        s: @[u8],
+        next_i: u64,
+        end: u64,
+        cp: u64,
+        dst: @mutable StrBuf
+    )
+        requires next_i <= end && end <= s.length && cp <= 65535
+        terminates?
+    {
+        transition {
+            cp < 128 -> emit_1(s, next_i, end, cp as u8, dst),
+            cp < 2048 -> emit_2(s, next_i, end, cp, dst),
+            _ -> emit_3(s, next_i, end, cp, dst)
+        }
+    }
+
+    machine emit_1(
+        s: @[u8],
+        next_i: u64,
+        end: u64,
+        b0: u8,
+        dst: @mutable StrBuf
+    )
+        requires next_i <= end && end <= s.length
+        terminates?
+    {
+        transition sbuf_push(dst, b0) {
+            true -> walk(s, next_i, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine emit_2(
+        s: @[u8],
+        next_i: u64,
+        end: u64,
+        cp: u64,
+        dst: @mutable StrBuf
+    )
+        requires next_i <= end && end <= s.length && cp < 2048
+        terminates?
+    {
+        let ok0: bool = sbuf_push(dst, (192 + (cp / 64)) as u8);
+        let ok1: bool = sbuf_push(dst, (128 + (cp % 64)) as u8);
+        transition ok0 && ok1 {
+            true -> walk(s, next_i, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine emit_3(
+        s: @[u8],
+        next_i: u64,
+        end: u64,
+        cp: u64,
+        dst: @mutable StrBuf
+    )
+        requires next_i <= end && end <= s.length && cp <= 65535
+        terminates?
+    {
+        let ok0: bool = sbuf_push(dst, (224 + (cp / 4096)) as u8);
+        let ok1: bool = sbuf_push(dst, (128 + ((cp / 64) % 64)) as u8);
+        let ok2: bool = sbuf_push(dst, (128 + (cp % 64)) as u8);
+        transition ok0 && ok1 && ok2 {
+            true -> walk(s, next_i, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+}
+
+// Parse a JSON value and determine Python-equivalent truthiness (`bool(val)`).
+public machine json_value_truthy(
+    s: @[u8],
+    pos: u64
+) -> TruthyRes
+    reaches none
+    requires pos <= s.length
+    ensures result.next <= s.length
+    terminates?
+{
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> start(s, p),
+        false -> (TruthyRes { ok: false, truthy: false, next: p })
+    }
+
+    machine start(
+        s: @[u8],
+        p: u64
+    ) -> TruthyRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let c: u8 = s[p];
+        transition {
+            c == 116 -> lit_bool(s, p, "true", true),
+            c == 102 -> lit_bool(s, p, "false", false),
+            c == 110 -> lit_bool(s, p, "null", false),
+            c == 34 -> str_val(s, p),
+            c == 91 -> container_val(s, p, 93),
+            c == 123 -> container_val(s, p, 125),
+            c == 45 || (c >= 48 && c <= 57) -> num_val(s, p),
+            _ -> (TruthyRes { ok: false, truthy: false, next: p })
+        }
+    }
+
+    machine lit_bool(
+        s: @[u8],
+        p: u64,
+        lit: @[u8],
+        t: bool
+    ) -> TruthyRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let r: |bud|::PosRes = |bud|::starts_lit(s, p, lit);
+        TruthyRes { ok: r.ok, truthy: t, next: r.next }
+    }
+
+    machine str_val(
+        s: @[u8],
+        p: u64
+    ) -> TruthyRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        TruthyRes { ok: sr.ok, truthy: sr.end > sr.start, next: sr.next }
+    }
+
+    machine container_val(
+        s: @[u8],
+        p: u64,
+        close_ch: u8
+    ) -> TruthyRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> check_nonempty(s, |bud|::skip_ws(s, p + 1), close_ch, vr.next),
+            false -> (TruthyRes { ok: false, truthy: false, next: vr.next })
+        }
+    }
+
+    machine check_nonempty(
+        s: @[u8],
+        inner: u64,
+        close_ch: u8,
+        next: u64
+    ) -> TruthyRes
+        requires inner <= s.length && next <= s.length
+        ensures result.next <= s.length
+    {
+        transition inner < s.length {
+            true -> (TruthyRes { ok: true, truthy: s[inner] != close_ch, next: next }),
+            false -> (TruthyRes { ok: false, truthy: false, next: next })
+        }
+    }
+
+    machine num_val(
+        s: @[u8],
+        p: u64
+    ) -> TruthyRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok && vr.next >= p {
+            true -> (TruthyRes { ok: true, truthy: has_nonzero(s, p, vr.next), next: vr.next }),
+            false -> (TruthyRes { ok: false, truthy: false, next: vr.next })
+        }
+    }
+
+    machine has_nonzero(
+        s: @[u8],
+        i: u64,
+        end: u64
+    ) -> bool
+        requires i <= end && end <= s.length
+        terminates?
+    {
+        transition i < end {
+            true -> step_nz(s, i, end),
+            false -> false
+        }
+    }
+
+    machine step_nz(
+        s: @[u8],
+        i: u64,
+        end: u64
+    ) -> bool
+        requires i < end && end <= s.length
+        terminates?
+    {
+        let c: u8 = s[i];
+        transition {
+            c == 101 || c == 69 -> false,
+            c >= 49 && c <= 57 -> true,
+            _ -> has_nonzero(s, i + 1, end)
+        }
+    }
+}
+
+// Validate `display_title`: 1..13 printable ASCII (0x20..0x7E) without outer spaces.
+machine valid_display_title(
+    s: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
+    transition s.length >= 1 && s.length <= 13 {
+        true -> check_ends(s),
+        false -> false
+    }
+    machine check_ends(
+        s: @[u8]
+    ) -> bool
+        requires s.length >= 1 && s.length <= 13
+        terminates?
+    {
+        transition s[0] != 32 && s[s.length - 1] != 32 {
+            true -> walk(s, 0),
+            false -> false
+        }
+    }
+    machine walk(
+        s: @[u8],
+        i: u64
+    ) -> bool
+        requires i <= s.length
+        terminates?
+    {
+        transition i < s.length {
+            true -> step(s, i),
+            false -> true
+        }
+    }
+    machine step(
+        s: @[u8],
+        i: u64
+    ) -> bool
+        requires i < s.length
+        terminates?
+    {
+        let c: u8 = s[i];
+        transition c >= 32 && c <= 126 {
+            true -> walk(s, i + 1),
+            false -> false
+        }
+    }
+}
+
+// Parse an optional `display_title` value (null or valid 1..13 printable ASCII string).
+public machine parse_display_title_val(
+    s: @[u8],
+    pos: u64
+) -> |bud|::PosRes
+    reaches none
+    requires pos <= s.length
+    ensures result.next <= s.length
+    terminates?
+{
+    let p: u64 = |bud|::skip_ws(s, pos);
+    let nr: |bud|::PosRes = |bud|::starts_lit(s, p, "null");
+    transition nr.ok {
+        true -> nr,
+        false -> parse_str(s, p)
+    }
+    machine parse_str(
+        s: @[u8],
+        p: u64
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> check_decoded(s, sr),
+            false -> (|bud|::PosRes { ok: false, next: sr.next })
+        }
+    }
+    machine check_decoded(
+        s: @[u8],
+        sr: |bud|::StrSpan
+    ) -> |bud|::PosRes
+        requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        mutable sb: StrBuf;
+        decode_json_str(s, sr.start, sr.end, @mutable sb);
+        let n: u64 = clamp_u64(sb.len, STR_CAP);
+        let ok: bool = sb.ok && valid_display_title(@sb.bytes[0..n]);
+        |bud|::PosRes { ok: ok, next: sr.next }
+    }
+}
+
+public machine is_store_resource_key(
+    k: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
+    |bud|::slice_eq(k, "argument") || |bud|::slice_eq(k, "framebuffer") || |bud|::slice_eq(k, "keyboard") || |bud|::slice_eq(k, "disk") || |bud|::slice_eq(
+        k,
+        "clock"
+    ) || |bud|::slice_eq(k, "private_pages") || |bud|::slice_eq(k, "shared_pages") || |bud|::slice_eq(k, "ipc_channels") || |bud|::slice_eq(k, "cpu_budget_us")
+}
+
+public machine is_exec_resource_key(
+    k: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
+    |bud|::slice_eq(k, "framebuffer") || |bud|::slice_eq(k, "keyboard") || |bud|::slice_eq(k, "disk") || |bud|::slice_eq(k, "clock") || |bud|::slice_eq(
+        k,
+        "private_pages"
+    ) || |bud|::slice_eq(k, "shared_pages") || |bud|::slice_eq(k, "ipc_channels") || |bud|::slice_eq(k, "cpu_budget_us")
+}
+
+// Find a named field inside a JSON object starting at `obj_pos`.
+// Returns `ok = true` with `next` pointing right after `:`.
+public machine find_obj_field(
+    s: @[u8],
+    obj_pos: u64,
+    want: @[u8]
+) -> |bud|::PosRes
+    reaches none
+    requires obj_pos <= s.length
+    ensures result.next <= s.length
+    terminates?
+{
+    let p: u64 = |bud|::skip_ws(s, obj_pos);
+    transition p < s.length {
+        true -> chk_open(s, p, want),
+        false -> (|bud|::PosRes { ok: false, next: 0 })
+    }
+    machine chk_open(
+        s: @[u8],
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 123 {
+            true -> start(s, |bud|::skip_ws(s, p + 1), want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine start(
+        s: @[u8],
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> chk_empty(s, p, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine chk_empty(
+        s: @[u8],
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 125 {
+            true -> (|bud|::PosRes { ok: false, next: 0 }),
+            false -> read_f(s, p, want)
+        }
+    }
+    machine read_f(
+        s: @[u8],
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine chk_c(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires ks <= ke && ke <= s.length && p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine ver_c(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires ks <= ke && ke <= s.length && p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 58 {
+            true -> chk_key(s, ks, ke, p + 1, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine chk_key(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires ks <= ke && ke <= s.length && p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition |bud|::slice_eq(@s[ks..ke], want) {
+            true -> (|bud|::PosRes { ok: true, next: p }),
+            false -> skip_v(s, p, want)
+        }
+    }
+    machine skip_v(
+        s: @[u8],
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, vr.next), want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine after_v(
+        s: @[u8],
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires p <= s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition p < s.length {
+            true -> sep_v(s, p, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine sep_v(
+        s: @[u8],
+        p: u64,
+        want: @[u8]
+    ) -> |bud|::PosRes
+        requires p < s.length
+        ensures result.next <= s.length
+        terminates?
+    {
+        transition s[p] == 44 {
+            true -> read_f(s, p + 1, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+}
+
+public machine root_is_object(
+    s: @[u8]
+) -> bool
+    reaches none
+    terminates?
+{
+    let p: u64 = |bud|::skip_ws(s, 0);
+    transition p < s.length {
+        true -> (s[p] == 123),
+        false -> false
+    }
+}
+
+// `--plan-programs`: validate `startup.programs` and emit TSV rows:
+//    `<index>\t<parent>\t<folder:0|1>\t<package-or-empty>\n`
+// =========================================================================

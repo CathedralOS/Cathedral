@@ -1,0 +1,261 @@
+use budgets.omg as bud;
+
+public const PLAN_OUT_CAP: u64 = 32768;
+
+public const PERR_OK: u64 = 0;
+
+public const PERR_JSON: u64 = 1;
+
+public const PERR_TITLE: u64 = 2;
+
+public const PERR_INSIDE: u64 = 3;
+
+public const PERR_STORE_RESOURCES: u64 = 4;
+
+public const PERR_REALM_PATH: u64 = 5;
+
+public const PERR_REALM_PARENT: u64 = 6;
+
+public const PERR_REALM_RESOURCES: u64 = 7;
+
+public const PERR_REALM_BOTH: u64 = 8;
+
+public const PERR_REALM_NO_DIR: u64 = 9;
+
+public const PERR_REALM_COPY: u64 = 10;
+
+public const PERR_INIT_PRIVATE: u64 = 11;
+
+public const PERR_INIT_SHARED: u64 = 12;
+
+public const PERR_GRANTS: u64 = 13;
+
+public const PERR_EXEC_RESOURCES: u64 = 14;
+
+public const PERR_EXEC_ARG: u64 = 15;
+
+public const PERR_LAUNCH_PRIVATE: u64 = 16;
+
+public const PERR_LAUNCH_SHARED: u64 = 17;
+
+public const PERR_LAUNCH_ARG: u64 = 18;
+
+public const PERR_OVERFLOW: u64 = 19;
+
+public const PERR_ENTRY: u64 = 20;
+
+public const PERR_BUDGET_BASE: u64 = 100;
+
+public data PlanOut {
+    bytes: [u8; 32768];
+    len: u64;
+    err: u64;
+    overflow: bool;
+}
+
+public machine pout_byte(
+    out: @mutable PlanOut,
+    b: u8
+)
+    reaches none
+{
+    let n: u64 = out.len;
+    transition n < PLAN_OUT_CAP {
+        true -> {
+            out.bytes[n] = b;
+            out.len = n + 1;
+        },
+        false -> {
+            out.overflow = true;
+        }
+    }
+}
+
+public machine pout_slice(
+    out: @mutable PlanOut,
+    s: @[u8]
+)
+    reaches none
+{
+    walk(out, s, 0);
+    machine walk(
+        out: @mutable PlanOut,
+        s: @[u8],
+        i: u64
+    )
+        requires i <= s.length
+        terminates by s.length - i
+    {
+        transition i < s.length {
+            true -> step(out, s, i),
+            false -> {}
+        }
+    }
+    machine step(
+        out: @mutable PlanOut,
+        s: @[u8],
+        i: u64
+    )
+        requires i < s.length
+        terminates by s.length - i
+    {
+        pout_byte(out, s[i]);
+        walk(out, s, i + 1)
+    }
+}
+
+public machine pout_u64(
+    out: @mutable PlanOut,
+    v: u64
+)
+    reaches none
+{
+    transition v == 0 {
+        true -> pout_byte(out, 48),
+        false -> {
+            mutable tmp: [u8; 24];
+            let n: u64 = fmt(v, @mutable tmp, 0, 24);
+            emit_rev(out, @tmp[..], n);
+        }
+    }
+    machine fmt(
+        cur: u64,
+        tmp: @mutable [u8; 24],
+        idx: u64,
+        fuel: u64
+    ) -> u64
+        requires idx <= 24
+        ensures result <= 24
+        terminates by fuel
+    {
+        transition fuel > 0 && cur > 0 && idx < 24 {
+            true -> step_fmt(cur, tmp, idx, fuel),
+            false -> idx
+        }
+    }
+    machine step_fmt(
+        cur: u64,
+        tmp: @mutable [u8; 24],
+        idx: u64,
+        fuel: u64
+    ) -> u64
+        requires idx < 24 && fuel > 0
+        ensures result <= 24
+        terminates by fuel
+    {
+        tmp[idx] = ((cur % 10) + 48) as u8;
+        fmt(cur / 10, tmp, idx + 1, fuel - 1)
+    }
+    machine emit_rev(
+        out: @mutable PlanOut,
+        tmp: @[u8],
+        n: u64
+    )
+        requires n <= tmp.length
+        terminates by n
+    {
+        transition n > 0 {
+            true -> step_rev(out, tmp, n),
+            false -> {}
+        }
+    }
+    machine step_rev(
+        out: @mutable PlanOut,
+        tmp: @[u8],
+        n: u64
+    )
+        requires n > 0 && n <= tmp.length
+        terminates by n
+    {
+        pout_byte(out, tmp[n - 1]);
+        emit_rev(out, tmp, n - 1)
+    }
+}
+
+// Return prefix length before trailing `/main.omg`, or 0 on invalid suffix.
+public machine pout_u64_list(
+    out: @mutable PlanOut,
+    vals: @[u64; 31],
+    cnt: u64
+)
+    reaches none
+    requires cnt <= 31
+    terminates?
+{
+    walk(out, vals, 0, cnt);
+    machine walk(
+        out: @mutable PlanOut,
+        vals: @[u64; 31],
+        i: u64,
+        cnt: u64
+    )
+        requires i <= cnt && cnt <= 31
+        terminates?
+    {
+        transition i < cnt {
+            true -> step(out, vals, i, cnt),
+            false -> {}
+        }
+    }
+    machine step(
+        out: @mutable PlanOut,
+        vals: @[u64; 31],
+        i: u64,
+        cnt: u64
+    )
+        requires i < cnt && cnt <= 31
+        terminates?
+    {
+        maybe_comma(out, i);
+        pout_u64(out, vals[i]);
+        walk(out, vals, i + 1, cnt);
+    }
+    machine maybe_comma(
+        out: @mutable PlanOut,
+        i: u64
+    ) {
+        transition i > 0 {
+            true -> pout_byte(out, 44),
+            false -> {}
+        }
+    }
+}
+
+public machine plan_err_message(
+    code: u64
+) -> @[u8]
+    reaches none
+{
+    transition code >= PERR_BUDGET_BASE {
+        true -> |bud|::err_message(code - PERR_BUDGET_BASE),
+        false -> local_msg(code)
+    }
+    machine local_msg(
+        c: u64
+    ) -> @[u8] {
+        transition c {
+            2 -> "display_title must be 1..13 printable ASCII characters without outer spaces",
+            3 -> "a program may only sit inside an earlier program",
+            4 -> "store programs carry code only; roles and resources are chosen at launch",
+            5 -> "realm program paths must be unique relative names",
+            6 -> "a realm program must follow its installed parent",
+            7 -> "realm programs carry code only; the owner grants resources",
+            8 -> "a realm entry is either a program or one directive",
+            9 -> "a realm entry without a package needs exactly one directive",
+            10 -> "a realm copy must name an earlier, different entry",
+            11 -> "initial private_pages must be an integer in 0..1024",
+            12 -> "initial shared_pages must be an integer in 0..16384",
+            13 -> "executable catalogue plus static launches must fit seven grants",
+            14 -> "catalogue executables carry code only; resources belong to process reservations",
+            15 -> "executable argument must be a u64",
+            16 -> "private_pages must be an integer in 0..1024",
+            17 -> "shared_pages must be an integer in 0..16384",
+            18 -> "launch argument must be a u64",
+            19 -> "profile planning output exceeded buffer capacity",
+            20 -> "each executable entry needs a package directory followed by /main.omg",
+            _ -> "invalid profile JSON"
+        }
+    }
+}
+
+// --- Self-tests for profile planning ---

@@ -382,9 +382,16 @@ build/host/resource-budgets/omega-program --plan-startup tools/boot/profiles/ome
 build/host/resource-budgets/omega-program --plan-entries tools/boot/profiles/omega-chooser.json
 ```
 
-Startup checks the budgets, including the combined seven-grant limit for
-catalogue executables and static launches. Entry planning resolves package
-directories. An executable entry must end with `/main.omg`.
+[Startup](../../../tools/boot/image/budgets/profile/startup.omg) checks the
+budgets, including the combined seven-grant limit for catalogue executables
+and [static launches](../../../tools/boot/image/budgets/profile/launch.omg).
+[Entry planning](../../../tools/boot/image/budgets/profile/entries.omg) resolves
+package directories. An executable entry must end with `/main.omg`.
+
+For installation issues, trace [stored programs](../../../tools/boot/image/budgets/profile/programs.omg)
+and [realm paths](../../../tools/boot/image/budgets/profile/realm.omg).
+All four planners use the same [output writer](../../../tools/boot/image/budgets/profile/output.omg)
+to produce the tab-separated records read by the image builder.
 
 For `smoke`, `launch_to_marker_ms` measures spawning the guest through the
 successful serial check. For QMP tests each boot emits three measurements.
