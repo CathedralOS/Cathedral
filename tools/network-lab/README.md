@@ -40,7 +40,30 @@ The [sample](../../source/distribution/lab/network/chat/chat.omg) exchanges fixe
 2. The provider checks both grants and returns a link-local flow handle. Chat exchanges a page tagged with that handle. A tag only correlates data with an active conversation. The broker checks the authenticated endpoint and charges its budget on every send.
 3. After withdrawal, the child observes `CHECK` and `OPEN` refusals over [guest IPC](../../source/platform/services/network/ipc/conversation.omg). The Matrix supplies a different binding. Chat opens it, sends a deliberately stale page, then sends the shorter greeting. The stale page must be rejected before the greeting can pass. Chat then sends `CLOSE`. The [CINE control check](control.omg) uses the same messages and dispatch on a scheduled pair.
 
-The [Matrix policy](../../source/distribution/lab/network/native/routes.omg) drives one serial conversation per dedicated channel. Each platform step accepts a control frame or a data page and can wait until a deadline. A reply must match the flow captured at intake, even if the provider has rebound the channel since then. The test tries a late completion from the previous flow as well as a stale inbound page. The Matrix loop bounds the number of steps and charges the provider clock. Its upstream exchange and the leaf's synchronous calls still need cancellation before use in a desktop event loop.
+The [Matrix policy](../../source/distribution/lab/network/native/routes.omg) drives one serial conversation per dedicated channel. Each platform step accepts a control frame or a data page and can wait until a deadline. A reply must match the flow captured at intake, even if the provider has rebound the channel since then. The test tries a late completion from the previous flow as well as a stale inbound page. The Matrix loop bounds the number of steps and charges the provider clock. The [client](../../source/distribution/lab/network/native/nested.omg) and the two relays now bound their waits as well.
+
+### Cancelling a guest exchange
+
+The two network lab profiles supply a clock to their supervisors. Chat
+also supplies clocks to the leaf and provider. Each process computes
+deadlines locally. The leaf uses one 10,000-tick deadline for its whole
+conversation. The Matrix reuses its own deadline when waiting upstream.
+No absolute timestamps cross a process boundary.
+
+The [page receiver](../../source/platform/services/network/ipc/page.omg)
+uses timed IPC before accepting a queued attachment. There is one receiver
+per channel. The upstream wait watches both its caller and the reply link.
+Closure or another caller request ends this serial exchange. Caller
+readiness takes priority if both are ready. On failure, the owner closes
+the dedicated channels and cancels outstanding children. A failed control
+call ends the conversation so a delayed reply cannot satisfy a later call.
+Stopping a wait cannot recall a frame already sent.
+
+The [Chat supervisor checks](../../source/distribution/lab/network/native/cancellation.omg)
+exercise silence, a timed-out OPEN and a cancellation racing a queued page.
+The failed waits clear the payload, and only the fixture drains the abandoned
+channels. The isolated DHCP profile has no shared-page grant. The normal
+desktop receives no network access.
 
 ## Verify the device without a peer
 

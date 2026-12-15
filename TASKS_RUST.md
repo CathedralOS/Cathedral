@@ -50,9 +50,13 @@ The paired run, nine Windows checks, isolated network-test, smoke,
 check-boundary, source layout (917 edges) and format-check passed.
 The Matrix now drives the platform's deadline-based provider step with
 a trusted clock. The paired run also rejects a late reply from the old
-flow after replacement. Before wiring a desktop permission, add
-cancellation to synchronous client and upstream work. The normal
-desktop has no ambient network access.
+flow after replacement. [Cancellation and deadline checks](tools/network-lab/README.md#cancelling-a-guest-exchange)
+now cover the Chat client and its upstream links. Both q35 versions
+passed the private-channel tests and paired exchange with a Linux CINE
+peer. Omitting the peer on QEMU 10.0.13 returned 16 after transmission.
+The isolated network test also passed without a shared-page grant.
+Desktop permission and remote identity remain separate decisions.
+The normal desktop has no ambient network access.
 The optional OpenSSL 3 memory-pair test passed TLS 1.3 delivery, empty
 trust store rejection and hostname rejection on Windows x64.
 IPv6 UDP and direct DNS A/AAAA codec checks pass on local fixtures.
