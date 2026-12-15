@@ -1,6 +1,6 @@
 # Third-party notices
 
-Cathedral preserves `MIT OR Apache-2.0` for translations of the seven pinned
+Cathedral preserves `MIT OR Apache-2.0` for translations of the pinned
 rust-osdev projects below. Either license may be selected by recipients. This
 record describes the upstream grants and the port lane; it does not assert
 that every listed project has already been translated. Each package's `PORT.md`
@@ -25,6 +25,9 @@ No Rust source vendor tree is included.
 | [virtio-spec-rs](https://github.com/rust-osdev/virtio-spec-rs/tree/ad565bd701e93fa47bc288d45701e1ae53ac3c12), `ad565bd701e93fa47bc288d45701e1ae53ac3c12` | `Cargo.toml`: `MIT OR Apache-2.0`; README and both root license files. | `MIT OR Apache-2.0`: [MIT](licenses/rust-osdev/virtio-spec-rs/LICENSE-MIT), [Apache-2.0](licenses/rust-osdev/virtio-spec-rs/LICENSE-APACHE). |
 | [uart_16550](https://github.com/rust-osdev/uart_16550/tree/653455f17e92c67a67e44b4c4b6eaba22411e57b), `653455f17e92c67a67e44b4c4b6eaba22411e57b` | `Cargo.toml`: `MIT OR Apache-2.0`; README and both root license files. | `MIT OR Apache-2.0`: [MIT](licenses/rust-osdev/uart_16550/LICENSE-MIT), [Apache-2.0](licenses/rust-osdev/uart_16550/LICENSE-APACHE). |
 | [pic8259](https://github.com/rust-osdev/pic8259/tree/136052bcbf081b9382fc3d72ba04b83b30f664b4), `136052bcbf081b9382fc3d72ba04b83b30f664b4` | `Cargo.toml`: `Apache-2.0/MIT`; README explicitly offers either at the recipient's option. No license text files in the pin; see [retained licensing and attribution excerpts](licenses/rust-osdev/pic8259/UPSTREAM-NOTICES.md). | `MIT OR Apache-2.0`: supplied [MIT](licenses/rust-osdev/pic8259/LICENSE-MIT), [Apache-2.0](licenses/rust-osdev/pic8259/LICENSE-APACHE) terms; their distinct provenance is recorded. |
+| [ps2-mouse](https://github.com/rust-osdev/ps2-mouse/tree/68803c8dba7c2008eb3b95c47452d51305227ff7), `68803c8dba7c2008eb3b95c47452d51305227ff7` | `Cargo.toml` declares `MIT/Apache-2.0` with both license texts. | [MIT](licenses/rust-osdev/ps2-mouse/LICENSE-MIT) or [Apache-2.0](licenses/rust-osdev/ps2-mouse/LICENSE-APACHE) |
+| [xhci](https://github.com/rust-osdev/xhci/tree/f2254c86d5ba12754259bf0ae483c6c8dc821aad), `f2254c86d5ba12754259bf0ae483c6c8dc821aad` | `Cargo.toml` declares `MIT OR Apache-2.0` with both license texts. | [MIT](licenses/rust-osdev/xhci/LICENSE-MIT) or [Apache-2.0](licenses/rust-osdev/xhci/LICENSE-APACHE) |
+| [vga](https://github.com/rust-osdev/vga/tree/b91c2286cbd06ac4b618420037e1951975518877), `b91c2286cbd06ac4b618420037e1951975518877` | `Cargo.toml` declares `MIT/Apache-2.0` with both license texts. | [MIT](licenses/rust-osdev/vga/LICENSE-MIT) or [Apache-2.0](licenses/rust-osdev/vga/LICENSE-APACHE) |
 
 The slash expressions above are retained as upstream evidence; the port records
 use the explicit `OR` spelling for the offered license choice. No project-level
@@ -38,6 +41,9 @@ contradiction to the queue's dual-license policy was found at these pins.
   [AUTHORS](licenses/rust-osdev/x86_64/AUTHORS) file and the additional
   [interrupt descriptor source notice](licenses/rust-osdev/x86_64/SOURCE-NOTICES.md)
   are retained.
+- ps2-mouse and vga list Ryan Kennedy as author. Both MIT texts credit
+  Philipp Oppermann (2018), Gerd Zellweger (2015) and The libcpu Developers (2015).
+- xhci retains `Copyright (c) 2021 Hiroki Tokunaga`.
 - acpi and pci_types: `Copyright (c) 2018 Isaac Woods`.
 - uart_16550: `Copyright (c) 2025 Philipp Schuster`.
 - virtio-spec-rs's MIT file contains no copyright header; it is preserved as
@@ -47,7 +53,7 @@ contradiction to the queue's dual-license policy was found at these pins.
   in its [notice record](licenses/rust-osdev/pic8259/UPSTREAM-NOTICES.md). Its
   pinned files contain no explicit copyright line.
 
-No file named `NOTICE` was found in any of the seven tracked upstream trees.
+No file named `NOTICE` was found in any of the tracked upstream trees.
 That does not remove the need to retain applicable notices embedded in files.
 In particular, acpi's `tests/pc-bios_acpi-dsdt.asl` contains an Intel ACPI
 Component Architecture disassembler header, including `Copyright (c) 2000 -
