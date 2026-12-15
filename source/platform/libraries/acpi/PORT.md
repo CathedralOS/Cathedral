@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 835
-translated, 34 omitted and 712 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 836
+translated, 34 omitted and 711 pending source anchors. The fixture inventory
 records 61 native translations, one Rust-only omission and four pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
@@ -586,6 +586,10 @@ The historical corpus covered 472 checked pairs, three constant pairs and 52 pin
 Integer followed by a described object now concatenates two width-sized Integers.
 The second is zero under the standard implicit hexadecimal conversion.
 Aggregate source counts are unchanged.
+
+[Pinned object replacement](aml/named-value-store.PORT.md#pinned-object-replacement)
+converts a detached byte snapshot into the destination type. Native checks
+cover all nine type pairs and failures before publication.
 
 [Atomic named-value Store](aml/named-value-store.PORT.md) admits existing direct Integer/String/Buffer destinations, prepares canonical conversion,
 and publishes only after success. All 305 whole-store checked pairs, three constant
