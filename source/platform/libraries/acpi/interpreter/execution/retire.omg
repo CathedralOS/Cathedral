@@ -26,6 +26,7 @@ use package_literals.omg;
 use package_size_terms.omg;
 use byte_literals.omg;
 use indexed_store.omg;
+use copy_object.omg;
 use relation_execution.omg;
 use match_execution.omg;
 use event_operations.omg;
@@ -87,9 +88,9 @@ public machine retire_operation(
                 |execution_model|::Target::Named { object_id } ->
                     match |named_field_store|::is_field(space, object_id) {
                         true -> |named_field_store|::retire(input, space, frame, object_id, operation.operands[0]),
-                        false -> copy(input, space, frame, operation.first_target, operation.operands[0], false)
+                        false -> store_value(input, space, frame, operation.first_target, operation.operands[0])
                     },
-                _ -> copy(input, space, frame, operation.first_target, operation.operands[0], false)
+                _ -> store_value(input, space, frame, operation.first_target, operation.operands[0])
             },
         0x93 -> |relation_execution|::retire(input, space, frame, operation, |integers|::Logical::Equal),
         0x94 -> |relation_execution|::retire(input, space, frame, operation, |integers|::Logical::Greater),
@@ -121,7 +122,7 @@ public machine retire_operation(
         0x88 -> |index_execution|::retire(input, space, frame, operation),
         0x9e -> mid_retirement(input, space, frame, operation),
         0x9c -> |to_string_execution|::retire(input, space, frame, operation.operands[0], operation.operands[1], operation.first_target),
-        0x9d -> copy(input, space, frame, operation.first_target, operation.operands[0], true),
+        0x9d -> |copy_object|::retire(input, space, frame, operation.first_target, operation.operands[0]),
         0x75 -> increment(input, space, frame, operation.opcode, operation.target_arity, operation.first_target, operation.second_target),
         0x76 -> increment(input, space, frame, operation.opcode, operation.target_arity, operation.first_target, operation.second_target),
         _ ->
@@ -302,39 +303,24 @@ public machine retire_operation(
         let result: |execution_model|::ExecutionOutcome = retire_branch(input, frame, opcode, body_end, parent_end, predicate, number);
         result
     }
-    machine copy(
+    machine store_value(
         input: @[u8; 1024],
         space: @mutable |model|::ObjectStore,
         frame: @mutable |execution_model|::Frame,
         target: |execution_model|::Target,
-        operand: |execution_model|::Operand,
-        is_copy: bool
+        operand: |execution_model|::Operand
     ) -> |execution_model|::ExecutionOutcome {
-        let result: |execution_model|::ExecutionOutcome = |generic_target_bridge|::write_generic_target(input, space, frame, target, operand, is_copy);
+        let result: |execution_model|::ExecutionOutcome = |generic_target_bridge|::write_generic_target(input, space, frame, target, operand, false);
         transition {
-            result == |execution_model|::ExecutionOutcome::Success -> copied(space, frame, target, operand, is_copy),
-            !is_copy && result == |execution_model|::ExecutionOutcome::UnresolvedRegion && (frame.field_operand in |execution_model|::FieldOperand::Store || frame.field_operand in |execution_model|::FieldOperand::BytesStore) -> {
+            result == |execution_model|::ExecutionOutcome::Success -> stored(space, frame, target, operand),
+            result == |execution_model|::ExecutionOutcome::UnresolvedRegion && (frame.field_operand in |execution_model|::FieldOperand::Store || frame.field_operand in |execution_model|::FieldOperand::BytesStore) -> {
                 frame.field_value_resume = |execution_model|::FieldValueResume::Stored { source: operand };
                 result
             },
             _ -> result
         }
     }
-    // ACPI 6.6 19.6.132: Store's expression result is the data written. Named
-    // implicit conversion may change its type; CopyObject still contributes the
-    // copied source. Arithmetic operators retain their own result contracts.
-    machine copied(
-        space: @|model|::ObjectStore,
-        frame: @mutable |execution_model|::Frame,
-        target: |execution_model|::Target,
-        operand: |execution_model|::Operand,
-        is_copy: bool
-    ) -> |execution_model|::ExecutionOutcome {
-        transition is_copy {
-            true -> contribute(frame, operand),
-            _ -> stored(space, frame, target, operand)
-        }
-    }
+    // Store contributes the converted data written to a named destination.
     machine stored(
         space: @|model|::ObjectStore,
         frame: @mutable |execution_model|::Frame,
