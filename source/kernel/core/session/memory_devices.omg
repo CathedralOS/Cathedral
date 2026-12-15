@@ -5,11 +5,14 @@ use {cathedral_kernel_contracts}/user.omg;
 use {cathedral_kernel_contracts}/memory.omg as kmem;
 use {cathedral_kernel_contracts}/framebuffer.omg as kfb;
 use {cathedral_core_scheduler}/scheduler.omg as sch;
-use {cathedral_core_user_tasks}/clock.omg;
-use {cathedral_core_user_tasks}/devices.omg;
-use {cathedral_core_user_tasks}/pending.omg as pend;
-use {cathedral_core_user_tasks}/queue.omg;
-use {cathedral_core_user_tasks}/regions.omg;
+use {cathedral_core_user_tasks}/scheduling/clock.omg;
+use {cathedral_core_user_tasks}/io/devices.omg;
+use {cathedral_core_user_tasks}/scheduling/pending.omg as pend;
+use {cathedral_core_user_tasks}/io/queue.omg;
+use {cathedral_core_user_tasks}/memory/page_objects.omg;
+use {cathedral_core_user_tasks}/memory/regions.omg;
+use {cathedral_core_user_tasks}/memory/mappings.omg;
+use {cathedral_core_user_tasks}/memory/readers.omg;
 use session.omg as sess;
 use virtualization.omg as view;
 use ipc_ops.omg as iops;
@@ -70,7 +73,7 @@ public machine session_memory_op(
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        transition |regions|::regions_private_mapping(@s.regions, slot, handle) {
+        transition |page_objects|::regions_private_mapping(@s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |regions|::RegionIndexOutcome::Ok { index } -> slot_addr_checked(index)
         }
@@ -82,7 +85,7 @@ public machine session_memory_op(
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        transition |regions|::regions_access(@s.regions, slot, handle) {
+        transition |page_objects|::regions_access(@s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |regions|::RegionIndexOutcome::Ok { index } -> read_mapped(s, slot, handle)
         }
@@ -93,7 +96,7 @@ public machine session_memory_op(
         ) -> |sess|::SyscallOutcome
             reaches none
         {
-            transition |regions|::regions_mapped(@s.regions, task, handle) {
+            transition |mappings|::regions_mapped(@s.regions, task, handle) {
                 |regions|::MappedOutcome::Err { code } -> |sess|::syscall_err(code),
                 |regions|::MappedOutcome::None -> |sess|::syscall_err(|user|::BAD_ADDRESS),
                 |regions|::MappedOutcome::Some { slot } -> slot_addr_checked(slot)
@@ -107,7 +110,7 @@ public machine session_memory_op(
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        transition |regions|::regions_access(@s.regions, slot, handle) {
+        transition |page_objects|::regions_access(@s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |regions|::RegionIndexOutcome::Ok { index } -> get_pages(s, index)
         }
@@ -139,7 +142,7 @@ public machine session_memory_op(
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        transition |regions|::regions_share_mutable(@mutable s.regions, slot, handle) {
+        transition |readers|::regions_share_mutable(@mutable s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Ok { index } -> |sess|::syscall_ok(0u64, |sch|::Event::Continue),
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code)
         }
@@ -154,7 +157,7 @@ public machine session_memory_op(
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition |regions|::regions_access(@s.regions, slot, handle) {
+        transition |page_objects|::regions_access(@s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |regions|::RegionIndexOutcome::Ok { index } -> check_idx(s, slot, number, handle, index, is_mutable)
         }
@@ -205,7 +208,7 @@ public machine session_memory_op(
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            transition |regions|::regions_mapped(@s.regions, slot, handle) {
+            transition |mappings|::regions_mapped(@s.regions, slot, handle) {
                 |regions|::MappedOutcome::Err { code } -> |sess|::syscall_err(code),
                 |regions|::MappedOutcome::Some { slot as mslot } -> slot_addr_checked(mslot),
                 |regions|::MappedOutcome::None -> enqueue_mem(s, slot, number, handle, 0u64)
@@ -1070,8 +1073,7 @@ public machine session_device_interrupts(
     let owners: u32 = |devices|::devices_owners(@s.devices);
     transition device_mask != 0 && owners != 0 {
         true -> scan(s, owners, device_mask, 0),
-        false -> {
-        }
+        false -> {}
     }
     machine scan(
         s: @mutable |sess|::Session,

@@ -14,7 +14,7 @@ The [UEFI handoff](boot.md) explains which state survives firmware exit.
 | If you came from | Follow |
 | --- | --- |
 | A task making a call | [ABI](#kernel-contracts) → [trap entry](../../../source/kernel/boot/uefi/runtime/interrupts/traps.omg) → [runtime](runtime.md) |
-| A process launch | [Image admission](../../../source/kernel/core/user_tasks/program.omg) → [task policy](core.md#kernel-core-user-task-policy) |
+| A process launch | [Image admission](../../../source/kernel/core/user_tasks/admission/program.omg) → [task policy](core.md#kernel-core-user-task-policy) |
 | An authority or scheduling question | [Core](core.md#shared-kernel-mechanisms) separates shared policy from CPU state |
 | A CPU or board operation | [Architecture](machines.md#machine-mechanisms) selects the machine mechanisms |
 

@@ -17,7 +17,7 @@ For a single resource follow its owner directly.
 - [User tasks](#kernel-core-user-task-policy) own program geometry, account funding,
   device grants and supervision. [Kernel tasks](resources.md#kernel-tasks) run
   under a separate execution model.
-- [Memory](resources.md#kernel-core-memory) accounts for frames. [Regions](../../../source/kernel/core/user_tasks/regions.omg)
+- [Memory](resources.md#kernel-core-memory) accounts for frames. [Regions](../../../source/kernel/core/user_tasks/memory/regions.omg)
   track mappings and page ownership.
 - [IPC](resources.md#kernel-core-capability-ipc) handles messages and endpoint lifetimes.
   [Notifications](resources.md#kernel-core-notifications) signal work without carrying a message.
@@ -46,25 +46,29 @@ The session coordinates several resources without allocating memory.
 
 [Source](../../../source/kernel/core/user_tasks/)
 
-[Program admission](../../../source/kernel/core/user_tasks/program.omg) selects the x86-64 decoder by magic.
+[Program admission](../../../source/kernel/core/user_tasks/admission/program.omg) selects the x86-64 decoder by magic.
 The [native executable contract](../../spec/execution/executables.md)
 defines the image requirements shared by the kernel and foreign hosts.
 
-These policies operate on explicit task state.
+### Follow a task
 
-- [geometry.omg](../../../source/kernel/core/user_tasks/geometry.omg) owns the common program, region and result types. Both decoders check disjoint mappings, writable versus executable access, stack bounds and a file-backed entry point here.
-- [CTHIMG01](../../../source/kernel/contracts/executable.omg) supplies the fixed region layout and logical file extent to the loader and platform reader.
-- [elf.omg](../../../source/kernel/core/user_tasks/elf.omg) decodes transitional ELF64 `ET_EXEC` images, including the non-executable `PT_GNU_STACK` size.
-- `devices.omg`: caller-local device register rights and single-IRQ arm/wait/interrupt/readiness/close state machine.
-- `funding.omg`: conserved hierarchical physical-frame funding accounts.
-- `pool.omg`: process-slot pool (`Pool`) and per-task executable grants (`Executables`).
-- `supervision.omg`: launch authority, async admission receipts, recursive loan delegation, and child lifecycle state machine.
-- `pending.omg`: fixed deferred-work sets with ordered cleanup draining, rotating admission/memory dispatch, and boot-return policy.
-- `waits.omg`: waiter subscription registry with wrap-safe deadlines and wave batching (`Readiness` before `Receive`).
-- `regions.omg`: page-object ownership, private/sealed/shared-mutable lifetimes, read-grant escrow, and virtual mapping slots.
-- `resources.omg`: atomic resource subdivision (`resources_assign`) and five-family live growth (`resources_grow`) over `Ipc`, `Regions`, `Funding`, and `Pool`.
-- `clock.omg`: monotonic clock read authority (`Clock`) and wrap-safe half-cycle deadline checks (`deadline_valid`, `deadline_reached`, `deadline_timed_out`).
-- `queue.omg`: 64-entry tagged raw device byte ring (`ByteQueue`) with sticky stream-loss flag (`KEYBOARD_LOST`).
-- `telemetry.omg`: 34-phase inclusive kernel timing counters (`Timing`) and wait-to-selection latency records (`WaitObservations`).
-- `retirement.omg`: coalesced executable-ref cleanup (`retirement_settle`), IPC escrow retirement (`retirement_escrow_step`), `FRAME_BATCH = 8` frame reclamation (`retirement_release_step`), and `SCAN_BATCH = 32` dead-task closing (`retirement_closing_step`).
-- `region_slots.omg`: allocation-free user address-space ledger and guarded slot geometry (`RegionLedger`, `ledger_map_region`, `ledger_seal_region`, `ledger_unmap_region`, `ledger_page_writable`), matching `address_space/{regions.rs,regions_test.rs}`.
+| Decision | Entry | Related policy |
+| --- | --- | --- |
+| Can this image run? | [Program decoder](../../../source/kernel/core/user_tasks/admission/program.omg) | [ELF64](../../../source/kernel/core/user_tasks/admission/elf.omg) and [shared geometry](../../../source/kernel/core/user_tasks/admission/geometry.omg) check mapping bounds, stack layout and writable versus executable access. [CTHIMG01](../../../source/kernel/contracts/executable.omg) defines the native layout. |
+| Who may launch it? | [Supervision](../../../source/kernel/core/user_tasks/supervision.omg) | [Process slots and executable grants](../../../source/kernel/core/user_tasks/capacity/pool.omg) back admission and child loans. |
+| Who pays for it? | [Resource subdivision](../../../source/kernel/core/user_tasks/capacity/resources.omg) | [Funding](../../../source/kernel/core/user_tasks/capacity/funding.omg) conserves physical frame accounts across the hierarchy. |
+| When can it run again? | [Wait subscriptions](../../../source/kernel/core/user_tasks/scheduling/waits.omg) | [Clock](../../../source/kernel/core/user_tasks/scheduling/clock.omg) checks deadlines. [Pending work](../../../source/kernel/core/user_tasks/scheduling/pending.omg) orders cleanup and rotates admission and memory work. [Telemetry](../../../source/kernel/core/user_tasks/scheduling/telemetry.omg) records wait latency. |
+| Can it drive a device? | [Register and interrupt rights](../../../source/kernel/core/user_tasks/io/devices.omg) | The [byte queue](../../../source/kernel/core/user_tasks/io/queue.omg) records input loss until the receiver observes it. |
+| What remains after exit? | [Retirement](../../../source/kernel/core/user_tasks/retirement.omg) | Settle executable references and IPC escrow, then reclaim frames and close dead tasks in bounded batches. |
+
+### Page objects
+
+Start with [region state and charges](../../../source/kernel/core/user_tasks/memory/regions.omg).
+[Object lifetime](../../../source/kernel/core/user_tasks/memory/page_objects.omg) covers allocation, access,
+transfer and close. [Reader grants](../../../source/kernel/core/user_tasks/memory/readers.omg) cover freezing,
+sharing, reservation, publication and release. [Connector installation](../../../source/kernel/core/user_tasks/memory/connectors.omg)
+validates both directions before changing either side.
+
+[Mapping policy](../../../source/kernel/core/user_tasks/memory/mappings.omg) decides which virtual slot a task can use.
+The [address-space ledger](../../../source/kernel/core/user_tasks/memory/region_slots.omg) tracks the backing pages
+and guards each mapping, seal and unmap.

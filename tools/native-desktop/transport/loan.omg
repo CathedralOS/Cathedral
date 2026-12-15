@@ -2,7 +2,9 @@
 // page to the kernel region for that transfer. The receiver can copy from
 // it only with the published read handle obtained in its own IPC packet.
 // This is a linked adapter. It does not expose host addresses to tasks.
-use {user_tasks}/regions.omg;
+use {user_tasks}/memory/regions.omg;
+use {user_tasks}/memory/page_objects.omg;
+use {user_tasks}/memory/readers.omg;
 use {omega}/language/core/math/nat.omg;
 
 public data Record {
@@ -19,7 +21,7 @@ public data Page {
 
 public machine prepare(r: @mutable |regions|::Regions, page: @mutable Page, task: u64, bytes: @mutable [u8], length: u64) -> bool {
     transition length > 0 && length <= bytes.length && bytes.length <= 4096 {
-        true -> match |regions|::regions_allocate(r, task, 1) {
+        true -> match |page_objects|::regions_allocate(r, task, 1) {
             |regions|::RegionIndexOutcome::Ok { index } -> fill(r, page, task, bytes, length, index),
             _ -> false
         },
@@ -29,11 +31,11 @@ public machine prepare(r: @mutable |regions|::Regions, page: @mutable Page, task
         transition allocated < |regions|::MAX_REGIONS {
             true -> {
                 page.owner = task;
-                page.handle = |regions|::regions_handle(r, task, allocated);
+                page.handle = |page_objects|::regions_handle(r, task, allocated);
                 page.object = allocated;
                 page.length = length;
                 stage(page, bytes, 0);
-                transition |regions|::regions_freeze(r, task, page.handle) {
+                transition |readers|::regions_freeze(r, task, page.handle) {
                     |regions|::RegionIndexOutcome::Ok { index } -> (page.object == index),
                     _ -> (false)
                 }
@@ -55,7 +57,7 @@ public machine prepare(r: @mutable |regions|::Regions, page: @mutable Page, task
 }
 
 public machine consume(r: @mutable |regions|::Regions, page: @Page, task: u64, handle: u64, bytes: @mutable [u8]) -> bool {
-    transition |regions|::regions_access(r, task, handle) {
+    transition |page_objects|::regions_access(r, task, handle) {
         |regions|::RegionIndexOutcome::Ok { index } -> match index == page.object && task != page.owner && handle != 0 && page.length <= bytes.length && bytes.length <= 4096 {
             true -> read(r, page, task, handle, bytes),
             false -> false
@@ -66,7 +68,7 @@ public machine consume(r: @mutable |regions|::Regions, page: @Page, task: u64, h
         transition |regions|::regions_read_slot(r, task, handle) {
             |regions|::RegionIndexOutcome::Ok { index } -> {
                 copy_bytes(page, bytes, 0);
-                transition |regions|::regions_drop_read(r, index) {
+                transition |readers|::regions_drop_read(r, index) {
                     |regions|::DropReadOutcome::Some { object } -> (object == page.object),
                     _ -> (false)
                 }
@@ -87,7 +89,7 @@ public machine consume(r: @mutable |regions|::Regions, page: @Page, task: u64, h
 }
 
 public machine release(r: @mutable |regions|::Regions, page: @Page) -> bool {
-    transition |regions|::regions_release(r, page.owner, page.handle) {
+    transition |page_objects|::regions_release(r, page.owner, page.handle) {
         |regions|::RegionIndexOutcome::Ok { index } -> match index == page.object && index < |regions|::MAX_REGIONS {
             true -> !|regions|::region_live(r.entries[index]),
             false -> false

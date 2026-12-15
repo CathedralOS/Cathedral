@@ -1,0 +1,241 @@
+use {cathedral_kernel_contracts}/user.omg;
+use memory/regions.omg;
+use memory/page_objects.omg;
+
+public machine regions_mapped(
+    r: @|regions|::Regions,
+    task: u64,
+    name: u64
+) -> |regions|::MappedOutcome
+    reaches none
+{
+    transition |regions|::regions_read_slot(r, task, name) {
+        |regions|::RegionIndexOutcome::Ok { index } -> read_map(r, index),
+        |regions|::RegionIndexOutcome::Err { code } -> check_entry(r, task, name)
+    }
+    machine read_map(
+        r: @|regions|::Regions,
+        slot: u64
+    ) -> |regions|::MappedOutcome
+        reaches none
+    {
+        transition slot < |regions|::MAX_READ_HANDLES {
+            true -> get_rm(r, slot),
+            _ -> (|regions|::MappedOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+    machine get_rm(
+        r: @|regions|::Regions,
+        slot: u64
+    ) -> |regions|::MappedOutcome
+        requires slot < |regions|::MAX_READ_HANDLES
+        reaches none
+    {
+        let rg: |regions|::ReadGrant = r.reads[slot];
+        transition rg.has_mapping {
+            true -> (|regions|::MappedOutcome::Some { slot: rg.mapping }),
+            _ -> (|regions|::MappedOutcome::None)
+        }
+    }
+    machine check_entry(
+        r: @|regions|::Regions,
+        task: u64,
+        name: u64
+    ) -> |regions|::MappedOutcome
+        reaches none
+    {
+        transition |page_objects|::regions_access(r, task, name) {
+            |regions|::RegionIndexOutcome::Err { code } -> (|regions|::MappedOutcome::Err { code: code }),
+            |regions|::RegionIndexOutcome::Ok { index } -> check_eb(r, task, index)
+        }
+    }
+    machine check_eb(
+        r: @|regions|::Regions,
+        task: u64,
+        index: u64
+    ) -> |regions|::MappedOutcome
+        reaches none
+    {
+        transition index < |regions|::MAX_REGIONS {
+            true -> read_em(r, task, index),
+            _ -> (|regions|::MappedOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+    machine read_em(
+        r: @|regions|::Regions,
+        task: u64,
+        index: u64
+    ) -> |regions|::MappedOutcome
+        requires index < |regions|::MAX_REGIONS
+        reaches none
+    {
+        let reg: |regions|::Region = r.entries[index];
+        transition {
+            reg.has_owner && reg.owner == task && reg.owner_mapped -> (|regions|::MappedOutcome::Some { slot: reg.owner_slot }),
+            reg.has_owner && reg.owner == task -> (|regions|::MappedOutcome::None),
+            _ -> (|regions|::MappedOutcome::Some { slot: reg.reader_slot })
+        }
+    }
+}
+
+public machine regions_prepare_mapping(
+    r: @|regions|::Regions,
+    task: u64,
+    name: u64
+) -> |regions|::RegionPairOutcome
+    reaches none
+{
+    transition |page_objects|::regions_access(r, task, name) {
+        |regions|::RegionIndexOutcome::Err { code } -> (|regions|::RegionPairOutcome::Err { code: code }),
+        |regions|::RegionIndexOutcome::Ok { index } -> check_obj(r, task, name, index)
+    }
+    machine check_obj(
+        r: @|regions|::Regions,
+        task: u64,
+        name: u64,
+        obj: u64
+    ) -> |regions|::RegionPairOutcome
+        reaches none
+    {
+        transition obj < |regions|::MAX_REGIONS {
+            true -> validate(r, task, name, obj),
+            _ -> (|regions|::RegionPairOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+    machine validate(
+        r: @|regions|::Regions,
+        task: u64,
+        name: u64,
+        obj: u64
+    ) -> |regions|::RegionPairOutcome
+        requires obj < |regions|::MAX_REGIONS
+        reaches none
+    {
+        let reg: |regions|::Region = r.entries[obj];
+        let excl_write: bool = |regions|::regions_read_is_writable(r, task, name);
+        transition !reg.sealed && !reg.shared_mutable && !excl_write {
+            true -> (|regions|::RegionPairOutcome::Err { code: |user|::DENIED }),
+            _ -> check_unmapped(r, task, name, obj, reg.owner_slot)
+        }
+    }
+    machine check_unmapped(
+        r: @|regions|::Regions,
+        task: u64,
+        name: u64,
+        obj: u64,
+        owner_slot: u64
+    ) -> |regions|::RegionPairOutcome
+        reaches none
+    {
+        transition regions_mapped(r, task, name) {
+            |regions|::MappedOutcome::Err { code } -> (|regions|::RegionPairOutcome::Err { code: code }),
+            |regions|::MappedOutcome::Some { slot } -> (|regions|::RegionPairOutcome::Err { code: |user|::BUSY }),
+            |regions|::MappedOutcome::None -> pick_slot(r, task, name, obj, owner_slot)
+        }
+    }
+    machine pick_slot(
+        r: @|regions|::Regions,
+        task: u64,
+        name: u64,
+        obj: u64,
+        owner_slot: u64
+    ) -> |regions|::RegionPairOutcome
+        reaches none
+    {
+        transition |regions|::regions_read_slot(r, task, name) {
+            |regions|::RegionIndexOutcome::Ok { index } -> alloc_shared(r, task, obj),
+            |regions|::RegionIndexOutcome::Err { code } -> (|regions|::RegionPairOutcome::Ok { object: obj, slot: owner_slot })
+        }
+    }
+    machine alloc_shared(
+        r: @|regions|::Regions,
+        task: u64,
+        obj: u64
+    ) -> |regions|::RegionPairOutcome
+        reaches none
+    {
+        transition |page_objects|::vacant_mapping(r, task) {
+            |regions|::RegionIndexOutcome::Err { code } -> (|regions|::RegionPairOutcome::Err { code: code }),
+            |regions|::RegionIndexOutcome::Ok { index } -> (|regions|::RegionPairOutcome::Ok { object: obj, slot: index })
+        }
+    }
+}
+
+public machine regions_set_mapping(
+    r: @mutable |regions|::Regions,
+    task: u64,
+    name: u64,
+    has_mapping: bool,
+    mapping: u64
+)
+    reaches none
+{
+    transition |regions|::regions_read_slot(r, task, name) {
+        |regions|::RegionIndexOutcome::Ok { index } -> set_read(r, index, has_mapping, mapping),
+        |regions|::RegionIndexOutcome::Err { code } -> set_owner(r, task, name, has_mapping)
+    }
+    machine set_read(
+        r: @mutable |regions|::Regions,
+        slot: u64,
+        has_m: bool,
+        mapping: u64
+    )
+        reaches none
+    {
+        transition slot < |regions|::MAX_READ_HANDLES {
+            true -> write_r(r, slot, has_m, mapping),
+            _ -> done()
+        }
+    }
+    machine write_r(
+        r: @mutable |regions|::Regions,
+        slot: u64,
+        has_m: bool,
+        mapping: u64
+    )
+        requires slot < |regions|::MAX_READ_HANDLES
+        reaches none
+    {
+        r.reads[slot].has_mapping = has_m;
+        r.reads[slot].mapping = mapping;
+    }
+    machine set_owner(
+        r: @mutable |regions|::Regions,
+        task: u64,
+        name: u64,
+        has_m: bool
+    )
+        reaches none
+    {
+        transition |page_objects|::regions_access(r, task, name) {
+            |regions|::RegionIndexOutcome::Ok { index } -> write_o(r, index, has_m),
+            _ -> done()
+        }
+    }
+    machine write_o(
+        r: @mutable |regions|::Regions,
+        obj: u64,
+        has_m: bool
+    )
+        reaches none
+    {
+        transition obj < |regions|::MAX_REGIONS {
+            true -> commit_o(r, obj, has_m),
+            _ -> done()
+        }
+    }
+    machine commit_o(
+        r: @mutable |regions|::Regions,
+        obj: u64,
+        has_m: bool
+    )
+        requires obj < |regions|::MAX_REGIONS
+        reaches none
+    {
+        r.entries[obj].owner_mapped = has_m;
+    }
+    machine done()
+        reaches none
+    {
+    }
+}

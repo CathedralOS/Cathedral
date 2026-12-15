@@ -1,5 +1,11 @@
 # Cathedral OS tasks and handoff
 
+[Kernel task policy](wiki/architecture/kernel/core.md#follow-a-task) now separates
+admission, capacity, device I/O, scheduling and page-object policy. With
+alpha.5, hosted session replay passed in Psi and native code. The native
+desktop suite and ELF trimmer and linker checks passed. The rebuilt kernel
+passed smoke, shared-ipc-test, budget-test and both matrix-desktop-test boots.
+
 The [storage request guide](wiki/architecture/platform/storage.md#follow-a-storage-request)
 traces publication through watch capture and commit. The alpha.5 native build,
 batch-test, deletion-test, watch-test and matrix-storage-test passed, including
@@ -710,8 +716,8 @@ service declaration and fixed passive icon and title slots. Use
 for a single app. The Omega user linker writes `program.cxe` directly
 from the three objects via LLD. Omega can still use ELF internally.
 The [packager](tools/elf-trim/README.md#build-a-cathedral-image) can add
-artwork to a CXE or convert a transitional ELF. The [decoder](source/kernel/core/user_tasks/program.omg)
-and [image checks](source/kernel/core/user_tasks/geometry.omg) are shared
+artwork to a CXE or convert a transitional ELF. The [decoder](source/kernel/core/user_tasks/admission/program.omg)
+and [image checks](source/kernel/core/user_tasks/admission/geometry.omg) are shared
 by CINE and kernel startup. The [declaration reader](source/platform/contracts/imports/image.omg)
 uses the same header contract for bounded reads. Keep ELF support during
 the migration. The interactive profile now packages nine application
