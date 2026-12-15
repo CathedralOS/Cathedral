@@ -133,7 +133,7 @@ New live kernel subsystems exercised on real QEMU/OVMF:
 
 - [task_state.omg](../../source/kernel/arch/isa/x86_64/interrupts/task_state.omg),
   [selectors.omg](../../source/kernel/arch/isa/x86_64/interrupts/selectors.omg),
-  and [registrar.omg](../../source/kernel/boot/uefi/interrupts/registrar.omg):
+  and [registrar.omg](../../source/kernel/boot/uefi/runtime/interrupts/registrar.omg):
   expanded `TaskStateStorage.gdt` from 5 to 7 entries (`[u64; 7]`, GDTR limit 55),
   installing live Ring-3 code (`0x2b` = `0x00AFFB000000FFFF`) and Ring-3 data
   (`0x33` = `0x00CFF3000000FFFF`) descriptors alongside kernel `0x08`/`0x10` and

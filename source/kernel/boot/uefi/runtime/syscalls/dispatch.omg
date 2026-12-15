@@ -1,0 +1,78 @@
+use devices/firmware_snapshot.omg;
+use devices/ac97_hw.omg as ac97;
+use execution/address_space.omg as aspace;
+use execution/runtime_state.omg as rstate;
+use devices/virtio_input.omg as vdrv;
+use {core_session}/memory_devices.omg as mdev;
+use {core_session}/session.omg as sess;
+use {core_session}/traps.omg as straps;
+use {kernel_contracts}/user.omg;
+use {omega}/language/core/hardware/assembly.omg;
+use syscalls/result.omg as result_ops;
+use syscalls/admission.omg as admission_ops;
+use syscalls/resources.omg as resources_ops;
+use syscalls/notifications.omg as notifications_ops;
+use syscalls/write.omg as write_ops;
+use syscalls/ipc.omg as ipc_ops;
+use syscalls/devices.omg as devices_ops;
+use syscalls/time.omg as time_ops;
+use syscalls/tasks.omg as tasks_ops;
+
+public machine dispatch_syscall(
+    s: @mutable |sess|::Session,
+    pool: @mutable [u8],
+    pool_base: u64,
+    region_table_frame: u64,
+    pml4: u64,
+    slot: u64,
+    num: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    now: u64,
+    now_us: u64,
+    com2_irq_armed: @mutable bool,
+    virtio_vq_frame: u64,
+    snapshot: @|firmware_snapshot|::Snapshot,
+    virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+    ac97_drv: @mutable |ac97|::Ac97Driver,
+    empty_w: @|sess|::ReadinessWait
+) -> |result_ops|::SyscallDispatchResult
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+        && pml4 < |aspace|::RAM_POOL_FRAMES
+        && slot < 31u64
+    reaches |assembly|::PortIo
+{
+    transition |straps|::classify_syscall(num) {
+        |straps|::SyscallFamily::Admission -> |admission_ops|::handle(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now_us),
+        |straps|::SyscallFamily::Resources -> |resources_ops|::handle(s, pool, pool_base, pml4, slot, num, a0, a1, a2),
+        |straps|::SyscallFamily::Notifications -> |notifications_ops|::handle(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
+        |straps|::SyscallFamily::Diagnostics -> |write_ops|::handle(s, pool, pool_base, pml4, slot, a0, a1),
+        |straps|::SyscallFamily::Ipc -> |ipc_ops|::handle(s, pool, pool_base, pml4, slot, num, a0, a1, a2, empty_w, now),
+        |straps|::SyscallFamily::Devices ->
+            |devices_ops|::handle(
+                s,
+                pool,
+                pool_base,
+                region_table_frame,
+                pml4,
+                slot,
+                num,
+                a0,
+                a1,
+                a2,
+                now,
+                com2_irq_armed,
+                virtio_vq_frame,
+                snapshot,
+                virtio_drv,
+                ac97_drv
+            ),
+        |straps|::SyscallFamily::Time -> |time_ops|::handle(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now, now_us),
+        |straps|::SyscallFamily::Tasks -> |tasks_ops|::handle(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
+        |straps|::SyscallFamily::Memory -> |result_ops|::from_outcome(|mdev|::session_memory_op(s, slot, num, a0, a1, a2), 0u64),
+        |straps|::SyscallFamily::Unknown -> |result_ops|::dispatch_err(|user|::UNKNOWN)
+    }
+}

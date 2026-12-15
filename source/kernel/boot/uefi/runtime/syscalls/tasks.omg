@@ -1,0 +1,146 @@
+use execution/address_space.omg as aspace;
+use {core_session}/session.omg as sess;
+use {core_session}/tasks.omg as stasks;
+use {kernel_contracts}/user.omg;
+use syscalls/result.omg as result_ops;
+
+public machine handle(
+    s: @mutable |sess|::Session,
+    pool: @[u8],
+    pool_base: u64,
+    pml4: u64,
+    slot: u64,
+    num: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    now: u64
+) -> |result_ops|::SyscallDispatchResult
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+    reaches none
+{
+    let def_req: |stasks|::SpawnRequest = |stasks|::empty_spawn_request(a1);
+    transition {
+        num == |user|::TASK_ENVIRONMENT ->
+            |result_ops|::from_outcome(
+                |stasks|::session_task_op(
+                    s,
+                    slot,
+                    num,
+                    a0,
+                    a1,
+                    a2,
+                    def_req,
+                    |aspace|::space_writable_range(pool, pool_base, pml4, a0, |user|::ENVIRONMENT_BYTES),
+                    now
+                ),
+                a0
+            ),
+        num == |user|::TASK_MATRIX_CONNECTOR ->
+            |result_ops|::from_outcome(
+                |stasks|::session_task_op(
+                    s,
+                    slot,
+                    num,
+                    a0,
+                    a1,
+                    a2,
+                    def_req,
+                    |aspace|::space_writable_range(pool, pool_base, pml4, a0, |user|::MATRIX_CONNECTOR_BYTES),
+                    now
+                ),
+                a0
+            ),
+        num == |user|::TASK_SPAWN_RESULT ->
+            |result_ops|::from_outcome(
+                |stasks|::session_task_op(s, slot, num, a0, a1, a2, def_req, |aspace|::space_writable_range(pool, pool_base, pml4, a1, 16u64), now),
+                a1
+            ),
+        num == |user|::TASK_WAIT || num == |user|::TASK_WAIT_UNTIL || num == |user|::TASK_TRY_WAIT ->
+            |result_ops|::from_outcome(
+                |stasks|::session_task_op(s, slot, num, a0, a1, a2, def_req, |aspace|::space_writable_range(pool, pool_base, pml4, a1, |user|::EXIT_BYTES), now),
+                a1
+            ),
+        num == |user|::TASK_SPAWN_WITH -> do_spawn_with(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
+        num == |user|::TASK_SPAWN_TREE || num == |user|::TASK_SPAWN_BEGIN -> do_spawn_tree(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
+        _ -> |result_ops|::from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, def_req, true, now), 0u64)
+    }
+    machine do_spawn_with(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        num: u64,
+        a0: u64,
+        a1: u64,
+        a2: u64,
+        now: u64
+    ) -> |result_ops|::SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
+        mutable buf: [u8; 56];
+        let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable buf[0u64..56u64], 56u64);
+        transition !ok {
+            true -> |result_ops|::from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, |stasks|::empty_spawn_request(0u64), false, now), 0u64),
+            _ -> parse_sw(s, slot, num, a0, a1, a2, buf, now)
+        }
+        machine parse_sw(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            num: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64,
+            buf: [u8; 56],
+            now: u64
+        ) -> |result_ops|::SyscallDispatchResult
+            reaches none
+        {
+            transition |stasks|::parse_spawn_bytes(@buf[0u64..56u64], false) {
+                |stasks|::SpawnParseOutcome::Err { code } -> |result_ops|::dispatch_err(code),
+                |stasks|::SpawnParseOutcome::Ok { req } -> |result_ops|::from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, req, true, now), 0u64)
+            }
+        }
+    }
+    machine do_spawn_tree(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        num: u64,
+        a0: u64,
+        a1: u64,
+        a2: u64,
+        now: u64
+    ) -> |result_ops|::SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
+        mutable buf: [u8; 176];
+        let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable buf[0u64..176u64], 176u64);
+        transition !ok {
+            true -> |result_ops|::from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, |stasks|::empty_spawn_request(0u64), false, now), 0u64),
+            _ -> parse_st(s, slot, num, a0, a1, a2, buf, now)
+        }
+        machine parse_st(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            num: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64,
+            buf: [u8; 176],
+            now: u64
+        ) -> |result_ops|::SyscallDispatchResult
+            reaches none
+        {
+            transition |stasks|::parse_spawn_bytes(@buf[0u64..176u64], true) {
+                |stasks|::SpawnParseOutcome::Err { code } -> |result_ops|::dispatch_err(code),
+                |stasks|::SpawnParseOutcome::Ok { req } -> |result_ops|::from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, req, true, now), 0u64)
+            }
+        }
+    }
+}

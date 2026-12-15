@@ -27,6 +27,6 @@ The [producer](../firmware/ownership/ownership.omg) checks the source's
 interrupt mode before sizing the BAR. The [consumer](../lab/memory/mapping/device_window.omg)
 checks the coordinates, reserved bits, length and pin mode against independent
 post-exit discovery. Only a matching observation can back a read-only
-[device grant](../interrupts/firmware_snapshot.omg). No interrupt number or
+[device grant](../runtime/devices/firmware_snapshot.omg). No interrupt number or
 hardware access rights come from the packet.
 [Encoding and validation](../../policy/storage/pci_interrupt.omg)

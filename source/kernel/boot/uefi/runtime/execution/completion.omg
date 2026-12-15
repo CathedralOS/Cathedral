@@ -1,0 +1,236 @@
+use execution/address_space.omg as aspace;
+use execution/runtime_state.omg as rstate;
+use {core_session}/session.omg as sess;
+use {kernel_contracts}/user.omg;
+use {omega}/language/core/math/nat.omg;
+
+// --- Waiting-task writable buffer bitmask -----------------------------------
+
+public machine writable_candidates(
+    s: @|sess|::Session,
+    ticks: u64
+) -> u32
+    reaches none
+{
+    let active_wc: u32 = s.waits.active[0] | s.waits.active[2];
+    transition active_wc == 0u32 {
+        true -> (0u32),
+        _ -> check_clock(s, ticks, active_wc)
+    }
+
+    machine check_clock(
+        s: @|sess|::Session,
+        ticks: u64,
+        active_wc: u32
+    ) -> u32
+        reaches none
+    {
+        transition !s.waits.has_last || ticks != s.waits.last {
+            true -> (active_wc),
+            _ ->
+                (s.waits.pending[0] | s.waits.pending[2] | s.waits.queued[0] | s.waits.queued[2] | (s.ipc.changed_receivers & s.waits.active[0]) | (s.waits.changed_children & s.waits.active[2]))
+        }
+    }
+}
+
+public machine compute_writable_mask(
+    s: @|sess|::Session,
+    pool: @[u8],
+    pool_base: u64,
+    task_exec: @[|rstate|::TaskExecState; 31],
+    cand: u32
+) -> u32
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+    reaches none
+{
+    transition cand == 0u32 {
+        true -> (0u32),
+        _ -> scan(s, pool, pool_base, task_exec, cand, 0u64, 0u32)
+    }
+
+    machine scan(
+        s: @|sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        task_exec: @[|rstate|::TaskExecState; 31],
+        cand: u32,
+        i: u64,
+        mask: u32
+    ) -> u32
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i <= 31u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(31u64)
+    {
+        transition i < 31u64 {
+            true -> check_one(s, pool, pool_base, task_exec, cand, i, mask),
+            _ -> (mask)
+        }
+    }
+
+    machine check_one(
+        s: @|sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        task_exec: @[|rstate|::TaskExecState; 31],
+        cand: u32,
+        i: u64,
+        mask: u32
+    ) -> u32
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i < 31u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(31u64)
+    {
+        let bit_i: u32 = 1u32 << (i as u32);
+        let ok: bool = match (cand & bit_i) != 0u32 {
+            true -> slot_writable(s, pool, pool_base, i, task_exec[i].active, task_exec[i].pml4_frame),
+            _ -> (false)
+        };
+        let bit: u32 = match ok {
+            true -> (bit_i),
+            _ -> (0u32)
+        };
+        scan(s, pool, pool_base, task_exec, cand, i + 1u64, mask | bit)
+    }
+
+    machine slot_writable(
+        s: @|sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        i: u64,
+        active: bool,
+        pml4: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i < 31u64
+        reaches none
+    {
+        transition active && pml4 < |aspace|::RAM_POOL_FRAMES {
+            true -> check_wait(s, pool, pool_base, i, pml4),
+            _ -> (false)
+        }
+    }
+
+    machine check_wait(
+        s: @|sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        i: u64,
+        pml4: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
+        transition {
+            s.tasks[i].has_wait -> |aspace|::space_writable_range(pool, pool_base, pml4, s.tasks[i].child_wait.address, |user|::EXIT_BYTES),
+            s.tasks[i].has_receive -> check_recv(pool, pool_base, pml4, s.tasks[i].receive_wait),
+            _ -> (true)
+        }
+    }
+
+    machine check_recv(
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        rw: |sess|::ReceiveWait
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
+        let len: u64 = match rw.mode {
+            |sess|::ReceiveMode::Bytes -> (rw.capacity),
+            _ -> (|user|::IPC_PACKET_BYTES)
+        };
+        |aspace|::space_writable_range(pool, pool_base, pml4, rw.address, len)
+    }
+}
+
+// --- Pending completion delivery --------------------------------------------
+
+public machine apply_pending_completion(
+    s: @mutable |sess|::Session,
+    pool: @mutable [u8],
+    pool_base: u64,
+    task_exec: @mutable [|rstate|::TaskExecState; 31],
+    slot: u64
+)
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64
+    reaches none
+{
+    transition s.tasks[slot].completion.has_result {
+        true -> deliver(s, pool, pool_base, task_exec, slot),
+        _ -> done()
+    }
+
+    machine deliver(
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        pool_base: u64,
+        task_exec: @mutable [|rstate|::TaskExecState; 31],
+        slot: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64
+        reaches none
+    {
+        let pml4: u64 = task_exec[slot].pml4_frame;
+        let len: u64 = clamp_80(s.tasks[slot].completion.copyout_len);
+        let addr: u64 = s.tasks[slot].completion.copyout_addr;
+        let val: u64 = s.tasks[slot].completion.value;
+        let copy_ok: bool = maybe_copyout(pool, pool_base, pml4, addr, @s.tasks[slot].completion.copyout, len);
+        let ret_val: u64 = match copy_ok {
+            true -> (val),
+            _ -> (|user|::BAD_ADDRESS)
+        };
+        task_exec[slot].gprs[0] = ret_val;
+        s.tasks[slot].completion.has_result = false;
+        s.tasks[slot].completion.copyout_len = 0u64;
+    }
+
+    machine clamp_80(
+        v: u64
+    ) -> u64
+        ensures result <= 80u64
+        reaches none
+    {
+        transition v <= 80u64 {
+            true -> (v),
+            _ -> (80u64)
+        }
+    }
+
+    machine maybe_copyout(
+        pool: @mutable [u8],
+        pool_base: u64,
+        pml4: u64,
+        addr: u64,
+        buf: @[u8; 80],
+        len: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && len <= 80u64
+        reaches none
+    {
+        transition len == 0u64 {
+            true -> (true),
+            _ -> do_copy(pool, pool_base, pml4, addr, buf, len)
+        }
+        machine do_copy(
+            pool: @mutable [u8],
+            pool_base: u64,
+            pml4: u64,
+            addr: u64,
+            buf: @[u8; 80],
+            len: u64
+        ) -> bool
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && len <= 80u64
+            reaches none
+        {
+            transition pml4 < |aspace|::RAM_POOL_FRAMES {
+                true -> |aspace|::space_copy_to_user(pool, pool_base, pml4, addr, @buf[0u64..len], len),
+                _ -> (false)
+            }
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}

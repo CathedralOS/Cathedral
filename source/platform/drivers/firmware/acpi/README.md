@@ -22,7 +22,7 @@ interrupts or exposes an AML method interface to applications.
 | 3, 4 | Little-endian DSDT byte count, 37 through 16,384 |
 | 5 onward | Exactly that many DSDT bytes, including the header |
 
-The [kernel aperture](../../../../kernel/boot/uefi/interrupts/firmware_snapshot.omg)
+The [kernel aperture](../../../../kernel/boot/uefi/runtime/devices/firmware_snapshot.omg)
 uses existing byte reads. The snapshot carries no physical access rights.
 The resolver checks the table again and supports a bounded Q35 subset with
 wildcard PCI functions. It cannot perform hardware Operation Region access.

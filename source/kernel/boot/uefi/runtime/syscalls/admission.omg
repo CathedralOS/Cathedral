@@ -1,0 +1,140 @@
+use execution/address_space.omg as aspace;
+use {core_session}/admission.omg as adm;
+use {core_session}/session.omg as sess;
+use {kernel_contracts}/user.omg;
+use syscalls/result.omg as result_ops;
+use syscalls/words.omg as words_ops;
+
+public machine handle(
+    s: @mutable |sess|::Session,
+    pool: @[u8],
+    pool_base: u64,
+    pml4: u64,
+    slot: u64,
+    num: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    now_us: u64
+) -> |result_ops|::SyscallDispatchResult
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+    reaches none
+{
+    transition {
+        num == |user|::TASK_RESERVE -> do_reserve(s, pool, pool_base, pml4, slot, a0, a1, a2),
+        num == |user|::TASK_MATRIX_INSTALL -> do_matrix_install(s, pool, pool_base, pml4, slot, a0, a1, a2),
+        _ -> |result_ops|::from_val(|adm|::session_admission_op(s, slot, num, a0, a1, a2, now_us))
+    }
+    machine do_matrix_install(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        launch_h: u64,
+        addr: u64,
+        reserved: u64
+    ) -> |result_ops|::SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
+        transition reserved != 0u64 {
+            true -> |result_ops|::dispatch_err(|user|::INVALID_ARGUMENT),
+            _ -> copy_mi(s, pool, pool_base, pml4, slot, launch_h, addr)
+        }
+    }
+    machine copy_mi(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        launch_h: u64,
+        addr: u64
+    ) -> |result_ops|::SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
+        mutable buf: [u8; 64];
+        let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable buf[0u64..64u64], 64u64);
+        transition !ok {
+            true -> |result_ops|::dispatch_err(|user|::BAD_ADDRESS),
+            _ -> run_mi(s, slot, launch_h, buf)
+        }
+    }
+    machine run_mi(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        launch_h: u64,
+        buf: [u8; 64]
+    ) -> |result_ops|::SyscallDispatchResult
+        reaches none
+    {
+        let spec: [u64; 8] = [
+            |words_ops|::read_u64_slice(@buf[0u64..64u64], 0u64),
+            |words_ops|::read_u64_slice(@buf[0u64..64u64], 8u64),
+            |words_ops|::read_u64_slice(@buf[0u64..64u64], 16u64),
+            |words_ops|::read_u64_slice(@buf[0u64..64u64], 24u64),
+            |words_ops|::read_u64_slice(@buf[0u64..64u64], 32u64),
+            |words_ops|::read_u64_slice(@buf[0u64..64u64], 40u64),
+            |words_ops|::read_u64_slice(@buf[0u64..64u64], 48u64),
+            |words_ops|::read_u64_slice(@buf[0u64..64u64], 56u64)
+        ];
+        |result_ops|::from_val(|adm|::session_matrix_install(s, slot, launch_h, spec))
+    }
+    machine do_reserve(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        exec_h: u64,
+        addr: u64,
+        reserved: u64
+    ) -> |result_ops|::SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
+        transition reserved != 0u64 {
+            true -> |result_ops|::dispatch_err(|user|::INVALID_ARGUMENT),
+            _ -> copy_res(s, pool, pool_base, pml4, slot, exec_h, addr)
+        }
+    }
+    machine copy_res(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        exec_h: u64,
+        addr: u64
+    ) -> |result_ops|::SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
+        mutable buf: [u8; 48];
+        let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable buf[0u64..48u64], 48u64);
+        transition !ok {
+            true -> |result_ops|::dispatch_err(|user|::BAD_ADDRESS),
+            _ -> run_res(s, slot, exec_h, buf)
+        }
+    }
+    machine run_res(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        exec_h: u64,
+        buf: [u8; 48]
+    ) -> |result_ops|::SyscallDispatchResult
+        reaches none
+    {
+        let words: [u64; 6] = [
+            |words_ops|::read_u64_slice(@buf[0u64..48u64], 0u64),
+            |words_ops|::read_u64_slice(@buf[0u64..48u64], 8u64),
+            |words_ops|::read_u64_slice(@buf[0u64..48u64], 16u64),
+            |words_ops|::read_u64_slice(@buf[0u64..48u64], 24u64),
+            |words_ops|::read_u64_slice(@buf[0u64..48u64], 32u64),
+            |words_ops|::read_u64_slice(@buf[0u64..48u64], 40u64)
+        ];
+        |result_ops|::from_val(|adm|::session_reserve(s, slot, exec_h, words))
+    }
+}

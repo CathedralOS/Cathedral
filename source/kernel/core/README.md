@@ -1,6 +1,6 @@
 # Shared kernel mechanisms
 
-The [machine session loop](../boot/uefi/interrupts/session_loop.omg) enters
+The [machine session loop](../boot/uefi/runtime/execution/session_loop.omg) enters
 [session](session/README.md) for decisions involving several resources.
 [session.omg](session/session.omg) holds their shared state. Start with
 [composition](session/composition.omg) for a new bundle, [admission](session/admission.omg)
