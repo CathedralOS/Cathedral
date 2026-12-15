@@ -10,7 +10,39 @@ const B: u64 = 2;
 const RESERVED: u32 = 0xa5a55a58;
 
 public machine check() -> bool {
-    uncontended() && nested() && contention() && firmware() && changed_word() && limits()
+    uncontended() && nested() && contention() && firmware() && changed_word() && limits() && local_only()
+}
+
+machine local_only() -> bool {
+    let first: |lock|::Plan = |lock|::acquire_without_facs(|lock|::Ownership::Free, A, 0);
+    let backed: |lock|::Ownership = |lock|::Ownership::Held { owner: A, depth: 1 };
+    let full: |lock|::Ownership = |lock|::Ownership::LocalOnly { owner: A, depth: 64 };
+    let bad: |lock|::Ownership = |lock|::Ownership::LocalOnly { owner: A, depth: 0 };
+    |lock|::acquire_without_facs(backed, A, 0) in |lock|::Plan::InvalidState
+        && |lock|::release_without_facs(backed, A) in |lock|::Plan::InvalidState
+        && |lock|::acquire_without_facs(full, A, 0xffff) in |lock|::Plan::Capacity
+        && |lock|::release_without_facs(bad, A) in |lock|::Plan::InvalidState
+        && |lock|::release_without_facs(|lock|::Ownership::Free, A) in |lock|::Plan::InvalidState
+        && |lock|::after_exchange(first, true) in |lock|::Result::InvalidState
+        && match first {
+            |lock|::Plan::Local { next } -> local_owner(next),
+            _ -> false
+        }
+}
+
+machine local_owner(current: |lock|::Ownership) -> bool {
+    let waited: bool = match |lock|::acquire_without_facs(current, B, 10000) {
+        |lock|::Plan::WaitForOwner { timeout } -> timeout == 10000,
+        _ -> false
+    };
+    waited && |lock|::acquire_without_facs(current, B, 0) in |lock|::Plan::Timeout
+        && |lock|::release_without_facs(current, B) in |lock|::Plan::InvalidState
+        && |lock|::acquire(current, A, 0, RESERVED) in |lock|::Plan::InvalidState
+        && |lock|::release(current, A, RESERVED | 2) in |lock|::Plan::InvalidState
+        && match |lock|::release_without_facs(current, A) {
+            |lock|::Plan::Local { next } -> next in |lock|::Ownership::Free,
+            _ -> false
+        }
 }
 
 machine exchange(plan: |lock|::Plan, before: u32, after: u32, action: |facs|::Completion) -> bool {

@@ -22,17 +22,21 @@ const CHEK: u32 = 0x4b454843;
 const RESERVED: u32 = 0x12345678;
 data Simulation [copy] {
     ownership: |lock|::Ownership;
+    local_only: bool;
     word: u32;
     exchanges: u64;
 }
 
 machine run(body: @[u8], size: |integers|::IntegerSize, expected: u64) -> bool {
+    exercise(body, size, expected, false) && exercise(body, size, expected, true)
+}
+machine exercise(body: @[u8], size: |integers|::IntegerSize, expected: u64, local_only: bool) -> bool {
     mutable loaded: |init|::Initialized = |fixture|::load(body, size);
     let state: @mutable |program|::Program = @mutable loaded.program;
     mutable runtime: |rt|::Runtime;
     loaded.outcome in |init|::InitializationOutcome::Loaded
         && start(state, @mutable runtime, size, MAIN, 0)
-        && sequence(state, @mutable runtime, size, expected)
+        && sequence(state, @mutable runtime, size, expected, local_only)
 }
 
 // Invoke the original serialized helper directly, without claiming a timeout
@@ -139,15 +143,17 @@ machine gate(state: @|program|::Program, runtime: @mutable |rt|::Runtime, at: u6
 }
 
 machine sequence(state: @mutable |program|::Program, runtime: @mutable |rt|::Runtime,
-    size: |integers|::IntegerSize, expected: u64) -> bool {
+    size: |integers|::IntegerSize, expected: u64, local_only: bool) -> bool {
     mutable sim: Simulation;
+    sim.local_only = local_only;
+    let exchanges: u64 = match local_only { true -> 0, false -> 2 };
     sim.word = RESERVED;
     let base: u64 = state.store.space.count;
     let acquired: bool = acquire(state, runtime, @mutable sim, 1) && acquire(state, runtime, @mutable sim, 2)
         && acquire(state, runtime, @mutable sim, 3) && acquire(state, runtime, @mutable sim, 4);
     let released: bool = acquired && release(state, runtime, @mutable sim, 3) && release(state, runtime, @mutable sim, 2)
         && release(state, runtime, @mutable sim, 1) && release(state, runtime, @mutable sim, 0);
-    released && sim.ownership in |lock|::Ownership::Free && sim.exchanges == 2 && sim.word == RESERVED
+    released && sim.ownership in |lock|::Ownership::Free && sim.exchanges == exchanges && sim.word == RESERVED
         && advance(state, runtime) == |exec|::ExecutionOutcome::Success && runtime.finished && runtime.count == 0
         && runtime.locks.count == 0 && state.store.space.count == base
         && |methods|::number(|engine|::finish_method_with_source(@state.source, @mutable state.store, runtime, size), expected)
@@ -166,7 +172,10 @@ machine acquire(state: @mutable |program|::Program, runtime: @mutable |rt|::Runt
         _ -> false
     };
     let word: |model|::Read = |bytes|::read_le(@state.source, runtime.frames[0].end, runtime.frames[0].pc, 2);
-    let plan: |lock|::Plan = |lock|::acquire(sim.ownership, 1, 0xffff, sim.word);
+    let plan: |lock|::Plan = match sim.local_only {
+        true -> |lock|::acquire_without_facs(sim.ownership, 1, 0xffff),
+        false -> |lock|::acquire(sim.ownership, 1, 0xffff, sim.word)
+    };
     transition stopped && global && runtime.count == 1 && runtime.locks.count == 1
         && word.outcome == |model|::Outcome::Success && word.value == 0xffff && apply(sim, plan, depth) {
         false -> false,
@@ -188,7 +197,10 @@ machine release(state: @mutable |program|::Program, runtime: @mutable |rt|::Runt
         |exec|::HostRequest::MutexRelease { target } -> target in |exec|::MutexTarget::FirmwareGlobal,
         _ -> false
     };
-    let plan: |lock|::Plan = |lock|::release(sim.ownership, 1, sim.word);
+    let plan: |lock|::Plan = match sim.local_only {
+        true -> |lock|::release_without_facs(sim.ownership, 1),
+        false -> |lock|::release(sim.ownership, 1, sim.word)
+    };
     transition stopped && global && runtime.count == 1 && runtime.locks.count == 1 && apply(sim, plan, depth) {
         false -> false,
         true -> {
@@ -226,6 +238,7 @@ machine apply(sim: @mutable Simulation, plan: |lock|::Plan, expected: u64) -> bo
     };
     accepted && match sim.ownership {
         |lock|::Ownership::Free -> expected == 0 && sim.word == RESERVED,
-        |lock|::Ownership::Held { owner, depth } -> owner == 1 && depth == expected && sim.word == (RESERVED | 2)
+        |lock|::Ownership::Held { owner, depth } -> !sim.local_only && owner == 1 && depth == expected && sim.word == (RESERVED | 2),
+        |lock|::Ownership::LocalOnly { owner, depth } -> sim.local_only && owner == 1 && depth == expected && sim.word == RESERVED
     }
 }

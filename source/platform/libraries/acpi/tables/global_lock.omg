@@ -7,6 +7,7 @@ use facs_lock.omg;
 public data Ownership [copy] {
     case Free;
     case Held(owner: u64, depth: u64);
+    case LocalOnly(owner: u64, depth: u64);
 }
 
 // Only an outer acquisition or final release proposes a FACS exchange.
@@ -29,15 +30,58 @@ public machine acquire(
 ) -> Plan {
     transition current {
         Ownership::Free -> Plan::Compare { caller: caller, exchange: |facs_lock|::acquire(observed) },
-        Ownership::Held { owner, depth } -> {
-            transition {
-                depth == 0 || depth > 64 -> Plan::InvalidState,
-                owner != caller && timeout == 0 -> Plan::Timeout,
-                owner != caller -> Plan::WaitForOwner { timeout: timeout },
-                depth == 64 -> Plan::Capacity,
-                _ -> Plan::Local { next: Ownership::Held { owner: owner, depth: depth + 1 } }
-            }
-        }
+        Ownership::Held { owner, depth } -> reenter(owner, depth, caller, timeout, false),
+        Ownership::LocalOnly { .. } -> Plan::InvalidState
+    }
+}
+
+// Use only for a provider that established the platform has no FACS.
+// A failed mapping or unreadable word cannot select this path.
+public machine acquire_without_facs(
+    current: Ownership,
+    caller: u64,
+    timeout: u16
+) -> Plan {
+    transition current {
+        Ownership::Free -> Plan::Local { next: Ownership::LocalOnly { owner: caller, depth: 1 } },
+        Ownership::LocalOnly { owner, depth } -> reenter(owner, depth, caller, timeout, true),
+        Ownership::Held { .. } -> Plan::InvalidState
+    }
+}
+
+machine reenter(
+    owner: u64,
+    depth: u64,
+    caller: u64,
+    timeout: u16,
+    local_only: bool
+) -> Plan {
+    transition {
+        depth == 0 || depth > 64 -> Plan::InvalidState,
+        owner != caller && timeout == 0 -> Plan::Timeout,
+        owner != caller -> Plan::WaitForOwner { timeout: timeout },
+        depth == 64 -> Plan::Capacity,
+        local_only -> Plan::Local {
+                next: Ownership::LocalOnly { owner: owner, depth: depth + 1 }
+            },
+        _ -> Plan::Local { next: Ownership::Held { owner: owner, depth: depth + 1 } }
+    }
+}
+
+public machine release_without_facs(
+    current: Ownership,
+    caller: u64
+) -> Plan {
+    transition current {
+        Ownership::LocalOnly { owner, depth } ->
+            match {
+                owner != caller || depth == 0 || depth > 64 -> Plan::InvalidState,
+                depth == 1 -> Plan::Local { next: Ownership::Free },
+                _ -> Plan::Local {
+                        next: Ownership::LocalOnly { owner: owner, depth: depth - 1 }
+                    }
+            },
+        _ -> Plan::InvalidState
     }
 }
 
@@ -48,6 +92,7 @@ public machine release(
 ) -> Plan {
     transition current {
         Ownership::Free -> Plan::InvalidState,
+        Ownership::LocalOnly { .. } -> Plan::InvalidState,
         Ownership::Held { owner, depth } -> {
             transition {
                 owner != caller || depth == 0 || depth > 64 -> Plan::InvalidState,
