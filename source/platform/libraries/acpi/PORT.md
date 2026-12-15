@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 838
-translated, 34 omitted and 709 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 839
+translated, 34 omitted and 708 pending source anchors. The fixture inventory
 records 61 native translations, one Rust-only omission and four pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
@@ -603,11 +603,11 @@ below. These component receipts retain their original scope and source counts.
 [Generic method execution](interpreter/execution/generic.PORT.md) transports preloaded Integer/String/Buffer/Package/reference data through methods,
 Return, Store and CopyObject using stable ObjectStore IDs and private bindings.
 At checkpoint `c4a8b03`, canonical replay passed 55 generic, 79 unchanged integer and 22 unchanged pipeline
-pairs, plus 103 boundary pairs and one constant-evaluator pair. Argument writes
-preserve the primary binding rules; byte copies own their backing, while Package
-children remain explicitly shallow. Dynamic literals, conversion opcodes, general
-reference/field evaluation and services remain pending. ACPI-005 stays partial;
-aggregate source counts are unchanged.
+pairs, plus 103 boundary pairs and one constant-evaluator pair.
+[CopyObject now detaches nested Package data](interpreter/execution/generic.PORT.md#package-copies)
+before publishing the target. The native suite matches ACPIExec for writes to
+named, Local and reference-argument copies at both AML widths. Ordinary
+transport retains the existing child identities. ACPI-005 remains in progress.
 
 [Scalar named Store](aml/named-value-store-scalar.PORT.md) adds current-store destination admission and an inline Integer entry without
 a temporary object allocation. All 504 checked pairs and six constant pairs pass,

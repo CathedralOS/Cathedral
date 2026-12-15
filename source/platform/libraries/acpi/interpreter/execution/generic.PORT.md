@@ -63,11 +63,9 @@ Method, permanent field and service destinations reject. MethodDefinition
 observations remain untouched; this component cannot make a copied method
 executable.
 
-String/Buffer copy is deep at the byte payload. Package copy retains the existing
-linked child IDs. That shallow package policy matches the pin's Object clone but
-is not advertised as a complete ACPI deep package-copy implementation. Package
-admission validates the complete advertised chain before accepting it; values
-inside children remain inert and are not eagerly evaluated.
+String and Buffer copies have independent byte storage. The generic value
+transport retains Package child IDs for calls, Return and Store. The CopyObject
+opcode also copies the package contents before publishing the target.
 
 RefOf/DerefOf/Index bytecode, dynamic String/Buffer/Package literals, method-local
 Name declarations, general operand conversion, conversion opcodes, services,
@@ -147,6 +145,77 @@ already-normalized integer source while sharing destination policy/publication.
 boundaries to canonical Operand and ObjectStore. None of these component mappings
 claims complete upstream Store, CopyObject, generic conversion or interpreter
 coverage.
+
+## Package copies
+
+[CopyObject](copy_object.omg) uses the existing target rules for named
+objects, Local and Arg bindings and selected package elements. A Package
+copy stages the root write and the frame together. The original store is
+the input for every member. Each nested package reserves consecutive new
+sibling slots in the staged store. Those slots also index the pending work,
+so each member is visited once per occurrence and the walk can allocate at
+most the remaining slots of the 64-object arena. The destination's own
+sibling links stay intact.
+
+Integer and uninitialized data copy directly. Strings and Buffers receive
+their own owned storage containing only the logical bytes. Lexical names
+keep their scope and reference values keep their target ID. A path bitmap
+detects package containment cycles without confusing two independently
+copied occurrences of the same nested data. The copy rejects bad sibling
+chains, invalid storage, unsupported member types and exhausted capacity.
+The new frame and store become visible together after result contribution.
+This does not reclaim objects from an older destination.
+
+The [native tests](../../../../../../tools/acpi-method-canary/package_copy.omg)
+include an indexed destination with two branches sharing an input, a full
+arena, the last two free slots, a malformed nested chain,
+an ancestor cycle, invalid String data, an explicit reference and a failed
+result contribution. The AML input below was assembled with iASL 20250404
+and `-oa`. ACPIExec returned the following values in a single namespace.
+The native suite checks the same sequence at both AML widths.
+
+| Call | Observation | Expected |
+| --- | --- | --- |
+| MAIN | Original first element after named copy and write | 0x11 |
+| READ | Copied first element | 0x55 |
+| NEST | Nested original after Local copy and write | 0x22 |
+| BYTE | Original nested Buffer byte | 0x33 |
+| DATA | Copied nested Buffer byte | 0x77 |
+| ARGS | Original after copying through a reference argument | 0x11 |
+| READ | Destination updated through the reference | 0x7a |
+
+```asl
+DefinitionBlock ("", "DSDT", 2, "CTHDRL", "PKGCOPY", 1)
+{
+ Name (SRC0, Package (3) { 0x11, Package (2) { 0x22, Buffer (2) { 0x33, 0x44 } }, "AB" })
+ Name (DST0, Zero)
+ Method (MAIN, 0) {
+   CopyObject (SRC0, DST0)
+   Store (0x55, Index (DST0, Zero))
+   Return (DerefOf (Index (SRC0, Zero)))
+ }
+ Method (NEST, 0) {
+   CopyObject (SRC0, Local0)
+   Store (0x66, Index (DerefOf (Index (Local0, One)), Zero))
+   Return (DerefOf (Index (DerefOf (Index (SRC0, One)), Zero)))
+ }
+ Method (BYTE, 0) {
+   CopyObject (SRC0, DST0)
+   Store (0x77, Index (DerefOf (Index (DerefOf (Index (DST0, One)), One)), Zero))
+   Return (DerefOf (Index (DerefOf (Index (DerefOf (Index (SRC0, One)), One)), Zero)))
+ }
+ Method (READ, 0) { Return (DerefOf (Index (DST0, Zero))) }
+ Method (DATA, 0) {
+   Return (DerefOf (Index (DerefOf (Index (DerefOf (Index (DST0, One)), One)), Zero)))
+ }
+ Method (FUNC, 1) {
+   CopyObject (SRC0, Arg0)
+   Store (0x7A, Index (DST0, Zero))
+   Return (DerefOf (Index (SRC0, Zero)))
+ }
+ Method (ARGS, 0) { Return (FUNC (RefOf (DST0))) }
+}
+```
 
 ## Verification
 
