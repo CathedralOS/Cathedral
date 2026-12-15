@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) The uefi-rs contributors
+// Modified Omega translation from rust-osdev/uefi-rs
+// c0facddf9ba42b74906a37fca2869e6cdbc8da6a. See memory_maps.PORT.md.
+// uefi/src/mem/memory_map. UEFI 2.11 §7.2.3.
+// A snapshot key is descriptive. No allocation or firmware service is available.
+use {memory}/memory_map.omg as wire;
+
+public data Metadata [copy] {
+    size: u64;
+    stride: u64;
+    version: u32;
+    key: u64;
+}
+
+public data Shape [copy] {
+    case InvalidSize;
+    case UnsupportedRevision;
+    case Valid(count: u64);
+}
+
+public machine inspect(
+    meta: Metadata
+) -> Shape {
+    transition {
+        meta.version != |wire|::EFI_MEMORY_DESCRIPTOR_VERSION -> Shape::UnsupportedRevision,
+        meta.size > 65536 || meta.stride < 40 || meta.stride % 8 != 0 -> Shape::InvalidSize,
+        meta.size % meta.stride != 0 -> Shape::InvalidSize,
+        _ -> Shape::Valid { count: meta.size / meta.stride }
+    }
+}
+
+public data Entry {
+    case Invalid;
+    case End;
+    case Found(offset: u64, remaining: u64, descriptor: |wire|::EfiMemoryDescriptor);
+}
+public machine get(
+    bytes: @[u8; 65536],
+    meta: Metadata,
+    index: u64
+) -> Entry {
+    transition inspect(meta) {
+        Shape::Valid { count } ->
+            match {
+                index >= count -> Entry::End,
+                index >= 1638 || meta.stride > 65536 -> Entry::Invalid,
+                _ -> {
+                    let offset: u64 = index * meta.stride;
+                    transition offset <= 65496 {
+                        true -> Entry::Found {
+                                offset: offset,
+                                remaining: count - (index + 1),
+                                descriptor: |wire|::read_descriptor(bytes, offset)
+                            },
+                        false -> Entry::Invalid
+                    }
+                }
+            },
+        _ -> Entry::Invalid
+    }
+}
+
+// Sort original indices. Descriptor extension bytes and the original map
+// stay intact. At most floor(65536 / 40) records fit the snapshot.
+public data Order {
+    case Invalid;
+    case Sorted(count: u64, already_sorted: bool, indices: [u16; 1638]);
+}
+
+public machine physical_order(
+    bytes: @[u8; 65536],
+    meta: Metadata
+) -> Order {
+    mutable indices: [u16; 1638];
+    transition inspect(meta) {
+        Shape::Valid { count } ->
+            match count <= 1638 {
+                true -> collect(bytes, meta, @mutable indices, count, 0, true),
+                false -> Order::Invalid
+            },
+        _ -> Order::Invalid
+    }
+}
+
+machine collect(
+    bytes: @[u8; 65536],
+    meta: Metadata,
+    indices: @mutable [u16; 1638],
+    count: u64,
+    at: u64,
+    sorted: bool
+) -> Order
+    requires at <= count && count <= 1638
+    terminates by count - at
+{
+    transition at < count && at < 1638 {
+        false -> Order::Sorted { count: count, already_sorted: sorted, indices: $indices },
+        true ->
+            match get(bytes, meta, at) {
+                Entry::Found { descriptor,.. } -> {
+                    let position: u64 = insert(bytes, meta, indices, at, descriptor.physical_start);
+                    transition position <= at && position < 1638 {
+                        true -> {
+                            indices[position] = at as u16;
+                            collect(bytes, meta, indices, count, at + 1, sorted && position == at)
+                        },
+                        false -> Order::Invalid
+                    }
+                },
+                _ -> Order::Invalid
+            }
+    }
+}
+
+machine insert(
+    bytes: @[u8; 65536],
+    meta: Metadata,
+    indices: @mutable [u16; 1638],
+    at: u64,
+    address: u64
+) -> u64
+    requires at < 1638
+    terminates by at
+{
+    transition at > 0 {
+        false -> 0,
+        true -> {
+            let previous: u16 = indices[at - 1];
+            transition get(bytes, meta, previous as u64) {
+                Entry::Found { descriptor,.. } ->
+                    match descriptor.physical_start > address {
+                        true -> {
+                            indices[at] = previous;
+                            insert(bytes, meta, indices, at - 1, address)
+                        },
+                        false -> at
+                    },
+                _ -> 1638
+            }
+        }
+    }
+}

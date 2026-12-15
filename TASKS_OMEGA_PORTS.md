@@ -1488,6 +1488,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
   - [x] [Device paths](source/platform/libraries/uefi/device_paths.PORT.md)
     support checked node and instance walks, exact or prefix framing and
     file path extraction into caller-owned text storage.
+  - [x] [Memory map inspection](source/platform/libraries/uefi/memory_maps.PORT.md)
+    decodes strided snapshots and returns the physical-address order
+    while preserving the original descriptors and their extensions.
 - [ ] Build an Omega-authored UEFI implementation against the same raw contracts
   and producer fixtures used by the Cathedral consumer.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
