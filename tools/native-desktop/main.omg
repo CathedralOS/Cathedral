@@ -7,6 +7,7 @@ use screen.omg;
 use viewport.omg;
 use placement.omg;
 use workspace.omg;
+use projection.omg;
 use branches.omg;
 use branch_checks.omg;
 use broker.omg;
@@ -32,6 +33,7 @@ public boundary trait Clock {
 
 data Desktop {
     surface: |screen|::Screen;
+    output: |screen|::Screen;
     width: i32;
     height: i32;
     frame: |viewport|::Frame;
@@ -134,7 +136,13 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
     let received: bool = |win|::receive(window, @mutable message);
     // Capture can transfer during dispatch without a queued button-up.
     match d.down && |win|::Messages::captured() != window {
-        true -> { let pos: u64 = d.last; dispatch(d, 514, 0, pos); },
+        true -> {
+            let pos: u64 = d.last;
+            match |workspace|::frame_event(@mutable d.session, @mutable d.surface, false, pos & 0xffff, pos >> 16) {
+                true -> { d.down = false; },
+                false -> dispatch(d, 514, 0, pos)
+            };
+        },
         false -> {}
     };
     transition {
@@ -250,9 +258,7 @@ machine pump(window: u64, d: @mutable Desktop) blocks? terminates? {
                         false -> {}
                     };
                     |open_with|::draw(@d.session, @mutable d.surface, @d.picker);
-                    |workspace|::outline(@d.session, @mutable d.surface);
-                    present(window, @d.surface, d.frame, d.width, d.height);
-                    |workspace|::outline(@d.session, @mutable d.surface);
+                    display(window, d);
                 },
                 false -> {}
             };
@@ -276,7 +282,7 @@ machine decisions(window: u64, d: @mutable Desktop) blocks? terminates? {
             match d.foreground && n != 0 {
                 true -> {
                     |workspace|::compose(@mutable d.session, @mutable d.surface);
-                    present(window, @d.surface, d.frame, d.width, d.height);
+                    display(window, d);
                 },
                 false -> {}
             };
@@ -366,9 +372,16 @@ machine measure(window: u64, d: @mutable Desktop) terminates? {
 machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? terminates? {
     let picking: bool = d.picker.selected != 0;
     measure(window, d);
-    let arg: u64 = |viewport|::map(d.frame, raw);
+    let physical: u64 = |viewport|::map(d.frame, raw);
     let hit: bool = |viewport|::inside(d.frame, raw);
-    let control: u64 = match hit && !d.down && !d.inspector.visible && !|workspace|::modal(@d.session) && (kind == 513 || kind == 516) {
+    let frame: bool = !picking && !d.inspector.visible && d.menu.target == 0
+        && ((kind == 513 && hit && !d.down && (physical >> 16) < d.surface.size.height) || (kind == 514 && d.down))
+        && |workspace|::frame_event(@mutable d.session, @mutable d.surface, kind == 513, physical & 0xffff, physical >> 16);
+    let arg: u64 = match d.inspector.visible || (physical >> 16) >= d.surface.size.height {
+        true -> physical,
+        false -> |workspace|::local(@d.session, d.surface.size, physical)
+    };
+    let control: u64 = match !frame && hit && !d.down && !d.inspector.visible && !|workspace|::modal(@d.session) && (kind == 513 || kind == 516) {
         true -> |install|::hit(@d.session, arg & 0xffff, arg >> 16, kind == 516),
         false -> 0
     };
@@ -377,6 +390,13 @@ machine button(window: u64, d: @mutable Desktop, kind: u64, raw: u64) blocks? te
         false -> {}
     };
     transition {
+        frame -> {
+            let index: u64 = d.session.depth -| 1;
+            d.down = kind == 513 && index < 3 && d.session.layers[index].window.drag != 0;
+            d.capture_depth = d.session.depth;
+            d.last = physical;
+            d.surface.dirty = true;
+        },
         picking && (d.picker.selected == 0 || kind == 514) -> {},
         picking -> {
             let i: u64 = d.session.depth -| 1;
@@ -453,7 +473,7 @@ machine review_update(window: u64, d: @mutable Desktop, target: u64) blocks? ter
     // the next paint. Restore the workspace before blocking for consent.
     |win|::paint_pending(window);
     |workspace|::compose(@mutable d.session, @mutable d.surface);
-    present(window, @d.surface, d.frame, d.width, d.height);
+    display(window, d);
     let result: |packages|::Result = |install|::update(@mutable d.session, @mutable d.surface, @d.inspector.source, target, false);
     let files: bool = result in |packages|::Result::ReviewFiles;
     let realm: u64 = (d.session.user -| 1) *| 3 +| (d.session.depth -| 1);
@@ -668,7 +688,11 @@ machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates?
             |workspace|::wheel(@mutable d.session, @mutable d.surface, (key & 0x80000000) == 0),
         kind == 512 && d.down && d.capture_depth == d.session.depth -> {
             let pos: u64 = |viewport|::map(d.frame, arg);
-            d.last = pos;
+            let index: u64 = d.session.depth -| 1;
+            d.last = match index < 3 && d.session.layers[index].window.drag != 0 {
+                true -> pos,
+                false -> |workspace|::local(@d.session, d.surface.size, pos)
+            };
             |workspace|::motion(@mutable d.session, @mutable d.surface, pos & 0xffff, pos >> 16);
         },
         kind == 15 -> { d.surface.dirty = true; },
@@ -678,7 +702,7 @@ machine dispatch(d: @mutable Desktop, kind: u64, key: u64, arg: u64) terminates?
                 true -> {
                     d.last = arg;
                     d.down = true;
-                    d.capture_depth = |workspace|::pointer_depth(@d.session, x, y);
+                    d.capture_depth = d.session.depth;
                     transition { _ -> pointer(d, 0x100000101, x, y) }
                 },
                 false -> {
@@ -763,6 +787,21 @@ machine pointer(d: @mutable Desktop, tag: u64, x: u64, y: u64) terminates? {
     transition { _ -> |workspace|::input(@mutable d.session, @mutable d.surface, e) }
 }
 
+machine display(window: u64, d: @mutable Desktop) terminates? {
+    let index: u64 = d.session.depth -| 1;
+    transition !d.inspector.visible && index < 3 && |workspace|::framed(@d.session) {
+        true -> {
+            |projection|::render(@d.session.layers[index], @d.surface, @mutable d.output);
+            match d.frame.source.height > d.surface.size.height {
+                true -> |controls|::warning(@mutable d.output, d.session.io.failed,
+                    d.store.saved && d.session.changed, false),
+                false -> {}
+            };
+            transition { _ -> present(window, @d.output, d.frame, d.width, d.height) }
+        },
+        false -> present(window, @d.surface, d.frame, d.width, d.height)
+    }
+}
 machine present(window: u64, s: @|screen|::Screen, frame: |viewport|::Frame, width: i32, height: i32) {
     transition frame.width > 0 && frame.width <= 32767 && frame.height > 0 && frame.height <= 32767
         && frame.left <= 32767 && frame.top <= 32767 && frame.source.width <= 4096

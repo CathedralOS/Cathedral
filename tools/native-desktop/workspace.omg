@@ -5,10 +5,10 @@ use {omega}/language/core/math/nat.omg;
 use screen.omg;
 use desk.omg;
 use nesting.omg;
+use projection.omg;
 use stock.omg;
 use command.omg;
 use interaction.omg as ui;
-use chrome.omg;
 use panes.omg;
 use window_memory.omg as memory;
 use utilities.omg;
@@ -57,7 +57,7 @@ public data Page [copy] {
 public data Session {
     link: Page;
     base_depth: u64;
-    outer: |nesting|::Window;
+    layers: [|projection|::Layer; 3];
     park_branch: bool;
     inherited_keys_denied: bool;
     inherited_read_only: bool;
@@ -190,21 +190,8 @@ public machine start(w: @mutable Session, s: @mutable |screen|::Screen) terminat
     transition { _ -> resize(w, s, size) }
 }
 
-// Reissue the view down the visible branch. Changing the grant never
-// launches a task, changes focus or replays a user selection. A parked
-// level will pick up its parent's current rectangle in enter().
-machine root_bounds(w: @Session, s: @mutable |screen|::Screen) -> |placement|::Rectangle terminates? {
-    let full: |placement|::Rectangle = |settings|::full(s.size);
-    transition w.base_depth != 0 && |nesting|::shown(@w.outer, full) {
-        true -> {
-            s.area = full;
-            |screen|::fill(s, 0, 0, full.width, full.height, 0x101827);
-            |nesting|::decorate(s, @w.outer, full);
-            transition { _ -> |nesting|::client(@w.outer, full) }
-        },
-        false -> (full)
-    }
-}
+// The host may resize the monitor. Moving or resizing a child frame
+// only changes the projection, never the monitor grant.
 public machine resize(w: @mutable Session, s: @mutable |screen|::Screen, size: |viewport|::Size) terminates? {
     transition |viewport|::supported(size) && !w.io.failed {
         true -> {
@@ -214,7 +201,7 @@ public machine resize(w: @mutable Session, s: @mutable |screen|::Screen, size: |
             transition w.depth == 0 {
                 true -> picker(w, s),
                 false -> {
-                    let root: |placement|::Rectangle = root_bounds(w, s);
+                    let root: |placement|::Rectangle = |settings|::full(size);
                     transition { _ -> layout_branch(w, s, 0, root) }
                 }
             }
@@ -230,8 +217,8 @@ public machine resize(w: @mutable Session, s: @mutable |screen|::Screen, size: |
                 show(@mutable w.io, @mutable w.levels[i], s);
                 transition i + 1 < w.depth {
                     true -> {
-                        let child: |placement|::Rectangle = child_bounds(@mutable w.levels[i], s);
-                        transition { _ -> layout_branch(w, s, i + 1, child) }
+                        freeze(w, s, i + 1);
+                        transition { _ -> layout_branch(w, s, i + 1, bounds) }
                     },
                     false -> {}
                 }
@@ -283,149 +270,112 @@ public machine wheel(w: @mutable Session, s: @mutable |screen|::Screen, up: bool
         false -> {}
     }
 }
+// Guest input and painting always use monitor coordinates. Only the
+// owner sees the host frame; even keyboard launches go through the same
+// local Chooser and the whole delegated key path.
+public machine framed(w: @Session) -> bool {
+    w.depth > 0 && (w.depth > 1 || w.base_depth != 0)
+}
+public machine view(w: @Session, size: |viewport|::Size) -> |placement|::Rectangle {
+    let i: u64 = w.depth -| 1;
+    transition framed(w) && i < 3 {
+        true -> |projection|::client(@w.layers[i], size),
+        false -> |settings|::full(size)
+    }
+}
+public machine local(w: @Session, size: |viewport|::Size, point: u64) -> u64 {
+    transition framed(w) {
+        true -> |projection|::coordinates(view(w, size), size, point),
+        false -> (point)
+    }
+}
 public machine motion(w: @mutable Session, s: @mutable |screen|::Screen, x: u64, y: u64) {
     let i: u64 = w.depth -| 1;
-    let parent: u64 = dragging(w);
     transition {
-        w.outer.drag != 0 -> {
-            |nesting|::motion(@mutable w.outer, |settings|::full(s.size), x, y);
-            s.dirty = true;
-        },
-        parent < 2 -> {
-            let a: |placement|::Rectangle = |desk|::area(@w.levels[parent]);
-            |nesting|::motion(@mutable w.levels[parent].child_frame, a, x, y);
+        i < 3 && w.layers[i].window.drag != 0 -> {
+            let a: |placement|::Rectangle = |projection|::area(@w.layers[i], s.size);
+            |nesting|::motion(@mutable w.layers[i].window, a, x, y);
             s.dirty = true;
         },
         w.depth > 0 && i < 3 && w.levels[i].windows.drag != 0 -> {
             let a: |placement|::Rectangle = |desk|::area(@w.levels[i]);
-            |panes|::drag(@mutable w.levels[i].windows, a, x -| a.x, y -| a.y, false);
+            let point: u64 = local(w, s.size, x | ((y & 0xffff) << 16));
+            |panes|::drag(@mutable w.levels[i].windows, a, (point & 0xffff) -| a.x, (point >> 16) -| a.y, false);
             s.dirty = true;
         },
         _ -> {}
     }
 }
-public machine outline(w: @Session, s: @mutable |screen|::Screen) terminates? {
-    let parent: u64 = dragging(w);
-    transition parent < 2 {
-        true -> |nesting|::outline(s, @w.levels[parent].child_frame, |desk|::area(@w.levels[parent])),
-        false -> {
-            let full: |placement|::Rectangle = |settings|::full(s.size);
-            transition { _ -> |nesting|::outline(s, @w.outer, full) }
-        }
-    }
-}
-machine dragging(w: @Session) -> u64 {
-    match {
-        w.depth > 1 && w.levels[0].child_frame.drag != 0 -> 0,
-        w.depth > 2 && w.levels[1].child_frame.drag != 0 -> 1,
-        _ -> 2
-    }
-}
-
-// Only the owner sees this frame. Present a covered parent before
-// granting the child its rectangle. Normal repaints never tick a parent.
-machine child_bounds(l: @mutable |desk|::Level, s: @mutable |screen|::Screen) -> |placement|::Rectangle terminates? {
-    let a: |placement|::Rectangle = |desk|::area(l);
-    match |nesting|::shown(@l.child_frame, a) {
+public machine float_child(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
+    let i: u64 = w.depth -| 1;
+    transition framed(w) && i < 3 && !modal(w) && !w.io.failed && w.layers[i].window.drag == 0 {
         true -> {
-            |desk|::compose(l, s);
-            |nesting|::decorate(s, @l.child_frame, a);
+            w.layers[i].window.maximized = !w.layers[i].window.maximized;
+            s.dirty = true;
         },
         false -> {}
-    };
-    |nesting|::client(@l.child_frame, a)
-}
-public machine float_child(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
-    let parent: u64 = w.depth -| 2;
-    transition {
-        modal(w) || w.io.failed || dragging(w) != 2 || w.outer.drag != 0 -> {},
-        w.depth == 1 && w.base_depth != 0 -> {
-            w.outer.maximized = !w.outer.maximized;
-            let size: |viewport|::Size = s.size;
-            transition { _ -> resize(w, s, size) }
-        },
-        w.depth > 1 && parent < 2 && |nesting|::usable(w.levels[parent].bar.view.app) -> {
-            w.levels[parent].child_frame.maximized = !w.levels[parent].child_frame.maximized;
-            let size: |viewport|::Size = s.size;
-            transition { _ -> resize(w, s, size) }
-        },
-        _ -> {}
     }
 }
 
-// A press on an exposed owner window parks the child first. Win32
-// must send the matching release to that same level, even after F7-like
-// focus transfer. A title press itself keeps the entire path selected.
-public machine pointer_depth(w: @Session, x: u64, y: u64) -> u64 {
-    transition {
-        modal(w) || w.io.failed -> (w.depth),
-        w.depth > 1 && exposed(@w.levels[0], x, y) -> (1),
-        w.depth > 2 && exposed(@w.levels[1], x, y) -> (2),
-        _ -> (w.depth)
+// Consume title gestures before translating any coordinates to a guest.
+public machine frame_event(w: @mutable Session, s: @mutable |screen|::Screen, down: bool, x: u64, y: u64) -> bool terminates? {
+    let i: u64 = w.depth -| 1;
+    transition framed(w) && i < 3 && !modal(w) {
+        true -> {
+            let a: |placement|::Rectangle = |projection|::area(@w.layers[i], s.size);
+            transition {
+                down && |nesting|::begin(@mutable w.layers[i].window, a, x, y) -> (true),
+                down && !|panes|::inside(view(w, s.size), x, y) -> {
+                    let parent: u64 = match i == 2 && !|panes|::inside(w.layers[i].parent, x, y) {
+                        true -> 0,
+                        false -> i -| 1
+                    };
+                    match i == 0 {
+                        true -> park(w, s),
+                        false -> focus_parent(w, s, parent)
+                    };
+                    s.dirty = true;
+                    transition { _ -> (i == 0 || !|panes|::inside(view(w, s.size), x, y)) }
+                },
+                !down && w.layers[i].window.drag != 0 -> {
+                    let action: u64 = |nesting|::finish(@mutable w.layers[i].window, a, x, y);
+                    s.dirty = true;
+                    match action {
+                        |panes|::CLOSE -> leave(w, s, false),
+                        |nesting|::PARK -> park(w, s),
+                        _ -> {}
+                    };
+                    true
+                },
+                _ -> (false)
+            }
+        },
+        false -> (false)
     }
-    machine exposed(l: @|desk|::Level, x: u64, y: u64) -> bool {
-        let a: |placement|::Rectangle = |desk|::area(l);
-        |nesting|::shown(@l.child_frame, a) && |panes|::inside(a, x, y)
-            && !|panes|::inside(|nesting|::frame(@l.child_frame, a), x -| a.x, y -| a.y)
+    machine park(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
+        s.dirty = true;
+        transition w.depth == 1 { true -> { w.park_branch = true; }, false -> up(w, s) }
+    }
+}
+
+// The parent is already painted when its child opens. Keep a flattened
+// image for exposed pixels, never a live reference to the parent's view.
+machine freeze(w: @mutable Session, s: @mutable |screen|::Screen, child: u64) terminates? {
+    let parent: u64 = child -| 1;
+    transition child > 0 && child < 3 && parent < 3 {
+        true -> {
+            let work: |placement|::Rectangle = |desk|::area(@w.levels[parent]);
+            |desk|::compose(@mutable w.levels[parent], s);
+            transition {
+                child == 2 -> |projection|::capture(@mutable w.layers[2], @w.layers[1], s, work),
+                w.base_depth != 0 -> |projection|::capture(@mutable w.layers[1], @w.layers[0], s, work),
+                _ -> |projection|::first(@mutable w.layers[1], s, work)
+            }
+        },
+        false -> {}
     }
 }
 public machine input(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|::Event) terminates? {
-    let down: bool = raw.kind & 0x7ff == 257 && w.depth > 1 && !modal(w) && !w.io.failed;
-    let parent: u64 = dragging(w);
-    transition {
-        w.outer.drag != 0 && raw.kind & 0x7ff == 1 -> {
-            let size: |viewport|::Size = s.size;
-            let action: u64 = |nesting|::finish(@mutable w.outer, |settings|::full(size), raw.a, raw.b);
-            transition action {
-                |panes|::CLOSE -> close_from(w, s, 0, false),
-                |nesting|::PARK -> { w.park_branch = true; },
-                _ -> resize(w, s, size)
-            }
-        },
-        w.outer.drag != 0 -> {},
-        w.base_depth != 0 && !modal(w) && raw.kind & 0x7ff == 257
-            && |nesting|::begin(@mutable w.outer, |settings|::full(s.size), raw.a, raw.b) -> {},
-        parent < 2 && raw.kind & 0x7ff == 1 -> {
-            let a: |placement|::Rectangle = |desk|::area(@w.levels[parent]);
-            let action: u64 = |nesting|::finish(@mutable w.levels[parent].child_frame, a, raw.a, raw.b);
-            let size: |viewport|::Size = s.size;
-            transition action {
-                |panes|::CLOSE -> close_from(w, s, parent + 1, false),
-                |nesting|::PARK -> {
-                    w.depth = parent + 2;
-                    transition { _ -> up(w, s) }
-                },
-                _ -> resize(w, s, size)
-            }
-        },
-        parent < 2 -> {},
-        down && capture(@mutable w.levels[0], raw) -> {},
-        down && w.depth == 3 && capture(@mutable w.levels[1], raw) -> {},
-        down -> {
-            let target: u64 = pointer_depth(w, raw.a, raw.b);
-            match w.depth > target { true -> up(w, s), false -> {} };
-            match w.depth > target { true -> up(w, s), false -> {} };
-            transition { _ -> ordinary(w, s, raw) }
-        },
-        _ -> ordinary(w, s, raw)
-    }
-    machine capture(l: @mutable |desk|::Level, raw: |screen|::Event) -> bool {
-        let a: |placement|::Rectangle = |desk|::area(l);
-        |nesting|::begin(@mutable l.child_frame, a, raw.a, raw.b)
-    }
-}
-machine ordinary(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|::Event) terminates? {
-    // An ancestor still owns its own bar. Selecting one of its tools
-    // parks the child path with the same rules as F7.
-    match raw.kind & 0x7ff == 257 && w.depth > 1 && !modal(w) && !w.io.failed {
-        true -> {
-            let outer: bool = tool_hit(@w.levels[0], raw);
-            let middle: bool = w.depth == 3 && tool_hit(@w.levels[1], raw);
-            match w.depth == 3 && outer { true -> up(w, s), false -> {} };
-            match outer || middle { true -> up(w, s), false -> {} };
-        },
-        false -> {}
-    };
     let i: u64 = w.depth -| 1;
     transition w.depth > 0 && i < 3 && !w.io.failed {
         true -> {
@@ -474,10 +424,6 @@ machine remember(w: @mutable Session, i: u64, id: u64) requires i < 3 {
         },
         false -> {}
     };
-}
-machine tool_hit(l: @|desk|::Level, e: |screen|::Event) -> bool {
-    let bar: |placement|::Rectangle = |settings|::absolute(l.bar.view, l.bar.view.bar);
-    |panes|::inside(bar, e.a, e.b) && |chrome|::hit(@l.bar, e.a -| bar.x, e.b -| bar.y) != 0
 }
 machine refresh(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen) terminates? {
     l.bar.epoch = l.bar.epoch +| 1;
@@ -687,14 +633,9 @@ machine forward(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|
     let i: u64 = depth -| 1;
     match depth > 0 && depth < 4 && i < 3 {
         true -> {
-            w.seat.layouts[0].app = w.levels[0].bar.view.bounds;
-            w.seat.layouts[1] = w.levels[0].bar.view;
-            w.seat.layouts[2] = w.levels[1].bar.view;
-            w.seat.layouts[3] = w.levels[2].bar.view;
-            w.seat.layouts[1].app = |nesting|::client(@w.levels[0].child_frame, w.levels[0].bar.view.app);
-            w.seat.layouts[2].app = |nesting|::client(@w.levels[1].child_frame, w.levels[1].bar.view.app);
+            w.seat.layout = w.levels[i].bar.view;
             let id: u64 = w.levels[i].windows.focus;
-            w.seat.layouts[depth].app = |panes|::client(@w.levels[i].windows, id, w.levels[i].bar.view.app);
+            w.seat.layout.app = |panes|::client(@w.levels[i].windows, id, w.levels[i].bar.view.app);
             w.seat.editing = w.levels[i].bar.app.editing || w.levels[i].bar.app.expanded;
         },
         false -> { w.seat.editing = false; }
@@ -723,8 +664,15 @@ machine forward(w: @mutable Session, s: @mutable |screen|::Screen, raw: |screen|
                         |screen|::Event { kind: raw.kind & ~0x700, a: raw.a, b: raw.b });
                     let slot: u64 = routed.depth -| 1;
                     transition routed.depth > 0 && routed.depth <= w.live && slot < 3 {
-                        true -> |launcher|::run(@mutable w.io, @mutable w.levels[slot].bar, s,
-                            |screen|::Event { kind: routed.event.kind & ~0x700, a: routed.event.a, b: routed.event.b }),
+                        true -> {
+                            |launcher|::run(@mutable w.io, @mutable w.levels[slot].bar, s,
+                                |screen|::Event { kind: routed.event.kind & ~0x700, a: routed.event.a, b: routed.event.b });
+                            let active: u64 = w.depth -| 1;
+                            transition w.depth != before && active < 3 {
+                                true -> refresh(@mutable w.io, @mutable w.levels[active], s),
+                                false -> {}
+                            }
+                        },
                         false -> {}
                     }
                 },
@@ -849,7 +797,6 @@ machine seed_editor(w: @mutable Session, realm: u64, remaining: u64) terminates?
 
 // Each further branch gets a fresh bus and private stores, not a picker.
 public machine start_branch(w: @mutable Session, s: @mutable |screen|::Screen, absent: bool) terminates? {
-    w.outer.viewport = true;
     w.user = 1;
     w.levels[0].bar.owner.no_app_storage = absent;
     w.seat.size = s.size;
@@ -889,10 +836,17 @@ machine enter(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
                 true -> { w.levels[parent].bar.owner.parked = false; |command|::cancel(@mutable w.levels[parent].prompt); },
                 false -> {}
             };
-            let bounds: |placement|::Rectangle = match i > 0 && parent < 3 {
-                true -> child_bounds(@mutable w.levels[parent], s),
-                false -> root_bounds(w, s)
+            match i > 0 {
+                true -> {
+                    match i >= w.live {
+                        true -> { let empty: |nesting|::Window; w.layers[i].window = empty; },
+                        false -> {}
+                    };
+                    freeze(w, s, i);
+                },
+                false -> {}
             };
+            let bounds: |placement|::Rectangle = |settings|::full(s.size);
             transition i < w.live {
                 true -> {
                     w.levels[i].bar.view = |settings|::within(w.levels[i].bar.directory.config, bounds);
@@ -1048,10 +1002,6 @@ machine step(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |scr
 }
 
 machine release(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, closed: u64) {
-    match closed == |tasks|::MATRIX {
-        true -> { let empty: |nesting|::Window; l.child_frame = empty; },
-        false -> {}
-    };
     |panes|::remove(@mutable l.windows, closed, false);
     |executing|::release(l, closed);
     let k: u64 = closed -| 2;
@@ -1147,7 +1097,12 @@ machine resume(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |s
 
 public machine up(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
     let parent: u64 = w.depth -| 2;
-    transition w.depth > 1 && parent < 3 && !w.io.failed {
+    transition { _ -> focus_parent(w, s, parent) }
+}
+// Park the selected owner's child once. Hidden descendants keep their
+// own foreground selection, so reopening resumes the entire subtree.
+public machine focus_parent(w: @mutable Session, s: @mutable |screen|::Screen, parent: u64) terminates? {
+    transition parent < 3 && parent + 1 < w.depth && !w.io.failed {
         true -> {
             w.refused = false;
             let old: u64 = w.depth -| 1;
@@ -1220,8 +1175,6 @@ machine close_from(w: @mutable Session, s: @mutable |screen|::Screen, first: u64
     }
     machine restore(b: @mutable |bus|::Bus, l: @mutable |desk|::Level, s: @mutable |screen|::Screen) terminates? {
         _ = |tasks|::retire(@mutable l.bar.owner, |tasks|::MATRIX);
-        let empty: |nesting|::Window;
-        l.child_frame = empty;
         // The release belonged to the parent, even if the press opened a child.
         |launcher|::run(b, @mutable l.bar, s, |screen|::Event { kind: 0x100000001, a: 0, b: 0 });
         transition { _ -> show(b, l, s) }
@@ -1442,15 +1395,7 @@ machine launch(w: @mutable Session, s: @mutable |screen|::Screen, i: u64) requir
 public machine compose(w: @mutable Session, s: @mutable |screen|::Screen) terminates? {
     let i: u64 = w.depth -| 1;
     transition w.depth > 0 && i < 3 && !w.io.failed {
-        true -> {
-            match i >= 1 { true -> owner_bar(@w.levels[0], s), false -> {} };
-            match i >= 2 { true -> owner_bar(@w.levels[1], s), false -> {} };
-            transition { _ -> |desk|::compose(@mutable w.levels[i], s) }
-        },
+        true -> |desk|::compose(@mutable w.levels[i], s),
         false -> {}
-    }
-    machine owner_bar(l: @|desk|::Level, s: @mutable |screen|::Screen) terminates? {
-        s.area = |settings|::absolute(l.bar.view, l.bar.view.bar);
-        transition { _ -> |chrome|::buttons(s, @l.bar, @l.windows) }
     }
 }

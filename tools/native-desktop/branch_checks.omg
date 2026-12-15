@@ -5,6 +5,7 @@ use branches.omg;
 use screen.omg;
 use stock.omg;
 use viewport.omg;
+use {matrix}/children/configuration/placement.omg as place;
 
 public machine requested() -> bool {
     mutable flag: [u8; 16];
@@ -50,7 +51,7 @@ machine exercise(path: @mutable |branches|::Path, w: @mutable |workspace|::Sessi
         w.depth != 1 || w.io.failed -> (2),
         !descend(path, w, s, 3) -> (3),
         w.depth != 1 || w.io.failed || w.base_depth != 9
-            || w.levels[0].bar.view.bounds.x == 0 -> (4),
+            || w.levels[0].bar.view.bounds.x != 0 -> (4),
         !|branches|::up(path, w, s, true) || w.depth != 3 -> (5),
         _ -> {
             |workspace|::toggle(w, false);
@@ -76,16 +77,27 @@ machine protect(path: @mutable |branches|::Path, w: @mutable |workspace|::Sessio
 machine descend(path: @mutable |branches|::Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, remaining: u64) -> bool terminates? {
     transition remaining > 0 {
         true -> {
-            |workspace|::shortcut(w, s, 2);
-            |workspace|::shortcut(w, s, 2);
-            |workspace|::shortcut(w, s, 2);
-            transition w.descend && !w.io.failed && |branches|::down(path, w, s) {
+            transition step(w, s) && step(w, s) && step(w, s)
+                && w.descend && !w.io.failed && |branches|::down(path, w, s) && consistent(w, s) {
                 true -> descend(path, w, s, remaining - 1),
                 false -> (false)
             }
         },
         false -> (true)
     }
+}
+machine step(w: @mutable |workspace|::Session, s: @mutable |screen|::Screen) -> bool terminates? {
+    |workspace|::shortcut(w, s, 2);
+    transition { _ -> consistent(w, s) }
+}
+machine consistent(w: @|workspace|::Session, s: @|screen|::Screen) -> bool {
+    let index: u64 = w.depth -| 1;
+    let view: |viewport|::Size = s.size;
+    let r: |place|::Rectangle = |workspace|::view(w, view);
+    let origin: u64 = |workspace|::local(w, view, r.x | ((r.y & 0xffff) << 16));
+    w.depth > 0 && index < 3 && !w.io.failed && origin == 0 && r.y >= 36 && r.width < view.width
+        && w.levels[index].bar.view.bounds.x == 0 && w.levels[index].bar.view.bounds.y == 0
+        && w.levels[index].bar.view.bounds.width == view.width && w.levels[index].bar.view.bounds.height == view.height
 }
 machine back(path: @mutable |branches|::Path, w: @mutable |workspace|::Session, s: @mutable |screen|::Screen, remaining: u64) -> bool terminates? {
     transition {

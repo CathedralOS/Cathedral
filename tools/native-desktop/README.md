@@ -54,13 +54,16 @@ whenever the window is large enough.
 Each Matrix keeps its own stacking order. **Nested** opens in a window
 above the parent's apps, with its own bar. Drag the title to move it or
 the right or bottom edge to resize it. Release to apply the outline.
-The title buttons minimize, maximize and close the subtree. **Ctrl+F11**
-switches between maximized and windowed.
+The title buttons minimize, maximize and close the subtree. The title
+stays visible when maximized. Click the overlapping rectangles between
+minimize and close to restore the previous size and position. **Ctrl+F11**
+also switches between maximized and windowed.
 
-Click an exposed parent app or press **F7** to return. **F11** reopens
+Click outside the child or press **F7** to return. **F11** reopens
 the child in the same place. Its frame position lasts for this session.
-If the parent work area drops below 616 × 456, the child temporarily
-fills the area. Widen or enlarge the parent to restore its frame.
+When the next frame would have less than 616 × 456 pixels to work
+with, new windows cascade in the last usable area. The preview keeps
+the previous desktop in place behind them.
 
 | Shortcut | What opens |
 | --- | --- |
@@ -149,11 +152,9 @@ at the picker regardless of the last destination.
    F2 reloads, F3 copies and F4 cycles through notes. Each level has eight
    note slots. Switch to Colors with F9.
 3. Click **Nested**, the blue frame with a purple inset, or press
-   **F11**. Click **Nested on the new bar** to go deeper. Up to three
-   bars share a view. Launching another child parks that view and
-   recenters the next window so the work area doesn't shrink forever.
-   The new window fills small displays. Continue as memory permits.
-4. Click Notes on a lower bar to work in that Matrix. Click its Nested
+   **F11**. Click **Nested on the new bar** to go deeper. Continue as
+   memory permits. Each desktop sees the same monitor dimensions.
+4. Return to a parent and click Notes on its bar. Click its Nested
    icon again to return to the same subtree. Drafts, Settings and
    restrictions stay in memory. **F7** moves up one level. **F11**
    reopens the child. The X on the Nested icon closes its subtree if
@@ -553,11 +554,13 @@ through the picker and each visible level using Cathedral's
 [World library](../../source/platform/libraries/matrix/world/level.omg).
 World assigns local group and channel names and captures a press for the
 original child. Windows capture keeps releases outside the window visible.
-Each owner delegates only the child's client rectangle to a nested
-Matrix. In [floating mode](nesting.omg) the parent keeps the frame and
-the surrounding area. A move or resize issues the new layout on release.
-Its Chooser keeps a separate grant for its bar and can receive clicks
-while its child has keyboard focus. [Task management](tasks.omg)
+Each owner delegates a local monitor through World with the inherited
+input restrictions. The [host compositor](projection.omg) retains the
+parent image, scales the live display into the [frame](nesting.omg)
+and maps pointer events back into monitor coordinates. Moving, resizing
+or maximizing a child changes only that projection. The host uses the
+same composition rule when it parks a group of desktops.
+[Task management](tasks.omg)
 uses the stock Matrix [instance catalogue](../../source/distribution/matrix/service/children/workspace/catalogue.omg)
 and [close decisions](../../source/distribution/matrix/service/children/control/main.omg).
 [Directory replies](directory.omg) supply linked entries, installed app cards

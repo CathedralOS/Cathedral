@@ -1,0 +1,127 @@
+// Host-only compositor. Guests render in local monitor coordinates. Neither
+// the host window's placement nor the backing stack determines a guest grant.
+use {matrix}/children/configuration/placement.omg as place;
+use viewport.omg;
+use screen.omg;
+use nesting.omg;
+use settings.omg;
+use panes.omg;
+
+public data Layer {
+    window: |nesting|::Window;
+    // Retain the parent between turns. Never pass these pixels to a guest.
+    behind: |screen|::Screen;
+    parent: |place|::Rectangle;
+    work: |place|::Rectangle;
+}
+
+public machine scale(r: |place|::Rectangle, from: |viewport|::Size, into: |place|::Rectangle) -> |place|::Rectangle {
+    transition from.width > 0 && from.height > 0 {
+        true -> |panes|::rect(into.x +| (r.x *| into.width) / from.width,
+            into.y +| (r.y *| into.height) / from.height, (r.width *| into.width) / from.width,
+            (r.height *| into.height) / from.height),
+        false -> (into)
+    }
+}
+public machine area(layer: @Layer, size: |viewport|::Size) -> |place|::Rectangle {
+    let full: |place|::Rectangle = |settings|::full(size);
+    let r: |place|::Rectangle = scale(layer.work, layer.behind.size, full);
+    match |nesting|::usable(r) { true -> r, false -> full }
+}
+public machine client(layer: @Layer, size: |viewport|::Size) -> |place|::Rectangle {
+    |nesting|::client(@layer.window, area(layer, size))
+}
+public machine coordinates(r: |place|::Rectangle, size: |viewport|::Size, raw: u64) -> u64 {
+    |viewport|::map(|viewport|::Frame { left: r.x, top: r.y, width: r.width, height: r.height, source: size }, raw)
+}
+
+// When the next work area becomes too small, cascade windows in the
+// last usable area. Keep the composed parent at its current scale.
+public machine capture(layer: @mutable Layer, previous: @Layer, source: @|screen|::Screen,
+    work: |place|::Rectangle) terminates? {
+    let size: |viewport|::Size = source.size;
+    let view: |place|::Rectangle = client(previous, size);
+    let r: |place|::Rectangle = scale(work, size, view);
+    layer.parent = view;
+    layer.work = match |nesting|::usable(r) { true -> r, false -> area(previous, size) };
+    match !|nesting|::usable(r) && layer.window.normal.width == 0 && !layer.window.maximized {
+        true -> {
+            let a: |place|::Rectangle = layer.work;
+            let prior: |place|::Rectangle = |nesting|::frame(@previous.window, a);
+            let next: |place|::Rectangle = |nesting|::frame(@layer.window, a);
+            let x: u64 = match prior.x +| next.width +| 24 <= a.width { true -> prior.x +| 24, false -> 0 };
+            let y: u64 = match prior.y +| next.height +| 24 <= a.height { true -> prior.y +| 24, false -> 0 };
+            layer.window.normal = |panes|::rect(x, y, next.width, next.height);
+        },
+        false -> {}
+    };
+    transition { _ -> render(previous, source, @mutable layer.behind) }
+}
+public machine first(layer: @mutable Layer, source: @|screen|::Screen, work: |place|::Rectangle) {
+    layer.parent = |settings|::full(source.size);
+    layer.work = work;
+    layer.behind.size = source.size;
+    layer.behind.pixels = source.pixels;
+}
+public machine render(layer: @Layer, source: @|screen|::Screen, output: @mutable |screen|::Screen) terminates? {
+    let size: |viewport|::Size = source.size;
+    let a: |place|::Rectangle = area(layer, size);
+    output.size = size;
+    stretch(@layer.behind, output, |settings|::full(size));
+    |nesting|::decorate(output, @layer.window, a);
+    stretch(source, output, |nesting|::client(@layer.window, a));
+    transition { _ -> |nesting|::outline(output, @layer.window, a) }
+}
+
+machine stretch(source: @|screen|::Screen, output: @mutable |screen|::Screen, r: |place|::Rectangle) terminates? {
+    let width: u64 = source.size.width;
+    let height: u64 = source.size.height;
+    transition {
+        width == 0 || height == 0 || r.width == 0 || r.height == 0
+            || r.x +| r.width > output.size.width || r.y +| r.height > output.size.height -> {},
+        width == output.size.width && width == r.width && height == r.height && r.y == 0 -> {
+            output.pixels = source.pixels;
+        },
+        _ -> {
+            mutable columns: [u64; 4096];
+            offsets(@mutable columns, width, r.width, 0);
+            transition { _ -> rows(source, output, @columns, r, 0) }
+        }
+    }
+    machine offsets(columns: @mutable [u64; 4096], source: u64, width: u64, x: u64) terminates? {
+        transition width > 0 && x < width && x < 4096 {
+            true -> {
+                columns[x] = (x *| source) / width;
+                transition { _ -> offsets(columns, source, width, x + 1) }
+            },
+            false -> {}
+        }
+    }
+    machine rows(source: @|screen|::Screen, output: @mutable |screen|::Screen, columns: @[u64; 4096],
+        r: |place|::Rectangle, y: u64) terminates? {
+        transition y < r.height && r.height > 0 {
+            true -> {
+                let row: u64 = ((y *| source.size.height) / r.height) *| source.size.width;
+                let start: u64 = (r.y +| y) *| output.size.width +| r.x;
+                pixels(source, output, columns, row, start, r.width, 0);
+                transition { _ -> rows(source, output, columns, r, y +| 1) }
+            },
+            false -> {}
+        }
+    }
+    machine pixels(source: @|screen|::Screen, output: @mutable |screen|::Screen, columns: @[u64; 4096],
+        row: u64, start: u64, width: u64, x: u64) terminates? {
+        transition x < width && x < 4096 {
+            true -> {
+                let input: u64 = row +| columns[x];
+                let at: u64 = start +| x;
+                match input < 9601024 && at < 9601024 {
+                    true -> { output.pixels[at] = source.pixels[input]; },
+                    false -> {}
+                };
+                transition { _ -> pixels(source, output, columns, row, start, width, x + 1) }
+            },
+            false -> {}
+        }
+    }
+}

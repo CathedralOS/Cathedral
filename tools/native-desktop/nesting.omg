@@ -1,5 +1,4 @@
-// The parent owns the frame. The child receives only the client
-// rectangle, including enough room to lay out its own Chooser.
+// Owner-side frame in host pixels. The child uses monitor coordinates.
 use {matrix}/children/configuration/placement.omg as place;
 use panes.omg;
 use ink.omg;
@@ -7,8 +6,6 @@ use screen.omg;
 
 public data Window {
     maximized: bool;
-    // A new viewport must have room for the full desktop layout.
-    viewport: bool;
     normal: |place|::Rectangle;
     drag: u64;
     down_x: u64;
@@ -17,8 +14,7 @@ public data Window {
     preview: |place|::Rectangle;
 }
 
-// 384 client rows leave 168 even below another maximum-height layout.
-// Keep the requested placement across a temporary small-view fallback.
+// Keep the requested placement across temporary changes in available space.
 const TITLE: u64 = 36;
 const EDGE: u64 = 6;
 const FOOT: u64 = 12;
@@ -28,43 +24,43 @@ const MIN_HEIGHT: u64 = 432;
 public machine usable(a: |place|::Rectangle) -> bool {
     a.width >= MIN_WIDTH +| 24 && a.height >= MIN_HEIGHT +| 24
 }
-public machine shown(n: @Window, a: |place|::Rectangle) -> bool {
-    !n.maximized && usable(a) && (!n.viewport || (a.width >= 836 && a.height >= 672))
-}
-machine fit(n: @Window, r: |place|::Rectangle, a: |place|::Rectangle) -> |place|::Rectangle {
-    let width: u64 = match n.viewport { true -> 812, false -> MIN_WIDTH };
-    let height: u64 = match n.viewport { true -> 648, false -> MIN_HEIGHT };
+machine fit(r: |place|::Rectangle, a: |place|::Rectangle) -> |place|::Rectangle {
+    let width: u64 = MIN_WIDTH;
+    let height: u64 = MIN_HEIGHT;
     let w: u64 = |panes|::min(a.width, match r.width < width { true -> width, false -> r.width });
     let h: u64 = |panes|::min(a.height, match r.height < height { true -> height, false -> r.height });
     |panes|::rect(|panes|::min(r.x, a.width -| w), |panes|::min(r.y, a.height -| h), w, h)
 }
 public machine frame(n: @Window, a: |place|::Rectangle) -> |place|::Rectangle {
-    transition n.normal.width != 0 {
-        true -> fit(n, n.normal, a),
-        false -> {
-            let r: |place|::Rectangle = fit(n, |panes|::rect(0, 0, a.width *| 4 / 5, a.height *| 4 / 5), a);
+    transition {
+        n.maximized -> |panes|::rect(0, 0, a.width, a.height),
+        n.normal.width != 0 -> fit(n.normal, a),
+        _ -> {
+            let r: |place|::Rectangle = fit(|panes|::rect(0, 0, a.width *| 4 / 5, a.height *| 4 / 5), a);
             transition { _ -> |panes|::rect((a.width -| r.width) / 2, (a.height -| r.height) / 2, r.width, r.height) }
         }
     }
 }
-// Pass a local app rectangle for World, an absolute one for composition.
+// Client rectangle in host pixels. Maximized windows retain the title.
 public machine client(n: @Window, a: |place|::Rectangle) -> |place|::Rectangle {
-    transition shown(n, a) {
+    transition usable(a) {
         true -> {
             let r: |place|::Rectangle = frame(n, a);
-            transition { _ -> |panes|::rect(a.x +| r.x +| EDGE, a.y +| r.y +| TITLE,
+            transition {
+                n.maximized -> |panes|::rect(a.x, a.y +| TITLE, a.width, a.height -| TITLE),
+                _ -> |panes|::rect(a.x +| r.x +| EDGE, a.y +| r.y +| TITLE,
                 r.width -| EDGE -| EDGE, r.height -| TITLE -| FOOT) }
         },
         false -> (a)
     }
 }
 
-// Only decorations outside the child's exact grant can start a drag.
+// Only the decorations outside the projected image start a drag.
 public machine begin(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u64) -> bool {
     let r: |place|::Rectangle = frame(n, a);
     let x: u64 = px -| a.x;
     let y: u64 = py -| a.y;
-    transition shown(n, a) && |panes|::inside(a, px, py) && |panes|::inside(r, x, y)
+    transition usable(a) && |panes|::inside(a, px, py) && |panes|::inside(r, x, y)
         && !|panes|::inside(client(n, a), px, py) {
         true -> {
             n.down_x = px;
@@ -75,6 +71,7 @@ public machine begin(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u64
                 y < r.y +| TITLE && x >= r.x +| r.width -| 44 -> |panes|::CLOSE,
                 y < r.y +| TITLE && x >= r.x +| r.width -| 88 -> |panes|::ZOOM,
                 y < r.y +| TITLE && x >= r.x +| r.width -| 132 -> PARK,
+                n.maximized -> 1,
                 y < r.y +| TITLE || x < r.x +| EDGE -> |panes|::MOVE,
                 _ -> |panes|::SIZE
             };
@@ -87,12 +84,12 @@ public machine motion(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u6
     let r: |place|::Rectangle = n.original;
     match n.drag {
         |panes|::MOVE -> {
-            n.preview = fit(n, |panes|::rect(r.x +| px -| n.down_x, r.y +| py -| n.down_y, r.width, r.height), a);
+            n.preview = fit(|panes|::rect(r.x +| px -| n.down_x, r.y +| py -| n.down_y, r.width, r.height), a);
         },
         |panes|::SIZE -> {
             let w: u64 = |panes|::min(r.width +| px -| n.down_x, a.width -| r.x);
             let h: u64 = |panes|::min(r.height +| py -| n.down_y, a.height -| r.y);
-            n.preview = fit(n, |panes|::rect(r.x, r.y, w, h), a);
+            n.preview = fit(|panes|::rect(r.x, r.y, w, h), a);
         },
         _ -> {}
     }
@@ -110,9 +107,10 @@ public machine finish(n: @mutable Window, a: |place|::Rectangle, px: u64, py: u6
     };
     let button: |place|::Rectangle = |panes|::rect(a.x +| r.x +| r.width -| offset, a.y +| r.y, 44, TITLE);
     transition {
-        offset == 0 -> { n.normal = n.preview; 0 },
+        offset == 0 && !n.maximized -> { n.normal = n.preview; 0 },
+        offset == 0 -> (0),
         !|panes|::inside(button, px, py) -> (0),
-        action == |panes|::ZOOM -> { n.maximized = true; 0 },
+        action == |panes|::ZOOM -> { n.maximized = !n.maximized; 0 },
         _ -> (action)
     }
 }
@@ -126,31 +124,46 @@ public machine decorate(s: @mutable |screen|::Screen, n: @Window, a: |place|::Re
     let w: u64 = r.width;
     let h: u64 = r.height;
     s.area = a;
-    |ink|::shadow(s, x, y, w, h, 10);
-    |ink|::round(s, x, y, w, h, 10, 0x5898ac);
-    |ink|::round(s, x +| 1, y +| 1, w -| 2, h -| 2, 9, 0x233850);
+    match n.maximized {
+        true -> |screen|::fill(s, x, y, w, TITLE, 0x233850),
+        false -> {
+            |ink|::shadow(s, x, y, w, h, 10);
+            |ink|::round(s, x, y, w, h, 10, 0x5898ac);
+            |ink|::round(s, x +| 1, y +| 1, w -| 2, h -| 2, 9, 0x233850);
+            |ink|::round(s, x +| w / 2 -| 30, y +| 16, 60, 4, 2, 0x8fb4c6);
+            |screen|::fill(s, x +| w -| 21, y +| h -| 9, 15, 2, 0x79ead2);
+            |screen|::fill(s, x +| w -| 15, y +| h -| 5, 9, 2, 0x79ead2);
+        }
+    };
     |ink|::round(s, x +| 13, y +| 9, 20, 17, 4, 0x79ead2);
     |ink|::round(s, x +| 15, y +| 13, 16, 11, 2, 0x233850);
     |ink|::round(s, x +| 19, y +| 16, 9, 6, 1, 0x79ead2);
     |ink|::text(s, x +| 44, y +| 10, "Nested Matrix", 0xeaf1fe);
-    |ink|::round(s, x +| w / 2 -| 30, y +| 16, 60, 4, 2, 0x8fb4c6);
     |ink|::round(s, x +| w -| 123, y +| 6, 26, 24, 6, 0x334b65);
     |screen|::fill(s, x +| w -| 116, y +| 21, 12, 2, 0xdceafa);
     |ink|::round(s, x +| w -| 79, y +| 6, 26, 24, 6, 0x334b65);
-    |screen|::fill(s, x +| w -| 72, y +| 12, 12, 11, 0xdceafa);
-    |screen|::fill(s, x +| w -| 70, y +| 14, 8, 7, 0x334b65);
+    match n.maximized {
+        true -> {
+            |screen|::fill(s, x +| w -| 69, y +| 11, 11, 10, 0xdceafa);
+            |screen|::fill(s, x +| w -| 67, y +| 13, 7, 6, 0x334b65);
+            |screen|::fill(s, x +| w -| 74, y +| 15, 11, 10, 0xdceafa);
+            |screen|::fill(s, x +| w -| 72, y +| 17, 7, 6, 0x334b65);
+        },
+        false -> {
+            |screen|::fill(s, x +| w -| 72, y +| 12, 12, 11, 0xdceafa);
+            |screen|::fill(s, x +| w -| 70, y +| 14, 8, 7, 0x334b65);
+        }
+    };
     |ink|::round(s, x +| w -| 35, y +| 6, 26, 24, 6, 0x853e51);
     |ink|::text(s, x +| w -| 27, y +| 10, "X", 0xffeeee);
-    |screen|::fill(s, x +| w -| 21, y +| h -| 9, 15, 2, 0x79ead2);
-    |screen|::fill(s, x +| w -| 15, y +| h -| 5, 9, 2, 0x79ead2);
 }
 
 // Draw a reversible outline on the composed frame immediately around
 // presentation. No saved screen pixels or guest execution during drag.
 public machine outline(s: @mutable |screen|::Screen, n: @Window, a: |place|::Rectangle) terminates? {
-    transition (n.drag == |panes|::MOVE || n.drag == |panes|::SIZE) && shown(n, a) {
+    transition (n.drag == |panes|::MOVE || n.drag == |panes|::SIZE) && usable(a) {
         true -> {
-            let r: |place|::Rectangle = |panes|::local(fit(n, n.preview, a), a);
+            let r: |place|::Rectangle = |panes|::local(fit(n.preview, a), a);
             let stride: u64 = s.size.width;
             let start: u64 = r.y *| stride +| r.x;
             stroke(s, start, 1, r.width);
