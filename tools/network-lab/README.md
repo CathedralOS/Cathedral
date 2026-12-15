@@ -1,5 +1,16 @@
 # Network lab
 
+On Windows x64, select **Network test · QEMU ↔ Windows (headless, no install)** in VS Code and press F5. The terminal reports the result. This builds the harness, guest and CINE peer, starts QEMU after the peer binds and checks both exits. There is no desktop window or disk install. The normal QEMU and Windows launchers are unchanged.
+
+For the same test from a terminal with the F5 tools on PATH, use the following commands. The harness stages a disposable ESP. See `build/boot-harness-rs/network-pair/serial.log` for the guest transcript.
+
+```powershell
+omega build --target windows_x86_64 --build-dir build/tools/network-harness tools/boot-harness-rs/harness/build.omg
+.\build\tools\network-harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-pair 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
+```
+
+## Run the Windows checks without QEMU
+
 Build from the repository root with the same compiler and Omega library as F5.
 
 ```powershell
@@ -9,7 +20,7 @@ omega build --target windows_x86_64 --build-dir build/tools/network-lab tools/ne
 
 The Windows lab binds two ephemeral loopback datagram sockets. A short receive timeout makes missing replies fail the check. The guest desktop and Store receive no network authority.
 
-## Exchange a message between QEMU and Windows
+## Run the guest and peer separately
 
 Build the lab above and the harness in the next section first. Run the Windows peer in one terminal, then start the guest in another. The peer waits up to five minutes per receive. The [CINE adapter](cine.omg) runs Chat on an isolated client/provider pair using the [desktop transport](../native-desktop/transport/bus.omg). The linked client receives a frozen page through the scheduled kernel session. Only the Windows provider opens a socket. This command runs a console lab independently of the desktop and saved workspace.
 

@@ -1,6 +1,7 @@
 use {system}/time.omg;
 use {system}/time_host.omg;
 use timing.omg;
+use network_peer.omg as peer;
 // Pure-Omega QEMU/OVMF boot, protocol-test, and desktop workload orchestrator.
 // Replaces `tools/boot-harness-rs/run.py` and `tools/boot-harness-rs/desktop_test.py`
 // by composing the existing pure-Omega `omega-kernel`, `bundle-v2`, `volume-cli`,
@@ -54,7 +55,7 @@ reaches none {
 public machine protocol_marker(mode: @[u8]) -> @[u8]
 reaches none {
     match {
-        |u|::bytes_eq(mode, "network-chat") -> "Cathedral chat: verified\nCathedral kernel: initial program stopped: Returned(0)",
+        |u|::bytes_eq(mode, "network-chat") || |u|::bytes_eq(mode, "network-pair") -> "Cathedral chat: verified\nCathedral kernel: initial program stopped: Returned(0)",
         |u|::bytes_eq(mode, "network-test") -> "Cathedral network: verified\nCathedral kernel: initial program stopped: Returned(0)",
         |u|::bytes_eq(mode, "omega-apps-test") -> "Omega Background independent control PASS\nCathedral kernel: initial program stopped: Returned(0)",
         |u|::bytes_eq(mode, "omega-chooser-test") -> "Omega chooser catalogue/control/images PASS\nCathedral kernel: initial program stopped: Returned(0)",
@@ -111,7 +112,7 @@ reaches none {
     match {
         |u|::bytes_eq(mode, "omega-apps-test") -> "tools/boot-harness-rs/profiles/omega-apps.json",
         |u|::bytes_eq(mode, "omega-chooser-test") -> "tools/boot-harness-rs/profiles/omega-chooser.json",
-        |u|::bytes_eq(mode, "network-chat") -> "tools/boot-harness-rs/profiles/network-chat.json",
+        |u|::bytes_eq(mode, "network-chat") || |u|::bytes_eq(mode, "network-pair") -> "tools/boot-harness-rs/profiles/network-chat.json",
         |u|::bytes_eq(mode, "network-test") -> "tools/boot-harness-rs/profiles/network.json",
         |u|::bytes_eq(mode, "edu-window-test") -> "tools/boot-harness-rs/profiles/edu-window.json",
         |u|::bytes_eq(mode, "uart-test") -> "tools/boot-harness-rs/profiles/uart.json",
@@ -828,9 +829,18 @@ reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::Stand
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
           + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
           + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-        transition |u|::bytes_eq(mode, "smoke") {
-            true -> blocks? run_smoke(repo, qr_bin, out_dir, timeout_ms, memory_mib, qemu_exe, oa, disk_arg),
-            false -> match interactive_mode(mode) {
+        transition {
+            |u|::bytes_eq(mode, "network-pair") -> {
+                transition blocks? |peer|::start(repo, compiler, target, lib_root) {
+                    |peer|::Started::Ready { process } -> {
+                        let rc: i32 = blocks? run_protocol_mode(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg);
+                        blocks? |peer|::finish(process, rc)
+                    },
+                    _ -> |u|::fail("network-pair: Windows x64 peer failed to build or bind loopback port 41670")
+                }
+            },
+            |u|::bytes_eq(mode, "smoke") -> blocks? run_smoke(repo, qr_bin, out_dir, timeout_ms, memory_mib, qemu_exe, oa, disk_arg),
+            _ -> match interactive_mode(mode) {
                 true -> {
                     let command: @'a [u8] = match stage_window(mode) {
                         true -> "--stage-interactive", false -> "--interactive"
@@ -3665,6 +3675,7 @@ reaches none {
         && is_valid_boot_mode("shared-ipc-test")
         && is_valid_boot_mode("network-test")
         && is_valid_boot_mode("network-chat")
+        && is_valid_boot_mode("network-pair")
         && is_valid_boot_mode("edu-window-test")
         && is_valid_boot_mode("uart-test")
         && is_valid_boot_mode("suspension-test")

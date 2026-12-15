@@ -10,6 +10,7 @@ use udp.omg;
 
 // QEMU socket backend carries complete Ethernet frames inside loopback UDP.
 public machine run(
+    paired: bool
 ) -> bool
     blocks?
     reaches |proc|::StandardOutput + |auth|::Network + |auth|::NetworkInitiateContact + |auth|::NetworkSend + |auth|::NetworkReceive
@@ -17,10 +18,18 @@ public machine run(
     let local: |sockets|::EndpointAddress = |sockets|::ipv4_endpoint(127, 0, 0, 1, 41670);
     match blocks? |sockets|::NetworkService::bind_datagram(local) {
         |sockets|::DatagramSocketOutcome::Ok { socket } -> {
-            let ms: [u8; 4] = [224, 147, 4, 0];
-            let ok: bool = (blocks? |udp|::Options::timeout(socket.socket.handle, 65535, 4102, @ms, 4)) == 0 && (blocks? wait(@socket, 8));
+            let ms: [u8; 4] = match paired {
+                true -> [96, 234, 0, 0],
+                false -> [224, 147, 4, 0]
+            };
+            let ok: bool = (blocks? |udp|::Options::timeout(socket.socket.handle, 65535, 4102, @ms, 4)) == 0;
+            match paired && ok {
+                true -> |console|::Console::write("R"),
+                false -> {}
+            };
+            let replied: bool = ok && (blocks? wait(@socket, 8, paired));
             _ = blocks? |sockets|::NetworkService::close_datagram(socket);
-            ok
+            replied
         },
         _ -> false
     }
@@ -28,7 +37,8 @@ public machine run(
 
 machine wait(
     socket: @|sockets|::DatagramSocket,
-    fuel: u64
+    fuel: u64,
+    paired: bool
 ) -> bool
     terminates by fuel
     blocks?
@@ -36,24 +46,39 @@ machine wait(
 {
     mutable f: |ethernet|::Frame;
     mutable msg: |channel|::Message;
-    |console|::Console::write_line("Waiting for QEMU on loopback");
+    match !paired {
+        true -> |console|::Console::write_line("Waiting for QEMU on loopback"),
+        false -> {}
+    };
     match blocks? |sockets|::NetworkService::receive_datagram(socket, @mutable f.bytes[..], 1514) {
         |sockets|::DatagramReceiveOutcome::Ok { count, peer } -> {
-            |console|::Console::write_line("Received Ethernet frame");
+            match !paired {
+                true -> |console|::Console::write_line("Received Ethernet frame"),
+                false -> {}
+            };
             f.size = count;
             transition {
                 fuel == 0 -> false,
                 peer.port != 41671 || peer.octets[0] != 127 || peer.octets[1] != 0 || peer.octets[2] != 0 || peer.octets[3] != 1 -> {
-                    |console|::Console::write_line("Unexpected tunnel endpoint");
+                    match !paired {
+                        true -> |console|::Console::write_line("Unexpected tunnel endpoint"),
+                        false -> {}
+                    };
                     false
                 },
-                !|link|::extract(@f, @mutable msg, false) -> blocks? wait(socket, fuel - 1),
+                !|link|::extract(@f, @mutable msg, false) -> blocks? wait(socket, fuel - 1, paired),
                 !|cine|::respond(@mutable msg) || !|link|::frame(@mutable f, @msg, false) -> {
-                    |console|::Console::write_line("Unexpected chat body");
+                    match !paired {
+                        true -> |console|::Console::write_line("Unexpected chat body"),
+                        false -> {}
+                    };
                     false
                 },
                 _ -> {
-                    |console|::Console::write_line("Hello from Cathedral");
+                    match !paired {
+                        true -> |console|::Console::write_line("Hello from Cathedral"),
+                        false -> {}
+                    };
                     blocks? send(socket, @f)
                 }
             }

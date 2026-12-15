@@ -2,6 +2,15 @@
 
 ## Omega networking
 
+Windows F5 **Network test · QEMU ↔ Windows (headless, no install)** uses
+the harness's `network-pair` mode. It launches the CINE peer after staging,
+waits for its bind acknowledgement and checks both exits. One initial
+paired run ended in guest code 16 waiting for a reply. A review found a
+possible torn receive length if the descriptor completed between byte
+reads. After resampling the low byte on that transition, four repeated
+paired runs and the launcher command passed, as did network-test. The
+cause of that original timeout is unconfirmed.
+
 Start with the [network lab](tools/network-lab/README.md). Windows x64 passed
 the nested grant and quota checks, a two-socket UDP exchange through the
 broker and IPv4 wire checks. UEFI smoke and the isolated QEMU network-test
