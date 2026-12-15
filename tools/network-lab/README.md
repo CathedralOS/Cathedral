@@ -23,6 +23,29 @@ omega build --target windows_x86_64 --build-dir build/tools/network-lab tools/ne
 
 The Windows lab binds two ephemeral loopback datagram sockets. A short receive timeout makes missing replies fail the check. The guest desktop and Store receive no network authority.
 
+## Sibling Matrices in one Cathedral guest
+
+The [chat-siblings profile](../boot-harness-rs/profiles/chat-siblings.json)
+boots without a NIC. The [parent](../../source/distribution/lab/network/siblings/main.omg)
+lends one launch to each sibling Matrix. Each starts a separate Chat task
+with no launch or device. The two fixed drafts travel as frozen pages through
+the Matrices and the parent's delegated route. Each leaf checks the other
+greeting in its own history before acknowledging delivery. This is a
+headless check. Use the two-pane workspace below for keyboard input.
+
+On Linux x86-64 with QEMU, a combined OVMF firmware image and Omega installed,
+run these commands from the repository root.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/chat-harness tools/boot-harness-rs/harness/build.omg
+build/chat-harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 chat-siblings 60000 256 "$(command -v qemu-system-x86_64)" /usr/share/ovmf/OVMF.fd "$OMEGA_LIBRARY_ROOT" "$LLVM_BIN"
+```
+
+Expect both receipt lines in either order in
+`build/boot-harness-rs/chat-siblings/serial.log`. The parent checks both
+child exits before printing `Cathedral sibling Chat verified`. The harness
+also requires the initial program to return zero.
+
 ## Chat routing
 
 The [two-pane workspace](../native-desktop/README.md#try-the-two-chat-panes)

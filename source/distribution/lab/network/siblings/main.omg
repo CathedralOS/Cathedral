@@ -1,0 +1,203 @@
+// No participant needs a NIC. Each Matrix is lent exactly one Chat launch.
+// The outer parent owns both ends of the route, never either leaf's memory.
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {ipc_lab}/common.omg as log;
+use {packets}/page.omg;
+use {net}/channel.omg;
+use {room}/routes.omg;
+use leaf.omg;
+
+public machine omega_app_step(
+    first: u64,
+    second: u64,
+    gate: @|kernel|::Gate
+) -> u64
+    blocks?
+    terminates?
+{
+    transition {
+        (blocks? |kernel|::Kernel::device_op(gate, 0, 0, 0, 0)) != |kernel|::BAD_HANDLE -> 10,
+        first == 1 || first == 2 -> blocks? matrix(gate),
+        first == 3 || first == 4 -> blocks? |leaf|::run(gate, first == 3),
+        first == 0 -> blocks? parent(gate),
+        _ -> 11
+    }
+}
+
+machine parent(
+    g: @|kernel|::Gate
+) -> u64
+    blocks?
+{
+    let a: u64 = |task|::launch(g, 0);
+    let b: u64 = |task|::launch(g, 1);
+    let left: u64 = |task|::launch(g, 2);
+    let right: u64 = |task|::launch(g, 3);
+    let alice: u64 = blocks? launch(g, a, left);
+    transition {
+        alice >= |kernel|::ERROR_BASE -> 12,
+        _ -> {
+            let bob: u64 = blocks? launch(g, b, right);
+            let ok: bool = bob < |kernel|::ERROR_BASE && (blocks? connect(g, a, b));
+            let x: bool = blocks? collect(g, alice, ok);
+            let y: bool = bob < |kernel|::ERROR_BASE && (blocks? collect(g, bob, ok));
+            transition {
+                !ok || !x || !y -> 13,
+                _ -> {
+                    _ = |log|::write_line(g, "Cathedral sibling Chat verified\n");
+                    0
+                }
+            }
+        }
+    }
+}
+machine launch(
+    g: @|kernel|::Gate,
+    owner: u64,
+    leaf: u64
+) -> u64
+    blocks?
+{
+    let endpoints: [u64; 5];
+    mutable loans: [u64; 14];
+    loans[0] = leaf;
+    blocks? |task|::spawn(g, owner, 0, @endpoints, 0, @loans, 1)
+}
+machine collect(
+    g: @|kernel|::Gate,
+    child: u64,
+    ok: bool
+) -> bool
+    blocks?
+{
+    match !ok {
+        true -> {
+            _ = blocks? |kernel|::Kernel::task_cancel(g, child);
+        },
+        false -> {}
+    };
+    mutable result: [u64; 8];
+    (blocks? |kernel|::Kernel::task_wait(g, child, @mutable result)) == 0 && result[0] == 0 && result[1] == 0 && ok
+}
+machine connect(
+    g: @|kernel|::Gate,
+    a: u64,
+    b: u64
+) -> bool
+    blocks?
+{
+    transition |task|::control(g, a) {
+        |task|::Control::Ready { channel } -> {
+            let ok: bool = blocks? right(g, channel.receiver, channel.sender, b);
+            _ = |kernel|::Kernel::close(g, channel.receiver);
+            _ = |kernel|::Kernel::close(g, channel.sender);
+            ok
+        },
+        _ -> false
+    }
+}
+machine right(
+    g: @|kernel|::Gate,
+    rx: u64,
+    tx: u64,
+    b: u64
+) -> bool
+    blocks?
+{
+    transition |task|::control(g, b) {
+        |task|::Control::Ready { channel } -> {
+            mutable route: |routes|::Route;
+            let end: u64 = |log|::deadline_in(g, 10000);
+            let ok: bool = |routes|::replace(@mutable route, 1, 1, false, false, true) && (blocks? forward(
+                g,
+                @mutable route,
+                rx,
+                channel.sender,
+                |routes|::ALICE,
+                |routes|::BOB,
+                end
+            )) && (blocks? forward(g, @mutable route, channel.receiver, tx, |routes|::BOB, |routes|::ALICE, end)) && (blocks? done(g, rx, end))
+                && (blocks? done(g, channel.receiver, end));
+            |routes|::stop(@mutable route);
+            _ = |kernel|::Kernel::close(g, channel.receiver);
+            _ = |kernel|::Kernel::close(g, channel.sender);
+            ok
+        },
+        _ -> false
+    }
+}
+machine forward(
+    g: @|kernel|::Gate,
+    r: @mutable |routes|::Route,
+    rx: u64,
+    tx: u64,
+    from: u64,
+    to: u64,
+    end: u64
+) -> bool
+    blocks?
+{
+    mutable m: |channel|::Message;
+    (blocks? |page|::take_until(g, rx, 0, end, @mutable m)) && |routes|::send(r, from, @m, 0) == |channel|::OK && |routes|::take(r, to, @mutable m, 0)
+        && (blocks? |page|::publish(g, tx, 0, @m))
+}
+machine done(
+    g: @|kernel|::Gate,
+    rx: u64,
+    end: u64
+) -> bool
+    blocks?
+{
+    mutable ack: [u64; 8];
+    (blocks? |kernel|::Kernel::ipc_receive_until(g, rx, @mutable ack, end)) == 64 && ack[0] == 1
+}
+
+machine matrix(
+    g: @|kernel|::Gate
+) -> u64
+    blocks?
+{
+    let ticket: u64 = |task|::launch(g, 0);
+    transition {
+        |task|::launch(g, 1) < |kernel|::ERROR_BASE -> 14,
+        _ -> {
+            let child: u64 = blocks? |kernel|::Kernel::task_spawn(g, ticket, 0);
+            transition {
+                child >= |kernel|::ERROR_BASE -> 15,
+                _ -> {
+                    let ok: bool = blocks? bridge(g, ticket);
+                    transition {
+                        !(blocks? collect(g, child, ok)) -> 16,
+                        !(blocks? |log|::send_cmd(g, |kernel|::Kernel::bootstrap(g, 1), 1, 0, 0, 0)) -> 17,
+                        _ -> 0
+                    }
+                }
+            }
+        }
+    }
+}
+machine bridge(
+    g: @|kernel|::Gate,
+    ticket: u64
+) -> bool
+    blocks?
+{
+    let end: u64 = |log|::deadline_in(g, 10000);
+    transition |task|::control(g, ticket) {
+        |task|::Control::Ready { channel } -> {
+            mutable m: |channel|::Message;
+            let ok: bool = (blocks? |page|::take_until(g, channel.receiver, 0, end, @mutable m)) && (blocks? |page|::publish(
+                g,
+                |kernel|::Kernel::bootstrap(g, 1),
+                0,
+                @m
+            )) && (blocks? |page|::take_until(g, |kernel|::Kernel::bootstrap(g, 0), 0, end, @mutable m)) && (blocks? |page|::publish(g, channel.sender, 0, @m))
+                && (blocks? done(g, channel.receiver, end));
+            _ = |kernel|::Kernel::close(g, channel.receiver);
+            _ = |kernel|::Kernel::close(g, channel.sender);
+            ok
+        },
+        _ -> false
+    }
+}

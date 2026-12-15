@@ -1,0 +1,82 @@
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {ipc_lab}/common.omg as log;
+use {packets}/page.omg;
+use {net}/channel.omg;
+use {chat}/conversation.omg as app;
+use {omega}/language/core/math/nat.omg;
+
+public machine run(
+    g: @|kernel|::Gate,
+    alice: bool
+) -> u64
+    blocks?
+{
+    mutable c: |app|::Chat;
+    mutable m: |channel|::Message;
+    let rx: u64 = |kernel|::Kernel::bootstrap(g, 0);
+    let tx: u64 = |kernel|::Kernel::bootstrap(g, 1);
+    let end: u64 = |log|::deadline_in(g, 10000);
+    let mine: @[u8] = match alice {
+        true -> "Hello Bob",
+        false -> "Hello Alice"
+    };
+    let expected: @[u8] = match alice {
+        true -> "Hello Alice",
+        false -> "Hello Bob"
+    };
+    compose(@mutable c, mine, 0);
+    transition {
+        |task|::launch(g, 0) < |kernel|::ERROR_BASE -> 18,
+        !|app|::prepare(@c, @mutable m) || !(blocks? |page|::publish(g, tx, 0, @m)) -> 19,
+        _ -> {
+            |app|::accepted(@mutable c);
+            transition {
+                !(blocks? |page|::take_until(g, rx, 0, end, @mutable m)) -> 20,
+                !|app|::deliver(@mutable c, @m) || c.count != 2 || c.history[1].mine || !c.history[0].mine -> 21,
+                c.history[1].length != expected.length || !matches(@c.history[1], expected, 0) -> 22,
+                _ -> {
+                    _ = |log|::write_line(
+                        g,
+                        match alice {
+                            true -> "Alice received Bob's message\n",
+                            false -> "Bob received Alice's message\n"
+                        }
+                    );
+                    match blocks? |log|::send_cmd(g, tx, 1, 0, 0, 0) {
+                        true -> 0,
+                        false -> 23
+                    }
+                }
+            }
+        }
+    }
+}
+machine compose(
+    c: @mutable |app|::Chat,
+    text: @[u8],
+    i: u64
+)
+    terminates by (i, 34u64) -> |nat|::Nat::BoundedDistance
+{
+    transition i < text.length && i < 34 {
+        true -> {
+            |app|::edit(c, text[i] as u64);
+            compose(c, text, i + 1)
+        },
+        false -> {}
+    }
+}
+machine matches(
+    line: @|app|::Line,
+    text: @[u8],
+    i: u64
+) -> bool
+    terminates by (i, 34u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= text.length -> true,
+        i >= 34 || line.bytes[i] != text[i] -> false,
+        _ -> matches(line, text, i + 1)
+    }
+}
