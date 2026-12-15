@@ -2,8 +2,8 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 860
-translated, 35 omitted and 686 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 862
+translated, 35 omitted and 684 pending source anchors. The fixture inventory
 records 63 native translations, one Rust-only omission and two pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
@@ -25,6 +25,9 @@ requires a nonempty sequence, valid signatures and checksums. It rejects a
 declared length past the end of the input before taking a slice. Installed
 tables share a 1,024-byte AML budget across 16 slots. Catalogs and located
 SDTs use their own admission checks after the first DSDT.
+The [native constructor](pipeline/PORT.md#copied-platform-tables) shares
+the source and work limits with the profile. Table streams skip repeated
+images after comparing the complete header and AML.
 
 The [native checks](../../../../tools/acpi-method-canary/block_checks.omg)
 exercise both limits, malformed trailing data, bad lengths and checksums,

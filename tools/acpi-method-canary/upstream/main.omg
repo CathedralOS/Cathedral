@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use {aml}/model.omg;
 use {aml}/namespace.omg;
-use {aml}/names.omg;
 use {aml}/operation_regions.omg;
 use {aml}/name_text.omg;
 use {aml}/byte_storage.omg;
@@ -13,7 +12,6 @@ use {pipeline}/linear_field_location.omg as linear;
 use {aml}/operation_regions.omg as regions;
 use {pipeline}/module_initialization.omg;
 use {pipeline}/secondary_tables.omg;
-use {pipeline}/table_sources.omg;
 use {pipeline}/table_catalog.omg;
 use {pipeline}/located_tables.omg;
 use {aml}/table_locations.omg;
@@ -29,6 +27,7 @@ use {field_access}/model.omg as field_plan;
 use {execution}/execution_model.omg as execution;
 use {integers}/integers.omg;
 use {pipeline}/definition_blocks.omg as tables;
+use {pipeline}/copied_platform.omg as copied;
 use {tables}/headers.omg;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
@@ -44,7 +43,7 @@ use serial_report.omg;
 use package_query.omg;
 
 data FieldQuery [copy] {case None; case Address; case Field; case Linear; case Request; case Service; case TableRead; case TableMethod;}
-data InputMode [copy] {case Single; case Installed; case Catalog; case Reserved; case Nvs;}
+data InputMode [copy] {case Single; case Installed; case Native; case Catalog; case Reserved; case Nvs;}
 data Query [copy] {
     width: u64;
     path: |model|::Path;
@@ -69,7 +68,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method [--debugger] [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [--initialize-devices] [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request | --table-field | --evaluate-table-fields]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--debugger] [--tables | --native | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [--initialize-devices] [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request | --table-field | --evaluate-table-fields]] < table.aml");
             2
         }
     };
@@ -96,6 +95,7 @@ machine arguments(
     query.mode = match first {
         |args|::ArgumentRead::Ok { length } -> match {
             argument_matches(@arg, length, "--tables", 0) -> InputMode::Installed,
+            argument_matches(@arg, length, "--native", 0) -> InputMode::Native,
             argument_matches(@arg, length, "--catalog", 0) -> InputMode::Catalog,
             argument_matches(@arg, length, "--region-reserved", 0) -> InputMode::Reserved,
             argument_matches(@arg, length, "--region-nvs", 0) -> InputMode::Nvs,
@@ -206,19 +206,70 @@ machine read(
     reaches |proc_auth|::StandardInput + |proc_auth|::StandardOutput
     terminates?
 {
-    let limit: u64 = match query.mode { InputMode::Single -> 1061, InputMode::Installed -> 1601, _ -> 5157 };
+    let limit: u64 = match query.mode { InputMode::Single -> 1061, InputMode::Installed -> 1601, InputMode::Native -> 1601, _ -> 5157 };
     transition at < limit && limit <= 5157 {
         false -> match query.mode { InputMode::Catalog -> fail("table catalog exceeds the input limit"), InputMode::Nvs -> fail("located table exceeds the input limit"), InputMode::Reserved -> fail("located table exceeds the input limit"), _ -> fail("table exceeds the 1024-byte TermList limit") },
         true ->
             match blocks? |console|::Console::read_stdin_bytes(@mutable table[at..limit]) {
                 |fs|::IoResult::Ok { count } ->
                     match {
+                        count == 0 && query.mode == InputMode::Native -> native_tables(@table[0..at], query),
                         count == 0 -> run(@table[0..at], query),
                         count <= limit - at -> blocks? read(table, at + count, query),
                         _ -> fail("invalid read length")
                     },
                 _ -> fail("could not read table")
             }
+    }
+}
+
+machine invalid_table(reason: |tables|::Error, index: u64) -> i32
+    reaches |proc_auth|::StandardOutput
+{
+    match {
+        reason == |tables|::Error::MissingDsdt -> fail("a table set must begin with a DSDT"),
+        reason == |tables|::Error::TooManyTables -> fail("more than 16 AML tables"),
+        reason == |tables|::Error::TermsTooLong -> fail("table exceeds the 1024-byte TermList limit"),
+        index != 0 -> fail("invalid secondary SSDT header, length, or checksum"),
+        _ -> fail("invalid DSDT or SSDT header, length, or checksum")
+    }
+}
+
+machine native_tables(table: @[u8], query: Query) -> i32
+    reaches |proc_auth|::StandardOutput
+{
+    // A conflicting command-line width must fail before module execution.
+    transition {
+        table.length < 36 -> fail("a table set must begin with a DSDT"),
+        (table[8] < 2) != (query.width == 32) -> fail("width disagrees with the DSDT revision"),
+        _ -> install(table, query, |integers|::from_revision(table[8]))
+    }
+    machine install(table: @[u8], query: Query, size: |integers|::IntegerSize) -> i32
+        reaches |proc_auth|::StandardOutput
+    {
+        let empty: @[u8] = "";
+        transition |copied|::from_tables(table, query.debugger) {
+            |copied|::Installation::Rejected { reason, index } -> invalid_table(reason, index),
+            |copied|::Installation::Capacity -> fail("native profile exceeds source or work capacity"),
+            |copied|::Installation::ProfileFailure { .. } -> fail("could not install native identity"),
+            |copied|::Installation::TableFailure { index, result } -> {
+                |console|::Console::write("Table index ");
+                |report|::hex(index);
+                match result.outcome {
+                    |module_initialization|::InitializationOutcome::ExecutionFailure { reason } ->
+                        module_error(query, size, reason, result.offset, result.field_fault, result.host_request, empty),
+                    |module_initialization|::InitializationOutcome::NamespaceFailure { reason } -> {
+                        |report|::load_error(reason, result.offset);
+                        3
+                    },
+                    _ -> fail("inconsistent table failure")
+                }
+            },
+            |copied|::Installation::Loaded { state as image,.. } -> {
+                mutable state: |program|::Program = image;
+                evaluate(@mutable state, query, size, empty)
+            }
+        }
     }
 }
 
@@ -234,13 +285,7 @@ machine run(
         _ -> |tables|::Mode::WithData
     };
     transition |tables|::parse(table, mode) {
-        |tables|::Result::Rejected { reason, index } -> match {
-            reason == |tables|::Error::MissingDsdt -> fail("a table set must begin with a DSDT"),
-            reason == |tables|::Error::TooManyTables -> fail("more than 16 AML tables"),
-            reason == |tables|::Error::TermsTooLong -> fail("table exceeds the 1024-byte TermList limit"),
-            index != 0 -> fail("invalid secondary SSDT header, length, or checksum"),
-            _ -> fail("invalid DSDT or SSDT header, length, or checksum")
-        },
+        |tables|::Result::Rejected { reason, index } -> invalid_table(reason, index),
         |tables|::Result::Ready { blocks } -> {
             let first: |tables|::Block = blocks.entries[0];
             let start: u64 = first.content_start;
@@ -343,14 +388,13 @@ machine append_tables(
 ) -> i32 requires count <= 16 reaches |proc_auth|::StandardOutput terminates by 16 - count {
     transition {
         remaining.length == 0 && count == blocks.count -> evaluate(state, query, size, remaining),
-        count >= 16 || state.sources.count >= 16 -> fail("more than 16 AML tables"),
+        count >= 16 -> fail("more than 16 AML tables"),
         _ -> {
             let end: u64 = blocks.entries[count].header.length as u64;
             transition count < blocks.count && end >= 36 && end <= remaining.length {
                 false -> fail("invalid secondary SSDT header, length, or checksum"),
                 true -> {
-                    let unit: u64 = |table_sources|::next_unit(@state.sources);
-                    let installed: |module_initialization|::LoadResult = |secondary_tables|::append_checked_at(state, unit, @remaining[0..end], 1024, 1024, |names|::root());
+                    let installed: |module_initialization|::LoadResult = |secondary_tables|::install_checked(state, @remaining[0..end], 1024);
                     transition installed.outcome {
                         |module_initialization|::InitializationOutcome::Loaded -> append_tables(state, @remaining[end..remaining.length], blocks, query, size, count + 1),
                         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {

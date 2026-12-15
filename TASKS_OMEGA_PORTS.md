@@ -418,7 +418,11 @@ share one constructor. Seven-argument calls and variable Package sizes match
 ACPIExec at both widths. ACPI-004 and ACPI-005 remain open.
 
 ACPI-004 and ACPI-005 now [check the entire installed table set](source/platform/libraries/acpi/PORT.md#checked-definition-blocks)
-before running the first module in the hosted runner.
+before running the first module in the hosted runner. The [copied platform
+loader](source/platform/libraries/acpi/pipeline/PORT.md#copied-platform-tables)
+derives width from the DSDT, shares the module budget across tables and
+publishes the native namespace only after the entire set loads. Repeating
+an identical SSDT in the stream no longer repeats its module effects.
 
 ACPI-005 now checks [direct object reads](source/platform/libraries/acpi/aml/object-conversions.PORT.md#direct-object-reads)
 and pinned Object buffer and integer conversions in the native operator suite.
