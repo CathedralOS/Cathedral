@@ -563,6 +563,58 @@ DefinitionBlock ("", "DSDT", 2, "CTHDRL", "REFELEM", 1) {
 }
 ```
 
+### Indirect result destinations
+
+The [operand rules](operator_specs.omg) select the destination role from
+the parent opcode and argument position. The decoder and both Index and
+DerefOf retirement use the same rule. In an output slot, DerefOf may
+return a reference saved in a Package. In a value slot, DerefOf continues
+to supply the value. Increment and Decrement read their target before
+writing, so the indirect result rule excludes them.
+
+The [native checks](../../../../../../tools/acpi-method-canary/indexed_results.omg)
+use this 276-byte TermList from iASL 20250404 with `-oa`. Revisions 1
+and 2 produce identical bytes after header removal. On both revisions
+ACPIExec 20250404 returned 0x42 from MAIN, 0x2d from DIV0 and 0x34 from
+CONV. DIV0 combines the remainder and quotient as decimal digits to
+distinguish their targets. INCR and BAD0 both produced AE_AML_OPERAND_TYPE.
+READ returned 0x22 and PASS returned 0x23.
+Cathedral matched each returned value. INCR stops during target decoding
+with BadEncoding and BAD0 reports InvalidTarget for the ordinary byte.
+
+```asl
+DefinitionBlock ("", "DSDT", 2, "CTHDRL", "DESTS", 1) {
+    Name (PKG0, Package (2) { Zero, Zero })
+    Name (DATA, Zero)
+    Name (REM0, Zero)
+    Name (BUFF, Buffer (2) { 0x11, 0x22 })
+    Method (MAIN, 0) {
+        Store (RefOf (DATA), Index (PKG0, Zero))
+        Add (One, 0x41, DerefOf (Index (PKG0, Zero)))
+        Return (DATA)
+    }
+    Method (DIV0, 0) {
+        Store (RefOf (REM0), Index (PKG0, Zero))
+        Store (RefOf (DATA), Index (PKG0, One))
+        Divide (0x1D, 5, DerefOf (Index (PKG0, Zero)), DerefOf (Index (PKG0, One)))
+        Return (Add (Multiply (REM0, 10), DATA))
+    }
+    Method (INCR, 0) {
+        Store (Index (BUFF, One), Index (PKG0, Zero))
+        Increment (DerefOf (Index (PKG0, Zero)))
+        Return (DerefOf (Index (BUFF, One)))
+    }
+    Method (CONV, 0) {
+        Store (Index (BUFF, Zero), Index (PKG0, Zero))
+        ToBuffer (0x1234, DerefOf (Index (PKG0, Zero)))
+        Return (DerefOf (Index (BUFF, Zero)))
+    }
+    Method (READ, 0) { Return (DerefOf (Index (BUFF, One))) }
+    Method (BAD0, 0) { Add (One, One, DerefOf (Index (BUFF, One))) }
+    Method (PASS, 0) { Return (Add (DerefOf (Index (BUFF, One)), One)) }
+}
+```
+
 ## Normal Field requests at the region boundary
 
 When AML presents an Integer, String or Buffer to a named Field, the pending
