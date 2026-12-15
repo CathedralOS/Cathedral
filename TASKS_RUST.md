@@ -4,6 +4,13 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+[Boot dispatch](tools/boot/harness/boot.omg) now routes to individual
+[workloads](tools/boot/harness/workloads/). Follow [profile planning](tools/boot/image/budgets/main.omg)
+by command and [storage installation](tools/storage/lab/main.omg) by operation.
+The four planners matched their previous output, diagnostics and status on
+39 profiles and two invalid inputs. Native storage checks covered a temporary
+volume, a six-root hierarchy fixture, compaction, growth and cold open.
+
 Desktop archives now share the FNV offset basis and prime. The host
 SHA-256 words, manifest tags and CRC constants use grouped hexadecimal.
 The native desktop suite and the packager, manifest and QEMU runner
