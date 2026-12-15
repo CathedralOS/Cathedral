@@ -12257,6 +12257,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   [Omega 7c4e09cba19](tools/edu-register-canary/README.md#edu-compiler-comparison-on-omega-7c4e09cba19)
   passed both hosted callback controls and reproduced the registrar failure.
   It also rejected the stock UEFI build during synchronization admission.
+  [Omega f60505df4a11](tools/edu-register-canary/README.md#edu-qualification-on-omega-f60505df4a11)
+  passed all three hosted tests and nine q35/OVMF firmware boots. The APIC
+  mode selector still lacks compiler support. The stock and register-lease
+  kernels stopped respectively at synchronization admission and the interrupt
+  registrar, before either could boot on this compiler.
   Under the active kernel page tables, the dedicated profile also verifies
   identification and inverted liveness through four-byte grants, then restores
   liveness and PCI command. Pending interrupts and an occupied route remain

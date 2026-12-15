@@ -943,6 +943,47 @@ On QEMU 10.0.13 with Debian OVMF 2025.02, the q35 smoke guest passed
 `qemu-runner --verify-smoke` with W^X active, eight timer wakes, the
 ring-3 syscall and fault containment. This profile has no EDU bundle.
 
+### EDU qualification on Omega f60505df4a11
+
+The release build of [Omega f60505df4a11](https://github.com/CathedralOS/Omega/commit/f60505df4a11e1f51311c3246654e6004d5efe21)
+and its matching library passed the Linux x86-64 register, borrowed-work
+and owned-work canaries. It also published the [firmware probe](firmware/build.omg)
+from [Cathedral 76d80051](https://github.com/CathedralOS/Cathedral/tree/76d8005177ff1003c5cdde3b252fd44b18975664).
+The EFI SHA-256 was
+`865f30cf0062def762696974fa66d594bb3b4f3a6d485ff72c852ca5d66eae03`.
+
+Nine cold q35/TCG boots used QEMU 10.0.13, Haswell, 256 MiB RAM and
+Debian OVMF 2025.02 with fresh 4 MiB pflash state per run. The probe
+emitted one GSI byte on debug port `0xe9` for each accepted endpoint.
+Use the firmware command above with `-debugcon file:gsi.bin` and capture
+the QEMU exit status. PCI addresses below are hexadecimal.
+
+| EDU placement | CPUs | QEMU exit | GSI |
+| --- | ---: | ---: | ---: |
+| 01.0 | 1 | 67 | 21 |
+| 02.0 | 1 | 69 | 22 |
+| 03.0 | 1 | 71 | 23 |
+| 02.1 with pci-testdev at 02.0 | 1 | 133 | 22 |
+| 18.0 | 1 | 113 | 20 |
+| 19.0 | 1 | 115 | 16 |
+| 01.0 | 2 | 67 | 21 |
+| Absent | 1 | 33 | None |
+| 01.0 and 02.0 | 1 | 39 | None |
+
+The [mode probe](apic-mode/main.omg) now reaches native publication.
+The `IA32_APIC_BASE` selector still has no target-defined architectural
+footprint. Changing only `0x1b` to `0x277` produced an EFI image. This
+compile-only PAT control cannot establish the running CPU's APIC mode.
+
+The kernel checks used the same `--emit-psi` command as the preceding
+comparison. The stock kernel exited 1 during synchronization admission
+(machine 0, tag 152). The [direct-field candidate](https://github.com/CathedralOS/Cathedral/tree/c6edc84fffcaef54d2a6ff199f8aaddfd04e6cdb)
+exited 3. The checker could not resolve a helper's memory accesses in
+`install_bootstrap_interrupts` at `source/kernel/boot/uefi/lab/memory/install.omg:19`.
+Neither kernel produced an EFI image on this compiler. The nine boots
+exercise the firmware phase only. Interrupt delivery, partial acknowledgement,
+waiter cancellation and regrant still need the dedicated ring-3 guest.
+
 ### EDU register liveness after ExitBootServices
 
 The [root table limit checks](root_bounds.omg) cover the last complete
