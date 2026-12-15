@@ -2,9 +2,9 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 807
-translated, 21 omitted and 753 pending source anchors. The fixture inventory
-records a native translation for 60 of 66 Rust tests and compiled AML from
+The pinned corpus contains 52 Rust files. Its current source map records 811
+translated, 21 omitted and 749 pending source anchors. The fixture inventory
+records a native translation for 61 of 66 Rust tests and compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
@@ -224,6 +224,17 @@ Linux x86-64 at `257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5`. Cargo ran
 63 tests and honored three upstream ignore attributes. All 66 results map
 to their original source path and function. The adapter’s single passing
 test checks filename replacement. [Test inventory](test-scenarios.json)
+
+The [host path fixture](../../../../tools/acpi-method-canary/adapter_path.omg)
+translates `change_exec_name` and its test from
+[`tools/uacpi-test-adapter/src/main.rs`](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tools/uacpi-test-adapter/src/main.rs#L91).
+The pinned Rust test and Linux x86-64 Omega fixture both replace
+`/a/b/c/uacpi-test-adapter.ext` with `/a/b/c/aml-tester.ext`.
+The fixture accepts either path separator, preserves the last extension
+and limits input and output to 256 UTF-8 bytes each. Tests include a
+leading dot, trailing dot, missing filename, invalid encoding, NUL,
+an exact fit and input and output overflow. This is a pure host test.
+It performs no path search or process launch and runs no external suite.
 
 Run the following from the upstream checkout with Rust nightly
 `cb1dc3302` (2026-12-11) and iASL 20250404 on PATH.
