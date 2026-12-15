@@ -1,253 +1,165 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Modified type-label component from rust-osdev/acpi do_concat/resolve_as_string,
 // pin 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5. Copyright 2018 Isaac Woods.
-// ACPI 6.6 Table 19.31; direct case names only, no payload evaluation or authority.
+// ACPI 6.6 Table 19.31 and the separate pinned string resolver.
+use object_types.omg as types;
+use object_references.omg;
+use object_numeric_strings.omg as numeric;
+use name_text.omg;
+use {integer_helpers}/integers.omg;
+use {integer_helpers}/string_numbers.omg;
+use {integer_helpers}/conversions.omg;
 use model.omg;
 use object_conversions.omg;
 public data Description [copy] {
     case Failure(reason: |object_conversions|::ConversionFailure);
     case String(length: u64, bytes: [u8; 256]);
 }
+// Direct labels never inspect a payload or resolve a reference.
 public machine describe(
     store: @|model|::ObjectStore,
     object: u64
 ) -> Description {
     let count: u64 = store.space.object_count;
     transition count <= 64 && object < count && object < 64 {
-        true -> selected(store, object),
-        _ -> (Description::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        true -> describe_type(|types|::raw_type(store.space.objects[object].value)),
+        _ -> Description::Failure {
+                reason: |object_conversions|::ConversionFailure::InvalidState
+            }
     }
-    machine selected(
-        store: @|model|::ObjectStore,
-        object: u64
-    ) -> Description
-        requires object < 64
-    {
-        transition store.space.objects[object].value {
-            |model|::Value::Uninitialized -> label_uninitialized(),
-            |model|::Value::Package { first, count } -> label_package(),
-            |model|::Value::FieldUnit { .. } -> label_field(),
-            |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> label_bufferfield(),
-            |model|::Value::VariableBufferField { backing_object, bit_offset, bit_length } -> label_bufferfield(),
-            |model|::Value::Device -> label_device(),
-            |model|::Value::Event { pending_signals } -> label_event(),
-            |model|::Value::Method { flags, body } -> label_method(),
-            |model|::Value::Mutex { sync_level } -> label_mutex(),
-            |model|::Value::GlobalLock -> label_mutex(),
-            |model|::Value::OperationRegion { space, base, length, scope } -> label_operationregion(),
-            |model|::Value::PowerResource { system_level, order } -> label_powerresource(),
-            |model|::Value::Processor { id, address, length } -> label_processor(),
-            |model|::Value::ThermalZone -> label_thermalzone(),
-            _ -> (Description::Failure { reason: |object_conversions|::ConversionFailure::UnsupportedValue })
+}
+public machine describe_type(
+    kind: |types|::ObjectType
+) -> Description {
+    transition kind {
+        |types|::ObjectType::Uninitialized -> label("[Uninitialized Object]"),
+        |types|::ObjectType::Package -> label("[Package]"),
+        |types|::ObjectType::FieldUnit -> label("[Field]"),
+        |types|::ObjectType::BufferField -> label("[Buffer Field]"),
+        |types|::ObjectType::Device -> label("[Device]"),
+        |types|::ObjectType::Event -> label("[Event]"),
+        |types|::ObjectType::Method -> label("[Control Method]"),
+        |types|::ObjectType::Mutex -> label("[Mutex]"),
+        |types|::ObjectType::OpRegion -> label("[Operation Region]"),
+        |types|::ObjectType::PowerResource -> label("[Power Resource]"),
+        |types|::ObjectType::Processor -> label("[Processor]"),
+        |types|::ObjectType::ThermalZone -> label("[Thermal Zone]"),
+        |types|::ObjectType::Debug -> label("[Debug Object]"),
+        |types|::ObjectType::RawDataBuffer -> label("[Raw Data Buffer]"),
+        _ -> Description::Failure {
+                reason: |object_conversions|::ConversionFailure::UnsupportedValue
+            }
+    }
+}
+machine label(
+    text: @[u8]
+) -> Description {
+    mutable output: [u8; 256];
+    transition text.length <= 256 {
+        true -> {
+            copy(text, @mutable output, 0);
+            Description::String { length: text.length, bytes: output }
+        },
+        false -> Description::Failure { reason: |object_conversions|::ConversionFailure::Capacity }
+    }
+}
+machine copy(
+    text: @[u8],
+    output: @mutable [u8; 256],
+    index: u64
+)
+    requires index <= text.length && text.length <= 256
+    terminates by text.length - index
+{
+    transition index < text.length && index < 256 {
+        true -> {
+            output[index] = text[index];
+            copy(text, output, index + 1)
+        },
+        false -> {}
+    }
+}
+
+// The pinned helper unwraps ID references but prints lexical package names
+// as written. It does not evaluate methods or read region fields.
+public machine resolve_as_string(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    object: u64
+) -> Description {
+    let resolved: |model|::ReferenceState = |object_references|::unwrap_all(@store.space, object, 64);
+    let id: u64 = resolved.object;
+    transition {
+        resolved.outcome == |model|::Outcome::ReferenceCycle -> Description::Failure {
+                reason: |object_conversions|::ConversionFailure::ReferenceCycle
+            },
+        resolved.outcome == |model|::Outcome::WorkLimit -> Description::Failure { reason: |object_conversions|::ConversionFailure::WorkLimit },
+        resolved.outcome == |model|::Outcome::Success && id < 64 && id < store.space.object_count -> {
+            let value: |model|::Value = store.space.objects[id].value;
+            transition value {
+                |model|::Value::Integer { number } -> decimal(number),
+                |model|::Value::NameReference { name, scope } -> path(name),
+                |model|::Value::String { string_storage } -> text(input, length, unit, store, id),
+                |model|::Value::Buffer { buffer_storage } -> text(input, length, unit, store, id),
+                _ -> describe_type(|types|::raw_type(value))
+            }
+        },
+        _ -> Description::Failure {
+                reason: |object_conversions|::ConversionFailure::InvalidState
+            }
+    }
+    machine decimal(
+        number: u64
+    ) -> Description {
+        transition |numeric|::from_integer(number, |integers|::IntegerSize::EightBytes, |string_numbers|::NumberFormat::Decimal) {
+            |numeric|::NumericStringResult::String { length, bytes } -> Description::String { length: length, bytes: bytes },
+            |numeric|::NumericStringResult::Failure { reason } -> Description::Failure { reason: reason }
         }
     }
-    machine label_uninitialized(
+    machine path(
+        name: |model|::Path
     ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 85;
-        bytes[2] = 110;
-        bytes[3] = 105;
-        bytes[4] = 110;
-        bytes[5] = 105;
-        bytes[6] = 116;
-        bytes[7] = 105;
-        bytes[8] = 97;
-        bytes[9] = 108;
-        bytes[10] = 105;
-        bytes[11] = 122;
-        bytes[12] = 101;
-        bytes[13] = 100;
-        bytes[14] = 32;
-        bytes[15] = 79;
-        bytes[16] = 98;
-        bytes[17] = 106;
-        bytes[18] = 101;
-        bytes[19] = 99;
-        bytes[20] = 116;
-        bytes[21] = 93;
-        Description::String { length: 22, bytes: bytes }
+        transition |name_text|::format(name) {
+            |name_text|::TextResult::Text { length, bytes } -> Description::String { length: length, bytes: bytes },
+            _ -> Description::Failure { reason: |object_conversions|::ConversionFailure::Encoding }
+        }
     }
-    machine label_package(
+    machine text(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64
     ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 80;
-        bytes[2] = 97;
-        bytes[3] = 99;
-        bytes[4] = 107;
-        bytes[5] = 97;
-        bytes[6] = 103;
-        bytes[7] = 101;
-        bytes[8] = 93;
-        Description::String { length: 9, bytes: bytes }
+        let result: |object_conversions|::ConversionResult = |object_conversions|::to_buffer(
+            input,
+            length,
+            unit,
+            store,
+            object,
+            |integers|::IntegerSize::EightBytes,
+            |object_conversions|::BufferRule::PinnedObjectBytes
+        );
+        transition result {
+            |object_conversions|::ConversionResult::Bytes { length as count, bytes } -> ascii(@bytes, count),
+            |object_conversions|::ConversionResult::Failure { reason } -> Description::Failure { reason: reason },
+            _ -> Description::Failure {
+                    reason: |object_conversions|::ConversionFailure::InvalidState
+                }
+        }
     }
-    machine label_field(
+    machine ascii(
+        bytes: @[u8; 256],
+        count: u64
     ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 70;
-        bytes[2] = 105;
-        bytes[3] = 101;
-        bytes[4] = 108;
-        bytes[5] = 100;
-        bytes[6] = 93;
-        Description::String { length: 7, bytes: bytes }
-    }
-    machine label_bufferfield(
-    ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 66;
-        bytes[2] = 117;
-        bytes[3] = 102;
-        bytes[4] = 102;
-        bytes[5] = 101;
-        bytes[6] = 114;
-        bytes[7] = 32;
-        bytes[8] = 70;
-        bytes[9] = 105;
-        bytes[10] = 101;
-        bytes[11] = 108;
-        bytes[12] = 100;
-        bytes[13] = 93;
-        Description::String { length: 14, bytes: bytes }
-    }
-    machine label_device(
-    ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 68;
-        bytes[2] = 101;
-        bytes[3] = 118;
-        bytes[4] = 105;
-        bytes[5] = 99;
-        bytes[6] = 101;
-        bytes[7] = 93;
-        Description::String { length: 8, bytes: bytes }
-    }
-    machine label_event(
-    ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 69;
-        bytes[2] = 118;
-        bytes[3] = 101;
-        bytes[4] = 110;
-        bytes[5] = 116;
-        bytes[6] = 93;
-        Description::String { length: 7, bytes: bytes }
-    }
-    machine label_method(
-    ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 67;
-        bytes[2] = 111;
-        bytes[3] = 110;
-        bytes[4] = 116;
-        bytes[5] = 114;
-        bytes[6] = 111;
-        bytes[7] = 108;
-        bytes[8] = 32;
-        bytes[9] = 77;
-        bytes[10] = 101;
-        bytes[11] = 116;
-        bytes[12] = 104;
-        bytes[13] = 111;
-        bytes[14] = 100;
-        bytes[15] = 93;
-        Description::String { length: 16, bytes: bytes }
-    }
-    machine label_mutex(
-    ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 77;
-        bytes[2] = 117;
-        bytes[3] = 116;
-        bytes[4] = 101;
-        bytes[5] = 120;
-        bytes[6] = 93;
-        Description::String { length: 7, bytes: bytes }
-    }
-    machine label_operationregion(
-    ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 79;
-        bytes[2] = 112;
-        bytes[3] = 101;
-        bytes[4] = 114;
-        bytes[5] = 97;
-        bytes[6] = 116;
-        bytes[7] = 105;
-        bytes[8] = 111;
-        bytes[9] = 110;
-        bytes[10] = 32;
-        bytes[11] = 82;
-        bytes[12] = 101;
-        bytes[13] = 103;
-        bytes[14] = 105;
-        bytes[15] = 111;
-        bytes[16] = 110;
-        bytes[17] = 93;
-        Description::String { length: 18, bytes: bytes }
-    }
-    machine label_powerresource(
-    ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 80;
-        bytes[2] = 111;
-        bytes[3] = 119;
-        bytes[4] = 101;
-        bytes[5] = 114;
-        bytes[6] = 32;
-        bytes[7] = 82;
-        bytes[8] = 101;
-        bytes[9] = 115;
-        bytes[10] = 111;
-        bytes[11] = 117;
-        bytes[12] = 114;
-        bytes[13] = 99;
-        bytes[14] = 101;
-        bytes[15] = 93;
-        Description::String { length: 16, bytes: bytes }
-    }
-    machine label_processor(
-    ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 80;
-        bytes[2] = 114;
-        bytes[3] = 111;
-        bytes[4] = 99;
-        bytes[5] = 101;
-        bytes[6] = 115;
-        bytes[7] = 115;
-        bytes[8] = 111;
-        bytes[9] = 114;
-        bytes[10] = 93;
-        Description::String { length: 11, bytes: bytes }
-    }
-    machine label_thermalzone(
-    ) -> Description {
-        mutable bytes: [u8; 256];
-        bytes[0] = 91;
-        bytes[1] = 84;
-        bytes[2] = 104;
-        bytes[3] = 101;
-        bytes[4] = 114;
-        bytes[5] = 109;
-        bytes[6] = 97;
-        bytes[7] = 108;
-        bytes[8] = 32;
-        bytes[9] = 90;
-        bytes[10] = 111;
-        bytes[11] = 110;
-        bytes[12] = 101;
-        bytes[13] = 93;
-        Description::String { length: 14, bytes: bytes }
+        // A prefix ending at NUL would silently discard part of a Buffer.
+        mutable output: [u8; 256];
+        let result: |integers|::IntegerResult = |conversions|::buffer_to_string(bytes, count, count, @mutable output);
+        transition result.error == 0 && result.value == count {
+            true -> Description::String { length: count, bytes: output },
+            false -> Description::Failure { reason: |object_conversions|::ConversionFailure::Encoding }
+        }
     }
 }
