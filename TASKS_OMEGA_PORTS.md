@@ -40,6 +40,22 @@ The projects above offer MIT or Apache-2.0 licensing.  The setup task below must
 verify that fact at each pinned revision and retain the applicable notices;
 this table is not a substitute for the license files.
 
+### Phase 5 pins
+
+The [license audit](THIRD_PARTY_NOTICES.md) covers these additional inputs.
+
+| Project | Upstream revision |
+|---|---|
+| [`ps2-mouse`](https://github.com/rust-osdev/ps2-mouse) | `68803c8dba7c2008eb3b95c47452d51305227ff7` |
+| [`xhci`](https://github.com/rust-osdev/xhci) | `f2254c86d5ba12754259bf0ae483c6c8dc821aad` |
+| [`vga`](https://github.com/rust-osdev/vga) | `b91c2286cbd06ac4b618420037e1951975518877` |
+
+Two other snapshots are excluded from derivative translations under the
+current dual-license policy. `rust-osdev/apic` at
+`c662e70370c3e946118b76509d152f5efd9c8adc` has no license grant in the
+tree. `rust-osdev/usb` at `75e219179df7e0961aa42e18774beb8878765341`
+has an MIT-only grant. Use separately licensed APIC and USB sources.
+
 ## Rules for every port
 
 1. Clone studied Rust into the gitignored `reference_code/` reading room.  Do

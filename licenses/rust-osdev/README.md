@@ -11,39 +11,24 @@ because pic8259 itself links the terms without carrying text files. The two
 Markdown notice files are Cathedral collections of the attributed upstream
 excerpts, not claims that those upstreams contain a NOTICE file.
 
-To check source evidence and exact retained bytes from the repository root,
-with all seven pinned reading-room checkouts present:
+## Check the recorded evidence
+
+Run these commands at the repository root. The first checks every retained
+file including supplied texts. The second checks upstream files and needs
+all reading-room checkouts at their recorded revisions. Missing files fail
+the check. Confirm each checkout's `git rev-parse HEAD` against its revision
+in the manifest before checking the hashes.
 
 ```sh
-python3 - <<'PY'
-import hashlib
-import json
-from pathlib import Path
-import subprocess
-
-records = json.loads(Path('licenses/rust-osdev/sources.json').read_text())
-for project in records['projects']:
-    checkout = Path('reference_code/rust-osdev') / project['project']
-    if not checkout.is_dir():
-        raise SystemExit(f'Missing optional upstream checkout: {checkout}')
-    for record in project['evidence'] + project['copied_files']:
-        data = subprocess.check_output([
-            'git', '-C', str(checkout), 'show',
-            project['revision'] + ':' + record['upstream_path'],
-        ])
-        assert hashlib.sha256(data).hexdigest() == record['sha256'], record
-        if 'local_path' in record:
-            assert Path(record['local_path']).read_bytes() == data, record
-    for record in project.get('supplied_files', []):
-        data = subprocess.check_output([
-            'git', '-C', str(Path('reference_code/rust-osdev') / record['source_project']),
-            'show', record['source_revision'] + ':' + record['upstream_path'],
-        ])
-        assert hashlib.sha256(data).hexdigest() == record['sha256'], record
-        assert Path(record['local_path']).read_bytes() == data, record
-print('Verified source evidence and retained license bytes for 7 pinned projects')
-PY
+jq -r '.projects[] | (.copied_files[], .supplied_files[]?) | "\(.sha256)  \(.local_path)"' licenses/rust-osdev/sources.json | sha256sum --check
+jq -r '.projects[] | .project as $p | (.evidence[], .copied_files[], .supplied_files[]?) | "\(.sha256)  reference_code/rust-osdev/\(.source_project // $p)/\(.upstream_path)"' licenses/rust-osdev/sources.json | sha256sum --check
 ```
 
-This checks recorded provenance and bytes, not the licensing or completeness of
-future source translations. Review each slice's own inputs and source map.
+For a pin audit, compare each retained file with the exact Git object.
+For example, verify the PS/2 MIT text with
+
+```sh
+git -C reference_code/rust-osdev/ps2-mouse show 68803c8dba7c2008eb3b95c47452d51305227ff7:LICENSE-MIT | cmp - licenses/rust-osdev/ps2-mouse/LICENSE-MIT
+```
+
+Review each translation's actual inputs and source map separately.
