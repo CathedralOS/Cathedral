@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2018 Isaac Woods
+// Modified from rust-osdev/acpi 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5,
+// src/platform/interrupt.rs. Bounded descriptions only. See topology.PORT.md.
+use topology.omg as t;
+use madt.omg;
+use fixed_types.omg;
+
+public data Boot [copy] {
+    case Unobserved;
+    case Missing;
+    case Found(processor: |t|::Processor);
+}
+
+public data Summary [copy] {
+    local_address: u64;
+    overridden: bool;
+    legacy_pics: bool;
+    processors: u64;
+    enabled: u64;
+    controllers: u64;
+    overrides: u64;
+    global_nmis: u64;
+    local_nmis: u64;
+    boot: Boot;
+}
+
+public data Model [copy] {
+    case Invalid;
+    case Unknown;
+    case Apic(summary: Summary);
+}
+
+// ACPI 6.6 section 5.2.12. No allocations or processor-state inference.
+// Return an aggregate only when the whole declared table has been walked.
+public machine inspect(
+    bytes: @[u8; 4096],
+    length: u64,
+    boot: |t|::ObservedBootApic
+) -> Model {
+    let table: |fixed_types|::MadtResult = |madt|::parse_madt(bytes, length);
+    let end: u64 = table.value.header.length as u64;
+    transition table.error == 0 && end >= 44 && end <= length && length <= 4096 {
+        false -> Model::Invalid,
+        true -> {
+            mutable result: Summary;
+            result.local_address = table.value.local_apic_address as u64;
+            result.legacy_pics = |madt|::supports_8259(table.value);
+            result.boot = match boot.known {
+                true -> Boot::Missing,
+                false -> Boot::Unobserved
+            };
+            walk(bytes, end, 44, (end - 44) / 2, boot, result, false)
+        }
+    }
+}
+
+machine walk(
+    bytes: @[u8; 4096],
+    end: u64,
+    at: u64,
+    remaining: u64,
+    boot: |t|::ObservedBootApic,
+    summary: Summary,
+    foreign: bool
+) -> Model
+    requires at <= end && end <= 4096
+    terminates by remaining
+{
+    transition at == end {
+        true -> finish(summary, foreign),
+        false -> {
+            let record: |t|::TopologyStep = |t|::topology_next(bytes, end, at, boot);
+            let next: u64 = record.next_offset;
+            mutable updated: Summary = summary;
+            transition remaining > 0 && record.error == 0 && !record.done && next > at && next <= end {
+                false -> Model::Invalid,
+                true ->
+                    match collect(@mutable updated, record.fact) {
+                        Action::Reject -> Model::Invalid,
+                        Action::OtherModel -> walk(bytes, end, next, remaining - 1, boot, updated, true),
+                        Action::Continue -> walk(bytes, end, next, remaining - 1, boot, updated, foreign)
+                    }
+            }
+        }
+    }
+}
+
+machine finish(
+    summary: Summary,
+    foreign: bool
+) -> Model {
+    transition {
+        summary.processors != 0 && !foreign -> Model::Apic { summary: summary },
+        summary.processors != 0 || summary.controllers != 0 || summary.overrides != 0 || summary.local_nmis != 0 || summary.overridden -> Model::Invalid,
+        _ -> Model::Unknown
+    }
+}
+
+data Action [copy] {
+    case Continue;
+    case OtherModel;
+    case Reject;
+}
+
+machine collect(
+    s: @mutable Summary,
+    fact: |t|::TopologyFact
+) -> Action {
+    transition fact {
+        |t|::TopologyFact::Cpu { cpu } -> processor(s, cpu),
+        |t|::TopologyFact::IoController { .. } ->
+            match s.controllers < 4096 {
+                true -> {
+                    s.controllers = s.controllers + 1;
+                    Action::Continue
+                },
+                false -> Action::Reject
+            },
+        |t|::TopologyFact::Override { .. } ->
+            match s.overrides < 4096 {
+                true -> {
+                    s.overrides = s.overrides + 1;
+                    Action::Continue
+                },
+                false -> Action::Reject
+            },
+        |t|::TopologyFact::LocalNmi { .. } ->
+            match s.local_nmis < 4096 {
+                true -> {
+                    s.local_nmis = s.local_nmis + 1;
+                    Action::Continue
+                },
+                false -> Action::Reject
+            },
+        |t|::TopologyFact::GlobalNmi { .. } ->
+            match s.global_nmis < 4096 {
+                true -> {
+                    s.global_nmis = s.global_nmis + 1;
+                    Action::Continue
+                },
+                false -> Action::Reject
+            },
+        |t|::TopologyFact::LocalApicAddress { local_apic_address } ->
+            match s.overridden {
+                true -> Action::Reject,
+                false -> {
+                    s.overridden = true;
+                    s.local_address = local_apic_address;
+                    Action::Continue
+                }
+            },
+        |t|::TopologyFact::WakeMailbox { .. } -> Action::Continue,
+        |t|::TopologyFact::Other { other_entry } ->
+            match other_entry {
+                |madt|::MadtEntry::Unknown { .. } -> Action::Continue,
+                _ -> Action::OtherModel
+            },
+        _ -> Action::OtherModel
+    }
+}
+machine processor(
+    s: @mutable Summary,
+    cpu: |t|::Processor
+) -> Action {
+    transition {
+        s.processors >= 4096 || s.enabled >= 4096 -> Action::Reject,
+        cpu.is_boot_processor && s.boot in Boot::Found -> Action::Reject,
+        _ -> {
+            s.processors = s.processors + 1;
+            let active: u64 = match cpu.enabled {
+                true -> 1,
+                false -> 0
+            };
+            s.enabled = s.enabled + active;
+            s.boot = match cpu.is_boot_processor {
+                true -> Boot::Found { processor: cpu },
+                false -> s.boot
+            };
+            Action::Continue
+        }
+    }
+}
