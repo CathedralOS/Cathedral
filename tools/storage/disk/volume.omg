@@ -10,8 +10,6 @@ use {eng}/page.omg as eng_page;
 use {eng}/superblock.omg as eng_sb;
 use io.omg;
 
-public const CACHE_SLOTS: u64 = 16u64;
-
 public data HostVolume {
     file: |fs|::File;
     base_offset: u64;
@@ -23,6 +21,7 @@ public data HostVolume {
     engine_pages: u64;
     fault: u64;
     last_verified: bool;
+    write_through: bool;
     dirty_mask: u64;
     branch_mask: u64;
     tags: [u64; 16];
@@ -187,13 +186,14 @@ public machine publish_headers(
     }
 }
 
-public machine vol_init_cache(
+machine vol_init_cache(
     vol: @mutable HostVolume
 )
     reaches none
 {
     vol.fault = 0u64;
     vol.last_verified = false;
+    vol.write_through = false;
     vol.dirty_mask = 0u64;
     vol.branch_mask = 0u64;
     clear_tags(@mutable vol.tags, 0u64);
@@ -270,23 +270,26 @@ public machine vol_open(
     {
         let hr: HeaderReadOutcome = blocks? read_headers(file, base_offset, region_bytes);
         transition hr {
-            HeaderReadOutcome::Ok { header } -> check_ready(file, base_offset, region_bytes, header, vol),
+            HeaderReadOutcome::Ok { header } -> attach(file, base_offset, region_bytes, header, vol),
             _ -> (VolumeOpenOutcome::Err)
         }
     }
-    machine check_ready(
-        file: |fs|::File,
-        base_offset: u64,
-        region_bytes: u64,
-        header: |vol_hdr|::Header,
-        vol: @mutable HostVolume
-    ) -> VolumeOpenOutcome
-        reaches none
-    {
-        transition !header.ready || header.length == 0u64 || header.region_bytes < |vol_hdr|::DATA_START {
-            true -> (VolumeOpenOutcome::Err),
-            _ -> init_pages(file, base_offset, region_bytes, header, vol)
-        }
+}
+
+// Both callers select and validate their own header copies before attaching
+// the shared write-back cache to the selected volume.
+public machine attach(
+    file: |fs|::File,
+    base_offset: u64,
+    region_bytes: u64,
+    header: |vol_hdr|::Header,
+    vol: @mutable HostVolume
+) -> VolumeOpenOutcome
+    reaches none
+{
+    transition header.region_bytes != region_bytes || !header.ready || header.length == 0u64 || header.region_bytes < |vol_hdr|::DATA_START {
+        true -> (VolumeOpenOutcome::Err),
+        _ -> init_pages(file, base_offset, region_bytes, header, vol)
     }
     machine init_pages(
         file: |fs|::File,
@@ -735,6 +738,13 @@ public machine vol_write_tree_page(
     transition {
         vol.fault != 0u64 -> (vol.fault),
         page_index >= vol.engine_pages || slot >= 16u64 -> (1u64),
+        vol.write_through -> {
+            let status: u64 = blocks? write_in_slot(vol, page_index, slot, src);
+            transition status == 0 {
+                true -> blocks? flush_dirty_slot(vol, slot),
+                false -> status
+            }
+        },
         _ -> blocks? write_in_slot(vol, page_index, slot, src)
     }
     machine write_in_slot(

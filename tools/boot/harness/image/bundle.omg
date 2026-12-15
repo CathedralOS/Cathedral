@@ -1,6 +1,5 @@
 // Pure-Omega profile staging: builds user programs, packs CATHBND1 v2 `BUNDLE.BIN`,
-// formats and seeds 32 MiB guarded storage volumes via `volume-cli`, `elf-trim`,
-// and `storage-lab`, and emits `verify-desktop` argument files.
+// formats and seeds 32 MiB guarded storage volumes via `volume-cli` and emits `verify-desktop` argument files.
 
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -18,9 +17,9 @@ const TITLE_CAP: u64 = 64;
 const MAX_EXEC: u64 = 16;
 const MAX_LAUNCH: u64 = 16;
 const MAX_PROG: u64 = 16;
-// storage-lab/io.omg bounds one install invocation at 192 arguments.
-// Reserve "engines volume install" and the six volume fields up front.
-const INSTALL_FIELDS: u64 = 192 - 9;
+// tools/storage/arguments.omg bounds one install invocation at 192 arguments.
+// Reserve "install" and the six volume fields up front.
+const INSTALL_FIELDS: u64 = 192 - 7;
 const MAX_REALM: u64 = INSTALL_FIELDS / 3;
 const MAX_UNIQUE: u64 = 48;
 
@@ -81,7 +80,6 @@ data ToolPaths {
     user_linker: |u|::PathBuf;
     user_manifest: |u|::PathBuf;
     volume_cli: |u|::PathBuf;
-    storage_lab: |u|::PathBuf;
     clang: |u|::PathBuf;
     ld_lld: |u|::PathBuf;
     lib_dir: |u|::PathBuf;
@@ -746,7 +744,7 @@ machine ensure_staging_tools(
         lib_root,
         "volume-cli",
         @mutable tp.volume_cli
-    )) && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, "storage-lab", @mutable tp.storage_lab))
+    ))
 }
 
 machine ensure_user_tools(
@@ -1352,13 +1350,8 @@ public machine refresh_preview(
         target,
         "elf-trim",
         @mutable tp.elf_trim
-    )) && (blocks? existing(repo, target, "volume-cli", @mutable tp.volume_cli)) && (blocks? existing(repo, target, "storage-lab", @mutable tp.storage_lab))
-        && (blocks? existing(repo, target, "qemu-runner", @mutable tp.qemu_runner)) && |u|::p_set(qr_bin, |u|::pslice(@tp.qemu_runner)) && (blocks? stage_preview(
-        repo,
-        out_dir,
-        @tp,
-        @mutable path
-    ));
+    )) && (blocks? existing(repo, target, "volume-cli", @mutable tp.volume_cli)) && (blocks? existing(repo, target, "qemu-runner", @mutable tp.qemu_runner))
+        && |u|::p_set(qr_bin, |u|::pslice(@tp.qemu_runner)) && (blocks? stage_preview(repo, out_dir, @tp, @mutable path));
     tp.replacement = path;
     let ok: bool = ready && (blocks? install_or_reuse(repo, out_dir, mode, @plan, @tp, |u|::oslice(@raw), res));
     res.ok = ok;
@@ -1871,14 +1864,14 @@ machine stage_disk_volume(
             false -> ok_w
         };
         transition ok_v {
-            true -> blocks? run_install(repo, |u|::pslice(@tp.storage_lab), |u|::pslice(@at_arg)),
+            true -> blocks? run_install(repo, |u|::pslice(@tp.volume_cli), |u|::pslice(@at_arg)),
             false -> false
         }
     }
 
     machine run_install<'a>(
         repo: @[u8],
-        slab: @[u8],
+        vcli: @[u8],
         at_arg: @'a[u8]
     ) -> bool
         blocks?
@@ -1886,8 +1879,8 @@ machine stage_disk_volume(
         reaches |launch_auth|::ProgramLaunch
     {
         let env: [@'a[u8]; 0] = [];
-        let av: [@'a[u8]; 4] = ["engines", "volume", "install", at_arg];
-        blocks? |u|::spawn_inherit(slab, @av[..], repo, @env[..]) == 0
+        let av: [@'a[u8]; 2] = ["install", at_arg];
+        blocks? |u|::spawn_inherit(vcli, @av[..], repo, @env[..]) == 0
     }
 }
 
@@ -2398,6 +2391,6 @@ public machine self_test(
         |u|::oslice(@env_out),
         "CATHEDRAL_INIT_ELF=/p/init.elf\nCATHEDRAL_LAUNCH_0_ELF=/a/l0.elf\nCATHEDRAL_LAUNCH_2_ELF=/p/l2.elf\nCATHEDRAL_LAUNCH_3_ELF=/p/l3.elf\n"
     );
-    fits_install(6, 56, true) && !fits_install(6, 57, true) && fits_install(6, 57, false) && fits_install(16, 50, false) && !fits_install(16, 51, false)
-        && ok1 && ok_preview && ok_ui && ok_storage && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw && |stock|::self_test()
+    fits_install(6, 56, true) && !fits_install(6, 57, true) && fits_install(6, 57, false) && fits_install(16, 51, false) && !fits_install(16, 52, false)
+        && !fits_install(16, 51, true) && ok1 && ok_preview && ok_ui && ok_storage && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw && |stock|::self_test()
 }

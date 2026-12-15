@@ -1,24 +1,39 @@
-# Pure-Omega Host Volume CLI (`cathedral_volume_cli`)
+# Volume CLI
 
-[Tools](../index.md) · [Source](../../../tools/storage/volume/)
+[Tools](../index.md) · [Build](../../../tools/storage/build.omg) · [Commands](../../../tools/storage/main.omg)
 
-Standalone hosted CLI for Cathedral Copy-on-Write (`CATH-KV-COW-V1`) storage
-volumes, built directly on:
-- `source/platform/contracts/storage` (UTF-8 hierarchy metadata codec)
-- `source/platform/libraries/storage-volume` (dual-copy BLAKE3 volume envelope)
-- `source/platform/libraries/storage-engine/format` (dual-superblock CoW B+tree pages)
-- `source/platform/libraries/content-layout` (BLAKE3 chunk/manifest codecs)
-- `source/platform/libraries/database-objects/format` (root-prefixed record keys)
-- Omega's bundled `system/filesystem` (portable positional `read_at`/`write_at`/`set_len`/`sync_data`/`lock`)
+Use `volume-cli` to prepare, install and inspect Cathedral CoW volumes.
+To follow a boot workload, start at the [image builder](../../../tools/boot/harness/image/bundle.omg).
+It writes one argument per line in `install.args`. The [argument reader](../../../tools/storage/arguments.omg)
+expands a final `@file` within the same 192-argument, 32 KiB budget.
 
-Zero Rust crates, zero `redb`, and zero whole-volume RAM buffers: every
-operation streams 4 KiB pages directly from disk.
+## Build and test
 
-## Commands
+If this checkout already built the separate volume tool, move its generated
+`build/host/volume-cli` directory aside once. Omega associates build output
+with the source path, which is now `tools/storage/build.omg`.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/host/volume-cli tools/storage/build.omg
+build/host/volume-cli/omega-program --help
+build/host/volume-cli/omega-program --self-test
+```
+
+## Volume maintenance
+
+[Volume commands](../../../tools/storage/volume/commands.omg) handle formatting,
+inspection, compaction and growth. [Fixtures](../../../tools/storage/volume/checks/fixtures.omg)
+and installation use the same [CoW engine](../../../tools/storage/disk/engine.omg)
+and [page cache](../../../tools/storage/disk/volume.omg). Fixtures flush
+each tree page immediately to keep generated images reproducible. The installer
+can defer writes until a cache eviction or commit. The
+[read-only checker](../../../tools/storage/volume/checks/verify.omg) walks
+guest records independently.
 
 ```text
-volume-cli --self-test
 volume-cli format-cow <NEW_IMAGE> <BYTES> <ID_HEX>
+volume-cli format-guarded <NEW_IMAGE> <BYTES> <ID_HEX>
+volume-cli format-lab <NEW_IMAGE> <BYTES> <ID_HEX>
 volume-cli inspect <IMAGE> <OFFSET> <BYTES>
 volume-cli open <IMAGE> <OFFSET> <BYTES>
 volume-cli compact <IMAGE> <OFFSET> <BYTES>
@@ -28,6 +43,11 @@ volume-cli failure-fixture <IMAGE> <OFFSET> <BYTES> <TARGET> <CONTENT_FILE>
 volume-cli startup-path-fixture <IMAGE> <OFFSET> <BYTES> <login|users>
 volume-cli capacity-fixture <IMAGE> <OFFSET> <BYTES>
 volume-cli configure-fixture <IMAGE> <OFFSET> <BYTES> <missing|renamed>
+volume-cli patch-lab <OP> <IMAGE> <BYTES>
+volume-cli verify-lab-serial <KIND> <SERIAL_LOG> <BOOT_STAGE>
+volume-cli verify-erasure <IMAGE> <OFFSET> <BYTES>
+volume-cli verify-guards <BEFORE> <AFTER> <OFFSET> <BYTES>
+volume-cli compare-exact <EXPECTED> <ACTUAL>
 volume-cli verify-unchanged <BEFORE> <AFTER> <OFFSET> <BYTES>
 volume-cli verify-guest <IMAGE> <OFFSET> <BYTES> <REVISION>
 volume-cli verify-objects <IMAGE> <OFFSET> <BYTES> <REVISION>
@@ -36,10 +56,29 @@ volume-cli verify-colors <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 volume-cli verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 ```
 
-## Build & Test
+## Installation and upgrades
 
-```bash
-omega run --target linux_x86_64 tools/storage/volume/build.omg -- --self-test < /dev/null
-omega build --target linux_x86_64 --build-dir build/host/volume-cli tools/storage/volume/build.omg < /dev/null
-build/host/volume-cli/omega-program --self-test
+```text
+volume-cli install <IMAGE> <OFFSET> <BYTES> <MIGRATION_OR_-> <APP_CLOSE> <COUNT> (<PARENT> <FILE>)... [<PATH> <SOURCE> <PREVIOUS_MANIFEST>]...
+volume-cli install @install.args
+volume-cli inspect-hierarchy <IMAGE> <OFFSET> <BYTES>
+volume-cli upgrade-hierarchy <IMAGE> <OFFSET> <BYTES> [<PATH> <SOURCE> <PREVIOUS_MANIFEST>]...
+volume-cli verify-desktop @verify.args
+volume-cli verify-stored-colors <SEED> <GUEST> <OFFSET> <BYTES>
+volume-cli verify-stored-notes <SEED> <GUEST> <OFFSET> <BYTES>
 ```
+
+The [installer](../../../tools/storage/installer/commands.omg) prepares a scratch copy,
+[seeds programs](../../../tools/storage/installer/seed.omg), applies
+[label](../../../tools/storage/installer/labels.omg) and
+[hierarchy](../../../tools/storage/installer/hierarchy.omg) upgrades, then
+[backs up and publishes](../../../tools/storage/installer/compact.omg) the result.
+See the [installation guide](../../architecture/distribution/installation.md)
+for migration rules.
+
+For the store-backed Notes test, run
+`volume-cli verify-stored-notes <seed-image> <guest-image> <offset> <bytes>`.
+The seed is a separate copy taken after installing the two programs and before
+boot. The [verifier](../../../tools/storage/installer/verify.omg) replays both notes' expected revisions in a private scratch
+copy and compares every resulting record, including object history, parent
+edges, allocator state and quota.

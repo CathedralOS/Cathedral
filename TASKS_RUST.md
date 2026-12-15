@@ -4,6 +4,12 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+[Volume CLI](wiki/tools/storage/volume.md) now owns installation, fixtures,
+maintenance and verification. Replace `storage-lab engines volume install`
+with `volume-cli install`. Both installer and fixture writes use the same
+CoW engine. The 346-record installation, capacity fixture, hierarchy upgrade,
+seed, compact and grow comparisons matched the previous binaries byte for byte.
+
 Use [timing-report](wiki/tools/boot/harness.md) for kernel phases, waits,
 control, hop latency and startup timelines. The harness resolves tool names
 from one registry. All four report modes matched previous output and exit
@@ -22,7 +28,7 @@ alpha.5 and the development compiler. The independent schema audit passed.
 
 [Boot dispatch](tools/boot/harness/boot.omg) now routes to individual
 [workloads](tools/boot/harness/workloads/). Follow [profile planning](tools/boot/image/budgets/main.omg)
-by command and [storage installation](tools/storage/lab/main.omg) by operation.
+by command and [storage installation](tools/storage/main.omg) by operation.
 The four planners matched their previous output, diagnostics and status on
 39 profiles and two invalid inputs. Native storage checks covered a temporary
 volume, a six-root hierarchy fixture, compaction, growth and cold open.
@@ -1148,7 +1154,7 @@ the workspace file alone restored the nested install and the saved text.
 F7 loaded the ELF alone and then preferred a newly added CTH file. Native
 Windows testing remains open.
 
-The [disk installer](tools/storage/lab/host_store.omg) and
+The [disk installer](tools/storage/installer/store.omg) and
 [volume checker](tools/storage/volume/objects/db_ops.omg) now recognize the new
 header using the logical size from the manifest. The volume self-test,
 fresh install and reinstall passed. A truncated app failed installation.
