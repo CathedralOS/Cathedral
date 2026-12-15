@@ -4,6 +4,13 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+Use the [tools map](tools/README.md) to find the owner of a command or the
+[task guide](wiki/tools/index.md) to run it. Host builds now use `build/host/`
+so earlier build plans can keep their own outputs. Saved disks and native
+workspaces keep their paths. All 27 host self-tests, source layout, boundary,
+Linux desktop, interpreted Notes, native AML and EDU checks passed. Hosted
+Colors passed in Psi and native code.
+
 The harness formatter now covers changed Omega tools as well as source.
 The complete tools tree passes format check. Updated build plans check
 with alpha.5. The timer canary isolates acknowledgement transfer and its
