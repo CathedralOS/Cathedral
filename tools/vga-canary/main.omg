@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2018 Philipp Oppermann, 2015 Gerd Zellweger and The libcpu Developers
+// Modified Omega translation of https://github.com/rust-osdev/vga
+// b91c2286cbd06ac4b618420037e1951975518877, src/colors.rs. See PORT.md.
+// Color values are explicit. Setters return the updated attribute byte.
+use {vga}/colors.omg as c;
+use {vga}/palette.omg;
+
+public machine entry() crashes? Trap {
+    let colors: [|c|::Color16; 16] = [
+        |c|::Color16::Black,
+        |c|::Color16::Blue,
+        |c|::Color16::Green,
+        |c|::Color16::Cyan,
+        |c|::Color16::Red,
+        |c|::Color16::Magenta,
+        |c|::Color16::Brown,
+        |c|::Color16::LightGrey,
+        |c|::Color16::DarkGrey,
+        |c|::Color16::LightBlue,
+        |c|::Color16::LightGreen,
+        |c|::Color16::LightCyan,
+        |c|::Color16::LightRed,
+        |c|::Color16::Pink,
+        |c|::Color16::Yellow,
+        |c|::Color16::White
+    ];
+    let bytes: [u8; 768] = |palette|::DEFAULT_PALETTE;
+    transition upstream() && attributes(@colors, 0) && |palette|::PALETTE_SIZE == 768
+        && components(@bytes, 0, 0) {
+        true -> {},
+        false -> { crash Trap; }
+    }
+}
+
+machine upstream() -> bool {
+    let yellow: u8 = |c|::text(|c|::Color16::Yellow, |c|::Color16::Black);
+    let bright: u8 = |c|::text(|c|::Color16::Yellow, |c|::Color16::White);
+    |c|::set_foreground(yellow, |c|::Color16::Red) == 4
+        && |c|::set_foreground(bright, |c|::Color16::Red) == 0xf4
+        && |c|::set_background(yellow, |c|::Color16::DarkGrey) == 0x8e
+}
+
+machine attributes(colors: @[|c|::Color16; 16], index: u64) -> bool
+    requires index <= 256
+    terminates by 256 - index
+{
+    transition index < 256 {
+        true -> {
+            let fg: |c|::Color16 = colors[index % 16];
+            let bg: |c|::Color16 = colors[index / 16];
+            let value: u8 = index as u8;
+            transition |c|::text(fg, bg) == value && |c|::code(fg) == (value & 15)
+                && |c|::set_foreground(value ^ 15, fg) == value && |c|::set_background(value ^ 240, bg) == value {
+                true -> attributes(colors, index + 1),
+                false -> false
+            }
+        },
+        false -> true
+    }
+}
+
+machine components(bytes: @[u8; 768], at: u64, sum: u64) -> bool
+    requires at <= 768
+    terminates by 768 - at
+{
+    transition {
+        at >= 768 -> sum == 5622144,
+        bytes[at] > 63 || sum > 768 * 768 * 63 -> false,
+        _ -> components(bytes, at + 1, sum + (at + 1) * (bytes[at] as u64))
+    }
+}
