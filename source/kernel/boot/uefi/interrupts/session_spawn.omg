@@ -4,6 +4,7 @@
 
 use edu_discovery.omg;
 use ac97_hw.omg as ac97;
+use queue_pair.omg as pair;
 use address_space.omg as aspace;
 use bundle_v2.omg as bv2;
 use hw_io.omg as hw;
@@ -104,6 +105,7 @@ public machine session_init_from_bundle(
     has_fb: bool,
     fb: |kfb|::Framebuffer,
     has_ac97_hw: bool,
+    has_pair: bool,
     snapshot_size: u64,
     bundle: @|bv2|::ParsedBundle,
     task_exec: @mutable [|rstate|::TaskExecState; 31],
@@ -130,6 +132,7 @@ public machine session_init_from_bundle(
                 has_fb,
                 fb,
                 has_ac97_hw,
+                has_pair,
                 snapshot_size,
                 bundle,
                 task_exec,
@@ -176,6 +179,7 @@ public machine session_init_from_bundle(
         has_fb: bool,
         fb: |kfb|::Framebuffer,
         has_ac97_hw: bool,
+        has_pair: bool,
         snapshot_size: u64,
         bundle: @|bv2|::ParsedBundle,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
@@ -223,6 +227,7 @@ public machine session_init_from_bundle(
             bundle,
             fb_ok,
             has_ac97_hw,
+            has_pair,
             snapshot_size,
             @mutable sups,
             @mutable chan_lims,
@@ -310,6 +315,7 @@ public machine session_init_from_bundle(
         bundle: @|bv2|::ParsedBundle,
         fb_ok: bool,
         has_ac97_hw: bool,
+        has_pair: bool,
         snapshot_size: u64,
         sups: @mutable [|comp|::SupervisionSpec; 30],
         chan_lims: @mutable [u64; 31],
@@ -326,13 +332,14 @@ public machine session_init_from_bundle(
         terminates by i -> |nat|::Nat::IncreasingTo(n)
     {
         transition i < n {
-            true -> step_l(bundle, fb_ok, has_ac97_hw, snapshot_size, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i, n),
+            true -> step_l(bundle, fb_ok, has_ac97_hw, has_pair, snapshot_size, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i, n),
             _ -> done()
         }
         machine step_l(
             bundle: @|bv2|::ParsedBundle,
             fb_ok: bool,
             has_ac97_hw: bool,
+            has_pair: bool,
             snapshot_size: u64,
             sups: @mutable [|comp|::SupervisionSpec; 30],
             chan_lims: @mutable [u64; 31],
@@ -351,12 +358,13 @@ public machine session_init_from_bundle(
             let sp: |bv2|::TaskSpec = bundle.launches[i];
             let slot: u64 = i + 1u64;
             let reg_bytes: u64 = match {
+                sp.device_id == |pair|::DEVICE -> |pair|::REGISTERS,
                 sp.device_id == |edu_discovery|::DEVICE_ID_EDU -> snapshot_size,
                 sp.device_id == |ac97|::DEVICE_ID_AC97 -> (|ac97|::AC97_REGISTER_BYTES),
                 _ -> (8u64)
             };
-            let dev_avail: bool = sp.device_id == |hw|::DEVICE_ID_COM2 || (sp.device_id == |ac97|::DEVICE_ID_AC97 && has_ac97_hw) || (sp.device_id == |edu_discovery|::DEVICE_ID_EDU
-                && snapshot_size > 0);
+            let dev_avail: bool = (sp.device_id == |pair|::DEVICE && has_pair) || sp.device_id == |hw|::DEVICE_ID_COM2 || (sp.device_id == |ac97|::DEVICE_ID_AC97
+                && has_ac97_hw) || (sp.device_id == |edu_discovery|::DEVICE_ID_EDU && snapshot_size > 0);
             sups[i] = |comp|::SupervisionSpec {
                 owner: sp.owner,
                 peer: sp.peer,
@@ -382,7 +390,7 @@ public machine session_init_from_bundle(
             if_cpu(any_cpu, sp.cpu_budget_us != 0u64);
             let cur_clk: u64 = clamp_31($clk_n);
             $clk_n = maybe_add_clk(clk_readers, cur_clk, slot, sp.clock);
-            fill_launches(bundle, fb_ok, has_ac97_hw, snapshot_size, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i + 1u64, n)
+            fill_launches(bundle, fb_ok, has_ac97_hw, has_pair, snapshot_size, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i + 1u64, n)
         }
         machine if_cpu(
             flag: @mutable bool,
@@ -830,16 +838,15 @@ public machine session_reap_step(
     {
         transition retired {
             |sess|::RetiredDevice::Reset { device_id } ->
-                match device_id == |hw|::DEVICE_ID_COM2 {
-                    true -> {
+                match {
+                    device_id == |pair|::DEVICE -> |pair|::reset(),
+                    device_id == |hw|::DEVICE_ID_COM2 -> {
                         |hw|::com2_reset();
                         $com2_irq_armed = false;
                     },
-                    false -> {
-                    }
+                    _ -> {}
                 },
-            _ -> {
-            }
+            _ -> {}
         }
     }
 

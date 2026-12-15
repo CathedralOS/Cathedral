@@ -1,0 +1,155 @@
+// Legacy VirtIO-net, MAC only. Each queue submission includes the ten
+// byte header without mergeable buffers, checksum offload or segmentation.
+use {runtime}/kernel.omg;
+use {wire}/ethernet.omg as eth;
+use {omega}/language/core/math/nat.omg;
+
+machine read(
+    g: @|kernel|::Gate,
+    h: u64,
+    offset: u64
+) -> u64
+    blocks?
+{
+    blocks? |kernel|::Kernel::device_op(g, 1, h, offset, 0)
+}
+machine write(
+    g: @|kernel|::Gate,
+    h: u64,
+    offset: u64,
+    value: u64
+) -> bool
+    blocks?
+{
+    (blocks? |kernel|::Kernel::device_op(g, 2, h, offset, value)) == 0
+}
+
+public machine start(
+    g: @|kernel|::Gate,
+    h: u64
+) -> u64
+    blocks?
+{
+    transition {
+        !(blocks? write(g, h, 0, 1)) -> 0,
+        _ -> blocks? address_of(g, h, 0, 0)
+    }
+}
+machine address_of(
+    g: @|kernel|::Gate,
+    h: u64,
+    i: u64,
+    acc: u64
+) -> u64
+    blocks?
+    terminates by (i, 6u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 6 -> acc,
+        _ -> {
+            let octet: u64 = blocks? read(g, h, 4 + i);
+            transition {
+                octet > 255 -> 0,
+                _ -> blocks? address_of(g, h, i + 1, ((acc & 0xffffffffff) << 8) | octet)
+            }
+        }
+    }
+}
+
+public machine send(
+    g: @|kernel|::Gate,
+    h: u64,
+    frame: @|eth|::Frame
+) -> bool
+    blocks?
+{
+    let n: u64 = frame.size;
+    transition {
+        n < 14 || n > 1514 || (blocks? read(g, h, 3)) != 1 -> false,
+        _ ->
+            (blocks? write(g, h, 1, (n + 10) & 255)) && (blocks? write(g, h, 2, (n + 10) >> 8)) && (blocks? send_bytes(g, h, frame, 0, n + 10))
+                && (blocks? write(g, h, 0, 3))
+    }
+}
+machine send_bytes(
+    g: @|kernel|::Gate,
+    h: u64,
+    frame: @|eth|::Frame,
+    i: u64,
+    total: u64
+) -> bool
+    blocks?
+    requires total <= 1524
+    terminates by (i, 1524u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= total -> true,
+        _ -> {
+            let value: u64 = match i < 10 {
+                true -> 0,
+                false -> frame.bytes[i - 10] as u64
+            };
+            transition {
+                !(blocks? write(g, h, i + 16, value)) -> false,
+                _ -> blocks? send_bytes(g, h, frame, i + 1, total)
+            }
+        }
+    }
+}
+public machine poll(
+    g: @|kernel|::Gate,
+    h: u64,
+    frame: @mutable |eth|::Frame
+) -> bool
+    blocks?
+{
+    frame.size = 0;
+    let lo: u64 = blocks? read(g, h, 1);
+    let hi: u64 = blocks? read(g, h, 2);
+    let size: u64 = lo | ((hi & 255) << 8);
+    transition {
+        lo > 255 || hi > 255 || size == 0 -> false,
+        _ -> {
+            let valid: bool = size >= 24 && size <= 1524 && (blocks? read(g, h, 16)) == 0 && (blocks? read(g, h, 17)) == 0 && (blocks? receive_bytes(
+                g,
+                h,
+                frame,
+                0,
+                size - 10
+            ));
+            let ready: bool = blocks? write(g, h, 0, 2);
+            transition {
+                !valid || !ready -> false,
+                _ -> {
+                    frame.size = size - 10;
+                    true
+                }
+            }
+        }
+    }
+}
+machine receive_bytes(
+    g: @|kernel|::Gate,
+    h: u64,
+    frame: @mutable |eth|::Frame,
+    i: u64,
+    total: u64
+) -> bool
+    blocks?
+    requires total <= 1514
+    terminates by (i, 1514u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= total -> true,
+        _ -> {
+            let byte: u64 = blocks? read(g, h, i + 26);
+            transition {
+                byte > 255 -> false,
+                _ -> {
+                    frame.bytes[i] = byte as u8;
+                    blocks? receive_bytes(g, h, frame, i + 1, total)
+                }
+            }
+        }
+    }
+}

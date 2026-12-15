@@ -7,6 +7,7 @@
 //   - Switches Ring-3 tasks via `X86StaticInterruptScope` (`int 48` / `iretq`)
 
 use firmware_snapshot.omg;
+use queue_pair.omg as pair;
 use edu_discovery.omg;
 use ac97_hw.omg as ac97;
 use address_space.omg as aspace;
@@ -1295,9 +1296,16 @@ machine dispatch_syscall(
         };
         transition res.action {
             |mdev|::DeviceAction::None -> from_outcome(res.outcome, copyout_va),
-            |mdev|::DeviceAction::ReadReg { device_id, offset } -> exec_dev_read(device_id, offset, snapshot, ac97_drv),
+            |mdev|::DeviceAction::ReadReg { device_id, offset } ->
+                match device_id == |pair|::DEVICE {
+                    true -> from_reg_result(|pair|::read(pool, virtio_vq_frame, offset)),
+                    false -> exec_dev_read(device_id, offset, snapshot, ac97_drv)
+                },
             |mdev|::DeviceAction::WriteReg { device_id, offset, value } ->
-                exec_dev_write(device_id, offset, value, ac97_drv, s, pool, pool_base, region_table_frame, slot),
+                match device_id == |pair|::DEVICE {
+                    true -> from_reg_result(|pair|::write(pool, pool_base, virtio_vq_frame, offset, value)),
+                    false -> exec_dev_write(device_id, offset, value, ac97_drv, s, pool, pool_base, region_table_frame, slot)
+                },
             |mdev|::DeviceAction::ArmIrq { device_id } -> exec_dev_arm(device_id, com2_irq_armed),
             |mdev|::DeviceAction::ResetDevice { device_id } -> exec_dev_reset(device_id, com2_irq_armed, ac97_drv, s, pool),
             |mdev|::DeviceAction::DiskReadReg { offset } -> exec_disk_read(offset),
@@ -1445,6 +1453,10 @@ machine dispatch_syscall(
             reaches |assembly|::PortIo
         {
             transition {
+                dev_id == |pair|::DEVICE -> {
+                    |pair|::reset();
+                    dispatch_ok(0u64)
+                },
                 dev_id == |edu_discovery|::DEVICE_ID_EDU -> dispatch_ok(0u64),
                 dev_id == |ac97|::DEVICE_ID_AC97 -> reset_ac97(ac97_drv, s, pool),
                 dev_id == |hw|::DEVICE_ID_COM2 -> reset_com2(armed),
@@ -1982,6 +1994,7 @@ machine run_bundle_with_slices(
             has_fb,
             fb,
             has_ac97,
+            |pair|::present(),
             |firmware_snapshot|::size(snapshot),
             bundle,
             task_exec,

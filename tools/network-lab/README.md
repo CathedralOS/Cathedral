@@ -9,6 +9,15 @@ omega build --target windows_x86_64 --build-dir build/tools/network-lab tools/ne
 
 The Windows lab binds two ephemeral loopback datagram sockets. A short receive timeout makes missing replies fail the check. The guest desktop and Store receive no network authority.
 
+The [network-test profile](../boot-harness-rs/profiles/network.json) runs separately through the normal harness. Use the F5 compiler, library and LLVM paths.
+
+```powershell
+omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+.\build\tools\harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-test 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
+```
+
+The [guest](../../source/distribution/lab/network/native/main.omg) launches a child with the sole device grant. The [driver](../../source/platform/drivers/virtio-net/driver.omg) asks the isolated QEMU router for its Ethernet address, matches the reply and releases the device. The [kernel aperture](../../source/kernel/boot/uefi/interrupts/queue_pair.omg) owns DMA addresses and reset. This lab requires Q35 slot 00:19.0, a legacy VirtIO PCI I/O BAR, 256 entries per queue and a low memory pool. It reserves eight pages beside the tablet queue. A single outstanding descriptor per direction and byte register calls prioritize bounded operation over throughput. There is no IOMMU or general physical NIC support here.
+
 Start at [the broker](../../source/platform/services/network/service.omg). The provider binds each owner number to a live link, supplies monotonic whole seconds, and chooses the matching listener. Its [grant table](../../source/platform/services/network/grants.omg) limits each entry to one interface and service. These are local routing labels with no remote identity guarantee. Only provider policy may issue roots. Never deserialize a caller, time, listener or grant table from child memory.
 
 Eight flows each have one bounded message per direction. A full slot returns busy without overwriting the previous message. Both directions draw on the union of the endpoints' ancestor budgets, once per distinct grant. Bytes count in fixed one-second windows. Closing frees queue and flow capacity and leaves spent bandwidth charged. A revoked subtree loses undelivered messages. The provider must separately close associated OS sockets. Bytes already sent cannot be recalled.

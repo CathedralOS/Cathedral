@@ -1,0 +1,92 @@
+use {runtime}/kernel.omg;
+use {ipc_lab}/common.omg as log;
+use {wire}/ethernet.omg;
+use {wire}/arp.omg;
+use {nic}/driver.omg;
+use {omega}/language/core/math/nat.omg;
+
+const LOCAL: u32 = 0x0a00020f;
+const ROUTER: u32 = 0x0a000202;
+
+public machine omega_app_step(
+    first: u64,
+    second: u64,
+    gate: @|kernel|::Gate
+) -> u64
+    blocks?
+    terminates?
+{
+    let device: u64 = blocks? |kernel|::Kernel::device_op(gate, 0, 0, 0, 0);
+    transition {
+        device == |kernel|::BAD_HANDLE -> blocks? supervisor(gate),
+        device >= |kernel|::ERROR_BASE -> 9,
+        _ -> {
+            let rc: u64 = blocks? probe(gate, device);
+            let released: u64 = blocks? |kernel|::Kernel::device_op(gate, 5, device, 0, 0);
+            transition {
+                released != 0 -> 10,
+                (blocks? |kernel|::Kernel::device_op(gate, 1, device, 1, 0)) != |kernel|::BAD_HANDLE -> 11,
+                _ -> rc
+            }
+        }
+    }
+}
+
+machine supervisor(
+    g: @|kernel|::Gate
+) -> u64
+    blocks?
+{
+    _ = |log|::write_line(g, "Network supervisor has no device\n");
+    let launch: u64 = |kernel|::Kernel::launch_at(g, 0);
+    let child: u64 = blocks? |kernel|::Kernel::task_spawn(g, launch, 0);
+    mutable result: [u64; 8];
+    let status: u64 = blocks? |kernel|::Kernel::task_wait(g, child, @mutable result);
+    transition {
+        child >= |kernel|::ERROR_BASE || status != 0 -> 1,
+        result[0] != 0 -> 2,
+        result[1] != 0 -> result[1],
+        _ -> {
+            _ = |log|::write_line(g, "Cathedral network: verified\n");
+            0
+        }
+    }
+}
+
+machine probe(
+    g: @|kernel|::Gate,
+    h: u64
+) -> u64
+    blocks?
+{
+    let mac: u64 = blocks? |driver|::start(g, h);
+    mutable f: |ethernet|::Frame;
+    |arp|::who_has(@mutable f, mac, LOCAL, ROUTER);
+    transition {
+        mac != 0x525400123456 -> 3,
+        !(blocks? |driver|::send(g, h, @f)) -> 4,
+        _ -> {
+            _ = |log|::write_line(g, "VirtIO-net ARP request sent\n");
+            blocks? wait_for_router(g, h, mac, @mutable f, 0)
+        }
+    }
+}
+machine wait_for_router(
+    g: @|kernel|::Gate,
+    h: u64,
+    mac: u64,
+    f: @mutable |ethernet|::Frame,
+    i: u64
+) -> u64
+    blocks?
+    terminates by (i, 20000u64) -> |nat|::Nat::BoundedDistance
+{
+    transition {
+        i >= 20000 -> 5,
+        (blocks? |driver|::poll(g, h, f)) && |arp|::answer(f, mac, LOCAL, ROUTER) != 0 -> {
+            _ = |log|::write_line(g, "VirtIO-net ARP gateway reply matched\n");
+            0
+        },
+        _ -> blocks? wait_for_router(g, h, mac, f, i + 1)
+    }
+}

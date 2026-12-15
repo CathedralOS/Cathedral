@@ -3,10 +3,11 @@
 ## Omega networking
 
 Start with the [network lab](tools/network-lab/README.md). Windows x64 passed
-the nested grant and quota checks and a two-socket UDP exchange through the
-broker. Source layout and changed-file formatting passed. This is an opt-in
-lab. No desktop application gets an implicit socket. Native device transport,
-live Matrix IPC bindings and remote authentication remain separate work.
+the nested grant and quota checks, a two-socket UDP exchange through the
+broker and IPv4 wire checks. UEFI smoke and the isolated QEMU network-test
+passed with a userspace VirtIO-net ARP exchange and device release.
+Source layout, harness self-test and changed-file formatting passed. These
+are opt-in labs. Live Matrix IPC bindings and remote authentication remain open.
 
 ## Active direction: Omega-owned desktop behavior
 
