@@ -701,6 +701,16 @@ coverage. A live Global Lock needs a granted FACS mapping, atomic exchange,
 a thread-aware mutex and firmware notification on release when Pending is set.
 [Global Lock adapter requirements](ADAPTER.md#facs-global-lock-exchange)
 
+The [method canary](../../../../tools/acpi-method-canary/pinned_global_lock.omg)
+retains the 157-byte TermList from that DSDT. At both Integer widths it checks
+the request to serialize MAIN at level 0, then the firmware mutex target
+and timeout 65535 after clearing the flag. A separate iASL control moves
+CHEK into the nonserialized MAIN and uses a private level-zero mutex.
+Four acquisitions and four releases return zero. Changing the success
+return from zero to two produces eight, so skipping an addition or taking
+the failure branch cannot pass. Both controls run twice and restore the
+namespace count after each call.
+
 The [pure ownership model](tables/global_lock.omg) adapts the acquisition
 count in `src/aml/mod.rs` and the [ordered cases from tests/global_lock.rs](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/global_lock.rs).
 All four original tests passed at the Rust pin. On Linux x86-64 with Omega
