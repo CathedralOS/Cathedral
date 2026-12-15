@@ -1407,6 +1407,11 @@ unresolved region boundary without a provider.
 [Banked and indexed fields](tools/acpi-method-canary/indirect_field_traces.omg) ·
 [PCI configuration](tools/acpi-method-canary/pci_method_words.omg)
 
+ACPI-005 now resumes [arithmetic Field accesses](source/platform/libraries/acpi/interpreter/execution/PORT.md#resuming-arithmetic-field-accesses)
+through the final write, including a Divide with two Field targets.
+Copied SDTs can supply the read for Increment and Decrement. The write
+still needs a provider.
+
 A method can now load an explicitly supplied OEM definition block by signature, OEM ID and table ID. [Catalog, namespace root and parameter handling](source/platform/libraries/acpi/pipeline/PORT.md#loading-an-oem-definition-block-by-name)
 
 DataTableRegion binds checked SDT identities to their supplied physical ranges during module and method execution. [Memory-map requirements and reference comparisons](source/platform/libraries/acpi/aml/operation-regions.PORT.md#supplying-an-sdt-location)

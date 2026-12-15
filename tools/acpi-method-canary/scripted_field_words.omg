@@ -103,12 +103,27 @@ machine service(
     used: @mutable u64,
     correlation: u64
 ) -> |exec|::ExecutionOutcome {
+    let pair: bool = frame.field_value_resume in |exec|::FieldValueResume::Update || frame.field_value_resume in |exec|::FieldValueResume::Quotient;
+    let outcome: |exec|::ExecutionOutcome = access(state, frame, words, used, correlation);
+    transition pair && outcome == |exec|::ExecutionOutcome::UnresolvedRegion && frame.field_value_resume in |exec|::FieldValueResume::Stored {
+        true -> access(state, frame, words, used, correlation ^ 0x8000000000000000),
+        false -> outcome
+    }
+}
+machine access(
+    state: @mutable |program|::Program,
+    frame: @mutable |exec|::Frame,
+    words: @[Word],
+    used: @mutable u64,
+    correlation: u64
+) -> |exec|::ExecutionOutcome {
     let request: |fields|::Request = |fields|::snapshot(@state.store.space, frame.field_operand);
     let at: u64 = $used;
     transition {
         at < words.length && words[at].space in |regions|::Space::PciConfig -> {
+            let pair: bool = frame.field_value_resume in |exec|::FieldValueResume::Update || frame.field_value_resume in |exec|::FieldValueResume::Quotient;
             let outcome: |exec|::ExecutionOutcome = |pci_words|::service(state, frame, words[at]);
-            match outcome == |exec|::ExecutionOutcome::Success {
+            match outcome == |exec|::ExecutionOutcome::Success || (pair && frame.field_value_resume in |exec|::FieldValueResume::Stored) {
                 true -> {
                     $used = at + 1;
                 },
@@ -131,13 +146,13 @@ machine service(
             };
             |field_completion|::read(@state.source, @mutable state.store, frame, result)
         },
-        frame.field_value_resume in |exec|::FieldValueResume::Stored -> {
+        frame.field_value_resume in |exec|::FieldValueResume::Stored || frame.field_value_resume in |exec|::FieldValueResume::Quotient -> {
             let finished: bool = match request {
                 |fields|::Request::Normal { region,.. } -> passes(@request, frame.size, region.space, words, used, 0, correlation),
                 _ -> |indirect|::store(@request, frame.size, words, used, correlation)
             };
             match finished {
-                true -> |field_completion|::stored(frame),
+                true -> |field_completion|::stored(@state.source, @mutable state.store, frame),
                 false -> |exec|::ExecutionOutcome::UnresolvedRegion
             }
         },
