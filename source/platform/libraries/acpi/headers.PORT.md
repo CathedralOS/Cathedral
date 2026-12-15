@@ -2,12 +2,10 @@
 
 ## Status and profile
 
-**Stage: tested by Omega semantic evaluation, 2026-09-20.**
-
-This is the first pure parser slice, separate from the complete ACPI-000 inventory.
-It implements RSDP, SDT headers and indexed RSDT/XSDT decoding from initialized
-bytes. No production build root imports this package. Native execution, native
-record layout, firmware discovery and physical mapping are not claimed.
+This parser implements RSDP, SDT headers and indexed RSDT/XSDT decoding
+from initialized bytes. The [q35 firmware reader](../../../kernel/boot/uefi/firmware/acpi/q35_tables.omg)
+uses `root_entry` to look up an address in a copied XSDT. The parser returns
+an integer. The caller remains responsible for any mapping.
 
 Every input is a shared reference to an initialized `[u8; 4096]` plus an explicit
 available length. Lengths above 4096 fail before parsing. This is a local resource
@@ -99,9 +97,22 @@ through 8, 4095, 4096 and 4097. Its [EFI guest](../../../../tools/edu-register-c
 ## Tests and verification
 
 The two upstream header files have no direct pure unit tests. The generic
-`src/lib.rs` Send/Sync mapping test is outside this parser slice, and is explicitly
+`src/lib.rs` Send bound test is outside this parser slice, and is explicitly
 omitted in the narrow source map. These fixtures derive from the primary wire
 requirements and the reviewed implementation differences.
+
+The [native EDU checks](../../../../tools/edu-register-canary/root_bounds.omg)
+exercise the final complete entry at index 506 for XSDT and 1014 for RSDT.
+The last valid XSDT ends at byte 4092, exclusive. Extending its length to
+4096 and repairing its checksum yields `ERROR_ENTRY_REMAINDER`. The RSDT
+uses all 4096 bytes. Tests include a bad checksum, a truncated snapshot,
+an over-capacity input and both the first invalid index and the largest u64.
+These cases passed on Linux x86-64 with Omega 51901d1fca68 and 7c4e09cba19.
+
+### Original semantic evaluation, 2026-09-20
+
+The following historical commands refer to the original port tooling,
+which is no longer in the tree.
 
 `tools/ports/acpi/header_fixtures.py` generates original initialized inputs and
 explicit expected outcomes, not a Python replacement for the Omega parser.
@@ -137,6 +148,5 @@ Compiler binary SHA-256:
 Observed verification: source checking passed for all 65 authored cases; all
 65 scenarios passed actual Omega semantic evaluation in 21 bounded groups; all
 three body-mutating negative controls failed with computed `1 == 0` as required.
-Narrow inventory and all 88 expected wire vectors passed their checks. No native
-or physical-firmware operation has been run. This new isolated package changes
-no existing production canary or build root.
+Narrow inventory and all 88 expected wire vectors passed their checks.
+That evaluation covered the isolated parser before firmware integration.
