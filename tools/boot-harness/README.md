@@ -30,6 +30,11 @@ eight timer wakes.
 
 ## Comparing firmware runs
 
+For [independent firmware qualification](../../wiki/spec/boot/uefi_entry_handoff.md#qemu-q35-reset-authority),
+pair OVMF with Omega firmware that starts at q35 reset. Record which image
+ran at reset for each boot. Label any Omega provider started by OVMF or
+another board initializer as a staged test, even when both logs pass.
+
 Compile once and copy that image to `esp/EFI/BOOT/BOOTX64.EFI` under each of
 two fresh run directories. Use `--boot smoke 30000 <run-dir> <qemu> <fw-code> <fw-vars|->`
 for each compatible firmware. Keep separate writable state. Preserve the ESP,

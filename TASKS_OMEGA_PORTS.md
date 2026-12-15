@@ -1532,6 +1532,9 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
     Live protocol dispatch and firmware-owned allocations remain separate.
 - [ ] Build an Omega-authored UEFI implementation against the same raw contracts
   and producer fixtures used by the Cathedral consumer.
+  Start from [QEMU q35 reset](wiki/spec/boot/uefi_entry_handoff.md#qemu-q35-reset-authority).
+  The checked reset target, firmware `build.omg` bindings and platform
+  providers for initial memory and device authority remain to be implemented.
   - [x] [CalculateCrc32 and table checksums](source/platform/libraries/uefi/table_images.PORT.md#checksum-implementation)
     use the raw polynomial. The hosted producer seals the complete table,
     and the consumer checks its body before accepting a mock operation.
@@ -1550,9 +1553,8 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
     the same table set, including its links and required slots.
 - [ ] Run the same Cathedral EFI image and conformance suite against OVMF and
   the Omega-authored UEFI implementation.
-  The [provider trust decision](OWNER_QUESTIONS.md#where-does-the-first-omega-authored-uefi-provider-obtain-its-authority)
-  affects the board entry and initial grants. Hosted service tests remain
-  separate from the two physical boots.
+  Use the independent q35 boot for the authored run. Report hosted service
+  tests and boots through a separate initializer independently.
   - [x] [Paired smoke check](tools/boot-harness/README.md#comparing-firmware-runs)
     compares the complete staged EFI files and checks both logs. Two OVMF
     control boots passed. The second firmware is still required.

@@ -63,6 +63,40 @@ checks can reject malformed tables, bad status codes, or invalid geometry, but
 passing those checks cannot prove that firmware owns or exclusively controls the
 hardware it describes.
 
+## QEMU q35 reset authority
+
+The first independent Omega firmware boots from **QEMU q35 reset**. Its
+firmware `build.omg` must bind the target's physical reset entry, select the
+platform providers and explicitly accept the platform assumptions they rely
+on. Those assumptions identify the machine configuration, initial CPU state,
+executing firmware image, accessible configuration interfaces and the rules
+for establishing RAM and boot-device custody. The Cathedral EFI application's
+`uefi_x86_64::PhysicalEntry` occurs later, after firmware loads it.
+
+The installed reset entry establishes protected authority scoped to that
+invocation. Selecting a provider or calling the entry as an ordinary machine
+cannot recreate it. Provider operations must require the relevant held authority
+and use Omega's domain, ownership and loan rules to derive specific rights
+with bounded lifetimes. Reset grants no blanket access to physical addresses.
+
+For example, a board description can identify candidate RAM. Before issuing
+a usable range, the provider must establish its backing and custody under the
+accepted platform contract, exclude reserved and already committed storage,
+and prevent duplicate exclusive grants. A pointer, copied table or hardware
+observation alone grants no rights. Firmware must establish stack storage
+before using it and account for the live stack and image through handoff.
+
+Omega firmware owns board initialization, the transition to long mode,
+resource discovery and UEFI services. The compiler checks general entry,
+machine-state, instruction and authority obligations. Board-specific rules
+and UEFI semantics stay in Omega source.
+
+Qualification requires the same unmodified Cathedral EFI binary and
+conformance suite on OVMF and on the independent q35 firmware, both through
+the standard UEFI ABI. Record runs with a separate board initializer,
+including OVMF launching the Omega provider, as staged tests. They retain
+that initializer's trust assumptions and cannot qualify the independent boot.
+
 ## Adapter responsibilities
 
 The physical arrival path has two parts:
