@@ -84,12 +84,13 @@ public machine begin_method(
     // Reject an invalid call before staging caller-provided values in the store.
     let placeholders: [|execution_model|::Operand; 7];
     let frame: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method_path, @placeholders, count, size, budget);
-    transition frame.outcome == |execution_model|::ExecutionOutcome::Success {
-        false -> {
+    transition {
+        frame.outcome != |execution_model|::ExecutionOutcome::Success -> {
             runtime.frames[0].host_request = frame.frame.host_request;
             frame.outcome
         },
-        true -> {
+        native_query(@space.space, frame.frame.scope) && !(arguments[0] in |model|::Value::String) -> |execution_model|::ExecutionOutcome::UnsupportedValue,
+        _ -> {
             let prepared: |external_arguments|::ExternalArguments = |external_arguments|::prepare_external_arguments(
                 input,
                 length,
@@ -243,6 +244,34 @@ machine execution_entry_frame(
         }
     }
 }
+// Scope comes from the retained declaration even when called through an alias.
+// Only the profile's protected root _OSI is a native interface query.
+machine native_query(
+    space: @|model|::Namespace,
+    scope: |model|::Path
+) -> bool {
+    transition space.read_only_count > 0 && scope.absolute && scope.count == 1 && scope.segments[0] == 0x49534f5f {
+        true -> {
+            let target: |model|::Lookup = |namespace|::get_in(space, scope);
+            target.outcome == |model|::Outcome::Success && target.object < space.read_only_count
+        },
+        false -> false
+    }
+}
+
+machine accepts_argument_type(
+    store: @|model|::ObjectStore,
+    frame: @|execution_model|::Frame
+) -> bool {
+    transition native_query(@store.space, frame.scope) {
+        false -> true,
+        true -> {
+            let value: |execution_model|::ValueResult = |generic_values|::read_value(store, |generic_values|::binding_operand(frame.arguments[0]));
+            value.outcome == |execution_model|::ExecutionOutcome::Success && value.value in |model|::Value::String
+        }
+    }
+}
+
 public machine run_operands(
     input: @[u8; 1024],
     length: u64,
@@ -301,9 +330,10 @@ machine begin_operands(
                 count,
                 |execution_model|::ExecutionOutcome::Success
             );
-            transition admitted == |execution_model|::ExecutionOutcome::Success {
-                false -> admitted,
-                true -> {
+            transition {
+                admitted != |execution_model|::ExecutionOutcome::Success -> admitted,
+                !accepts_argument_type(space, @frame.frame) -> |execution_model|::ExecutionOutcome::UnsupportedValue,
+                _ -> {
                     mutable fresh: |runtime_model|::Runtime;
                     fresh.count = 1;
                     fresh.length = length;
@@ -582,7 +612,7 @@ machine execution_turn(
         let operation: |execution_model|::Operation = |operands|::current_operation(@runtime.frames[index]);
         let popped: |execution_model|::ExecutionOutcome = |operands|::pop_operation(@mutable runtime.frames[index]);
         transition operation.opcode == 0x10000 {
-            true -> invoke_frame(runtime, definitions, index, operation, space.space.count),
+            true -> invoke_frame(runtime, definitions, index, operation, space),
             _ -> ordinary(input, space, definitions, runtime, index, operation)
         }
     }
@@ -636,10 +666,10 @@ machine invoke_frame(
     definitions: @[|model|::MethodDefinition; 64],
     caller: u64,
     operation: |execution_model|::Operation,
-    namespace_count: u64
+    store: @|model|::ObjectStore
 ) -> |execution_model|::ExecutionOutcome {
     transition runtime.count < 4 && caller < 4 {
-        true -> arguments(runtime, definitions, caller, operation, namespace_count),
+        true -> arguments(runtime, definitions, caller, operation, store),
         _ -> (|execution_model|::ExecutionOutcome::Depth)
     }
     machine arguments(
@@ -647,7 +677,7 @@ machine invoke_frame(
         definitions: @[|model|::MethodDefinition; 64],
         caller: u64,
         operation: |execution_model|::Operation,
-        namespace_count: u64
+        store: @|model|::ObjectStore
     ) -> |execution_model|::ExecutionOutcome
         requires caller < 4
     {
@@ -669,7 +699,10 @@ machine invoke_frame(
             runtime.length
         );
         let index: u64 = runtime.count;
+        let namespace_count: u64 = store.space.count;
         transition {
+            started.outcome == |execution_model|::ExecutionOutcome::Success && !accepts_argument_type(store, @started.frame) ->
+                |execution_model|::ExecutionOutcome::UnsupportedValue,
             started.outcome == |execution_model|::ExecutionOutcome::Success && index < 4 -> push(runtime, index, started.frame, namespace_count),
             started.outcome == |execution_model|::ExecutionOutcome::UnresolvedSynchronization && index < 4 && id < 64 && runtime.local_methods.entries[id].present && |private_sync|::visible(runtime, 1u64 <<% id, 0) -> {
                 let declaration: |model|::MethodDefinition = runtime.local_methods.entries[id];

@@ -86,7 +86,7 @@ The grammar review uses the [primary ACPI 6.5 Errata A AML grammar](https://uefi
 | Missing root object | `get_level_for_path` asserts that path is not root | Recoverable missing object |
 | Strings / Mutex / External metadata | Pin strings use UTF-8 conversion; sync byte and External fields are permissive | ASCII strings, reserved mutex sync bits and External type/argument metadata checked before installation |
 | Lazy reference limits | Pin `MAX_NAME_PATH_INDIRECTIONS` is 8 and exhaustion yields NameResolutionLoop | Caller-selected budget through 64; repeated IDs produce ReferenceCycle, budget exhaustion WorkLimit |
-| Full namespace constructor | Pin installs host mutex and Windows identity behavior | Scopes, `_REV` and `_GL` supplied. Native identity is opt-in. Host synchronization is pending |
+| Full namespace constructor | Pin installs host mutex and Windows identity behavior | Root, five scopes, `_REV`, typed `_GL` and optional [native identity](../pipeline/PORT.md#native-identity). Acquiring the lock requires a separate provider |
 
 ## Verification and update audit
 

@@ -425,7 +425,8 @@ and pinned Object buffer and integer conversions in the native operator suite.
 Type errors report the expected and actual raw kinds before reference lookup.
 
 ACPI-004 now has an opt-in [native identity](source/platform/libraries/acpi/pipeline/PORT.md#native-identity)
-before module loading. The device walk records initialized paths, so a
+before module loading. The native `_OSI` requires one String, including
+through an alias. The device walk records initialized paths, so a
 profile can report a missing required device without retrying initialization.
 No interface groups or live providers are enabled.
 
