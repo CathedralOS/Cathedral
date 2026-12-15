@@ -1558,6 +1558,15 @@ native access must fit in the copy. [Snapshot reads](source/platform/libraries/a
     control boots passed. The second firmware is still required.
 - [ ] Integrate PCI discovery, ACPI topology, VirtIO, and real device access only
   through separately reviewed Cathedral grants and lifecycle policy.
+  - [x] The [q35 EDU topology check](source/platform/libraries/acpi/topology.PORT.md#apic-model)
+    shares the copied MADT model's extension rules.
+  - [x] The [isolated network lab](tools/network-lab/README.md#queue-compatibility)
+    uses the PCI BAR decoder under the existing fixed-slot policy. Both
+    queue sizes are checked against VirtIO split layouts and exercised
+    through the existing device grant and reset path.
+  The [ACPI adapter contract](source/platform/libraries/acpi/ADAPTER.md)
+  separates these fixtures from general device issuance. Live grants,
+  mapping custody, DMA confinement and interrupt retirement remain open.
 
 ## Explicit non-targets
 

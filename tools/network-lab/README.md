@@ -51,7 +51,39 @@ omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot-h
 .\build\tools\harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-test 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
 ```
 
-The [guest](../../source/distribution/lab/network/native/main.omg) launches a child with the sole device grant. [Acquisition](../../source/distribution/lab/network/native/acquire.omg) uses the [driver](../../source/platform/drivers/virtio-net/driver.omg) to request a DHCP lease, check the offer and ACK against the lab subnet, resolve the router by ARP, match one ICMP echo reply and release the device. The [DHCP codec](../../source/platform/libraries/network/dhcp.omg) covers direct initial acquisition only. It intentionally excludes relays, option overload, renewal and persistent configuration. The lab uses the guest clock for the transaction ID. This is a disposable isolated network. The [kernel aperture](../../source/kernel/boot/uefi/interrupts/queue_pair.omg) owns DMA addresses and reset. This lab requires Q35 slot 00:19.0, a legacy VirtIO PCI I/O BAR, 256 entries per queue and a low memory pool. It reserves eight pages beside the tablet queue. A single outstanding descriptor per direction and byte register calls prioritize bounded operation over throughput. There is no IOMMU or general physical NIC support here.
+The [guest](../../source/distribution/lab/network/native/main.omg) launches a child with the sole device grant. [Acquisition](../../source/distribution/lab/network/native/acquire.omg) uses the [driver](../../source/platform/drivers/virtio-net/driver.omg) to request a DHCP lease, check the offer and ACK against the lab subnet, resolve the router by ARP, match one ICMP echo reply and release the device. The [DHCP codec](../../source/platform/libraries/network/dhcp.omg) covers direct initial acquisition only. It intentionally excludes relays, option overload, renewal and persistent configuration. The lab uses the guest clock for the transaction ID. This is a disposable isolated network. The [kernel aperture](../../source/kernel/boot/uefi/interrupts/queue_pair.omg) owns DMA addresses and reset. This lab requires Q35 slot 00:19.0, a legacy VirtIO PCI I/O BAR, 256 or 1,024 entries per queue and a low memory pool. It reserves sixteen pages beside the tablet queue. A single outstanding descriptor per direction and byte register calls prioritize bounded operation over throughput. There is no IOMMU or general physical NIC support here.
+
+### Queue compatibility
+
+Use the queue size observed after selecting each queue. On Debian QEMU
+10.0.13 the device properties reported 256 while the live legacy register
+and both queue status records reported 1,024. The previous kernel stopped
+with code 12 before Chat transmitted. Debian QEMU 7.2.22 advertised 256
+and the same guest passed.
+
+Each direction has an independent 32 KiB region. The [layout](../../source/platform/drivers/facts/legacy_net.omg)
+keeps the device's full used ring separate from the 2 KiB packet buffer
+and the kernel's size field. The kernel still owns both PFNs, reuses
+descriptor zero after completion and denies every other size before
+enabling bus mastering. The userspace grant remains 2,064 bytes. The
+[hosted test](queues/main.omg) compares both layouts and every wrapping
+16-bit completion index with the [split queue port](../../source/platform/libraries/virtio/split.omg).
+It also tests every 16-bit queue size with Omega 51901d1fca68 and 7c4e09cba19.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/network-queues tools/network-lab/queues/build.omg
+build/network-queues/omega-program
+```
+
+With the revised 51901d1fca68 kernel (SHA-256
+`18331dc268c8280e402e6e327cae4fc00339006c0853f62119bdd8abe1b5f26c`)
+and unchanged Chat bundle, both QEMU versions passed under q35/Haswell
+TCG and OVMF 2025.02. Direct boots used a Linux build of the lab's CINE
+responder with a process timeout in place of Winsock's socket option.
+The guest's fixed greeting still says Windows. This control does not
+exercise the Windows launcher. The isolated network test passed on
+10.0.13. Setting `rx_queue_size=512` on 7.2.22 produced the expected
+return code 3 before DHCP discovery.
 
 Start at [the broker](../../source/platform/services/network/service.omg). The provider binds each owner number to a live link, supplies monotonic whole seconds, and chooses the matching listener. Its [grant table](../../source/platform/services/network/grants.omg) limits each entry to one interface and service. These are local routing labels with no remote identity guarantee. Only provider policy may issue roots. Never deserialize a caller, time, listener or grant table from child memory.
 

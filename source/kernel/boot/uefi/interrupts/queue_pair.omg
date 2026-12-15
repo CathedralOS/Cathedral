@@ -2,6 +2,8 @@
 // per direction. Only this aperture can publish addresses or lengths.
 // The driver owns device headers, frame contents and refill policy.
 use hw_io.omg as hw;
+use {facts}/legacy_net.omg as ring;
+use {pci_facts}/bars.omg;
 use pci_config.omg as pci;
 use address_space.omg as ram;
 use {kernel_contracts}/user.omg as abi;
@@ -11,9 +13,9 @@ use {omega}/language/core/math/nat.omg;
 public const DEVICE: u64 = 3;
 public const REGISTERS: u64 = 2064;
 const SLOT: u8 = 25;
-const BUFFER: u64 = 12288;
-const TX: u64 = 16384;
-const LAST: u64 = 67076096; // RAM_POOL_BYTES - 8 pages
+const BUFFER: u64 = |ring|::BUFFER;
+const TX: u64 = |ring|::QUEUE_BYTES;
+const LAST: u64 = 67043328; // RAM_POOL_BYTES - 16 pages
 
 machine port(
 ) -> u16
@@ -21,9 +23,10 @@ machine port(
 {
     let id: u32 = |pci|::read32(0, SLOT, 0, 0);
     let bar: u32 = |pci|::read32(0, SLOT, 0, 16);
+    let io: |bars|::BarValue = |bars|::bar_unwrap_io(|bars|::bar_decode(bar, 0, 0, 6));
     transition {
-        id != 0x10001af4 || (bar & 31) != 1 || bar < 0x1001 || bar > 0xffe1 -> 0,
-        _ -> (bar & 0xffe0) as u16
+        id != 0x10001af4 || !io.ok || (bar & 31) != 1 || io.value < 0x1000 || io.value > 0xffe0 -> 0,
+        _ -> io.value as u16
     }
 }
 
@@ -69,7 +72,7 @@ public machine read(
 {
     let p: u16 = port();
     transition {
-        p == 0 || p > 0xffe0 || frame >= 16376 -> denied(),
+        p == 0 || p > 0xffe0 || frame >= 16368 -> denied(),
         |hw|::port_in8(p + 18) != 7 -> denied(),
         off >= 4 && off < 10 -> done(|hw|::port_in8(p + 16 + (off as u16)) as u64),
         _ -> inspect(pool, (frame + 1) * 4096, off)
@@ -84,15 +87,43 @@ machine inspect(
     requires pool.length == |ram|::RAM_POOL_BYTES && base <= LAST
 {
     asm { lfence }
-    let ready: bool = word(pool, base + 8194) == word(pool, base + 4098);
-    let index: u64 = ((word(pool, base + 8194) as u64) + 255) % 256;
-    let used: u64 = base + 8196 + index * 8;
+    let rx: u16 = word(pool, base + |ring|::COUNT);
+    let tx: u16 = word(pool, base + TX + |ring|::COUNT);
+    let avail: u64 = |ring|::available(rx);
+    let used: u64 = |ring|::used(rx);
+    let send: u64 = |ring|::available(tx);
+    let completed: u64 = |ring|::used(tx);
+    transition |ring|::supported(rx) && |ring|::supported(tx) && avail <= 16384 && used <= 20480 && send <= 16384 && completed <= 20480 {
+        false -> denied(),
+        true -> {
+            let sequence: u16 = word(pool, base + used + 2);
+            let ready: bool = sequence == word(pool, base + avail + 2);
+            let index: u64 = |ring|::previous(rx, sequence);
+            transition index <= 1023 {
+                false -> denied(),
+                true -> result(pool, base, off, ready, base + used + 4 + index * 8, base + TX + completed + 2, base + TX + send + 2)
+            }
+        }
+    }
+}
+
+machine result(
+    pool: @[u8],
+    base: u64,
+    off: u64,
+    ready: bool,
+    used: u64,
+    completed: u64,
+    send: u64
+) -> |hw|::RegReadResult
+    requires pool.length == |ram|::RAM_POOL_BYTES && base <= LAST && used <= LAST + 28668 && completed <= LAST + TX + 20482 && send <= LAST + TX + 16386
+{
     asm { lfence }
     let size: u64 = word(pool, used + 4) as u64;
     transition {
         off == 3 ->
             done(
-                match word(pool, base + TX + 8194) == word(pool, base + TX + 4098) {
+                match word(pool, completed) == word(pool, send) {
                     true -> 1,
                     false -> 0
                 }
@@ -118,7 +149,7 @@ public machine write(
 {
     let p: u16 = port();
     transition {
-        p == 0 || p > 0xffe0 || frame >= 16376 || physical > 0xfc000000 || (physical & 4095) != 0 -> denied(),
+        p == 0 || p > 0xffe0 || frame >= 16368 || physical > 0xfc000000 || (physical & 4095) != 0 -> denied(),
         off == 0 && val == 1 -> start(pool, physical, (frame + 1) * 4096, p),
         |hw|::port_in8(p + 18) != 7 -> denied(),
         _ -> stage(pool, (frame + 1) * 4096, p, off, val)
@@ -167,10 +198,10 @@ machine clear(
     i: u64
 )
     requires pool.length == |ram|::RAM_POOL_BYTES && base <= LAST
-    terminates by (i, 32768u64) -> |nat|::Nat::BoundedDistance
+    terminates by (i, 65536u64) -> |nat|::Nat::BoundedDistance
 {
     transition {
-        i >= 32768 -> {},
+        i >= 65536 -> {},
         _ -> {
             pool[base + i] = 0;
             clear(pool, base, i + 1)
@@ -189,8 +220,10 @@ machine configure(
     reaches |assembly|::PortIo
 {
     |hw|::port_out16(p + 14, index);
+    let count: u16 = |hw|::port_in16(p + 12);
+    let avail: u64 = |ring|::available(count);
     transition {
-        |hw|::port_in16(p + 12) != 256 || |hw|::port_in32(p + 8) != 0 -> false,
+        !|ring|::supported(count) || avail > 16384 || |hw|::port_in32(p + 8) != 0 -> false,
         _ -> {
             let address_bytes: u64 = physical + q + BUFFER;
             put(pool, q, (address_bytes & 65535) as u16);
@@ -204,7 +237,8 @@ machine configure(
                     false -> 0
                 }
             );
-            put(pool, q + 4096, 1);
+            put(pool, q + |ring|::COUNT, count);
+            put(pool, q + avail, 1);
             fence();
             |hw|::port_out32(p + 8, ((physical + q) >> 12) as u32);
             true
@@ -225,12 +259,19 @@ machine stage(
     asm { lfence }
     let q: u64 = base + TX;
     let length: u16 = word(pool, q + 8);
+    let rx: u16 = word(pool, base + |ring|::COUNT);
+    let tx: u16 = word(pool, q + |ring|::COUNT);
+    let avail: u64 = |ring|::available(rx);
+    let used: u64 = |ring|::used(rx);
+    let send: u64 = |ring|::available(tx);
+    let completed: u64 = |ring|::used(tx);
     transition {
-        off == 0 && val == 2 && word(pool, base + 8194) == word(pool, base + 4098) -> {
+        !|ring|::supported(rx) || !|ring|::supported(tx) || avail > 16384 || used > 20480 || send > 16384 || completed > 20480 -> denied(),
+        off == 0 && val == 2 && word(pool, base + used + 2) == word(pool, base + avail + 2) -> {
             offer(pool, base, p, 0);
             done(0)
         },
-        word(pool, q + 8194) != word(pool, q + 4098) -> denied(),
+        word(pool, q + completed + 2) != word(pool, q + send + 2) -> denied(),
         off == 1 || off == 2 -> {
             pool[q + 7 + off] = val;
             done(0)
@@ -263,9 +304,26 @@ machine offer(
     reaches |assembly|::PortIo
 {
     // All available entries are descriptor zero. Reuse only after completion.
-    let next: u16 = (((word(pool, q + 4098) as u32) + 1) & 65535) as u16;
+    let count: u16 = word(pool, q + |ring|::COUNT);
+    let avail: u64 = |ring|::available(count);
+    transition |ring|::supported(count) && avail <= 16384 {
+        true -> publish(pool, q + avail + 2, p, index),
+        false -> {}
+    }
+}
+
+machine publish(
+    pool: @mutable [u8],
+    at: u64,
+    p: u16,
+    index: u16
+)
+    requires pool.length == |ram|::RAM_POOL_BYTES && at <= |ram|::RAM_POOL_BYTES - 2 && p <= 0xffe0
+    reaches |assembly|::PortIo
+{
+    let next: u16 = (((word(pool, at) as u32) + 1) & 65535) as u16;
     asm { sfence }
-    put(pool, q + 4098, next);
+    put(pool, at, next);
     asm { mfence }
     |hw|::port_out16(p + 16, index);
 }
