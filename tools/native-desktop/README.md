@@ -573,7 +573,7 @@ process-local [syscall adapter](../hosted-x64/core/bridge.omg) and
 [service broker](../hosted-x64/core/mail.omg). The linked apps use the
 following transport separately.
 
-The [transport](bus.omg) creates a Cathedral kernel session for the window.
+The [transport](transport/bus.omg) creates a Cathedral kernel session for the window.
 The picker has one client and provider pair. Each level has four more
 pairs for Chooser, Background, Colors and Notes. These adapters live for the
 session and the kernel schedules their turns. The Matrix catalogue still
@@ -586,13 +586,13 @@ the reply and eventually parks when the application waits for input.
   The provider uses the [service selector](../../source/platform/contracts/reference/services.omg)
   to check the version, grant and requested part.
 - Interaction uses the original connection. The provider creates a
-  [kernel notification](bells.omg), sends the wait right through that
+  [kernel notification](transport/bells.omg), sends the wait right through that
   connection and drops its own wait handle. The client receives only
   the wait right. On subsequent turns the host schedules the provider
   to signal before the client consumes the notification. The host still
   decides when to wake each role. This exercises immediate waits, with
   no independent client threads or timer-driven background polling.
-- A storage provider [creates two kernel channels](endpoints.omg).
+- A storage provider [creates two kernel channels](transport/endpoints.omg).
   It moves one end of each through IPC_SEND_CAP. The client takes
   the new names with IPC_RECEIVE_CAP and uses them for storage,
   including transfers carrying frozen memory. App and subtree retirement
@@ -612,7 +612,7 @@ the reply and eventually parks when the application waits for input.
   encoders and decoders handle storage frames. The provider checks the
   binding, deadline, object and revision before changing a record.
 - Each publish and successful Notes bulk read carries a [frozen memory
-  object](loan.omg) through the kernel's memory IPC operations. The host
+  object](transport/loan.omg) through the kernel's memory IPC operations. The host
   supplies one page for the duration of the transfer. The receiver uses
   its own read grant, then releases it. Colors reads fit inside the reply.
   The provider stores the records locally. Raster images, Colors

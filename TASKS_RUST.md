@@ -11,8 +11,11 @@ are opt-in labs. The network-chat guest and Windows peer exchanged both
 greetings twice through shared pages, the broker and the loopback Ethernet
 tunnel. The initial program learns the profile from its child's control link.
 Firmware can emit other frames before the first chat message. The peer skips
-unmatched frames within a bounded attempt count. Live desktop grants and
-remote authentication remain open.
+unmatched frames within a bounded attempt count. The same exchange passed
+using the extracted CINE transport with a scheduled linked Chat responder
+and two frozen-page transfers. The Windows desktop built and the Linux
+desktop check under WSL returned success with 51 PASS lines without staged
+CXEs. Live desktop grants and remote authentication remain open.
 
 ## Active direction: Omega-owned desktop behavior
 
@@ -323,7 +326,7 @@ exited with X and resumed directly into the third level. F8 returned to
 the other saved note and then the resized root. Reopening both levels
 and logging out retained both profiles. Layout and boundary passed.
 
-The [notification bridge](tools/native-desktop/bells.omg) gives each
+The [notification bridge](tools/native-desktop/transport/bells.omg) gives each
 linked Interaction client a kernel wait right through its acquisition
 reply. Providers signal before the client consumes its wake. The host
 still chooses when to run both sides synchronously. F6 shows current
@@ -332,7 +335,7 @@ and cleanup in the 26 native groups. On Wine, closed a child, signed
 out and reopened both levels of Notes. They retained distinct contents
 and the inspector advanced from 15 to 26 wakes.
 
-The [linked provider](tools/native-desktop/endpoints.omg) now creates a
+The [linked provider](tools/native-desktop/transport/endpoints.omg) now creates a
 storage request channel and reply channel per client. The kernel moves
 the client endpoints through the broker. Chooser, Colors and Notes use
 the new channels for storage, including memory attachments. F6 shows
@@ -407,7 +410,7 @@ The title-bar X exited cleanly afterward.
 Colors and Notes now send [scoped document requests](tools/native-desktop/binding.omg)
 through kernel IPC using the installed clients' storage encoders, runtime
 bindings and reply decoders. The stock Matrix classifies each request.
-Publish bodies and Notes bulk reads use a [frozen page](tools/native-desktop/loan.omg)
+Publish bodies and Notes bulk reads use a [frozen page](tools/native-desktop/transport/loan.omg)
 and memory IPC. The host copies the record using the received read grant.
 One synchronous exchange owns the backing. No virtual address or page
 mapping is supplied to linked clients. F6 shows the number of objects sent.
@@ -438,7 +441,7 @@ launcher widths. Format, layout and boundary checks passed.
 Independent execution still requires an isolated backend. The inspector
 does not discover live service availability, call an entry point or grant access.
 
-The [linked transport](tools/native-desktop/bus.omg) uses the Cathedral
+The [linked transport](tools/native-desktop/transport/bus.omg) uses the Cathedral
 kernel session, scheduler and IPC syscall handlers. Chooser exchanges its
 interaction and storage frames. Colors and Notes exchange view, poll and
 surface creation frames and use the installed reply decoders. Chooser bulk

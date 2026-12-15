@@ -11,7 +11,7 @@ The Windows lab binds two ephemeral loopback datagram sockets. A short receive t
 
 ## Exchange a message between QEMU and Windows
 
-Build the lab and harness first. Run the Windows peer in one terminal, then start the guest in another. The peer waits up to 60 seconds per receive, so on a cold build start it when the harness has staged the EFI image. If the build takes longer, rerun with the cached image.
+Build the lab and harness first. Run the Windows peer in one terminal, then start the guest in another. The peer waits up to five minutes per receive. The [CINE adapter](cine.omg) runs Chat on an isolated client/provider pair using the [desktop transport](../native-desktop/transport/bus.omg). The linked client receives a frozen page through the scheduled kernel session. Only the Windows provider opens a socket. This command runs a console lab independently of the desktop and saved workspace.
 
 ```powershell
 .\build\tools\network-lab\omega-program.exe chat

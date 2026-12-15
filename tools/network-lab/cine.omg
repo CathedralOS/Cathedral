@@ -1,0 +1,60 @@
+// A linked Chat instance on a dedicated CINE client/provider pair. Only the
+// provider sees a host socket. The binder uses the scheduled client slot.
+use {transport}/bus.omg;
+use {net}/channel.omg;
+use {broker}/grants.omg;
+use {broker}/service.omg;
+use {chat}/chat.omg;
+
+public machine respond(
+    incoming: @mutable |channel|::Message
+) -> bool {
+    mutable b: |bus|::Bus;
+    mutable s: |service|::Broker;
+    transition {
+        !|bus|::start(@mutable b) || !|bus|::enter(@mutable b, 0) -> false,
+        _ -> {
+            let client: u64 = |bus|::current_link(@b);
+            let limit: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 1200, bytes_per_second: 2400 };
+            let root: u64 = |grants|::issue(@mutable s.grants, 64, 1, 7, 6, limit);
+            let listen: u64 = |grants|::delegate(@mutable s.grants, 64, root, client, 2, limit);
+            let reach: u64 = |grants|::issue(@mutable s.grants, 63, 1, 7, 1, limit);
+            let flow: u64 = |service|::connect(@mutable s, 63, reach, client, listen);
+            let ok: bool = flow != 0 && handle(@mutable b, @mutable s, flow, client, incoming);
+            let withdrawn: bool = |service|::revoke(@mutable s, 64, root, listen);
+            |bus|::leave(@mutable b);
+            ok && withdrawn && !b.failed && b.attachments == 2 && !|service|::close(@mutable s, 63, flow)
+        }
+    }
+}
+
+machine handle(
+    b: @mutable |bus|::Bus,
+    s: @mutable |service|::Broker,
+    flow: u64,
+    client: u64,
+    m: @mutable |channel|::Message
+) -> bool {
+    mutable words: [u64; 8];
+    words[0] = flow;
+    let tick: u64 = b.tick;
+    transition {
+        !|bus|::request(b, @mutable words) || words[0] != flow || |bus|::current_link(b) != client +| 1 -> false,
+        |service|::send(s, 63, flow, m, tick) != |channel|::OK || |service|::receive(s, client, flow, m) != |channel|::OK -> false,
+        _ -> {
+            words[1] = m.size;
+            let n: u64 = m.size;
+            transition {
+                !|bus|::message(b, @mutable words, @mutable m.bytes[..], n, true) || words[1] != n || |bus|::current_link(b) != client -> false,
+                !|chat|::respond(m) -> false,
+                _ -> {
+                    let size: u64 = m.size;
+                    words[1] = size;
+                    let sent: bool = |bus|::message(b, @mutable words, @mutable m.bytes[..], size, false) && words[0] == flow && words[1] == size
+                        && |bus|::current_link(b) == client +| 1 && |service|::send(s, client, flow, m, tick) == |channel|::OK;
+                    sent && |bus|::reply(b, @mutable words) && |service|::receive(s, 63, flow, m) == |channel|::OK
+                }
+            }
+        }
+    }
+}
