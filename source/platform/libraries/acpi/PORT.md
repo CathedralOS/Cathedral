@@ -2,9 +2,9 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 774
-translated, 21 omitted and 786 pending source anchors. The fixture inventory
-records a native translation for 53 of 66 Rust tests and compiled AML from
+The pinned corpus contains 52 Rust files. Its current source map records 805
+translated, 21 omitted and 755 pending source anchors. The fixture inventory
+records a native translation for 58 of 66 Rust tests and compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
@@ -654,10 +654,25 @@ Incrementing the Integer local directly produced 124 in an authored
 module-initialization control. The two original DSDTs are 65 and 46 bytes.
 [Native tests](../../../../tools/acpi-method-canary/readme_examples.omg) · [ACPI 6.6 DerefOf](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#derefof-dereference-an-object-reference)
 
-The existing String extent example now has permanent three-way coverage.
-The other three fixtures retain explicit outcome differences. The global
-lock example and the separate external test suite have independent provenance
-entries. [Native fixtures](../../../../tools/acpi-method-canary/readme_examples.omg)
+The [native fixtures](../../../../tools/acpi-method-canary/readme_examples.omg)
+cover these seven examples, including the two tests ignored at the Rust pin.
+The original Rust execution status and each outcome difference remain in
+the [test inventory](test-scenarios.json). The global lock example and the
+separate external test suite have independent provenance entries.
+
+A second set of controls checks the values directly. ACPICA 20250404 and the
+Linux x86-64 suite on Omega `51901d1fca68` agreed on all 14 results. The
+159-byte TermList assembled identically at DSDT revisions 1 and 2.
+
+| Method | Operation | 32-bit result | 64-bit result |
+| --- | --- | --- | --- |
+| PKG0 | Read the literal Package member 50 | 50 | 50 |
+| PKG1 | Change the member to 51 | 51 | 51 |
+| CAST | Store 0x5a5958 into a named String | `005A5958` | `00000000005A5958` |
+| BIND | Store 0x1234 into Local1 after RefOf(Local0), then read Local1 | 0x1234 | 0x1234 |
+| BASE | Repeat the Store and read Local0 | 123 | 123 |
+| DREF | Follow two explicit references to a changed Integer | 124 | 124 |
+| DECR | Decrement the Integer local directly | 122 | 122 |
 
 
 ## Global Lock test origin
