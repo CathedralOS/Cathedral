@@ -1,7 +1,4 @@
-// Pure-Omega QMP interactive test suite drivers for:
-//   - `--run-matrix-db-test` (replaces `matrix_database_test.py::desktop`)
-//   - `--run-notes-db-test` (replaces `notes_test.py::desktop`, retiring `notes_test.py`)
-//   - `--run-lifecycle-test` (replaces `lifecycle_test.py::exercise`)
+// QMP scenarios for Matrix database recovery, Notes and lifecycle checks.
 
 use qmp.omg;
 use query.omg as qry;
@@ -210,6 +207,81 @@ machine type_ascii_text(
     }
 }
 
+// A partially rendered frame is expected during startup and edits. Parse
+// both checks once and retain a screenshot on success or the final mismatch.
+machine wait_for_frame(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    font_s: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf,
+    first: @[u8],
+    second: @[u8],
+    timeout_ms: u64,
+    mismatch: @[u8]
+) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    terminates?
+{
+    mutable queries: |qry|::QueryList;
+    |qry|::query_init(@mutable queries);
+    transition |qry|::query_push_op(@mutable queries, first) && |qry|::query_push_op(@mutable queries, second) {
+        true -> blocks? poll(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf, @queries, |time|::instant_now(), timeout_ms, mismatch),
+        false -> |qps|::fail_msg("invalid Matrix desktop scanout query")
+    }
+
+    machine poll(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        font_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf,
+        queries: @|qry|::QueryList,
+        started: |time|::Instant,
+        timeout_ms: u64,
+        mismatch: @[u8]
+    ) -> bool
+        blocks?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+        terminates?
+    {
+        let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
+        let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+        transition |qmp|::contains (txt, "user panic:") || |qmp|::contains (txt, "CATHEDRAL_RS_PANIC") {
+            true -> |qps|::fail_msg("Matrix desktop process panicked"),
+            false ->
+                match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+                    // Scan first. Encode a PNG only on success or the final mismatch.
+                    true ->
+                        match blocks? |qry|::inspect_ppm(ppm_s, font_s, "-", queries) {
+                            |qry|::Frame::Matched -> (blocks? |qry|::cmd_check_ppm(ppm_s, font_s, png_s, queries)) == 0,
+                            |qry|::Frame::Failed -> false,
+                            |qry|::Frame::Mismatch { operation, row, rgb } -> {
+                                let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                                transition elapsed >= timeout_ms {
+                                    true -> {
+                                        |qry|::report_mismatch(operation, row, rgb);
+                                        blocks? |qcs|::dump_ppm_to_png(ppm_s, png_s);
+                                        |qps|::fail_msg(mismatch)
+                                    },
+                                    false -> {
+                                        blocks? |time_host|::TimeHost::sleep(50);
+                                        blocks? poll(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf, queries, started, timeout_ms, mismatch)
+                                    }
+                                }
+                            }
+                        },
+                    false -> |qps|::fail_msg("Matrix desktop screendump failed")
+                }
+        }
+    }
+}
+
 // --- Mode 13: `--run-matrix-db-test` (`extra` = `0` or `1` for reboot) ---
 
 public machine run_matrix_db_suite(
@@ -245,46 +317,6 @@ public machine run_matrix_db_suite(
         false -> |qps|::fail_msg("invalid --run-matrix-db-test arguments")
     }
 
-    machine wait_pixels(
-        flow: @|net|::ConnectedFlow,
-        qb: @mutable |qs|::QmpConnBuf,
-        serial_s: @[u8],
-        ppm_s: @[u8],
-        png_s: @[u8],
-        sbuf: @mutable |qmp|::SerialBuf,
-        left_op: @[u8],
-        right_op: @[u8],
-        started: |time|::Instant
-    ) -> bool
-        blocks?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates?
-    {
-        let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
-        let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
-        transition |qmp|::contains (txt, "user panic:") || |qmp|::contains (txt, "CATHEDRAL_RS_PANIC") {
-            true -> |qps|::fail_msg("Database desktop process failed"),
-            false ->
-                match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
-                    true ->
-                        match blocks? |qcs|::check_two_ops(ppm_s, "-", png_s, left_op, right_op) {
-                            true -> true,
-                            false -> {
-                                let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
-                                transition elapsed >= 10000 {
-                                    true -> |qps|::fail_msg("Database desktop scanout mismatch"),
-                                    false -> {
-                                        blocks? |time_host|::TimeHost::sleep(50);
-                                        blocks? wait_pixels(flow, qb, serial_s, ppm_s, png_s, sbuf, left_op, right_op, started)
-                                    }
-                                }
-                            }
-                        },
-                    false -> |qps|::fail_msg("Database desktop screendump failed")
-                }
-        }
-    }
-
     machine drive(
         flow: @|net|::ConnectedFlow,
         qb: @mutable |qs|::QmpConnBuf,
@@ -301,45 +333,69 @@ public machine run_matrix_db_suite(
     {
         mutable pos: |qs|::CursorPos = |qs|::CursorPos { x: 40, y: 40 };
         let steps_ok: bool = match reboot {
-            true -> blocks? wait_pixels(flow, qb, serial_s, ppm_s, png_s, sbuf, "px:140,190,d18b35", "px:510,190,d18b35", |time|::instant_now()),
-            false ->
-                blocks? wait_pixels(flow, qb, serial_s, ppm_s, png_s, sbuf, "px:140,190,315ca8", "px:510,190,2c8762", |time|::instant_now()) && blocks? click_adaptive(
-                    flow,
-                    qb,
-                    @mutable pos,
-                    absolute,
-                    170,
-                    220
-                ) && blocks? repeat_key(flow, qb, "ret", 1, 80) && blocks? wait_pixels(
+            true ->
+                blocks? wait_for_frame(
                     flow,
                     qb,
                     serial_s,
                     ppm_s,
                     png_s,
+                    "-",
+                    sbuf,
+                    "px:140,190,d18b35",
+                    "px:510,190,d18b35",
+                    10000,
+                    "Database desktop scanout mismatch"
+                ),
+            false ->
+                blocks? wait_for_frame(
+                    flow,
+                    qb,
+                    serial_s,
+                    ppm_s,
+                    png_s,
+                    "-",
+                    sbuf,
+                    "px:140,190,315ca8",
+                    "px:510,190,2c8762",
+                    10000,
+                    "Database desktop scanout mismatch"
+                ) && blocks? click_adaptive(flow, qb, @mutable pos, absolute, 170, 220) && blocks? repeat_key(flow, qb, "ret", 1, 80) && blocks? wait_for_frame(
+                    flow,
+                    qb,
+                    serial_s,
+                    ppm_s,
+                    png_s,
+                    "-",
                     sbuf,
                     "px:140,190,d18b35",
                     "px:510,190,2c8762",
-                    |time|::instant_now()
-                ) && blocks? click_adaptive(flow, qb, @mutable pos, absolute, 550, 220) && blocks? repeat_key(flow, qb, "ret", 1, 80) && blocks? wait_pixels(
+                    10000,
+                    "Database desktop scanout mismatch"
+                ) && blocks? click_adaptive(flow, qb, @mutable pos, absolute, 550, 220) && blocks? repeat_key(flow, qb, "ret", 1, 80) && blocks? wait_for_frame(
                     flow,
                     qb,
                     serial_s,
                     ppm_s,
                     png_s,
+                    "-",
                     sbuf,
                     "px:140,190,d18b35",
                     "px:510,190,d18b35",
-                    |time|::instant_now()
-                ) && blocks? click_adaptive(flow, qb, @mutable pos, absolute, 80, 500) && blocks? repeat_key(flow, qb, "ret", 1, 80) && blocks? wait_pixels(
+                    10000,
+                    "Database desktop scanout mismatch"
+                ) && blocks? click_adaptive(flow, qb, @mutable pos, absolute, 80, 500) && blocks? repeat_key(flow, qb, "ret", 1, 80) && blocks? wait_for_frame(
                     flow,
                     qb,
                     serial_s,
                     ppm_s,
                     png_s,
+                    "-",
                     sbuf,
                     "px:140,190,d18b35",
                     "px:510,190,d18b35",
-                    |time|::instant_now()
+                    10000,
+                    "Database desktop scanout mismatch"
                 )
         };
         transition steps_ok {
@@ -457,60 +513,9 @@ public machine run_notes_db_suite(
         transition ok1 {
             true -> {
                 let op1: @[u8] = @op1_b.bytes[0..|qmp|::clamp_u64(op1_b.len, 1024)];
-                mutable queries: |qry|::QueryList;
-                |qry|::query_init(@mutable queries);
-                transition |qry|::query_push_op(@mutable queries, op1) && |qry|::query_push_op(@mutable queries, op2) {
-                    true -> blocks? poll(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf, @queries, |time|::instant_now()),
-                    false -> |qps|::fail_msg("invalid Notes scanout query")
-                }
+                blocks? wait_for_frame(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf, op1, op2, 15000, "Notes text/status differs")
             },
             false -> |qps|::fail_msg("notes op buffer overflow")
-        }
-
-        machine poll(
-            flow: @|net|::ConnectedFlow,
-            qb: @mutable |qs|::QmpConnBuf,
-            serial_s: @[u8],
-            ppm_s: @[u8],
-            png_s: @[u8],
-            font_s: @[u8],
-            sbuf: @mutable |qmp|::SerialBuf,
-            queries: @|qry|::QueryList,
-            started: |time|::Instant
-        ) -> bool
-            blocks?
-            reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-            terminates?
-        {
-            let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
-            let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
-            transition |qmp|::contains (txt, "user panic:") || |qmp|::contains (txt, "CATHEDRAL_RS_PANIC") {
-                true -> |qps|::fail_msg("Notes process panicked"),
-                false ->
-                    match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
-                        // Scan first. Encode a PNG only on success or the final mismatch.
-                        true ->
-                            match blocks? |qry|::inspect_ppm(ppm_s, font_s, "-", queries) {
-                                |qry|::Frame::Matched -> (blocks? |qry|::cmd_check_ppm(ppm_s, font_s, png_s, queries)) == 0,
-                                |qry|::Frame::Failed -> false,
-                                |qry|::Frame::Mismatch { operation, row, rgb } -> {
-                                    let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
-                                    transition elapsed >= 15000 {
-                                        true -> {
-                                            |qry|::report_mismatch(operation, row, rgb);
-                                            blocks? |qcs|::dump_ppm_to_png(ppm_s, png_s);
-                                            |qps|::fail_msg("Notes text/status differs")
-                                        },
-                                        false -> {
-                                            blocks? |time_host|::TimeHost::sleep(50);
-                                            blocks? poll(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf, queries, started)
-                                        }
-                                    }
-                                }
-                            },
-                        false -> |qps|::fail_msg("Notes screendump failed")
-                    }
-            }
         }
     }
 
