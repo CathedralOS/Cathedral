@@ -20,6 +20,13 @@ That turns a Cathedral machine into a node in a typed, capability-secured distri
 
 ### The decided mechanism: capabilities are remote-native
 
+The [same authority rules](../../spec/execution/components_and_matrices.md#remote-peer-identity)
+apply across machines. An authenticated session can identify the caller and
+select a specific grant held at the provider. A caller can use the same
+service interface locally and remotely when it allows asynchronous completion.
+If a reply is lost, the caller may know only that the deadline passed. The
+operation may already have taken effect.
+
 A detached capability is a **live reference into its home grant arena** (CapTP / Cap'n Proto style), never raw authority. Invocations route back to the home world, which checks the entry's generation and acts or refuses — so cross-node revocation is the exact same O(1) generation bump as local revocation. Attenuation across the boundary uses a **membrane** (a narrower forwarding proxy).
 
 When the home world is unreachable, the degraded fallback is a detached **content-addressed cryptographic token** naming the object's CAS hash with Tahoe-LAFS-style read/write/verify attenuation. Revocation uses a short TTL plus an epoch tied to the home generation, keeping one generation number for both modes.
