@@ -1,0 +1,114 @@
+// Compare staged EFI files in bounded storage. Firmware identity and
+// correspondence between a log and its run remain the runner's evidence.
+use milestones.omg as ms;
+use {omega}/language/core/authority/filesystem_authority.omg as auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+
+public machine identical(
+    a: @[u8],
+    b: @[u8]
+) -> bool
+    blocks?
+    reaches |auth|::FilesystemContentRead + |auth|::FilesystemContentWrite + |auth|::FilesystemMetadataMutation + |auth|::FilesystemNamespaceMutation
+    terminates?
+{
+    transition |byte_obs|::no_nul(a) {
+        true -> blocks? second_path(a, b),
+        false -> false
+    }
+}
+
+machine second_path(
+    a: @[u8],
+    b: @[u8]
+) -> bool
+    requires |byte_obs|::no_nul(a)
+    blocks?
+    reaches |auth|::FilesystemContentRead + |auth|::FilesystemContentWrite + |auth|::FilesystemMetadataMutation + |auth|::FilesystemNamespaceMutation
+    terminates?
+{
+    transition |byte_obs|::no_nul(b) {
+        true -> blocks? open_pair(a, b),
+        false -> false
+    }
+}
+
+machine open_pair(
+    a: @[u8],
+    b: @[u8]
+) -> bool
+    requires |byte_obs|::no_nul(a)
+    requires |byte_obs|::no_nul(b)
+    blocks?
+    reaches |auth|::FilesystemContentRead + |auth|::FilesystemContentWrite + |auth|::FilesystemMetadataMutation + |auth|::FilesystemNamespaceMutation
+    terminates?
+{
+    transition blocks? |fs|::Filesystem::open(a as + |paths|::Path) {
+        |fs|::OpenResult::Ok { file as left } -> {
+            let equal: bool = match blocks? |fs|::Filesystem::open(b as + |paths|::Path) {
+                |fs|::OpenResult::Ok { file as right } -> {
+                    mutable first: [u8; 16384];
+                    mutable second: [u8; 16384];
+                    let ok: bool = blocks? compare(left, right, @mutable first, @mutable second, true);
+                    let closed: |fs|::UnitResult = blocks? |fs|::Filesystem::close(right);
+                    ok && closed in |fs|::UnitResult::Ok
+                },
+                _ -> false
+            };
+            let closed: |fs|::UnitResult = blocks? |fs|::Filesystem::close(left);
+            equal && closed in |fs|::UnitResult::Ok
+        },
+        _ -> false
+    }
+}
+
+machine compare(
+    a: |fs|::File,
+    b: |fs|::File,
+    left: @mutable [u8; 16384],
+    right: @mutable [u8; 16384],
+    first: bool
+) -> bool
+    blocks?
+    reaches |auth|::FilesystemContentRead
+    terminates?
+{
+    let n: u64 = blocks? chunk(a, left, 0);
+    let m: u64 = blocks? chunk(b, right, 0);
+    transition {
+        n > 16384 || m != n -> false,
+        first && (n < 2 || left[0] != 77 || left[1] != 90) -> false,
+        !|ms|::bytes_eq(@left[0..n], @right[0..n]) -> false,
+        n < 16384 -> true,
+        _ -> blocks? compare(a, b, left, right, false)
+    }
+}
+
+// A short successful read need not be EOF. Fill the chunk or observe
+// zero bytes. The out-of-range result distinguishes errors from EOF.
+machine chunk(
+    file: |fs|::File,
+    buffer: @mutable [u8; 16384],
+    at: u64
+) -> u64
+    requires at <= 16384
+    blocks?
+    reaches |auth|::FilesystemContentRead
+    terminates?
+{
+    transition at < 16384 {
+        false -> at,
+        true ->
+            match blocks? |fs|::Filesystem::read(file, @mutable buffer[at..16384], 16384 - at) {
+                |fs|::IoResult::Ok { count } ->
+                    match {
+                        count == 0 -> at,
+                        count > 0 && count <= 16384 - at -> blocks? chunk(file, buffer, at + count),
+                        _ -> 16385
+                    },
+                _ -> 16385
+            }
+    }
+}

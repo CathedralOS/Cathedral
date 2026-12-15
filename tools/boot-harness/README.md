@@ -1,7 +1,7 @@
 # Cathedral Omega boot harness
 
 This host-only tool compiles the Omega boot source and boots that invocation's
-image under QEMU/OVMF. Smoke acceptance requires all twenty-three ordered boot
+image under QEMU/OVMF. Smoke acceptance requires all twenty-four ordered boot
 markers, then exactly eight wake dots and the complete `Timer wakes 8` line. See the [boot frontier](../../source/kernel/boot/uefi/README.md)
 for the required compiler support and remaining kernel work. The Rust lab has its
 own harness and is not evidence that the Omega source works. The
@@ -27,6 +27,31 @@ The harness observes the status that OVMF reports for the booted QEMU disk. This
 direct freestanding physical arrival and return without granting storage, invoking firmware
 table calls, or installing interrupts. The kernel smoke still requires all kernel markers and
 eight timer wakes.
+
+## Comparing firmware runs
+
+Compile once and copy that image to `esp/EFI/BOOT/BOOTX64.EFI` under each of
+two fresh run directories. Use `--boot smoke 30000 <run-dir> <qemu> <fw-code> <fw-vars|->`
+for each compatible firmware. Keep separate writable state. Preserve the ESP,
+`serial.log`, firmware identity, initial variables, QEMU arguments and platform
+assumptions for each boot. Run the comparison on those saved directories.
+
+```sh
+./build/tools/boot-harness-cli/omega-program --check-smoke-pair build/boot-harness/ovmf build/boot-harness/authored
+```
+
+The command rejects identical joined image paths, checks the MZ prefix and
+compares all staged bytes through EOF in 16 KiB chunks. It applies the same
+`--check-smoke` gate to each log independently. It cannot detect path aliases,
+validate a complete PE file or establish which firmware and image produced a
+log. The runner must retain that evidence.
+
+Two direct QEMU 10.0.13 q35/TCG runs with OVMF 2025.02 and fresh variable
+copies passed using the same 5,205,504-byte Cathedral EFI image (SHA-256
+`5f24e2a5e8e44fa69acf717b14b6009a2fb10bb5cd7e481949c24585beb5e05e`).
+Both CLI builds (Omega `51901d1fca68` and `7c4e09cba19`) rejected a missing
+image, truncation, a difference at offset 16384 and seven wakes in either
+log. These are OVMF controls. The Omega firmware boot is still pending.
 
 ## Run
 
