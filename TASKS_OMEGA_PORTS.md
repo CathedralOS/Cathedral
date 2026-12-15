@@ -464,6 +464,8 @@ checks serialization and firmware acquisition requests at both widths.
 The [single-caller simulation](tools/acpi-method-canary/global_lock_execution.omg)
 runs both serialized methods and all four acquisitions and releases. MAIN
 returns zero, or eight with the one-byte change to CHEK's success result.
+Direct CHEK calls verify the original failure message and return value
+at both widths without changing the acquisition timeout.
 The [threaded handoff](tools/acpi-lock-canary/main.omg) checks the pinned
 two-thread schedule with a simulated FACS word. The live synchronization
 provider and concurrent AML execution remain open.
