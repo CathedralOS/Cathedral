@@ -95,8 +95,8 @@ From the repository root, with the [Omega user prerequisites](../../../tools/pac
 available on Linux x86-64, run
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot/harness/build.omg
-build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/folio/native
+omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+build/host/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/folio/native
 ```
 
 On Windows use the [Windows instructions](../../../tools/packaging/programs.md#build-a-cathedral-executable)

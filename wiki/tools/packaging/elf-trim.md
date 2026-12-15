@@ -18,11 +18,11 @@ To decorate a separate copy of a trusted x86-64 application, start with a
 From the repository root run
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/tools/elf-trim tools/packaging/elf-trim/build.omg
-.\build\tools\elf-trim\omega-program.exe --cathedral --title NOTES build/omega-cxe/distribution/applications/notes/native/program.cxe build/preview.cxe
+omega build --target windows_x86_64 --build-dir build/host/elf-trim tools/packaging/elf-trim/build.omg
+.\build\host\elf-trim\omega-program.exe --cathedral --title NOTES build/omega-cxe/distribution/applications/notes/native/program.cxe build/preview.cxe
 ```
 
-On Linux use `--target linux_x86_64` and `build/tools/elf-trim/omega-program`.
+On Linux use `--target linux_x86_64` and `build/host/elf-trim/omega-program`.
 The same command accepts a linked or trimmed Cathedral ELF as input.
 For an existing CXE the tool validates the file and changes only the
 resource slots. Use uppercase stock titles to select built-in artwork. For custom artwork
@@ -48,9 +48,9 @@ existing file byte for byte, including its original title and icon.
 ## Build and run
 
 ```bash
-omega --target windows_x86_64 --build-dir build/tools/elf-trim tools/packaging/elf-trim/build.omg
-./build/tools/elf-trim/omega-program.exe --self-test
-./build/tools/elf-trim/omega-program.exe [--title <text> | --title-hex <hex>] <source.elf> <dest.elf>
+omega --target windows_x86_64 --build-dir build/host/elf-trim tools/packaging/elf-trim/build.omg
+./build/host/elf-trim/omega-program.exe --self-test
+./build/host/elf-trim/omega-program.exe [--title <text> | --title-hex <hex>] <source.elf> <dest.elf>
 ```
 
 Check cross-target portability on Linux x86-64:
@@ -66,7 +66,7 @@ pass the 24 payload bytes as 48 hex digits in file order. This example
 draws a white square covering the whole icon.
 
 ```sh
-build/tools/elf-trim/omega-program --title SAMPLE --icon-hex ff00ff1f0000000000000000000000000000000000000000 app.elf sample.elf
+build/host/elf-trim/omega-program --title SAMPLE --icon-hex ff00ff1f0000000000000000000000000000000000000000 app.elf sample.elf
 ```
 
 Malformed icons fail before opening the output file. Generic kernel

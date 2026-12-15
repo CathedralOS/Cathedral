@@ -15,8 +15,8 @@ On Windows x86-64 with Omega on PATH you can also run these commands
 from the Cathedral root.
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/native-desktop tools/desktop/build.omg
-.\build\native-desktop\omega-program.exe --saved
+omega build --target windows_x86_64 --build-dir build/host/desktop tools/desktop/build.omg
+.\build\host\desktop\omega-program.exe --saved
 ```
 
 For a fast restart, repeat the second command. Omit `--saved` for
@@ -25,7 +25,7 @@ No QEMU, firmware or guest disk is involved.
 
 ### Try the two Chat panes
 
-After the Windows build above, run `.\build\native-desktop\omega-program.exe --chat`.
+After the Windows build above, run `.\build\host\desktop\omega-program.exe --chat`.
 This opens a temporary workspace with Alice on the left and Bob on the right.
 Type up to 34 printable ASCII characters and press **Enter**. Click the other
 pane or press **Tab** to reply. Each pane keeps a draft and eight recent
@@ -126,7 +126,7 @@ For reproducible tests, pin the Matrix view with `--size=WIDTHxHEIGHT`
 alone or after `--saved` or `--resume`. For example, run
 
 ```powershell
-.\build\native-desktop\omega-program.exe --saved --size=1920x1080
+.\build\host\desktop\omega-program.exe --saved --size=1920x1080
 ```
 
 At that size, open a profile and click **Nested** twice using the
@@ -151,7 +151,7 @@ After a saved run, you can reopen the last user and Matrix from the
 Cathedral root using the existing executable.
 
 ```powershell
-.\build\native-desktop\omega-program.exe --resume
+.\build\host\desktop\omega-program.exe --resume
 ```
 
 For example, launch Notes two levels down, save with F1, then close the
@@ -454,13 +454,13 @@ from disk and starts it. Both discard the temporary session. A failed
 reload goes to the inspector without running the previous image.
 
 To go straight to the file, build the native window once and run
-`& .\build\native-desktop\omega-program.exe --preview`.
+`& .\build\host\desktop\omega-program.exe --preview`.
 
 Both `--preview` and `--scratch` accept a path after the switch, including
 a quoted Windows path with spaces. For example, from the Cathedral root
 
 ```powershell
-.\build\native-desktop\omega-program.exe --scratch .\build\omega-user\distribution\applications\colors\native\program.elf
+.\build\host\desktop\omega-program.exe --scratch .\build\omega-user\distribution\applications\colors\native\program.elf
 ```
 
 F7 follows that path until you select another file. A missing or
@@ -695,6 +695,6 @@ drag and resize before release, small-screen fallback and draft retention. Test
 window creation, key dispatch and title-bar close separately with the GUI.
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/native-desktop-check tools/desktop/build.omg
-build/native-desktop-check/omega-program
+omega build --target linux_x86_64 --build-dir build/host/desktop-check tools/desktop/build.omg
+build/host/desktop-check/omega-program
 ```

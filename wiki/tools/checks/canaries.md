@@ -70,8 +70,8 @@ fault, NMI and machine check, with a current-stack fallback for other slots.
 Review the detached UEFI x86-64 validators from the repository root with the pure-Omega [reviewer](../../../tools/checks/x86/empty-page-table/reviewer/build.omg):
 
 ```sh
-"$OMEGA_BIN" build --target linux_x86_64 --build-dir build/tools/x86-page-canary-reviewer tools/checks/x86/empty-page-table/reviewer/build.omg
-./build/tools/x86-page-canary-reviewer/omega-program review "$(pwd)" "$OMEGA_BIN" uefi_x86_64 -
+"$OMEGA_BIN" build --target linux_x86_64 --build-dir build/host/x86-page-canary-reviewer tools/checks/x86/empty-page-table/reviewer/build.omg
+./build/host/x86-page-canary-reviewer/omega-program review "$(pwd)" "$OMEGA_BIN" uefi_x86_64 -
 ```
 
 This copies the validation directory byte-for-byte into a temporary package and imports the real hardware facts and x86-64 paging geometry. Replace `-` with `linux_x86_64` on Linux x86-64 to run the binary in both native code and Psi: it accepts a clean 512-entry page, flips only the last entry's execute-disable bit, and verifies rejection. Omega checks the address, walk, single-page, and four-image validators without the boot interrupt provider.

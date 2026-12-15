@@ -12,8 +12,8 @@ On Windows x64, select **Network test · QEMU ↔ Windows (headless, no install)
 For the same test from a terminal with the F5 tools on PATH, use the following commands. The harness stages a disposable ESP. See `build/boot-harness-rs/network-pair/serial.log` for the guest transcript.
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/tools/network-harness tools/boot/harness/build.omg
-.\build\tools\network-harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-pair 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
+omega build --target windows_x86_64 --build-dir build/host/network-harness tools/boot/harness/build.omg
+.\build\host\network-harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-pair 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
 ```
 
 ## Run the Windows checks without QEMU
@@ -21,8 +21,8 @@ omega build --target windows_x86_64 --build-dir build/tools/network-harness tool
 Build from the repository root with the same compiler and Omega library as F5.
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/tools/network-lab tools/network/build.omg
-.\build\tools\network-lab\omega-program.exe
+omega build --target windows_x86_64 --build-dir build/host/network-lab tools/network/build.omg
+.\build\host\network-lab\omega-program.exe
 ```
 
 The Windows lab binds two ephemeral loopback datagram sockets. A short receive timeout makes missing replies fail the check. The guest desktop and Store receive no network authority.
@@ -131,11 +131,11 @@ substitute. Local endpoint numbers are scoped to this broker.
 Build the lab above and the harness in the next section first. Run the Windows peer in one terminal, then start the guest in another. The peer waits up to five minutes per receive. The [CINE adapter](../../../tools/network/cine.omg) runs Chat on an isolated client/provider pair using the [desktop transport](../../../tools/desktop/transport/bus.omg). The linked client receives a frozen page through the scheduled kernel session. Only the Windows provider opens a socket. This command runs a console lab independently of the desktop and saved workspace.
 
 ```powershell
-.\build\tools\network-lab\omega-program.exe chat
+.\build\host\network-lab\omega-program.exe chat
 ```
 
 ```powershell
-.\build\tools\harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-chat 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
+.\build\host\harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-chat 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
 ```
 
 The [sample](../../../source/distribution/lab/network/chat/chat.omg) exchanges fixed greetings. The initial process starts a provider with the sole NIC grant and a [nested Matrix](../../../source/distribution/lab/network/native/nested.omg) with only the Chat launch. Chat receives no device or launch authority. Its parent forwards the first request through the supervisor to the provider. Each hop takes a private snapshot from a read-only page. The provider applies its own limits and sends a UDP/IPv4 frame. The [Windows peer](../../../tools/network/peer.omg) checks the source and destination before answering. The Matrix revokes the host grant, checks that retrying the old flow and reconnecting both fail, then supplies a simulated peer on an isolated interface. The same running Chat task checks a shorter second reply so a replay of the first cannot pass. This is a minimal parent process exercising Matrix policy, independent of the stock graphical desktop. The [platform IPC adapter](../../../source/platform/services/network/ipc/page.omg) accepts 1–1,200 bytes on a one-shot shared page. Each tunneled greeting carries a distinct test pattern through byte 1,200, checked by the receiver. The demo uses loopback ports 41670 and 41671 for an Ethernet tunnel and documentation addresses inside it. Any process on the same host could impersonate a peer. There is no internet route, encryption or identity proof.
@@ -176,8 +176,8 @@ desktop receives no network access.
 The [network-test profile](../../../tools/boot/profiles/network.json) runs separately through the normal harness. Use the F5 compiler, library and LLVM paths.
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot/harness/build.omg
-.\build\tools\harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-test 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
+omega build --target windows_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+.\build\host\harness\omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 network-test 60000 256 (Get-Command qemu-system-x86_64.exe).Source - $env:OMEGA_LIBRARY_ROOT $env:LLVM_BIN
 ```
 
 The [guest](../../../source/distribution/lab/network/native/main.omg) launches a child with the sole device grant. [Acquisition](../../../source/distribution/lab/network/native/acquire.omg) uses the [driver](../../../source/platform/drivers/virtio-net/driver.omg) to request a DHCP lease, check the offer and ACK against the lab subnet, resolve the router by ARP, match one ICMP echo reply and release the device. The [DHCP codec](../../../source/platform/libraries/network/dhcp.omg) covers direct initial acquisition only. It intentionally excludes relays, option overload, renewal and persistent configuration. The lab uses the guest clock for the transaction ID. This is a disposable isolated network. The [kernel aperture](../../../source/kernel/boot/uefi/runtime/devices/queue_pair.omg) owns DMA addresses and reset. This lab requires Q35 slot 00:19.0, a legacy VirtIO PCI I/O BAR, 256 or 1,024 entries per queue and a low memory pool. It reserves sixteen pages beside the tablet queue. A single outstanding descriptor per direction and byte register calls prioritize bounded operation over throughput. There is no IOMMU or general physical NIC support here.
@@ -229,8 +229,8 @@ The [stream test](../../../tools/network/stream.omg) opens TCP connections on IP
 With a trusted Windows x64 build of [libsodium](https://doc.libsodium.org/) available to the DLL loader, run the separate test below. The [provider](../../../source/platform/libraries/network/sodium/provider.omg) uses the library for random nonces, secretbox authenticated encryption, Ed25519 signatures, SHA-256 and secret erasure. The check covers modified messages and ciphertext and retirement of ephemeral keys. Keep the provider inside the trusted key owner. This experiment supplies no key exchange, identity binding, replay protection or persistent keys. Neither the desktop nor the ordinary lab depends on this DLL.
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/tools/network-crypto tools/network/crypto/build.omg
-.\build\tools\network-crypto\omega-program.exe
+omega build --target windows_x86_64 --build-dir build/host/network-crypto tools/network/crypto/build.omg
+.\build\host\network-crypto\omega-program.exe
 ```
 
 ## Optional TLS check
@@ -240,8 +240,8 @@ With trusted Windows x64 OpenSSL 3 DLLs on the loader path and a configured `ope
 ```powershell
 New-Item -ItemType Directory build/tools/network-tls-fixture
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=chat.test -addext "subjectAltName=DNS:chat.test" -keyout build/tools/network-tls-fixture/key.pem -out build/tools/network-tls-fixture/cert.pem
-omega build --target windows_x86_64 --build-dir build/tools/network-tls tools/network/tls/build.omg
-.\build\tools\network-tls\omega-program.exe
+omega build --target windows_x86_64 --build-dir build/host/network-tls tools/network/tls/build.omg
+.\build\host\network-tls\omega-program.exe
 Remove-Item -LiteralPath build/tools/network-tls-fixture/key.pem,build/tools/network-tls-fixture/cert.pem
 ```
 

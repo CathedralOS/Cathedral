@@ -6,14 +6,14 @@ From the Cathedral root with the [boot harness](../boot/harness.md#choosing-a-ho
 built, run the picker on Linux x86-64.
 
 ```sh
-build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" chooser both
-build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" chooser cached
+build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" chooser both
+build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" chooser cached
 ```
 
 The first command runs the same assertions in Psi and a fresh native build.
 The second checks the inputs and binary before reusing an existing cached
 build. For a tight loop on **unchanged** code, run
-`build/hosted/chooser/omega-program` directly. That skips all input checks.
+`build/host/replay/chooser/omega-program` directly. That skips all input checks.
 
 Expect `PASS: Chooser requested User once and refused five malformed catalogues`.
 [The driver](../../../tools/hosted/apps/chooser/main.omg) uses a fresh [picker](../../../source/distribution/applications/chooser/app/main.omg)

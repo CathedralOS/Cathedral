@@ -22,9 +22,9 @@ ports or claim runtime isolation.
 You can also build and invoke the pure-Omega binary natively:
 
 ```bash
-omega --target linux_x86_64 --build-dir build/tools/source-layout tools/checks/source-layout/build.omg
-./build/tools/source-layout/omega-program --self-test
-./build/tools/source-layout/omega-program --root .
+omega --target linux_x86_64 --build-dir build/host/source-layout tools/checks/source-layout/build.omg
+./build/host/source-layout/omega-program --self-test
+./build/host/source-layout/omega-program --root .
 ```
 
 Kernel imports of pure hardware facts have an explicit bootstrap allowance. Platform and distribution packages may import the

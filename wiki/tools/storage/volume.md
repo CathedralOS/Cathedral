@@ -40,6 +40,6 @@ volume-cli verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 
 ```bash
 omega run --target linux_x86_64 tools/storage/volume/build.omg -- --self-test < /dev/null
-omega build --target linux_x86_64 --build-dir build/tools/volume-cli tools/storage/volume/build.omg < /dev/null
-build/tools/volume-cli/omega-program --self-test
+omega build --target linux_x86_64 --build-dir build/host/volume-cli tools/storage/volume/build.omg < /dev/null
+build/host/volume-cli/omega-program --self-test
 ```

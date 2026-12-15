@@ -10,7 +10,7 @@ Cathedral root with a built harness, an absolute compiler path and QEMU on
 the machine, run the following command.
 
 ```sh
-build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-apps-test 120000 256 /usr/bin/qemu-system-x86_64 -
+build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-apps-test 120000 256 /usr/bin/qemu-system-x86_64 -
 ```
 
 The [profile](../../../../tools/boot/profiles/omega-apps.json)
@@ -96,7 +96,7 @@ suite. The planner allows seven. This [profile](../../../../tools/boot/profiles/
 starts the [Chooser fixture](../../../../source/distribution/lab/omega-harnesses/chooser/main.omg) directly with one launch.
 
 ```sh
-build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-chooser-test 120000 256 /usr/bin/qemu-system-x86_64 -
+build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-chooser-test 120000 256 /usr/bin/qemu-system-x86_64 -
 ```
 
 The fixture admits a fresh picker with startup argument 1 in each round.

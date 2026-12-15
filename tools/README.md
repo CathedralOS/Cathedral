@@ -17,4 +17,6 @@ To change how a command works, follow its owner below. Open the project's
 The [boot harness](boot/harness/build.omg) coordinates builds and tests.
 The smaller [firmware harness](hosted/boot/harness-cli/) runs isolated
 entry fixtures. Code shipped in Cathedral lives in [source](../source/).
-Generated tools and saved workspaces stay under `build/`.
+Host binaries go under `build/host/`. The existing saved guest disk in
+`build/boot-harness-rs/` and Windows workspace in `build/native-workspace.bin`
+keep their original locations.

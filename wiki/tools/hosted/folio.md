@@ -10,18 +10,18 @@ It leaves the desktop's preview file and saved installation untouched.
 From the Cathedral root on Linux x86-64 with Omega and LLVM installed, run
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot/harness/build.omg
-build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/folio/native
-omega build --target linux_x86_64 --build-dir build/hosted-folio tools/hosted/apps/folio/build.omg
-build/hosted-folio/omega-program
+omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+build/host/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/folio/native
+omega build --target linux_x86_64 --build-dir build/host/replay-folio tools/hosted/apps/folio/build.omg
+build/host/replay-folio/omega-program
 ```
 
 For Windows, use the [Windows harness command](../packaging/programs.md#build-a-cathedral-executable)
 with `distribution/applications/folio/native` as the source package. Then run
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/hosted-folio tools/hosted/apps/folio/build.omg
-.\build\hosted-folio\omega-program.exe
+omega build --target windows_x86_64 --build-dir build/host/replay-folio tools/hosted/apps/folio/build.omg
+.\build\host\replay-folio\omega-program.exe
 ```
 
 The [check](../../../tools/hosted/apps/folio/main.omg) compares both 32-byte display records with Folio's
@@ -61,8 +61,8 @@ use the same checker with `--files`. Only that app's CXE is read in this
 mode. With the harness and checker built as above, run
 
 ```sh
-build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/files/native
-build/hosted-folio/omega-program --files
+build/host/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/files/native
+build/host/replay-folio/omega-program --files
 ```
 
 The [Files check](../../../tools/hosted/apps/folio/files_checks.omg) offers application and document
@@ -80,8 +80,8 @@ uses the same scoped edit protocol as Folio. Build it and run this checker
 with `--jot` to test the independent CXE.
 
 ```sh
-build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/notes/editor-native
-build/hosted-folio/omega-program --jot
+build/host/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/notes/editor-native
+build/host/replay-folio/omega-program --jot
 ```
 
 The [Jot check](../../../tools/hosted/apps/folio/edit_checks.omg) drives an ordinary scratchpad with Storage

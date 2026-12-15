@@ -6,8 +6,8 @@ Run from the Cathedral root on Linux x86-64.
 
 ```sh
 omega run --psi-work-budget 1000000000 --target linux_x86_64 tools/hosted/apps/colors/build.omg
-omega build --target linux_x86_64 --build-dir build/hosted-colors tools/hosted/apps/colors/build.omg
-build/hosted-colors/omega-program
+omega build --target linux_x86_64 --build-dir build/host/replay-colors tools/hosted/apps/colors/build.omg
+build/host/replay-colors/omega-program
 ```
 
 Both runs should print

@@ -9,15 +9,15 @@ independently of the firmware, guest disk and desktop build. From the
 Cathedral root on Windows with Omega and LLVM installed, run
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot/harness/build.omg
-.\build\tools\harness\omega-program.exe --build-cxe "$PWD" (Get-Command omega.exe).Source windows_x86_64 distribution/applications/notes/native
+omega build --target windows_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+.\build\host\harness\omega-program.exe --build-cxe "$PWD" (Get-Command omega.exe).Source windows_x86_64 distribution/applications/notes/native
 ```
 
 On Linux x86-64 use
 
 ```sh
-omega build --target linux_x86_64 --build-dir build/tools/harness tools/boot/harness/build.omg
-build/tools/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/notes/native
+omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+build/host/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/notes/native
 ```
 
 The last required argument is a directory under `source/`, with forward

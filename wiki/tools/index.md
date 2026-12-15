@@ -4,6 +4,9 @@
 
 ## Start a run
 
+Host builds use `build/host/` so an earlier checkout’s compiler records
+can stay in `build/tools/`. Keep saved disks and workspaces in place.
+
 For an interactive desktop, choose **QEMU** or **Windows** in
 [Run and Debug](../../.vscode/launch.json), press **F5** and choose a
 [fresh or saved install](boot/harness.md#vs-code-launches).
@@ -16,8 +19,8 @@ the default library.
 
 ```sh
 OMEGA_BIN="$(command -v omega)"
-"$OMEGA_BIN" build --target linux_x86_64 --build-dir build/tools/harness tools/boot/harness/build.omg
-h=build/tools/harness/omega-program
+"$OMEGA_BIN" build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+h=build/host/harness/omega-program
 "$h" --self-test
 "$h" --source-layout "$PWD" "$OMEGA_BIN" linux_x86_64 "${OMEGA_LIB:--}"
 "$h" --self-test-all "$PWD" "$OMEGA_BIN" linux_x86_64 "${OMEGA_LIB:--}"

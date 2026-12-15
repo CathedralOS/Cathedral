@@ -108,8 +108,8 @@ See the [CXE build guide](../../../tools/packaging/programs.md#build-a-cathedral
 for tool locations.
 
 ```powershell
-omega build --target windows_x86_64 --build-dir build/tools/harness tools/boot/harness/build.omg
-.\build\tools\harness\omega-program.exe --build-cxe "$PWD" (Get-Command omega.exe).Source windows_x86_64 distribution/applications/notes/editor-native
+omega build --target windows_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
+.\build\host\harness\omega-program.exe --build-cxe "$PWD" (Get-Command omega.exe).Source windows_x86_64 distribution/applications/notes/editor-native
 ```
 
 1. Enter a Matrix with Files, Folio and one free installation slot.
