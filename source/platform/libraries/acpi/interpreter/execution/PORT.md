@@ -477,6 +477,92 @@ on Omega `51901d1fca68` gave the following results in order.
 | LAST | Read String position 2 | `0x7a` |
 | PAST | Read String position 3 | Cathedral `Bounds` with no result, ACPICA `AE_AML_STRING_LIMIT` |
 
+### Store through a saved reference
+
+`Store (Value, DerefOf (Index (Package, Position)))` evaluates Position
+once. The [decoder](decode_execution.omg) accepts DerefOf at the Store
+destination. [DerefOf](dereference.omg) selects a location only when the
+result is itself a RefOf or Index reference. An ordinary element cannot
+become a write target just because it has an object ID. A surviving
+namespace binding uses normal named conversion. Private cells and package
+elements allow type replacement. An indexed Buffer byte takes the low byte.
+
+The [native fixture](../../../../../../tools/acpi-method-canary/indexed_references.omg)
+uses a 389-byte TermList assembled by iASL 20250404 with `-oa`. Revisions
+1 and 2 have identical AML after header removal. For the methods below,
+ACPIExec 20250404 and Cathedral returned the following results.
+
+| Method | Result |
+| --- | --- |
+| MAIN | DATA becomes 0x55 |
+| BYTE | BUFF[1] becomes 0x34 |
+| PACK | DEST[1] becomes 0x78 |
+| CONV | DATA converts the String to Integer 0x2a |
+| PRIV | Local0 becomes a String, type 2 |
+| CNT0 | The index method ran once |
+| BAD0 | Rejected scalar destination, InvalidTarget in Cathedral |
+| COND and TEST | ACPICA reports AE_AML_OPERAND_TYPE. Cathedral rejects the source earlier with BadEncoding |
+| PAST | AE_AML_PACKAGE_LIMIT in ACPICA, Bounds in Cathedral |
+| READ | PKG0[1] remains 0x22 |
+
+```asl
+DefinitionBlock ("", "DSDT", 2, "CTHDRL", "REFELEM", 1) {
+    Name (PKG0, Package (2) { 0x11, 0x22 })
+    Name (DATA, 0x11)
+    Method (MAIN, 0) {
+        Store (RefOf (DATA), Index (PKG0, Zero))
+        Store (0x55, DerefOf (Index (PKG0, Zero)))
+        Return (DATA)
+    }
+    Method (COND, 0) {
+        Store (RefOf (DATA), Index (PKG0, Zero))
+        If (CondRefOf (DerefOf (Index (PKG0, Zero)), Local0)) {
+            Return (DerefOf (Local0))
+        }
+        Return (Zero)
+    }
+    Method (TEST, 0) {
+        Store (RefOf (DATA), Index (PKG0, Zero))
+        Local0 = RefOf (DerefOf (Index (PKG0, Zero)))
+        Return (DerefOf (Local0))
+    }
+    Name (BUFF, Buffer (2) { 0x11, 0x22 })
+    Name (CNT0, Zero)
+    Method (NEXT, 0) {
+        Increment (CNT0)
+        Return (Zero)
+    }
+    Method (BYTE, 0) {
+        Store (Index (BUFF, One), Index (PKG0, Zero))
+        Store (0x1234, DerefOf (Index (PKG0, NEXT ())))
+        Return (DerefOf (Index (BUFF, One)))
+    }
+    Name (DEST, Package (2) { Zero, One })
+    Method (PACK, 0) {
+        Store (Index (DEST, One), Index (PKG0, Zero))
+        Store (0x78, DerefOf (Index (PKG0, Zero)))
+        Return (DerefOf (Index (DEST, One)))
+    }
+    Method (CONV, 0) {
+        Store (RefOf (DATA), Index (PKG0, Zero))
+        Store ("2A", DerefOf (Index (PKG0, Zero)))
+        Return (DATA)
+    }
+    Method (PRIV, 0) {
+        Local0 = 0x11
+        Store (RefOf (Local0), Index (PKG0, Zero))
+        Store ("2A", DerefOf (Index (PKG0, Zero)))
+        Return (ObjectType (Local0))
+    }
+    Method (BAD0, 0) {
+        Store (0x66, DerefOf (Index (PKG0, One)))
+        Return (DATA)
+    }
+    Method (READ, 0) { Return (DerefOf (Index (PKG0, One))) }
+    Method (PAST, 0) { Store (0x88, DerefOf (Index (PKG0, 2))) }
+}
+```
+
 ## Normal Field requests at the region boundary
 
 When AML presents an Integer, String or Buffer to a named Field, the pending

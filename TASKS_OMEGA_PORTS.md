@@ -466,6 +466,9 @@ not run the external uACPI suite.
 ACPI-005 now verifies [saved Index references](source/platform/libraries/acpi/interpreter/execution/PORT.md#saved-index-references)
 after changes to a Buffer, String or Package member. It also checks that
 replacing the local itself leaves the selected byte intact.
+[Store through a saved reference](source/platform/libraries/acpi/interpreter/execution/PORT.md#store-through-a-saved-reference)
+uses the destination's conversion rules and evaluates a computed package
+index once. Tests include named and private values, bytes and package elements.
 
 Direct [FieldUnit description](source/platform/libraries/acpi/aml/object-concat-described.PORT.md)
 now yields `[Field]` per ACPI 6.6 Table 19.31. Evaluating a named Field in
