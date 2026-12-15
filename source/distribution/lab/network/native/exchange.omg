@@ -3,6 +3,7 @@ use {runtime}/task/main.omg as task;
 use {nic}/driver.omg;
 use {wire}/ethernet.omg;
 use nested.omg;
+use cancellation.omg;
 use {chat}/link.omg;
 use {net}/channel.omg;
 use {broker}/service.omg;
@@ -19,12 +20,14 @@ public machine client(
 {
     transition |task|::control(g, launch) {
         |task|::Control::Ready { channel } -> {
-            let role: |log|::Msg = blocks? |log|::recv_msg(g, channel.receiver);
-            let ok: bool = role.ok && role.w0 == 2 && (blocks? |nested|::start(g, channel.receiver, channel.sender));
+            mutable hello: [u64; 8];
+            let end: u64 = |log|::deadline_in(g, 10000);
+            let received: bool = (blocks? |kernel|::Kernel::ipc_receive_until(g, channel.receiver, @mutable hello, end)) == 64;
+            let ok: bool = received && hello[0] == 2 && (blocks? |cancellation|::check(g)) && (blocks? |nested|::start(g, channel.receiver, channel.sender));
             _ = |kernel|::Kernel::close(g, channel.sender);
             _ = |kernel|::Kernel::close(g, channel.receiver);
             match {
-                role.ok && role.w0 == 1 -> 1,
+                received && hello[0] == 1 -> 1,
                 ok -> 2,
                 _ -> 0
             }
@@ -42,6 +45,7 @@ public machine provider(
     _ = |log|::write_line(g, "Network provider starting\n");
     let rx: u64 = |kernel|::Kernel::bootstrap(g, 0);
     let tx: u64 = |kernel|::Kernel::bootstrap(g, 1);
+    let end: u64 = |log|::deadline_in(g, 10000);
     mutable broker: |service|::Broker;
     let cap: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 1200, bytes_per_second: 2400 };
     let root: u64 = |grants|::issue(@mutable broker.grants, 1, 1, 1, 5, cap);
@@ -52,7 +56,7 @@ public machine provider(
     mutable frame: |ethernet|::Frame;
     transition {
         (blocks? |driver|::start(g, h)) != |link|::GUEST.mac -> 12,
-        !(blocks? |page|::take(g, rx, 0, @mutable msg)) -> 13,
+        !(blocks? |page|::take_until(g, rx, 0, end, @mutable msg)) -> 13,
         |service|::send(@mutable broker, 2, flow, @msg, 1) != 1 || |service|::receive(@mutable broker, 3, flow, @mutable msg) != 1 -> 14,
         !|link|::frame(@mutable frame, @msg, true) || !(blocks? |driver|::send(g, h, @frame)) -> 15,
         _ -> {
@@ -63,8 +67,8 @@ public machine provider(
                 !(blocks? |page|::publish(g, tx, 0, @msg)) -> 18,
                 !|service|::revoke(@mutable broker, 1, root, reach) || |service|::send(@mutable broker, 2, flow, @msg, 2) != 0 -> 19,
                 _ -> {
-                    let ack: |log|::Msg = blocks? |log|::recv_msg(g, rx);
-                    match ack.ok && ack.w0 == 1 {
+                    mutable ack: [u64; 8];
+                    match (blocks? |kernel|::Kernel::ipc_receive_until(g, rx, @mutable ack, end)) == 64 && ack[0] == 1 {
                         true -> 0,
                         false -> 21
                     }

@@ -57,7 +57,49 @@ machine offer(
     }
 }
 
-public machine take(
+// The sole receiver peeks with a timed plain receive. A shared page
+// remains queued on TOO_SMALL. A timeout must leave no stale payload.
+public machine take_until(
+    g: @|kernel|::Gate,
+    rx: u64,
+    tag: u64,
+    deadline: u64,
+    m: @mutable |channel|::Message
+) -> bool
+    blocks?
+{
+    mutable plain: [u64; 8];
+    transition (blocks? |kernel|::Kernel::ipc_receive_until(g, rx, @mutable plain, deadline)) == |kernel|::TOO_SMALL {
+        true -> blocks? take(g, rx, tag, m),
+        false -> {
+            let blank: |channel|::Message;
+            m.bytes = blank.bytes;
+            m.size = 0;
+            false
+        }
+    }
+}
+
+// No pipelining on these links. The caller closing or sending another
+// request cancels this wait. Put it first so simultaneous readiness
+// selects cancellation. The owner closes both links on failure.
+public machine upstream(
+    g: @|kernel|::Gate,
+    caller: u64,
+    rx: u64,
+    deadline: u64,
+    m: @mutable |channel|::Message
+) -> bool
+    blocks?
+{
+    let blank: |channel|::Message;
+    m.bytes = blank.bytes;
+    m.size = 0;
+    let interests: [u64; 8] = [0, caller, 0, rx, 0, 0, 0, 0];
+    (blocks? |kernel|::Kernel::wait(g, @interests, 2, deadline)) == 1 && (blocks? take_until(g, rx, 0, deadline, m))
+}
+
+machine take(
     g: @|kernel|::Gate,
     rx: u64,
     tag: u64,
