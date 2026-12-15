@@ -4,6 +4,11 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+Desktop archives now share the FNV offset basis and prime. The host
+SHA-256 words, manifest tags and CRC constants use grouped hexadecimal.
+The native desktop suite and the packager, manifest and QEMU runner
+self-tests passed after comparing the old and new values.
+
 Use the [tools map](tools/README.md) to find the owner of a command or the
 [task guide](wiki/tools/index.md) to run it. Host builds now use `build/host/`
 so earlier build plans can keep their own outputs. Saved disks and native
