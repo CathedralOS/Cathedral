@@ -6,10 +6,10 @@ Start at the event that brought you here.
 
 | Event | Follow |
 | --- | --- |
-| Install handlers | [Installation](../../../source/kernel/boot/uefi/lab/memory/install.omg) → [interrupt table and handlers](../../../source/kernel/boot/uefi/runtime/interrupts/README.md) |
+| Install handlers | [Installation](../../../source/kernel/boot/uefi/lab/memory/install.omg) → [interrupt table and handlers](boot.md#bootstrap-interrupts) |
 | Start a task bundle | [Timer loop](../../../source/kernel/boot/uefi/runtime/interrupts/timer.omg) → [execution](#running-a-task-bundle) |
-| Serve a syscall | [Trap entry](../../../source/kernel/boot/uefi/runtime/interrupts/traps.omg) → [dispatch](../../../source/kernel/boot/uefi/runtime/syscalls/dispatch.omg) → [core decision](../../../source/kernel/core/README.md) |
-| Perform a machine operation | [Device adapters](#kernel-device-adapters) → [CPU and board mechanisms](../../../source/kernel/arch/README.md) |
+| Serve a syscall | [Trap entry](../../../source/kernel/boot/uefi/runtime/interrupts/traps.omg) → [dispatch](../../../source/kernel/boot/uefi/runtime/syscalls/dispatch.omg) → [core decision](core.md#shared-kernel-mechanisms) |
+| Perform a machine operation | [Device adapters](#kernel-device-adapters) → [CPU and board mechanisms](machines.md#machine-mechanisms) |
 
 The build selects the same machine services for the whole runtime. These
 directories describe responsibilities inside that package.
@@ -30,7 +30,7 @@ Read the nested machines in execution order.
    [register state](../../../source/kernel/boot/uefi/runtime/execution/entry_state.omg) through the interrupt context.
 4. `handle_syscall_if_any` calls [dispatch](../../../source/kernel/boot/uefi/runtime/syscalls/dispatch.omg).
    Follow a family there for its [user address checks](../../../source/kernel/boot/uefi/runtime/execution/address_space.omg)
-   and [session policy](../../../source/kernel/core/session/README.md).
+   and [session policy](core.md#kernel-core-session-coordinator).
 
 Immediate results return to the current slot. A blocked call leaves work
 for a later turn. Both paths must preserve the caller's address space.

@@ -147,7 +147,7 @@ transport during compilation prevented publication of a new record.
 
 ### Installed app comparison
 
-The [five installed app scenarios](../../source/distribution/lab/omega-harnesses/README.md)
+The [five installed app scenarios](../../wiki/architecture/distribution/labs/apps.md#installed-app-scenarios)
 share a single kernel and controlled providers. In three warm
 `omega-apps-test` runs, the median kernel image check took 1.772 s,
 staging took 7.137 s and QEMU launch through the final marker took
@@ -190,7 +190,7 @@ individual observations on the AMD host above with both apps installed.
 | ESP and profile within that run | 51.165 s | 30.001 s |
 | Unchanged repeat | 20.441 s | 20.218 s |
 
-The [package split](../../source/distribution/lab/omega-harnesses/README.md#rebuilding-one-fixture)
+The [package split](../../wiki/architecture/distribution/labs/apps.md#rebuilding-one-fixture)
 removed Colors from the Notes build inputs. The Notes receipt's hash and
 timestamp stayed fixed during the failing and restored runs. Both fixtures
 still ran on every successful boot. The change saves work after an edit to
@@ -200,7 +200,7 @@ one fixture. Warm guest execution time remained about the same.
 
 Use [`--hosted ... chooser both`](../hosted-chooser/README.md) for a fresh
 run, then prime `chooser cached`. Repeat the latter three times without
-editing. Time a warm [`omega-chooser-test`](../../source/distribution/lab/omega-harnesses/README.md#chooser-catalogue)
+editing. Time a warm [`omega-chooser-test`](../../wiki/architecture/distribution/labs/apps.md#chooser-catalogue)
 with QEMU TCG, OVMF and 256 MiB on the same machine. Both paths start
 six pickers against the same directory rows and reply headers.
 

@@ -1,6 +1,6 @@
 # Folio, Files and Jot process checks
 
-Build [Folio](../../source/distribution/applications/folio/README.md) with
+Build [Folio](../../wiki/architecture/distribution/apps/folio.md#folio) with
 `--build-cxe` first. This check reads the direct linker output,
 `build/omega-cxe/distribution/applications/folio/native/program.cxe`.
 It leaves the desktop's preview file and saved installation untouched.
@@ -73,7 +73,7 @@ reports decisions without launching another app or modifying a store.
 
 ## Jot
 
-The optional [Jot editor](../../source/distribution/applications/notes/editor-native/README.md)
+The optional [Jot editor](../../wiki/architecture/distribution/apps/notes.md#jot)
 uses the same scoped edit protocol as Folio. Build it and run this checker
 with `--jot` to test the independent CXE.
 

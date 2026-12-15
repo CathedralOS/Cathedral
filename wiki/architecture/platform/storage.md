@@ -1,0 +1,171 @@
+# Storage stack
+
+[Platform guide](index.md) · [Specification](../../spec/README.md)
+
+## Storage Contracts
+
+[Source](../../../source/platform/contracts/storage/)
+
+Originally ported from `source-rs/platform/contracts/storage.rs` and
+`storage_metadata.rs`:
+
+- `metadata.omg`: strict RFC 3629 UTF-8 validator and 64-byte `Metadata` codec.
+- `entry.omg`: 80-byte `Entry` row codec for `ENTRIES` pages.
+- `storage.omg`: opcodes, `Request`/`Reply` 64-byte packet codecs, scope
+  stamping, subject derivation, and monotonic wrap-safe `deadline` calculation.
+- `batch.omg`: explicit atomic storage batch (`BATCH`/`BATCH_STATUS`) wire
+  constants, bounded descriptor codec, and structural validator.
+- `deletion.omg`: policy-aware reference deletion and scoped erasure
+  (`DELETE`/`DELETE_STATUS`) retention policies, guarantee scopes, and
+  reconciliation states.
+- `watch.omg`: object-rooted change watches, durable capture subscriptions,
+  mandatory audit policy, and sealed 4 KiB delivery batch codecs
+  (`WATCH_OPEN`/`WATCH_POLL`/`WATCH_ACK`/`WATCH_POLICY`/`REPARENT`).
+
+This package describes wire boundaries only and imports no implementations.
+
+## Storage service
+
+[Source](../../../source/platform/services/storage/)
+
+Start with the [native build](../../../source/platform/services/storage/native/build.omg) and [process entry](../../../source/platform/services/storage/process/main.omg).
+The [server](../../../source/platform/services/storage/process/server.omg) accepts [storage requests](../../../source/platform/contracts/storage/storage.omg)
+from its clients. [Dispatch](../../../source/platform/services/storage/process/dispatch.omg) routes them to [object operations](../../../source/platform/services/storage/process/store_ops.omg),
+[batching](../../../source/platform/services/storage/process/batch.omg), [deletion](../../../source/platform/services/storage/process/deletion.omg) and [watches](../../../source/platform/services/storage/process/watch.omg).
+[Collection](../../../source/platform/services/storage/process/collection.omg) reclaims unreachable data.
+
+Follow the [process dependencies](../../../source/platform/services/storage/process/build.omg) for the
+[engine](#pure-omega-copy-on-write-key-value-engine), [volume](#storage-volume-envelope-and-byte-region-translation)
+and [ATA driver](#ata-pio-lba28-pure-driver-protocol). The [client](../../../source/platform/libraries/user-runtime/storage/main.omg)
+owns request encoding and deadlines.
+
+[service.omg](../../../source/platform/services/storage/service.omg) is the in-memory dispatcher for hosted checks.
+The [probe build](../../../source/platform/services/storage/native-probes/build.omg) enables the [fault gate](../../../source/platform/services/storage/process/gate.omg)
+and [startup probes](../../../source/platform/services/storage/process/startup_probe.omg).
+
+## Database Objects
+
+[Source](../../../source/platform/libraries/database-objects/)
+
+Pure-Omega private object store over `cathedral_storage_engine`, matching
+`source-rs/platform/libraries/database-objects` with zero `redb` or heap
+allocation. Each root owns numbered immutable-content objects arranged as a
+tree with shared per-root chunk/manifest deduplication, exact quota accounting,
+named hierarchy indices, revision pins, and bounded-workspace reachability
+collection.
+
+The host installer and both object stores use the same
+[`COPY_LIMIT`](../../../source/platform/libraries/database-objects/format/records.omg) of 96 objects per subtree copy, including
+the source root. The stock desktop template uses 87 with a Preview installed.
+This limit bounds temporary traversal and mapping arrays. Existing quotas,
+record formats and ancestry checks still apply.
+
+- `error.omg`: `StoreError` matching all ten Rust `Error` outcomes.
+- `records.omg`: root-prefixed key encoders (`h`, `e`, `t`, `m`, `c`, `k`, `p`, `d`, `y`, `q`, `n`), 56-byte `Head` and 64-byte `Pin` codecs, quota charge/refund accounting (`ROOT_QUOTA = 8 MiB`), and BLAKE3-authenticated inline/chunked manifest validation (`CHUNK_BYTES = 4032`, `INLINE_BYTES = 128`).
+- `window.omg`: power-of-two bucket window subdivision and `e -> m -> k` retirement order for bounded-workspace reachability collection.
+- `path.omg`: relative hierarchy path parser and segment validator matching `hierarchy.rs::lookup`.
+- `store_ops.omg`: shared transactional KV helpers, exact quota tracking, monotonic ID allocation, ancestry verification, child enumeration, and hierarchy entry metadata index maintenance over `cathedral_storage_engine`.
+- `store.omg`: public object store operations (`store_head`, `store_within`, `store_list`, `store_entries`, `store_metadata`, `store_set_metadata`, `store_lookup`, `store_filter`, `store_publish`, `store_create_named`, `store_read`, `store_read_pinned`, `store_copy`, `store_copy_named`, `store_copy_tree`, `store_copy_tree_named`, `store_delete`).
+- `collection.omg`: persistent root-owned revision pins (`store_pin`, `store_release`) and bounded-workspace windowed reachability collection (`collect_records_within`, `store_collect_within`, `store_collect`, `store_collect_under_pressure`).
+
+## Pure-Omega Copy-on-Write key-value engine
+
+[Source](../../../source/platform/libraries/storage-engine/)
+
+`cathedral_storage_engine` is Cathedral's allocation-free, crash-safe,
+dual-superblock Copy-on-Write (CoW) B+tree key-value engine in pure Omega,
+replacing the experimental Rust `redb` adapter in
+`source-rs/platform/libraries/storage-volume/engine/`.
+
+### On-disk layout (4096-byte pages)
+
+Every page is 4096 bytes and carries a domain-separated 32-byte BLAKE3 digest
+in `[4064..4096]`.
+
+- **Pages 0 and 1 (`superblock.omg`)**: alternating dual superblocks containing
+  the volume identity (`[u8; 16]`), strictly monotonic `generation`, `page_count`,
+  `root_page`, `record_count`, and a 2048-byte (16,384-page / 64 MiB) allocation
+  bitmap. Recovery validates both copies, rejects identity or same-generation
+  conflicts, and selects the highest intact generation.
+- **Leaf pages (`leaf.omg`)**: packed lexicographically sorted `(key, value)`
+  entries (`key <= 64 B`). Values up to `256 B` live inline so structural
+  object-store records pack densely; larger values reference an overflow chain.
+- **Branch pages (`branch.omg`)**: fixed 80-byte separator slots (`<= 48` keys,
+  fanout up to 49) supporting trees up to depth 4 (> 15M keys).
+- **Overflow pages (`overflow.omg`)**: linked 4040-byte payload pages so every
+  4032-byte `database-objects` content chunk occupies exactly one page and
+  chunked manifests up to `32 KiB` chain cleanly.
+
+### Crash-safe Copy-on-Write transactions (`engine.omg`)
+
+`begin_write` stages a copy of the committed superblock. Every `put` and
+`remove` allocates only pages that are free in *both* the committed and staged
+bitmaps, writes checksummed replacement pages along the root-to-leaf path, and
+never overwrites any page reachable from the committed root. `abort` or power
+loss before superblock flush discards uncommitted state with zero log replay.
+`commit` bumps `generation`, seals the staged superblock, and writes it to slot
+`generation & 1`.
+
+## Storage volume envelope and byte-region translation
+
+[Source](../../../source/platform/libraries/storage-volume/)
+
+
+- `error.omg`: `VolumeError` and `InvalidReason` categories.
+- `header.omg`: 4096-byte dual-copy BLAKE3-checksummed volume envelope codec
+  (`encode`, `seal`, `decode`, `select`, `geometry`), byte-for-byte compatible
+  with `source-rs/platform/libraries/storage-volume/header.rs`.
+- `region.omg`: bounded arbitrary-byte-to-sector range validation, aligned
+  batch vs read-modify-write step planning, and sticky post-failure retirement.
+
+## Block device boundary
+
+[Source](../../../source/platform/libraries/block-device/)
+
+The module defines the
+512-byte sector boundary (`SECTOR`, `OUT_OF_RANGE`, `BlockOutcome`,
+`validate_range`, and `Device` trait) with overflow-checked contiguous range
+validation and zero implementation imports.
+
+## ATA PIO LBA28 pure driver protocol
+
+[Source](../../../source/platform/drivers/ata-pio/)
+
+Pure-Omega port of the protocol, phase-classification, IDENTIFY validation,
+and LBA28 register-encoding logic from `source-rs/platform/drivers/ata-pio`.
+
+- `status.omg`: bounded ATA status classification (`Ready`, `Wait`, `Failed`,
+  `Timeout`) and per-operation polling deadlines.
+- `identify.omg`: LBA28 + FLUSH CACHE capability checks, byte-swapped 20-byte
+  `"CATHEDRAL-LAB-DATA  "` serial verification, and LBA28 sector range bounds.
+- `command.omg`: overflow-checked LBA28 register encoding over
+  `cathedral_block_device::validate_range` and `DISK_BATCH_SECTORS = 32`.
+
+The runtime settles the selected device with four consecutive 8-bit reads
+from the ATA alternate-status port. The dedicated disk read selector returns
+the fourth byte, and the driver classifies that settled byte directly instead
+of issuing a redundant status read and clock check when the phase is already
+ready or failed. Kernels that reject the selector with INVALID_ARGUMENT use
+the four scalar reads and return the fourth byte identically. The volume lab
+checks grant denial, byte-width results and rejection of adjacent selectors
+and writes.
+
+### Deadline sampling
+
+Initial settled-status checks classify at elapsed 0 without reading the clock;
+only a `Wait` status anchors the clock and enters the retry loop. Each retry
+poll reads the clock before reading the alternate-status register. If the
+process loses the CPU after reading BSY, its next poll reads the clock and the
+device again before reporting a timeout. Data phases still have a 50-tick
+deadline and FLUSH CACHE has 250 ticks. Ready and device-error status keep
+their existing precedence.
+
+A matched q35/OVMF test limited the writeback disk to 80 write IOPS.
+Both traced providers parked for 56 ticks immediately after a real BSY
+sample during final WRITE completion. No disk status or clock value was
+fabricated. The old polling order retired storage during the first user's
+creation after 16 sectors written and zero flushes. With clock-first
+sampling, the request wrote 136 sectors, flushed twice and returned to the
+Matrix. All 43 fresh-boot desktop steps passed. The uninstrumented driver
+also passed the 43-step fresh and 39-step cold workloads on the ordinary
+disk. The host checked the guard sectors of both passing volumes.

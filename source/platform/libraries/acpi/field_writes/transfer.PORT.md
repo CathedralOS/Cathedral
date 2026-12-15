@@ -10,7 +10,7 @@ for one already-converted payload. ACPI-005 and whole upstream anchors stay open
 `do_field_write`, copyright 2018 Isaac Woods, MIT OR Apache-2.0. The existing
 [inventory](inventory.json), [notices](../../../../../THIRD_PARTY_NOTICES.md),
 [licenses](../../../../../licenses/rust-osdev/acpi) and
-[library charter](../../CHARTER.md) apply. The original assembly functions and
+[library charter](../../../../../wiki/architecture/platform/index.md#library-authority) apply. The original assembly functions and
 their arithmetic bodies are unchanged.
 
 [ACPI 6.6 §19.6.48](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#field-declare-field-objects)

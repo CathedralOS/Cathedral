@@ -1,6 +1,19 @@
 # Cathedral documentation
 
-The wiki separates accepted rules from design rationale and exploration. A design argument is never a platform promise until it lands in the specification.
+Start with the [specification](spec/README.md) for accepted behavior.
+To trace the implementation, choose the owner of the decision.
+
+| Owner | Start here |
+| --- | --- |
+| [Kernel](architecture/kernel/index.md) | [Boot](architecture/kernel/boot.md), [syscalls](architecture/kernel/runtime.md), [task admission](architecture/kernel/core.md) |
+| [Platform](architecture/platform/index.md) | [Protocols](architecture/platform/protocols.md), [storage](architecture/platform/storage.md), [input and display](architecture/platform/io.md) |
+| [Distribution](architecture/distribution/index.md) | [User session](architecture/distribution/session.md), [workspace](architecture/distribution/workspace.md), [applications](architecture/distribution/index.md#desktop-composition) |
+
+[Follow a desktop boot](architecture/repository_layout.md#follow-a-desktop-boot)
+across the owners or [trace a provider](architecture/discoverability.md#crossing-a-build-boundary)
+through its build plan.
+
+## What each section owns
 
 | Location | Read it for | Authority |
 | --- | --- | --- |
@@ -17,9 +30,10 @@ The wiki separates accepted rules from design rationale and exploration. A desig
 
 The specification defines accepted behavior and may run ahead of code, so each page tracks spec coverage and implementation coverage separately.
 
-[`source/contracts/`](../source/contracts/CHARTER.md) holds machine-readable interfaces and ABI shapes; the spec defines their meaning and invariants without duplicating encodings. Both must agree—any mismatch is a bug.
+[Kernel ABI definitions](../source/kernel/contracts/) and [platform protocols](../source/platform/contracts/)
+own encodings. The spec owns their meaning and invariants.
 
-Code and charters report what is built today. Design chapters explain direction but cannot add omitted spec rules. Proposals and owner questions change nothing until accepted into the spec and affected contracts.
+Code and implementation guides report what is built today. Design chapters explain direction but cannot add omitted spec rules. Proposals and owner questions change nothing until accepted into the spec and affected contracts.
 
 ## Missing contracts
 

@@ -16,7 +16,7 @@ network or a host shell.
 | --- | --- | --- |
 | `take a note` | `run notes` | Open or focus Notes |
 | `open colors` | `run colors` | Open or focus Colors |
-| `open folio` | `run folio` | Open or focus [Folio](../../source/distribution/applications/folio/README.md) when installed here |
+| `open folio` | `run folio` | Open or focus [Folio](../../wiki/architecture/distribution/apps/folio.md#folio) when installed here |
 | `open a nested matrix` | `nest` | Open Nested |
 | `show my documents` | `ls` | Open Files |
 | `show settings` | `settings` | Open Settings |

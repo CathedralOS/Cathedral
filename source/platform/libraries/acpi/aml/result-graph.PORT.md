@@ -18,7 +18,7 @@ interpreter has no corresponding quota algorithm. It reuses the canonical
 [rust-osdev/acpi object-reference kernels](object-references.PORT.md) and
 [byte storage](byte-storage.PORT.md), whose inventories retain the source hashes,
 MIT OR Apache-2.0 notices and partial upstream mappings. No additional upstream
-anchor is claimed complete. The [library charter](../../CHARTER.md) and
+anchor is claimed complete. The [library charter](../../../../../wiki/architecture/platform/index.md#library-authority) and
 [porting policy](../../../../../wiki/architecture/prior_art_and_hardware_facts.md)
 apply. These limits are library policy, separate from compiler evaluator fuel,
 Cathedral scheduler grants, and ACPI's method semantics.

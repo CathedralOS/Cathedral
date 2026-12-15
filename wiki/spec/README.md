@@ -8,9 +8,22 @@ live in [deprecated specification notes](../drafts/deprecated/README.md).
 
 Unwritten subjects are unspecified even when a design chapter outlines an
 intended direction. Each specification page is normative for the rules it
-states. Implementation details live beside the code.
+states. Implementation guides live under [architecture](../architecture/repository_layout.md).
 
-## Specification subjects
+## Find a contract
+
+| Subject | Implementation guide |
+| --- | --- |
+| [Boot and resources](#boot-and-resources) | [Kernel entry and resource owners](../architecture/kernel/index.md) |
+| [Storage](#storage) | [Platform storage stack](../architecture/platform/storage.md) and [distribution documents](../architecture/distribution/documents.md) |
+| [Execution and communication](#execution-and-communication) | [Kernel runtime](../architecture/kernel/runtime.md), [platform protocol bindings](../architecture/platform/protocols.md) and [Matrix process](../architecture/distribution/workspace.md) |
+| [Desktop, input and rendering](#desktop-input-and-rendering) | [Platform providers](../architecture/platform/index.md) and [desktop composition](../architecture/distribution/index.md) |
+
+A contract can involve several owners. The guide links identify where the
+current implementation makes each decision. They do not change the rules.
+See [unwritten subjects](#owned-but-unwritten-subjects) for open coverage.
+
+### Boot and resources
 
 | Subject | Specification |
 | --- | --- |
@@ -20,16 +33,31 @@ states. Implementation details live beside the code.
 | Initial root extent | [Initial root extent](resources/root_extent.md) |
 | Execution budgets and service work | [Execution budgets](resources/execution_budgets.md) |
 | Backing allocation, hierarchical budgets, and allocator delegation | [Memory budgets](resources/memory_budgets.md) |
+
+### Storage
+
+| Subject | Specification |
+| --- | --- |
 | Realms and objects: copies, paths, and hierarchy metadata | [Realms and objects](storage/realms_and_objects.md) |
 | Object-rooted live watches and durable capture on transaction commit | [Change watches](storage/change_watches.md) |
 | Explicit revision prerequisites and atomic multi-object mutations | [Atomic storage batches](storage/atomic_batches.md) |
 | Reference deletion, retention policy, and scoped cryptographic erasure | [Deletion and erasure](storage/deletion_and_erasure.md) |
+
+### Execution and communication
+
+| Subject | Specification |
+| --- | --- |
 | Components and matrices: policy ownership and granted authority | [Components and matrices](execution/components_and_matrices.md) |
 | Native program images, execution ABI and ELF compatibility | [Native Cathedral executables](execution/executables.md) |
 | Independent installation, notification, and component-owned activation | [Installation and activation](execution/updates.md) |
 | Hardware program isolation | [Program isolation](execution/isolation.md) |
 | Scoped coordination and checked shared-memory IPC | [Coordination and IPC](communication/ipc.md) |
 | Capability-controlled signals, waits, and combined signal-and-wait | [Notifications and parking](execution/notifications.md) |
+
+### Desktop, input and rendering
+
+| Subject | Specification |
+| --- | --- |
 | Replaceable desktop programs and protected outer recovery chrome | [Compositor and seat](human_surface/compositor_and_seat.md) |
 | File explorer replacement, discovery and launch | [Files role](human_surface/compositor_and_seat.md#files-role) and [capability requests](execution/components_and_matrices.md#capability-requests) |
 | Scoped input delivery, representations, targets, and mappings | [Input delivery and interaction](human_surface/input.md) |

@@ -16,7 +16,7 @@ This is made possible by the underlying filesystem database, which allows for ne
 
 Cathedral supports update-in-place, removing the need for the vast majority of "restart to update" prompts that plague legacy operating systems.
 
-**Pre-alpha.** Cathedral now builds and boots end-to-end in pure Omega under QEMU/OVMF with zero Rust OS code remaining. The Omega UEFI x86-64 kernel (`source/kernel/boot/uefi/`) leaves firmware, activates persistent W^X kernel page tables, installs its 38-vector interrupt/exception/syscall table, loads multi-task `CATHBND1` v2 bundles, and serves the full 93-syscall multi-task kernel ABI to pure-Omega userspace (display, input, and CoW database storage services, Boot Matrix, user session, stock and independent Matrices, and installed applications). See [the boot frontier](source/kernel/boot/uefi/README.md), [qualification](wiki/boot/omega_uefi_qualification.md), and [TASKS_RUST.md](TASKS_RUST.md) for current verification results. Real-hardware support and ARM64 bring-up remain ongoing.
+**Pre-alpha.** Cathedral now builds and boots end-to-end in pure Omega under QEMU/OVMF with zero Rust OS code remaining. The Omega UEFI x86-64 kernel (`source/kernel/boot/uefi/`) leaves firmware, activates persistent W^X kernel page tables, installs its 38-vector interrupt/exception/syscall table, loads multi-task `CATHBND1` v2 bundles, and serves the full 93-syscall multi-task kernel ABI to pure-Omega userspace (display, input, and CoW database storage services, Boot Matrix, user session, stock and independent Matrices, and installed applications). See [the boot frontier](wiki/architecture/kernel/boot.md#boot-and-handoff), [qualification](wiki/boot/omega_uefi_qualification.md), and [TASKS_RUST.md](TASKS_RUST.md) for current verification results. Real-hardware support and ARM64 bring-up remain ongoing.
 
 The [Omega UI component source](source/distribution/libraries/omega-ui/README.md)
 and standalone [Omega UI demo](source/distribution/applications/omega-ui/process/view.omg) are included
@@ -108,11 +108,11 @@ open the document, then use **Ctrl+S** to propose saving an edit. Use
 **Ctrl+D** for previously published Notes. Without LLVM the desktop uses
 the linked tools.
 
-On QEMU open **Apps** and press **F** for [Files](source/distribution/matrix/process/children/browser/README.md).
+On QEMU open **Apps** and press **F** for [Files](wiki/architecture/distribution/workspace.md#files-and-named-documents-in-the-installed-matrix).
 Choose **Documents** with **Left**. Press **F2** to create a named document.
 The current Matrix's bar reviews creation, opening in Folio and saving.
 The guest currently offers a single folder. Windows also supports subfolders
-and choosing another editor such as [Jot](source/distribution/applications/notes/editor-native/README.md).
+and choosing another editor such as [Jot](wiki/architecture/distribution/apps/notes.md#jot).
 
 On either target, open two apps, click the four-square grid and press
 **T** to tile them. Click inside a pane to type there. Open the grid and
@@ -136,7 +136,7 @@ Click its new tile to run it. For larger text, click **1x** in its
 title bar. Click **2x** to switch back.
 The host interprets these apps and keeps each install's files private.
 The saved workspace retains installs across restarts.
-Try [Folio](source/distribution/applications/folio/README.md) to write and
+Try [Folio](wiki/architecture/distribution/apps/folio.md#folio) to write and
 reopen private text files. Its normal build includes the launcher's
 [title and icon](tools/omega-user/README.md#app-title-and-icon).
 A draft prompts on close. Saving to private storage clears that prompt.

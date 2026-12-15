@@ -47,7 +47,7 @@ The file must be a regular file of at most 4,096 bytes. Use a JSON object
 with a required `title` of 1–13 printable ASCII characters and no leading
 or trailing spaces. Optional `icon_hex` supplies 48 hexadecimal digits
 in file byte order. It can describe up to six shapes or a bitmap mask.
-See [launcher records](../../source/distribution/applications/chooser/RESOURCES.md)
+See [launcher records](../../wiki/architecture/distribution/apps/chooser.md#launcher-presentation-records)
 for the grid, colors and byte layout. With just a title, an exact stock
 name such as `NOTES` selects built-in art. Other names leave the icon
 slot empty. Omit the file to leave both slots empty.
@@ -127,7 +127,7 @@ cd source/distribution/applications/colors/native
 
 On the same checkout, desktop prep built the supervisor (28 of 496 load pages), then package review for Background stopped before QEMU with `joined Product inputs differ from the handoff of a supplied Build library`.
 
-[x86-64 startup](../../source/platform/libraries/user-runtime/arch/x86_64/entry.S) passes its read-only 496-byte gate table (62 PC-relative 8-byte relocations, one per local syscall wrapper) to the Omega export, and the kernel checks caller handles on every call. Because the Linux driver currently creates an ordinary local `Gate` while Cathedral links a relocation-free component with its startup afterward, Omega needs checked evidence tying the component's gate argument to startup's exact table and wrappers while rejecting any substitute. [Runtime contract](../../source/platform/libraries/user-runtime/README.md) · [Omega function-table contract](https://github.com/CathedralOS/Omega/blob/ea8ce40465b9b0191a699dc510833e20e4dccd99/wiki/spec/build/foreign_bindings.md#function-table-bindings) · [Native verifier](https://github.com/CathedralOS/Omega/blob/ea8ce40465b9b0191a699dc510833e20e4dccd99/source-rust/subsystems/compiler/psi-to-native/verification/native-bindings/function_field.rs)
+[x86-64 startup](../../source/platform/libraries/user-runtime/arch/x86_64/entry.S) passes its read-only 496-byte gate table (62 PC-relative 8-byte relocations, one per local syscall wrapper) to the Omega export, and the kernel checks caller handles on every call. Because the Linux driver currently creates an ordinary local `Gate` while Cathedral links a relocation-free component with its startup afterward, Omega needs checked evidence tying the component's gate argument to startup's exact table and wrappers while rejecting any substitute. [Runtime contract](../../wiki/architecture/platform/runtime.md#omega-process-runtime) · [Omega function-table contract](https://github.com/CathedralOS/Omega/blob/ea8ce40465b9b0191a699dc510833e20e4dccd99/wiki/spec/build/foreign_bindings.md#function-table-bindings) · [Native verifier](https://github.com/CathedralOS/Omega/blob/ea8ce40465b9b0191a699dc510833e20e4dccd99/source-rust/subsystems/compiler/psi-to-native/verification/native-bindings/function_field.rs)
 
 ## Qualified standalone producer
 
@@ -153,14 +153,14 @@ An optional `link.json` declares `stack_pages` (1..256), written into PT_GNU_STA
 
 Because the compiler rejects raw `int` in checked user assembly as a hidden jump, native wrappers use Omega's declared `TableFunction` boundary until a native Cathedral target replaces this adapter.
 
-Run [`omega-apps-test`](../../source/distribution/lab/omega-harnesses/README.md)
+Run [`omega-apps-test`](../../wiki/architecture/distribution/labs/apps.md#installed-app-scenarios)
 for installed Colors, Notes and Background against controlled Omega providers.
 It checks owner replies during held requests, idle and wake behavior,
 storage errors, refused access, display changes and budget recovery in one boot.
-Run [`omega-chooser-test`](../../source/distribution/lab/omega-harnesses/README.md#chooser-catalogue)
+Run [`omega-chooser-test`](../../wiki/architecture/distribution/labs/apps.md#chooser-catalogue)
 for picker selection, directory pagination, corrupt catalogue refusal, owner
 queries, image transfer and collection of each installed picker.
 
 Historical standalone comparisons
 
-- `connection_test.py --service` ([service witness](../../source/distribution/lab/user-entry/README.md#independent-service-clients)) and `connection_test.py --admission` ([admission witness](../../source/distribution/lab/user-entry/README.md#child-admission)): test multi-client v4 transport and child admission/reclamation used by the [independent Omega matrix](../../source/distribution/lab/matrix-composition/README.md) (`tools/boot-harness-rs/matrix_composition_test.py --omega` and `--upstream`). Normal F5 still runs the Rust stock matrix while `tools/boot-harness-rs/omega_desktop_test.py` tests the standalone Omega replacement.
+- `connection_test.py --service` ([service witness](../../wiki/architecture/distribution/labs/tasks.md#independent-service-clients)) and `connection_test.py --admission` ([admission witness](../../wiki/architecture/distribution/labs/tasks.md#child-admission)): test multi-client v4 transport and child admission/reclamation used by the [independent Omega matrix](../../wiki/architecture/distribution/labs/matrix.md#independent-omega-matrix) (`tools/boot-harness-rs/matrix_composition_test.py --omega` and `--upstream`). Normal F5 still runs the Rust stock matrix while `tools/boot-harness-rs/omega_desktop_test.py` tests the standalone Omega replacement.

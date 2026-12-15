@@ -152,7 +152,7 @@ establish any of these. No native invocation leaves are added by this slice.
 
 ## Cathedral integration and authority
 
-Owned by [contracts](../../CHARTER.md), isolated in the `cathedral-uefi-raw`
+Owned by [contracts](../../../../wiki/history/kernel/charters.md#early-contract-scope), isolated in the `cathedral-uefi-raw`
 package. Pure helper behavior belongs to `source/platform/libraries/uefi`. No production
 boot dependency or existing consumer view is migrated here. The legacy
 `TextOutputProtocol` prefix and `EfiSystemTable` remain separate as recorded by

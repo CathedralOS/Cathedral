@@ -152,7 +152,7 @@ platform state. Parsing tags or finding a GUID establishes none of that authorit
 
 ## Cathedral integration and authority
 
-The [contracts charter](../../CHARTER.md) owns this raw ABI corpus. Pure machines
+The [contracts charter](../../../../wiki/history/kernel/charters.md#early-contract-scope) owns this raw ABI corpus. Pure machines
 live in `source/platform/libraries/uefi`; the test application is isolated under tools.
 No production boot root gains a dependency or provider. No HII UI, configuration
 mutation, allocation, callback, image rendering or firmware execution is added.

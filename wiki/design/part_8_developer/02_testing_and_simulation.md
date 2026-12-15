@@ -119,7 +119,7 @@ runs standard, restricted, stalled and restored environments in one boot.
 It waits for a live peer to answer before testing cancellation, so a
 startup failure cannot pass for a successful recovery.
 
-The [installed app suites](../../../source/distribution/lab/omega-harnesses/README.md)
+The [installed app suites](../../architecture/distribution/labs/apps.md#installed-app-scenarios)
 use the same approach. One boot runs Colors, Notes and Background against
 controlled services. A separate boot lets the same parent launch Chooser
 six times with different directory replies. The parent records launch

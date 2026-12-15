@@ -98,7 +98,7 @@ independently of service selection.
 
 Exactly 64 unmapped bytes follow the initialized read-only region. The
 first 32 carry an optional `CTHICO01` and the final 32 an optional
-`CTHTIT01` in the [catalogue format](../../../source/distribution/applications/chooser/RESOURCES.md).
+`CTHTIT01` in the [catalogue format](../../architecture/distribution/apps/chooser.md#launcher-presentation-records).
 Producers zero absent slots. Malformed decorations confer no authority
 and can be ignored. A file must end there. A kernel code object can
 also have exactly the final page's allocation padding. The decoder

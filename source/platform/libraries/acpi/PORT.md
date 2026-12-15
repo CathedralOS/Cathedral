@@ -175,7 +175,7 @@ pending. No count implies full AML compatibility.
 The [UEFI adapter](../../../kernel/boot/uefi/firmware/acpi/q35_tables.omg)
 uses the [fixed table package](tables/build.omg) for fixed ACPI data and bounded physical copies.
 Keep this package independent of AML. The separate
-[userspace driver](../../drivers/firmware/acpi/README.md) imports the Q35
+[userspace driver](../../../../wiki/architecture/platform/firmware.md#optional-acpi-compatibility-driver) imports the Q35
 resolver to evaluate the copied DSDT and report the observed GSI.
 
 ## Pin, licensing and exceptions

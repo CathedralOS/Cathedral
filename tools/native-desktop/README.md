@@ -204,7 +204,7 @@ at the picker regardless of the last destination.
 ## Choose a program
 
 Each Chooser receives just its local directory. The directory exposes
-read-only [presentation records](../../source/distribution/applications/chooser/RESOURCES.md)
+read-only [presentation records](../../wiki/architecture/distribution/apps/chooser.md#launcher-presentation-records)
 for the programs it offers. F9, F10 and F11 hit the same displayed cells as
 the mouse. Starting an idle desktop acquires no Colors or Notes endpoints.
 
@@ -252,7 +252,7 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
    For a pin, right-click and choose **Remove**. For a file, select
    **Documents** in Files, find it in its folder and press Delete.
 
-New profiles created with the [staged desktop](STOCK.md) have [Folio](../../source/distribution/applications/folio/README.md) in the first install slot. Existing profiles can install `build/apps/Folio.cxe` with **Insert**. Launch it from the bar for a small
+New profiles created with the [staged desktop](STOCK.md) have [Folio](../../wiki/architecture/distribution/apps/folio.md#folio) in the first install slot. Existing profiles can install `build/apps/Folio.cxe` with **Insert**. Launch it from the bar for a small
 file editor that runs as an independent CXE. Save two files and press F4
 to browse them. Each Matrix has its own copy and private volume. Removing
 the app deletes that volume.
@@ -405,7 +405,7 @@ The host keeps its own shortcuts and controls so you can always return.
 Changing either switch cancels any Files or shared editor request
 awaiting approval in this Matrix and its descendants. Restoring the
 switch does not approve an old operation. The draft survives and a
-fresh Save makes a [new request](../../source/distribution/desktop/documents/README.md#one-use-requests).
+fresh Save makes a [new request](../../wiki/architecture/distribution/documents.md#one-use-requests).
 
 Close the restricted level to retire its switches or toggle them back
 at the level that set them. The switches are temporary, including in

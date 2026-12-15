@@ -34,7 +34,7 @@ profile that needs no AML can omit the program entirely.
   unsupported optional features isolated and preserve the native boot path.
   Do not retry in the kernel or broaden authority for compatibility.
 
-The [Q35 example](../../../source/platform/drivers/firmware/acpi/README.md)
+The [Q35 example](../../architecture/platform/firmware.md#optional-acpi-compatibility-driver)
 uses a read-only snapshot and returns an interrupt number as an observation.
 
 ## Resolving AML compatibility questions

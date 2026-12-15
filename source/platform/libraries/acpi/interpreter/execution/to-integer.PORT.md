@@ -11,7 +11,7 @@ This modified composition maps `src/aml/mod.rs:2057 do_to_integer` at rust-osdev
 `0x99` in `operator_specs.omg`, and retirement dispatch in `retire.omg`. Upstream
 copyright 2018 Isaac Woods and MIT OR Apache-2.0 notices remain in
 [THIRD_PARTY_NOTICES](../../../../../../THIRD_PARTY_NOTICES.md). The
-[library charter](../../../CHARTER.md) and
+[library charter](../../../../../../wiki/architecture/platform/index.md#library-authority) and
 [porting policy](../../../../../../wiki/architecture/prior_art_and_hardware_facts.md)
 apply. This adds no hardware, region-handler, firmware or boot authority.
 

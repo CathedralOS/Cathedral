@@ -113,12 +113,12 @@ The [firmware decision](wiki/spec/boot/firmware_compatibility.md) keeps AML
 execution out of kernel and bootstrap. The kernel's only ACPI library edge
 is the [table reader](source/platform/libraries/acpi/tables/build.omg).
 Source layout rejects interpreter imports from either side of that edge.
-Version 6 of the [handoff](source/kernel/boot/uefi/handoff/README.md) binds
+Version 6 of the [handoff](wiki/architecture/kernel/boot.md#retained-boot-record) binds
 a bounded table copy to the observed PCI endpoint. The EDU profile checks
 all eight candidate links and restores register liveness independently.
 
 The [EDU supervisor](source/distribution/lab/edu/native/main.omg) runs the
-same [driver](source/platform/drivers/firmware/acpi/README.md) without and
+same [driver](wiki/architecture/platform/firmware.md#optional-acpi-compatibility-driver) without and
 with the snapshot grant before the IPC tests. The driver drops the grant
 before interpreting the original Q35 methods. Its answer is diagnostic.
 There is no route installation, Operation Region provider or general AML
@@ -157,8 +157,8 @@ EDU also passed again with the harness rebuilt after the CINE merge.
 
 ### 2026-12-13 — Boot Matrix and user session
 
-[Boot Matrix](source/distribution/matrix/boot/README.md) is the initial
-program and owns supervision. [User session](source/distribution/desktop/session/README.md)
+[Boot Matrix](wiki/architecture/distribution/session.md#boot-matrix) is the initial
+program and owns supervision. [User session](wiki/architecture/distribution/session.md#user-session)
 is a separate child using the Matrix event loop with a fixed two-slot policy.
 The selected user's installed Matrix still owns desktop layout. See the
 [decision](wiki/spec/human_surface/compositor_and_seat.md#boot-matrix-and-session-failure).
@@ -281,10 +281,10 @@ diagnostic. No new full-system boot is claimed here.
 
 ### Chooser island and app resources
 
-The [launcher](source/distribution/applications/chooser/README.md) now
+The [launcher](wiki/architecture/distribution/apps/chooser.md#chooser-omega-login-picker-and-desktop-taskbar) now
 centers a compact strip in each granted bar. Apps reopens the scoped list.
 The owner decides whether to start another instance. Select and ordinary
-close use the ticket drawn on the bar. [Presentation records](source/distribution/applications/chooser/RESOURCES.md)
+close use the ticket drawn on the bar. [Presentation records](wiki/architecture/distribution/apps/chooser.md#launcher-presentation-records)
 are optional and bounded. The packager can add a small bitmap or shapes
 before the existing title. Chooser never runs the target to obtain these.
 
@@ -657,7 +657,7 @@ No KVM device, WHPX or audio device was available for this run.
 [Launch policy](wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
 permits a contained virtual kernel. The installed implementation supports
 composing a monotonic offset and redirecting writes to an IPC sender.
-The [upstream Matrix profile](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
+The [upstream Matrix profile](wiki/architecture/distribution/labs/tasks.md#one-boot-for-several-scenarios)
 tests grant reuse across launches. General syscall delegation and an
 isolated foreign host for independently built programs remain open.
 
@@ -720,9 +720,9 @@ The complete compiler and LLVM build ran on Linux only.
 
 #### Interactive desktop and shared applications
 
-**Current baseline.** [Files](source/distribution/applications/files/README.md)
-and [Folio](source/distribution/applications/folio/README.md) use
-[role-bound catalogues and document requests](source/distribution/desktop/documents/README.md).
+**Current baseline.** [Files](wiki/architecture/distribution/apps/files.md#files)
+and [Folio](wiki/architecture/distribution/apps/folio.md#folio) use
+[role-bound catalogues and document requests](wiki/architecture/distribution/documents.md#files-and-shared-documents).
 An owner supplies a metadata view to one Files client and mediates
 sibling launches. One edit invitation supplies a bounded NTS1 copy.
 Publishing requires a fresh decision against the original revision.
@@ -748,14 +748,14 @@ shows reserved KiB. CINE preallocates backing in the host process.
 Its task limit is separate from the installed guest's three positions.
 
 Both owners share the [one-use request
-lifecycle](source/distribution/desktop/documents/README.md#one-use-requests).
+lifecycle](wiki/architecture/distribution/documents.md#one-use-requests).
 Files and editing clients can withdraw their own request before the
 owner redeems it. Changing keyboard or write grants in CINE cancels
 unapproved requests throughout the affected branch. Restoring the
 grant does not revive an earlier approval.
 
 Open Apps in the active Matrix and press T or S
-for [Tile or Single](source/distribution/matrix/service/children/workspace/README.md).
+for [Tile or Single](wiki/history/matrix/workspace.md#stock-workspace-selection-and-windows).
 Chooser sends a layout intent through the existing owner connection.
 The Matrix assigns the rectangles and focus, without changing saved
 settings. QEMU reflows up to three occupied slots, including a running
@@ -774,10 +774,10 @@ signature or migration is implied. [Open copy](tools/native-desktop/UTILITIES.md
 offers a single published Notes revision to a closed app. Folio accepts
 it into a new draft. Its drag selection, replacement and eight undo levels
 use [Omega UI](source/distribution/libraries/omega-ui/README.md). The
-[Controls demo](source/distribution/applications/omega-ui/README.md)
+[Controls demo](wiki/architecture/distribution/apps/examples.md#omega-ui-demo-application)
 runs as an independent CXE in CINE with Interaction alone.
 
-On the [installed desktop](source/distribution/matrix/process/children/browser/README.md),
+On the [installed desktop](wiki/architecture/distribution/workspace.md#files-and-named-documents-in-the-installed-matrix),
 open Apps and press F. The owner resolves Browser/Files and Browser/Folio
 from its template. Files discovers launchable objects at the current
 realm root and inside the optional Applications folder. Applications/Folio
@@ -818,7 +818,7 @@ the normal deadlines.
 
 **Earlier verification for Files and window placement.** On Linux, Omega
 `a2c7dfc721a` passed the Files model, Matrix policy, CINE Files,
-Folio and [Jot](source/distribution/applications/notes/editor-native/README.md)
+Folio and [Jot](wiki/architecture/distribution/apps/notes.md#jot)
 fixtures and desktop suites (50 linked and 70 staged checks). Coverage
 includes replacing Files, launching the same image without a role,
 withdrawing permission before approval, declining and retrying a save,
@@ -868,7 +868,7 @@ the update picker and input focus on native Windows and measure
 interaction latency independently of interpreter CPU checks.
 The Store and external agent services remain deferred.
 
-The [Chooser bar](source/distribution/applications/chooser/README.md)
+The [Chooser bar](wiki/architecture/distribution/apps/chooser.md#chooser-omega-login-picker-and-desktop-taskbar)
 uses icons in both compact and expanded views. Each Matrix centers Ask
 in its own rectangle. The grid opens Apps and the sliders open the
 layout editor. On Windows, the tools to the right are Files, Tasks,
@@ -933,7 +933,7 @@ enlarged toolbar. Staged Notes and Folio displayed side by side, retained
 different scales across a nested visit and closed without a prompt after
 saving. This change affects the CINE client area only.
 
-[Folio](source/distribution/applications/folio/README.md) is an independent
+[Folio](wiki/architecture/distribution/apps/folio.md#folio) is an independent
 CXE with a private eight-file directory. Its [CINE check](tools/hosted-folio/README.md)
 exercises save, reopen, failed publication, withheld storage and the pixels
 of an empty row. Notes and Folio share the [desktop typeface](source/distribution/libraries/typography).
@@ -1171,14 +1171,14 @@ mid-build edit prevented publication of a new Chooser record. The harness,
 packager and kernel tool self-tests passed with Omega `a2c7dfc721a`.
 QEMU TCG smoke passed and both kernel input records stayed byte-identical.
 
-The [installed app scenarios](source/distribution/lab/omega-harnesses/README.md)
+The [installed app scenarios](wiki/architecture/distribution/labs/apps.md#installed-app-scenarios)
 run Colors twice, Notes three times and Background five times in one
 `omega-apps-test` boot. The fixtures admit the shipping processes through
 their Matrix connectors and require collection and budget recovery after
 every case. The earlier seven-case QEMU TCG run took 24.90 s warm.
 The harness requires all three app markers in order before the clean exit.
 
-[`omega-chooser-test`](source/distribution/lab/omega-harnesses/README.md#chooser-catalogue)
+[`omega-chooser-test`](wiki/architecture/distribution/labs/apps.md#chooser-catalogue)
 runs six picker cases in one guest. Adding a fourth pair to the shared
 profile failed startup planning because eight launches exceed the seven
 grant limit. The separate fixture uses one launch. A 51-row page led to
@@ -1248,7 +1248,7 @@ On #908 the restored suite passed twice with Omega `a2c7dfc721a` on
 QEMU TCG, taking 64.26 s with the fixture rebuild and 20.44 s warm.
 The four hosted suites passed with verified native builds.
 
-[Independent fixture packages](source/distribution/lab/omega-harnesses/README.md#rebuilding-one-fixture)
+[Independent fixture packages](wiki/architecture/distribution/labs/apps.md#rebuilding-one-fixture)
 reduced the same Colors rebuild and guest run to 43.44 s. The stale
 revision still failed at step 39. The Notes receipt stayed byte-identical
 with its original timestamp through both edits. In a disposable copy,
@@ -1258,7 +1258,7 @@ both apps unchanged. The other six fixture libraries compiled for Linux
 x86-64. Their guest scenarios were not run. Format checks and source
 layout passed with 824 Omega edges and zero Rust edges.
 
-The [Notes readback cases](source/distribution/lab/omega-harnesses/README.md#notes-readback)
+The [Notes readback cases](wiki/architecture/distribution/labs/apps.md#notes-readback)
 require a fresh lookup after new bytes arrive under a stale revision.
 The host loses a create reply. The installed app gets an I/O error on
 a 240-byte update. Only the matching revision clears the error and the
@@ -1289,7 +1289,7 @@ boots. Runner self-tests and standalone checks covered a matching pixel,
 wrong pixels with and without PNG output, a malformed operation, a
 missing font and a truncated scanout.
 
-The [supervisor](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
+The [supervisor](wiki/architecture/distribution/labs/tasks.md#one-boot-for-several-scenarios)
 runs four successive parents in `omega-matrix-upstream-test`. A compact
 Matrix with no keyboard grant and a one-surface limit runs between two
 standard cases. Before the final standard case, the [stall fixture](source/distribution/lab/matrix-composition/driver/process/stall.omg)
@@ -1320,7 +1320,7 @@ profiles reached their final markers in 13.76 s and 17.08 s from launch.
 Formatting, boundary and layout checks (833 Omega edges, zero Rust),
 harness and runner self-tests and QEMU smoke passed.
 
-Before adding the compact case, the [nested guest test](source/distribution/lab/matrix-composition/README.md#testing-in-one-boot)
+Before adding the compact case, the [nested guest test](wiki/architecture/distribution/labs/matrix.md#testing-in-one-boot)
 retried five retired handles after each of six replacements per boot. The
 parent must receive `BAD_HANDLE` for each and still reach the new child.
 With Omega `a2c7dfc721a`, QEMU 8.2.2 TCG and OVMF, `omega-matrix-test`
@@ -1726,7 +1726,7 @@ executable and saved Colors. The updated user launched Tone after a cold
 boot and produced a 375 Hz stereo recording. A repeat install preserved every
 object head. A private Matrix received no named addition. An old named Nested
 program with no previous manifest stayed pinned under the
-[existing upgrade rules](source/distribution/migrations/README.md).
+[existing upgrade rules](wiki/architecture/distribution/installation.md#existing-desktop-upgrades).
 
 The complete capture composition required 4,197,719 retained bytes, 3,415 beyond
 the old 4 MiB root quota. The installer correctly refused it before publishing
@@ -2515,7 +2515,7 @@ still unexplained; this API addition does not claim to fix it.
 
 ### Construction cancellation
 
-The new [construction lab](source/distribution/lab/matrix-construction/README.md)
+The new [construction lab](wiki/architecture/distribution/labs/matrix.md#stock-matrix-construction-observation)
 uses the real Omega stock matrix with a one-second observation window around
 ordinary child construction. Its explicit entry calls the same process body;
 normal startup supplies zero. The hold is a leaf beside construction, not a new
@@ -5534,8 +5534,8 @@ qualification remain separate work.
 Background now runs without the Rust application host in the normal desktop.
 The steps below record its qualification: an independently compiled Omega process linked
 with a small native assembly adapter, running under the unchanged Rust kernel.
-Start at [the platform runtime](source/platform/libraries/user-runtime/README.md)
-and [the executable witness](source/distribution/lab/user-entry/README.md).
+Start at [the platform runtime](wiki/architecture/platform/runtime.md#omega-process-runtime)
+and [the executable witness](wiki/architecture/distribution/labs/tasks.md#standalone-omega-process-witness).
 Omega owns environment decoding, channel use/cleanup and wrapping deadline
 handling. The assembly owns only process arrival/return, the `INT 0x80` leaves
 and page-contained native buffer staging. No Rust code is linked into this guest.
@@ -6104,7 +6104,7 @@ session no longer stages internal decisions through a 128-word scratch array.
 `chooser/policy/` retains the Rust policy responsibility split; `chooser/app/`
 owns the session, settings and rendering. Both temporary native entrances now
 live under `chooser/bridge/`, with the Rust probe packet codec in `bridge/policy/`.
-Start at [the chooser map](source/distribution/applications/chooser/README.md).
+Start at [the chooser map](wiki/architecture/distribution/apps/chooser.md#chooser-omega-login-picker-and-desktop-taskbar).
 
 Chooser cleanup verification: full `cargo test --locked`, including 20 compiled
 chooser tests and 97 matrix tests, passed on producer `e8bebc16d5883`.
@@ -9724,7 +9724,7 @@ intermittent partial-key observation. No new owner decision was needed.
 Implementation update 2026-10-25: **ordinary launch activation yields and
 publication is local**, over `4a191eff`. Artifact directory stamps below are UTC.
 
-Start at [the launch boundary guide](source/distribution/matrix/service/children/launch/README.md),
+Start at [the launch boundary guide](wiki/history/matrix/launch.md#stored-program-launch-workflow),
 then [launch/scene.rs](source-rs/distribution/matrix/service/children/launch/scene.rs)
 for task/ticket custody and
 [parent/scene/scene.rs](source-rs/distribution/matrix/service/parent/scene/scene.rs)
@@ -9854,7 +9854,7 @@ this milestone is not a latency-bound or complete input-loss fix.
 Implementation update 2026-10-24: **ordinary launch storage binding yields to
 the service loop**, over `4c884a94`. Artifact directory stamps below are UTC.
 
-Start at [the launch boundary guide](source/distribution/matrix/service/children/launch/README.md),
+Start at [the launch boundary guide](wiki/history/matrix/launch.md#stored-program-launch-workflow),
 then [launch/binding.rs](source-rs/distribution/matrix/service/children/launch/binding.rs)
 and [storage/binding.rs](source-rs/distribution/matrix/service/parent/storage/binding.rs).
 Omega's existing Bind command now starts a nonblocking upstream refresh. Rust
@@ -9925,7 +9925,7 @@ Implementation update 2026-10-24: **ordinary stored-program launch orchestration
 executes in Omega**, over `35537b05`. Artifact directory stamps below are UTC.
 
 Start at [the Omega launch entrance](source/distribution/matrix/service/children/launch/main.omg)
-and its [boundary guide](source/distribution/matrix/service/children/launch/README.md). The F5 path
+and its [boundary guide](wiki/history/matrix/launch.md#stored-program-launch-workflow). The F5 path
 for app/user-matrix launches issues read, retire-picker, admit, bind, place,
 activate, publish and finish commands through Omega. Partial failure issues task
 rollback and, when needed, picker recovery. Rust dispatches those commands from
@@ -9997,7 +9997,7 @@ Implementation update 2026-10-24: **launcher recovery is a ticketed asynchronous
 Omega workflow**, over `8394d522`. Artifact directory stamps below are UTC.
 
 Start at [the recovery entrance](source/distribution/matrix/service/children/recovery/main.omg)
-and its [host boundary guide](source/distribution/matrix/service/children/recovery/README.md).
+and its [host boundary guide](wiki/history/matrix/startup.md#asynchronous-launcher-recovery).
 Omega emits read/admission commands once, waits for matching completions and
 chooses fallback or cancellation. Rust retains authenticated request custody,
 actual IPC, sealed images, task admission and teardown. The storage exchange now
@@ -10056,7 +10056,7 @@ The earlier intermittent partial-key observation remains open.
 Implementation update 2026-10-24: **local picker/background startup recovery
 executes in Omega**, over `7e8c585f`. Artifact directory stamps below are UTC.
 
-Start at [the stock Omega matrix guide](source/distribution/matrix/README.md), then
+Start at [the stock Omega matrix guide](wiki/architecture/distribution/index.md#matrix-programs), then
 [startup/main.omg](source/distribution/matrix/service/children/startup/main.omg). Omega owns picker
 attempts/pending work, selection-error display and background pending/spent state.
 The Rust lifetime handler now dispatches its decisions. Local picker failures get
@@ -10119,7 +10119,7 @@ intermittent partial-key observation remains open.
 Implementation update 2026-10-24: **stock launcher recovery decisions execute
 in Omega**, over `029f3a43`. Artifact directory stamps below are UTC.
 
-Start at [the stock Omega matrix guide](source/distribution/matrix/README.md), then
+Start at [the stock Omega matrix guide](wiki/architecture/distribution/index.md#matrix-programs), then
 [recovery/main.omg](source/distribution/matrix/service/children/recovery/main.omg). The existing
 single native export now dispatches configuration, close/loss and recovery.
 Omega owns the opaque retry phase and the wait/cancel/read/admit/fallback actions.
@@ -10171,7 +10171,7 @@ independent matrix lab's synchronous parent adapter into the desktop event loop.
 Implementation update 2026-10-24: **normal F5 close/loss decisions execute in
 Omega**, over `ce2e94f9`. Artifact directory stamps below are UTC.
 
-Start at [the stock Omega matrix guide](source/distribution/matrix/README.md).
+Start at [the stock Omega matrix guide](wiki/architecture/distribution/index.md#matrix-programs).
 The shared native export now dispatches configuration/placement and
 [lifecycle policy](source/distribution/matrix/service/children/control/main.omg). The former
 `configuration-native` consumer is now `native`; configuration is a plain package
@@ -10301,7 +10301,7 @@ This is opt-in diagnostic output, not a new input protocol or global identity.
 The prior `deep` -> `de` occurrence remains unexplained: it did not recur in either
 full replay. The new records expose transport receipt, not app-side acceptance.
 
-The [shared distribution configuration](source/distribution/matrix/service/children/configuration/README.md)
+The [shared distribution configuration](wiki/history/matrix/workspace.md#stock-matrix-configuration)
 now owns the Omega CTHMAT codec and checked bottom-bar placement. The chooser
 imports it instead of owning a private copy. Stock matrix startup and authorized
 live layout execute its compiled export through
@@ -10322,7 +10322,7 @@ attempt used the heavily populated traced nested disk and correctly refused an
 upgrade above its root quota; the successful run used the documented one-user
 fixture. No quota was raised or user data removed. No kernel mechanism changed.
 
-The [independent three-peer Omega matrix](source/distribution/lab/matrix-composition/README.md)
+The [independent three-peer Omega matrix](wiki/architecture/distribution/labs/matrix.md#independent-omega-matrix)
 also runs the unchanged live IPC isolation/supervision proof. Omega selects
 admission, per-child service grants, placement, request dispatch and lifecycle.
 Its private lab adapter executes the existing World/server/admission mechanisms,
@@ -10356,7 +10356,7 @@ No owner semantic decision blocks these engineering steps.
 
 Implementation update 2026-10-24: **installed chooser session moved to Omega**,
 over `95163d36`. Normal F5's login picker and desktop taskbar now run the
-[complete Omega chooser](source/distribution/applications/chooser/README.md),
+[complete Omega chooser](wiki/architecture/distribution/apps/chooser.md#chooser-omega-login-picker-and-desktop-taskbar),
 alongside Omega Notes and Colors. Omega owns service acquisition sequencing,
 realm listing, per-channel pointer edges, task selection/close, settings draft
 and save reconciliation, force-stop confirmation, surfaces and rasterization.
@@ -10437,7 +10437,7 @@ next migration milestone. No owner decision blocks this work.
 Implementation update 2026-10-24: **installed Notes behavior moved to Omega**,
 over `442da2eb` (including the prior Colors migration `9e6785ff`). Normal F5,
 Split and nested desktops now run
-[Omega Notes](source/distribution/applications/notes/README.md), alongside Omega
+[Omega Notes](wiki/architecture/distribution/apps/notes.md#notes-in-omega), alongside Omega
 Colors. Its Rust entry declares imports and enters the shared platform host.
 Omega owns bounded document edits, `NTS1` validation, save/reload/copy and uncertain
 write reconciliation, close/loss decisions, per-group cursor preference, retained
@@ -10519,7 +10519,7 @@ attempting to port the whole matrix at once.
 Implementation update 2026-10-24: **installed Colors behavior moved to Omega**,
 over `c2f1421b`. Normal F5 and nested desktops install the same Colors executable;
 its app logic now starts at
-[Omega Colors](source/distribution/applications/colors/README.md). Omega owns
+[Omega Colors](wiki/architecture/distribution/apps/desktop.md#colors-in-omega). Omega owns
 service requests, input decisions, `MC01` persistence/reconciliation, local
 surface publication and close/loss policy. Rust retains the import record,
 executable entry and a reusable
@@ -12372,7 +12372,7 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   [Guest translation checks](tools/edu-register-canary/README.md#kernel-translation-of-the-selected-register-page).
   The boot record also carries the firmware's UC MMIO intervals.
   After switching CR3 the kernel requires an interval covering the entire
-  selected register page in the EDU test. [Boot record](source/kernel/boot/uefi/handoff/README.md).
+  selected register page in the EDU test. [Boot record](wiki/architecture/kernel/boot.md#retained-boot-record).
   The former version 5 handoff matched the firmware device, function and pin against
   post-exit PCI discovery. Five full-kernel IPC boots covered GSI 16 at 19.0,
   GSI 20 at 18.0 and 18.1, absence and duplicate devices.
@@ -12445,7 +12445,7 @@ guest forced a 56-tick pause after observing BSY during WRITE completion.
 The old order retired storage during user creation. The revised order
 completed the same operation and all 43 fresh-boot desktop steps. Both
 guests used an 80-write-IOPS disk. The ordinary revised driver passed 43
-fresh and 39 cold steps. [Driver and test details](source/platform/drivers/ata-pio/README.md#deadline-sampling)
+fresh and 39 cold steps. [Driver and test details](wiki/architecture/platform/storage.md#deadline-sampling)
 
 The historical ATA timeout is recorded in the implementation map and remains
 undiagnosed. Retain logs and distinguish a reproduced transport failure from a

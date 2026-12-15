@@ -186,7 +186,7 @@ is silently redefined by this slice.
 
 ## Cathedral integration and authority
 
-The [contracts charter](../CHARTER.md) owns raw ABI. The
+The [contracts charter](../../../wiki/history/kernel/charters.md#early-contract-scope) owns raw ABI. The
 [entry handoff](../../../wiki/spec/boot/uefi_entry_handoff.md) and
 [boot-services transition](../../../wiki/spec/boot/uefi_boot_services.md) own
 Cathedral policy. A raw address, memory descriptor or successful parsing result
