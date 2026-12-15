@@ -19,7 +19,7 @@ copyright 2018 Isaac Woods, MIT OR Apache-2.0. The existing
 [inventory](inventory.json), [notices](../../../../../THIRD_PARTY_NOTICES.md) and
 [licenses](../../../../../licenses/rust-osdev/acpi) retain the source mapping.
 `write.omg` and `model.omg` contain the modified algorithm and result shape;
-the new [fixture directory](../../../../../tools/ports/acpi/field-write-chunks/README.md)
+the new [fixture directory](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/field-write-chunks/README.md)
 contains original host vectors and authored Omega assertions.
 
 ## Contract

@@ -63,8 +63,8 @@ Every final nonzero word and retirement callback sequence is compared. Generated
 Omega fixtures check each actual cursor/plan step and separate fixtures exercise
 resume chains and checked errors. Each fixture has a body-mutating negative
 control that must compute failure 1. These are semantic checks, not native ABI
-or live hardware evidence. See the tools [README](../../../../tools/ports/x86_64-recursive-cleanup/README.md)
-and [verification record](../../../../tools/ports/x86_64-recursive-cleanup/verification.json).
+or live hardware evidence. See the tools [README](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-recursive-cleanup/README.md)
+and [verification record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-recursive-cleanup/verification.json).
 
 The u64MAX regression initially failed because the current evaluator misclassified
 a direct record-field ordered comparison. The skip helper now stages its budget

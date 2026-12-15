@@ -261,10 +261,10 @@ by invented fixed argument lists.
 
 ## Language boundary, engineering work and source drift
 
-Read together with Omega [layouts](../../../../Omega/wiki/spec/layouts/plans.md),
-[boundary shapes](../../../../Omega/wiki/spec/build/boundary_shapes.md),
-[calling plans](../../../../Omega/wiki/spec/build/calling_plans.md), and
-[foreign storage](../../../../Omega/wiki/spec/build/foreign_storage.md).
+Read together with Omega [layouts](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/layouts/plans.md),
+[boundary shapes](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/build/boundary_shapes.md),
+[calling plans](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/build/calling_plans.md), and
+[foreign storage](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/build/foreign_storage.md).
 
 1. **Actual implementation gap: named calling-policy evidence.** The specified
    surface is `Calling<C, Policy>`, but Omega's

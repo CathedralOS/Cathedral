@@ -2,7 +2,7 @@
 
 Status: **tested**. All 22 Omega fixtures (3,139 assertions), 22 body mutations
 and 3,131 Rust numeric witnesses pass; the source check passes 14 files.
-[Verification record](../../../../tools/ports/x86_64-mapper-topology/verification.json)
+[Verification record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-mapper-topology/verification.json)
 binds the selected source closure, compiler and every fixture.
 
 This slice implements the `offset-address`, `recursive-coordinates` and `recursive-constructor` families identified by `remaining-pure.RECONCILIATION.md`. It reuses the accepted address, page/frame, index and page-entry helpers. Numeric results grant no raw pointer, recursive table reference, hierarchy access or mapping custody. No existing production import is changed.

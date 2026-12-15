@@ -49,7 +49,7 @@ are outside that precondition. As in existing retirement helpers, a successful
 write is not rolled back if an invalid caller Frame subsequently rejects result
 contribution. Earlier AML statements are not rolled back by conversion failure.
 
-The [fixtures](../../../../../../tools/ports/acpi/interpreter/to-integer-execution/README.md)
+The [fixtures](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/to-integer-execution/README.md)
 use actual loader/Program/executor bodies and full-state retirement comparators.
 Historical public comparison evidence remains in
 `tools/ports/acpi/aml/object-conversions/reference-verification.json`: 72 public
@@ -58,7 +58,7 @@ The latter use Null targets. They document width, empty-input, lexical and
 overflow differences; they do not attest named target replacement. No new public
 Rust run, constant evaluation, native execution or hardware result is claimed.
 
-Later [canonical interaction verification](../../../../../../tools/ports/acpi/interpreter/component-integration/README.md)
+Later [canonical interaction verification](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/component-integration/README.md)
 passes 14 pairs across both Integer widths with ObjectType and normal Fields
 installed. The suite checks target type replacement, Field-target rejection,
 Owned Local sources and seeded RefOf/Index argument redirection. The original

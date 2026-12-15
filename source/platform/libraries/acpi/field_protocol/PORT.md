@@ -13,7 +13,7 @@ the direct AML dependency and receipt source enumeration, with no protocol
 algorithm or arithmetic-vector changes. This is a partial ACPI-005 component,
 outside production roots.
 The new migration receipt is
-[retained separately](../../../../../tools/ports/acpi/field-protocol/owner-migration-verification.json).
+[retained separately](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/field-protocol/owner-migration-verification.json).
 It plans logical operations, without executing AML, moving payload bytes,
 installing namespace objects, acquiring locks or invoking a hardware provider.
 
@@ -28,7 +28,7 @@ MIT OR Apache-2.0, with retained notices in
 [`licenses/rust-osdev/acpi/`](../../../../../licenses/rust-osdev/acpi).
 `model.omg` and `protocol.omg` are modified detached decompositions; `build.omg`
 defines the isolated package. Original host fixtures live in
-[`tools/ports/acpi/field-protocol`](../../../../../tools/ports/acpi/field-protocol).
+[`tools/ports/acpi/field-protocol`](https://github.com/CathedralOS/Cathedral/tree/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/field-protocol).
 
 The primary rules are ACPI 6.6
 [BankField, §19.6.7](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#bankfield-declare-bank-data-field),

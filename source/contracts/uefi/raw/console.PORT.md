@@ -35,7 +35,7 @@ See [third-party notices](../../../../THIRD_PARTY_NOTICES.md) and the
 583 lexical anchors: 567 translated, 15 blocked runtime tails, one upstream
 compile-time assertion replaced by vectors. Compact generated macro bodies have
 several constants on one line; the supplementary
-[schema](../../../../tools/ports/uefi-console/schema.json), generated source and
+[schema](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/uefi-console/schema.json), generated source and
 733 vectors cover their individual declarations/values. Inventory tooling is
 lexical; it does not expand Rust derive macros.
 
@@ -84,7 +84,7 @@ methods, but no upstream `#[test]` cases. Host probes preserve the assertion and
 all other geometry; two authored Rust tests exhaust every 16-bit length encoding
 and check the upstream zero graphics constructor.
 
-[fixtures.omg](../../../../tools/ports/uefi-console/fixtures.omg) retains the
+[fixtures.omg](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/uefi-console/fixtures.omg) retains the
 translated Omega checks, with zero, minimum header, byte-carry and maximum length,
 truncated available storage, and maximum available extent. They are evaluated by the `main.omg` semantic fixture described below.
 Length decoding is total over 16 bits; values below four decode successfully but
@@ -99,7 +99,7 @@ MessagingIscsi, MessagingUri, MessagingDns, MessagingRestService,
 MessagingNvmeOfNamespace, MediaVendor, MediaFilePath, MediaPiwgFirmwareFile,
 MediaPiwgFirmwareVolume and BiosBootSpecBootSpecification.
 
-Omega [layout plans](../../../../../Omega/wiki/spec/layouts/plans.md#placement-vocabulary)
+Omega [layout plans](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/layouts/plans.md#placement-vocabulary)
 leave runtime-stride source forms unspecified. Each current declaration is only
 its fixed prefix; tail offsets remain measured vectors. The missing behavior is
 a typed trailing view whose element count/stride derives from a checked runtime
@@ -182,6 +182,6 @@ Run from repository root:
 | Existing boot canaries/hardware | Not run for this isolated corpus; no production reach changed. |
 
 Rust used: `1.94.0-nightly (f6a07efc8 2026-01-16)`. See the
-[probe README](../../../../tools/ports/uefi-console/README.md) for regeneration,
+[probe README](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/uefi-console/README.md) for regeneration,
 verification scope and required optional checkout. A missing/mismatched checkout
 fails instead of silently passing.

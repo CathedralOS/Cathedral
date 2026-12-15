@@ -25,7 +25,7 @@ Combining `cathedral_uefi` with the independent UEFI physical-entry smoke
 (`tools/boot-harness/firmware-arrival`) also builds to a PE32+ image on Omega
 `f3977b1c` after settling shared dependencies before sibling Builds run.
 
-The [hosted firmware layout test](../../../tools/ports/uefi-firmware-layout)
+The [hosted firmware layout test](https://github.com/CathedralOS/Cathedral/tree/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/uefi-firmware-layout)
 uses the complete firmware package and the bundled system library. A native
 Linux x86-64 executable checked the sizes and alignments of seven source
 carriers and 39 field offsets. These include the four native function slots
@@ -120,7 +120,7 @@ outside this slice and must be inventoried by the later whole-crate slices.
 | `table/boot.rs::MemoryType`, `MemoryAttribute`, `MemoryDescriptor`, two function signatures, BootServices prefix | `boot_services.omg` raw declarations and boundaries | primary-spec facts / original adapters | Every existing tag, field and operation mapped; suffix and missing constants recorded. |
 | No raw upstream equivalent | calling policy, `UefiApplication`, size thresholds, reserved mask, `MapKey`, `FinalMemoryMap` | original policy / adapter | Explicitly not generic upstream translation. |
 
-The [header inventory](../../../tools/ports/fixtures/uefi-header.inventory.json)
+The [header inventory](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/fixtures/uefi-header.inventory.json)
 checks the complete pinned Header file and six mapped declaration/field anchors.
 Run `python3 tools/ports/inventory.py check tools/ports/fixtures/uefi-header.inventory.json
 --checkout reference_code/rust-osdev/uefi-rs --require-transcribed` from the root.
@@ -158,8 +158,8 @@ boot-success comments are not refreshed test evidence.
 
 | Blocker / obligation | Evidence and scope | Work that continues |
 | --- | --- | --- |
-| `omega:named-calling-policy` | Current [calling-plan spec](../../../../Omega/wiki/spec/build/calling_plans.md) requires `Calling<C, Policy>`; [implementation README](../../../../Omega/omega-rust/omega/representations/calling-conventions/README.md) records only `Calling<C>` source vocabulary. No diagnostic run in this documentation slice. | Inert tables, constants, mappings and host vectors. |
-| Pointer backing, access, retention and boot lifetime | [Foreign storage](../../../../Omega/wiki/spec/build/foreign_storage.md) requires authority separately from `address`/`Ptr<T>`. Existing shared console view cannot by itself authorize foreign state mutation. | Document raw signatures; implement checked adapters against established contracts later. This is not itself an unresolved language design. |
+| `omega:named-calling-policy` | Current [calling-plan spec](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/build/calling_plans.md) requires `Calling<C, Policy>`; [implementation README](https://github.com/CathedralOS/Omega/blob/40e8cebe622b814a827c18782ddbb2fd2f3d1e59/omega-rust/omega/representations/calling-conventions/README.md) records only `Calling<C>` source vocabulary. No diagnostic run in this documentation slice. | Inert tables, constants, mappings and host vectors. |
+| Pointer backing, access, retention and boot lifetime | [Foreign storage](https://github.com/CathedralOS/Omega/blob/7c4e09cba19342a2669127454f8bb2636b6c51ec/wiki/spec/build/foreign_storage.md) requires authority separately from `address`/`Ptr<T>`. Existing shared console view cannot by itself authorize foreign state mutation. | Document raw signatures; implement checked adapters against established contracts later. This is not itself an unresolved language design. |
 | Legacy `uefi_x64 machine` and commented use-site `Uefi` layout | Current requirement-owned calling-policy and explicit layout rules differ from legacy source. No current compilation claim. | Source migration and authored fixed layouts are engineering work. |
 
 `PORT-BLOCKED[omega:named-calling-policy]: select an exact named CallingPolicy

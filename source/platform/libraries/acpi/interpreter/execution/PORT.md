@@ -195,7 +195,7 @@ These define encoding and behavior, not ABI or grant authority.
 
 ## Profile, effects and deviations
 
-The supplementary [public Rust interpreter probe](../../../../../../tools/ports/acpi/aml-public-execution/README.md)
+The supplementary [public Rust interpreter probe](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml-public-execution/README.md)
 loads synthetic AML and calls the pinned public evaluator for 49 finite fixture
 cases. Twenty-four agree on successful values and requested namespace effects;
 the remaining records retain corresponding errors and documented differences.
@@ -225,7 +225,7 @@ without Omega native or firmware execution.
 - Frame span comparisons stage start/end/unit as typed scalar locals. A direct
   record-field ordering with a `u64::MAX` start produced the wrong rejection in
   the pinned evaluator; the canonical maximum-start/end cases guard this source
-  form. No Omega source is changed. See the [related minimal comparison probe](../../../../../../tools/ports/acpi/aml/fields/reproduce-field-comparison.py).
+  form. No Omega source is changed. See the [related minimal comparison probe](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/fields/reproduce-field-comparison.py).
 - Integer width, wrapping, bitwise Not, bit positions, shift/BCD failures follow
   the documented helper profile and primary corrections. Divide parses/stores
   remainder first, quotient second, following AML grammar; the pin assigns these
@@ -296,7 +296,7 @@ cross-scope method aliases, original-name replacement/removal, a non-alias `bind
 entry and missing definition observations. The complete retained-package run took
 280.577 seconds after the shared declaration-observation type move. The largest observed evaluator usage was 71,787 units;
 every run reports zero filesystem operation attempts.
-[Retained evidence](../../../../../../tools/ports/acpi/interpreter/execution/verification.json)
+[Retained evidence](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/execution/verification.json)
 binds the historical source/fixture hashes, all selected machine outcomes, the dependency
 lock and exact runner identity. `verify_record.py` verifies this correspondence.
 

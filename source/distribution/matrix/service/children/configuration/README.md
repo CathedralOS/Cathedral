@@ -1,5 +1,8 @@
 # Stock matrix configuration
 
+For live task state and IPC follow the [Matrix process](../../../process/README.md).
+The Rust integration and tests described below are historical port records.
+
 Start at [main.omg](main.omg) for live layout: check authority, reject a busy
 owner, validate the request, then plan placements by role. Its inputs and results
 are named values. [wire.omg](wire.omg) decodes the actual eight-word IPC request;

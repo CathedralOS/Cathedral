@@ -17,7 +17,7 @@ entries, non-boolean required flags, malformed intervals and duplicates refuse.
 Only use the output when `decode` returns true, and only its first `count` entries.
 
 This mirrors the bounded Rust reference's common contract in
-[imports.rs](../../../../source-rs/platform/contracts/imports/imports.rs).
+[imports.rs](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/platform/contracts/imports/imports.rs).
 Known interfaces currently have version 1. Unknown optional interfaces remain
 absent; unknown required interfaces refuse. A composite mask is not an interface
 identity. Duplicate identities and invalid version intervals are malformed.
@@ -38,7 +38,7 @@ also offer playback (contract 32, version 1). A playback grant authorizes stream
 operations on the existing broker connection. Brokered startup may additionally
 offer input production. Capture is available through other hosts. Programs
 without a declaration keep their original two required interfaces. See the
-[stock import policy](../../../distribution/matrix/process/children/launch/imports.omg).
+[stock import policy](../../../distribution/matrix/service/children/launch/imports.omg).
 
 Service record discovery starts at [image.omg](image.omg). `begin_image` and
 `advance_image` request bounded byte spans from one immutable image, then return
@@ -64,7 +64,7 @@ the declaration. The Matrix supplies checked reads from the sealed mapping.
 Its [declaration adapter](../../../distribution/matrix/process/children/declaration.omg)
 unpacks bytes and publishes metadata only after full validation. Discovery does
 not substitute for content validation. Host tests in
-[matrix-policy-test](../../../../tools/omega-user/matrix-policy-test/main.rs)
+[matrix-policy-test](../../../../tools/omega-user/matrix-policy-test/main.omg)
 verify versions, optionality, duplicates, unknown identities, record forms,
 truncation, metadata, ELF boundary failures, and reply sequencing. This is
 implementation evidence for the existing bounded protocol, not a new manifest format.

@@ -68,7 +68,7 @@ all metadata plus 16,384 byte cells. Changed-body controls alter a preserved byt
 Three separate constant pairs check representative backing/value/counter results
 and all 256 backing bytes; exhaustive whole-store checks stay in the checked stage.
 
-The [public Store probe](../../../../../../tools/ports/acpi/aml/buffer-field-store/reference.README.md)
+The [public Store probe](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/buffer-field-store/reference.README.md)
 retains 116 actual pinned Interpreter observations: 82 matching writes, 10 raw
 32-bit Integer-width differences and 24 caught String-source panics with unchanged
 backing. All service callbacks are trapped; each fresh interpreter creates one

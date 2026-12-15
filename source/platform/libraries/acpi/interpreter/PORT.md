@@ -61,7 +61,7 @@ The five crate-authored `object.rs` unit-test scenarios are translated to actual
 Omega calls. Selected buffer/ToBuffer expressions from `to_integer.asl` and
 `to_x.asl`, the value chain from `incdec.asl`, and the returned expression from
 `logical_not.asl` are likewise translated. They do **not** execute the surrounding
-ASL method/namespace harness. [Case metadata](../../../../../tools/ports/acpi/interpreter/cases.json)
+ASL method/namespace harness. [Case metadata](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/cases.json)
 records that distinction individually. Unsupported string parsing and remaining
 ASL scenarios are not reported as passing.
 
@@ -376,7 +376,7 @@ checkpoints passed 43 bytecode and 25 complete-state retirement pairs. General r
 constructors, field evaluation and the wider interpreter remain open; these milestones
 do not complete ACPI-005.
 
-The [canonical interaction suite](../../../../../tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
+The [canonical interaction suite](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
 normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,
 Owned Local sources and seeded RefOf/Index argument redirection. Component

@@ -1,5 +1,8 @@
 # Resource pressure beside a live session
 
+The linked Rust or Python fixtures below are historical. See the
+[current harness](../../../../tools/boot-harness-rs/README.md) for runnable checks.
+
 This opt-in workload exercises kernel resource limits and service progress while
 the [session](SESSION.md) remains interactive. It adds a seventh user process,
 not another scene slot or a privileged input source.
@@ -16,7 +19,7 @@ are under `build/boot-harness-rs/pressure-session-test/`.
 
 ## Workload and custody
 
-[The harness](../../../../tools/boot-harness-rs/run.py) augments the session
+[The harness](https://github.com/CathedralOS/Cathedral/blob/15509b98c3120c22066e465683212dacf09a57c0/tools/boot-harness-rs/run.py) augments the session
 profile with one bounded launch grant and one compositor link. The peer receives
 514 private pages, two reader pages, two notification allowances, a clock and
 separate shared control/data connections. Two private pages fund the mailbox

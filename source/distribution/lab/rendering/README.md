@@ -1,5 +1,8 @@
 # Rendering lease investigation
 
+The linked Rust or Python fixtures below are historical. See the
+[current harness](../../../../tools/boot-harness-rs/README.md) for runnable checks.
+
 This distribution research fixture compares drawing-hierarchy costs separately from
 pixel-write permissions. It does not select Cathedral's production display surface,
 compositor, or component admission model.
@@ -18,7 +21,7 @@ Start at [core/](core/build.omg) for the shared pure-Omega core:
 [guest entrance](process/guest.omg) runs the real page handoff; its
 [bounds probe](process/bounds.omg) compares checked spans against raw same-page stores
 and unmapped page faults. The
-[boot fixture](../../../../source-rs/kernel/boot/uefi/lab/rendering.rs) supplies grants,
+[boot fixture](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/boot/uefi/lab/rendering.rs) supplies grants,
 checks kernel counters, and verifies cleanup. None of these are public platform APIs.
 
 ## Repeat the investigation

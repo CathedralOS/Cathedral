@@ -71,7 +71,7 @@ namespace integration. It does not claim an ObjectType-on-Field bytecode test;
 the later FieldUnit mapping is owned by the canonical query helper.
 
 The actual pinned public interpreter observations in
-[`public/verification.json`](../../../../../../tools/ports/acpi/interpreter/object-type-execution/public/verification.json)
+[`public/verification.json`](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/object-type-execution/public/verification.json)
 cover 37 of the same encoded fixtures, with 27 successful value/state agreements
 and zero forbidden host callbacks. Sixteen cases require direct canonical
 metadata edits and are explicitly omitted from public-API comparison.
@@ -96,13 +96,13 @@ publication are represented. The fixtures reuse the existing generic renderer
 and exhaustive bridge comparator, rather than a second behavioral model.
 
 Source-bound checked results and reproduction commands live in
-[`object-type-execution`](../../../../../../tools/ports/acpi/interpreter/object-type-execution/README.md).
+[`object-type-execution`](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/object-type-execution/README.md).
 Receipt snapshots belong to the exact recorded source, including their isolated
 base; later integration requires a new run before claiming current-source
 verification. Omega native ABI, firmware, hardware and production integration
 are not exercised.
 
-Later [canonical interaction verification](../../../../../../tools/ports/acpi/interpreter/component-integration/README.md)
+Later [canonical interaction verification](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/component-integration/README.md)
 passes 14 pairs across both Integer widths with normal Field and ToInteger
 installed. Those cases include Field ObjectType 5 without region access and
 Integer type inspection after named String/Buffer conversion. The 65 original

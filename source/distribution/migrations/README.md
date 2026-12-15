@@ -2,7 +2,7 @@
 
 The stock [profile](../profile.json) explicitly selects `label_migration`.
 The harness installs the current template, then calls the host storage lab's
-[label upgrade](../../../tools/storage-lab/engines/volume/labels.rs). F5 and the
+[label upgrade](../../../tools/storage-lab/ops_install.omg). F5 and the
 desktop test use this same path. This is a bounded distribution compatibility
 step, not a generic package updater or a new filesystem naming model.
 
@@ -45,7 +45,7 @@ executables so old users can implement the new startup request. Exact retained
 template history or explicitly verified legacy digests are required; custom
 matrix programs are never identified merely by their location or title.
 
-After program upgrades, [hierarchy migration](../../../tools/storage-lab/engines/volume/hierarchy.rs)
+After program upgrades, [hierarchy migration](../../../tools/storage-lab/ops_install.omg)
 adds names/type indexes and a `Matrix` configuration to the stock template and
 recognized users. It preserves object numbers, saved Notes/Colors, existing
 nonempty metadata and existing configurations. Changes commit in one transaction
@@ -117,18 +117,18 @@ slots. These are bounded distribution defaults, not executable privileges or a
 new persistent configuration format.
 
 Host tests cover existing-user data/IDs, custom layout, exact program replacement,
-name collisions and idempotence. `labels_upgrade_test.py` verifies a retained
+name collisions and idempotence. The historical `labels_upgrade_test.py` verified a retained
 six-program desktop copy through the actual F5 installer and user boot.
 
 ## Complete F5 installation
 
-F5 now calls [install.rs](../../../tools/storage-lab/engines/volume/install.rs)
+F5 now calls [Installer](../../../tools/storage-lab/ops_install.omg)
 with all programs and migration inputs together. It keeps the saved disk locked,
 saves a content-named `.before-compact-<digest>.raw` backup, and runs the stages
 above on a private host scratch image. Their individual backups are scratch-only;
 the durable recovery point is the full original disk beside the saved image.
 
-[compact.rs](../../../tools/storage-lab/engines/volume/compact.rs) rebuilds and
+[Compaction](../../../tools/storage-lab/ops_install.omg) rebuilds and
 cold-compares every prepared record, refusing a result that exceeds the original
 extent. Only then is it published and verified again. Compaction itself does
 not resize; the explicit legacy growth step precedes it.

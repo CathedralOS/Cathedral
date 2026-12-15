@@ -62,7 +62,7 @@ file: 106 lexical anchors, 64 translated and 42 deliberate omissions, zero
 pending/blocked. Every source byte is hash-bound. This is a lexical audit, not
 macro expansion or proof that a Rust trait API has been reproduced.
 
-The deterministic [fixture generator](../../../../tools/ports/x86_64-arch-gen/addresses_gen.omg)
+The deterministic [fixture generator](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-arch-gen/addresses_gen.omg)
 retains **110 numeric cases**: canonical boundaries, truncation, physical
 limits, alignment, malformed inputs, arithmetic overflow/underflow, all pinned
 forward/backward/distance examples, indices and offsets, and added explicit-mask

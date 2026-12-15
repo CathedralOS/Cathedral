@@ -98,21 +98,21 @@ hashes and exact fixture/build hashes. Each receipt's strict input/result
 verification passes. The earlier broad bridge corpus was not reexecuted.
 
 Commands and exact stage evidence are in the
-[loader fixtures](../../../../../tools/ports/acpi/aml/field-namespace/README.md) and
-[boundary fixtures](../../../../../tools/ports/acpi/aml/field-bindings/README.md).
+[loader fixtures](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/field-namespace/README.md) and
+[boundary fixtures](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/field-bindings/README.md).
 The earlier 38-loader, constant, 20-owner and three-protocol receipts remain
 historical evidence at `24aed04`, whose exact committed inputs are preserved.
 No new constant-evaluator, native or hardware result is implied.
 
 Canonical integration retains the tested source ancestor. The
-[input reconciliation](../../../../../tools/ports/acpi/aml/field-namespace/indirect-integration-reconciliation.json)
+[input reconciliation](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/field-namespace/indirect-integration-reconciliation.json)
 verifies each isolated receipt's inputs against that Git source and lists later
 changes and additional package inputs. The StoreNamed target path is preserved;
 its FieldUnit pattern changes only to the canonical binding payload.
 
 A fresh canonical run of the unchanged six boundary pairs passes after merging
 with named Store, ObjectType and ToInteger (210.575 seconds). The
-[canonical receipt](../../../../../tools/ports/acpi/aml/field-bindings/integrated-verification.json)
+[canonical receipt](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/field-bindings/integrated-verification.json)
 passes exact current-input verification. The 100 loader and three comparator
 pairs remain source-bound to `e74cc3e`; they were not rerun on the combined tree.
 

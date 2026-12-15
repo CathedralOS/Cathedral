@@ -24,7 +24,7 @@ Derivative files preserve MIT OR Apache-2.0 and identify modifications.
 [x86_registers-inventory.json](x86_registers-inventory.json) binds eight source
 files and 345 lexical anchors to the exact revision: 203 translated, 142
 explicitly omitted, zero pending or blocked within this slice. Its supplement
-maps all 31 numeric enum variants; [schema.json](../../../../tools/ports/x86_64-registers/schema.json)
+maps all 31 numeric enum variants; [schema.json](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-registers/schema.json)
 records every flag/MSR declaration and source line. Omitted methods include live
 instructions, Rust traits/formatting and root modules outside this slice; the
 full-crate baseline retains their wider dispositions.
@@ -64,7 +64,7 @@ agreement, not native layout or calling-convention evidence.
 
 ## Translated tests and fixtures
 
-[Fixture tooling](../../../../tools/ports/x86_64-registers/README.md) executes the
+[Fixture tooling](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-registers/README.md) executes the
 actual translated machines through `const TEST_RESULT = test_result()` and a
 required `TEST_RESULT == 0` contract. The positive fixture covers all 31 helpers,
 177 fact comparisons, 64 combinations of debug-register index/condition/size

@@ -119,11 +119,11 @@ confirmed with the freshly built exact Omega revision:
 | `omega:x86-port-widths` | instructions/port.rs u16/u32 read/write primitives | `in` destination requires an exact `u8` writable place for `al`, found `u16`. The otherwise equivalent u8 fixture passes. | Numeric ports/access intentions, all pure values, existing u8 PortIo adapters. |
 | `omega:x86-tlb-instructions` | instructions/tlb.rs::flush | `unknown asm instruction invlpg`; no known contract in current catalog. | Detached TLB commands, PCID/range validation, mapping recipes. |
 
-[Catalog probes](../../../../tools/ports/x86_64/catalog-probes) carry source markers
+[Catalog probes](https://github.com/CathedralOS/Cathedral/tree/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64/catalog-probes) carry source markers
 and reproduce the diagnostics. These block those live operations, not X86-000
 or the missing pure corpus. The current
-[instruction catalog](../../../../../Omega/omega-rust/psi/foundation/language-core/src/inline_assembly/mod.rs)
-and its [implementation notes](../../../../../Omega/omega-rust/psi/foundation/language-core/inline_assembly.md)
+[instruction catalog](https://github.com/CathedralOS/Omega/blob/1bcaebeb090138fc38d2f07351e3487724bf095f/omega-rust/psi/foundation/language-core/src/inline_assembly/mod.rs)
+and its [implementation notes](https://github.com/CathedralOS/Omega/blob/045a2345054bae0a1bad6ecd369675de4bae9fc3/omega-rust/psi/foundation/language-core/inline_assembly.md)
 also distinguish deriver-only descriptor/return instructions from ordinary
 source operations. Other absent upstream instruction families require their
 own exact contracts and checks; catalog presence never establishes native

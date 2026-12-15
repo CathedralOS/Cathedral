@@ -98,4 +98,4 @@ the existing ordinary-owned-object Rust probe, without an Interpreter, unsafe
 ObjectToken, source/target aliasing or service calls.
 
 Commands and receipts are in the
-[tool directory](../../../../../tools/ports/acpi/aml/named-buffer-store/README.md).
+[tool directory](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/named-buffer-store/README.md).

@@ -150,14 +150,14 @@ kernel provides one strict profile; it has no compatibility branch for defects.
 
 ## Verification and integration
 
-The [public Rust harness](../../../../../tools/ports/acpi/pci-routing/README.md)
+The [public Rust harness](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/pci-routing/README.md)
 retains 101 original authored AML/resource fixtures and actual public
 `Interpreter`/`PciRoutingTable` observations. Hardware and service callbacks trap;
 only the inert interpreter mutex constructor is permitted. Those records remain
 independent and unchanged. Their prospective strict expectations are not claims
 that Omega executed those exact AML tables.
 
-The [kernel harness](../../../../../tools/ports/acpi/pci-routing-kernel/README.md)
+The [kernel harness](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/pci-routing-kernel/README.md)
 constructs canonical captured values and resource buffers directly. Every
 positive body has a mutated expected-behavior control, evaluated through the
 actual checked Omega interpreter. Decode-value fixtures inspect all 32 output slots on success and failure,

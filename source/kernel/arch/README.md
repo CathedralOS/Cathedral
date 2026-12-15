@@ -32,7 +32,7 @@ Boot selects a concrete implementation from the two hardware owners:
 
 The package imports pure hardware facts; it imports neither shared kernel state
 nor firmware nor distribution behavior. Boot names the ISA and board mechanisms
-it uses. The [Rust arch interface](../../../source-rs/kernel/arch/README.md)
+it uses. The [Rust arch interface](https://github.com/CathedralOS/Cathedral/blob/103c46f0cfe572ea984cf2e5cd2110105c72985d/source-rs/kernel/arch/README.md)
 remains the reference while `uefi_arm64` privileged assembly leaves are pending.
 
 [FRONTIER.md](FRONTIER.md) preserves older proof and implementation notes.

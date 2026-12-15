@@ -57,7 +57,7 @@ reference/semantic/control suite; `--host-only` checks fresh retained Rust value
 and fixture generation. Ordinary implementation remains for the other encrypted
 mapper/frame compositions in the parent closure audit.
 
-The [verification record](../../../../tools/ports/x86_64-encrypted-registers/verification.json)
+The [verification record](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/x86_64-encrypted-registers/verification.json)
 binds current source/fixture hashes and retained reference output. Use
 `omega run --psi-work-budget 100000000 tools/ports/verify-record/build.omg -- x86_64-encrypted-registers`
 to check correspondence without claiming a fresh execution.

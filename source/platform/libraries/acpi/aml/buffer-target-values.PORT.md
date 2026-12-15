@@ -84,5 +84,5 @@ validated empty-String rejection. The tests use independent Python byte arithmet
 
 No allocation, namespace lookup, source evaluation, reference unwrapping, target
 mutation, object installation, native Omega execution or Store completion is
-claimed. The [tool README](../../../../../../tools/ports/acpi/aml/buffer-target-values/README.md)
+claimed. The [tool README](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/buffer-target-values/README.md)
 contains exact reproduction commands and retained-receipt verification.

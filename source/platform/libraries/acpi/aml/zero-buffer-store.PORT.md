@@ -2,7 +2,7 @@
 
 Status: 86 checked behavior/control pairs and six public observations pass in
 the isolated `/private/tmp/cathedral-acpi-buffer-store` worktree; see the
-[receipt and commands](../../../../../tools/ports/acpi/aml/zero-buffer-store/README.md).
+[receipt and commands](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/zero-buffer-store/README.md).
 This extends the existing canonical preparation and named Store components.
 
 An existing admitted zero-length Buffer now accepts an Integer scalar, an

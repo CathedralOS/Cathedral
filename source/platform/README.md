@@ -1,25 +1,18 @@
-# Common platform in Omega
+# Common platform
 
-`contracts/` describes application/service boundaries. `libraries/` contains
-reusable code and the temporary application host boundary. `drivers/` contains
-hardware descriptions and driver work. This ownership follows the
-[Rust platform](../../source-rs/platform/); none of it should depend on
-the stock matrix, chooser or desktop layout.
+Start with the [service map](services/README.md) to trace a request from
+its public protocol to the process that acts on it.
 
-For current desktop execution, start with [app-host](libraries/app-host/main.omg)
-and its separately compiled app provider. [Service imports](contracts/imports/README.md)
-own declaration decoding, bounded executable discovery and interface matching.
-The Rust host still retains mappings, authenticated connections and grants.
+- [Contracts](contracts/) define what the two parties agree on. A contract
+  stays independent of either implementation.
+- [Libraries](libraries/README.md) supply shared algorithms and clients.
+  The [process runtime](libraries/user-runtime/README.md) handles kernel
+  calls, endpoints, pending replies and parking. [World](libraries/matrix/world/README.md)
+  manages a Matrix's local grants and surfaces.
+- [Drivers](drivers/) adapt hardware. [Hardware facts](drivers/facts/)
+  describe formats without granting a device.
 
-The [Omega process runtime](libraries/user-runtime/README.md) is the path
-toward removing that host. The installed chooser, Background, Colors and Notes
-run on it, and it now admits child tasks and offers them services. The
-[World](libraries/matrix/world/README.md) supplies a matrix's local authority:
-grants, placement, attenuated input routing, surfaces and render demand, with no
-kernel calls of its own.
-The [independent Omega matrix](../distribution/lab/matrix-composition/README.md)
-is the first program built from both; the stock matrix still runs its Rust host.
-
-Many hardware packages are staged ports, not running drivers. The
-[port queue](../../TASKS_OMEGA_PORTS.md) records their individual proof and runtime
-scope. A directory or successful layout check is not evidence of a working driver.
+For provider selection and lifetime follow the [Boot Matrix](../distribution/matrix/boot/README.md).
+A different distribution can choose different providers. The [hardware port
+record](../../TASKS_OMEGA_PORTS.md) distinguishes translated code from
+exercised device paths.
