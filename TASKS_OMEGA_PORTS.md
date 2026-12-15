@@ -424,6 +424,10 @@ All four pinned [package name tests](source/platform/libraries/acpi/PORT.md#pack
 now have native fixtures. Both Integer widths preserve the declaration scope
 of nested package elements and perform a single lookup for String operands.
 
+The native suite covers [seven uACPI README examples](source/platform/libraries/acpi/PORT.md#uacpi-readme-examples)
+from the Rust pin. Fourteen control results agree with ACPICA 20250404,
+including both local values after rebinding a reference.
+
 Pending normal, banked and indexed Field stores retain the evaluated String
 or Buffer before its declaring method retires. The runner reports the source
 and target registers at both AML widths. [Execution and fixtures](source/platform/libraries/acpi/interpreter/execution/PORT.md)

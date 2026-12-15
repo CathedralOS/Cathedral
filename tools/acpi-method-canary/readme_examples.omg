@@ -80,9 +80,45 @@ const REBOUND_LOCAL: [u8; 22] = [
     0x71, 0x60, 0x61, 0x70, 0x0b, 0x41, 0x01, 0x61, 0xa4, 0x61
 ];
 
+// Original controls assembled with iASL 20250404 -oa. PKG0 and PKG1 read
+// literal members. CAST returns the converted String. BIND and BASE expose
+// the two locals after Store. DREF follows both explicit references. DECR
+// operates directly on the Integer.
+const CONTROLS: [u8; 159] = [
+    0x14, 0x14, 0x50, 0x4b, 0x47, 0x30, 0x00, 0x70, 0x12, 0x04, 0x01, 0x0a,
+    0x32, 0x60, 0xa4, 0x83, 0x88, 0x60, 0x0a, 0x00, 0x00, 0x14, 0x14, 0x50,
+    0x4b, 0x47, 0x31, 0x00, 0x70, 0x12, 0x04, 0x01, 0x0a, 0x33, 0x60, 0xa4,
+    0x83, 0x88, 0x60, 0x0a, 0x00, 0x00, 0x14, 0x1f, 0x43, 0x41, 0x53, 0x54,
+    0x00, 0x08, 0x54, 0x45, 0x53, 0x54, 0x0d, 0x42, 0x41, 0x52, 0x00, 0x70,
+    0x0c, 0x58, 0x59, 0x5a, 0x00, 0x54, 0x45, 0x53, 0x54, 0xa4, 0x54, 0x45,
+    0x53, 0x54, 0x14, 0x15, 0x42, 0x49, 0x4e, 0x44, 0x00, 0x70, 0x0a, 0x7b,
+    0x60, 0x70, 0x71, 0x60, 0x61, 0x70, 0x0b, 0x34, 0x12, 0x61, 0xa4, 0x61,
+    0x14, 0x15, 0x42, 0x41, 0x53, 0x45, 0x00, 0x70, 0x0a, 0x7b, 0x60, 0x70,
+    0x71, 0x60, 0x61, 0x70, 0x0b, 0x34, 0x12, 0x61, 0xa4, 0x60, 0x14, 0x19,
+    0x44, 0x52, 0x45, 0x46, 0x00, 0x70, 0x0a, 0x7c, 0x60, 0x70, 0x71, 0x60,
+    0x61, 0x70, 0x71, 0x61, 0x62, 0x70, 0x83, 0x62, 0x63, 0xa4, 0x83, 0x63,
+    0x14, 0x0e, 0x44, 0x45, 0x43, 0x52, 0x00, 0x70, 0x0a, 0x7b, 0x60, 0x76,
+    0x60, 0xa4, 0x60
+];
+
 public machine check() -> bool {
     width(|integers|::IntegerSize::FourBytes, "004F4F46")
         && width(|integers|::IntegerSize::EightBytes, "00000000004F4F46")
+        && controls(|integers|::IntegerSize::FourBytes, "005A5958")
+        && controls(|integers|::IntegerSize::EightBytes, "00000000005A5958")
+}
+
+machine controls(size: |integers|::IntegerSize, expected: @[u8]) -> bool {
+    mutable loaded: |init|::Initialized = |fixture|::load(@CONTROLS[..], size);
+    let cast: |engine|::ExecutionResult = |methods|::call(@mutable loaded.program, size, 0x54534143);
+    loaded.outcome in |init|::InitializationOutcome::Loaded
+        && |objects|::bytes(@loaded.program, cast, |byte_storage|::ByteKind::String, expected)
+        && |methods|::number(|methods|::call(@mutable loaded.program, size, 0x30474b50), 50)
+        && |methods|::number(|methods|::call(@mutable loaded.program, size, 0x31474b50), 51)
+        && |methods|::number(|methods|::call(@mutable loaded.program, size, 0x444e4942), 0x1234)
+        && |methods|::number(|methods|::call(@mutable loaded.program, size, 0x45534142), 123)
+        && |methods|::number(|methods|::call(@mutable loaded.program, size, 0x46455244), 124)
+        && |methods|::number(|methods|::call(@mutable loaded.program, size, 0x52434544), 122)
 }
 machine width(size: |integers|::IntegerSize, text: @[u8]) -> bool {
     let ones: u64 = |integers|::integer_mask(size);
@@ -103,7 +139,7 @@ machine run(body: @[u8], size: |integers|::IntegerSize, expected: u64, expressio
     mutable loaded: |init|::Initialized = |init|::prepare_with_debug_output(input, body.length, 1, size, 256, 128, |model|::DebugOutput::NoDebugger);
     let result: |engine|::ExecutionResult = |methods|::call(@mutable loaded.program, size, 0x4e49414d);
     loaded.outcome in |init|::InitializationOutcome::Loaded && match expression {
-        true -> result.outcome == |exec|::ExecutionOutcome::BadEncoding && result.fault_offset == 12,
+        true -> |methods|::error(result, |exec|::ExecutionOutcome::BadEncoding) && result.fault_offset == 12,
         false -> |methods|::number(result, expected)
     }
 }
