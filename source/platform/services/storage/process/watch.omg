@@ -19,11 +19,13 @@ use watches/ancestry.omg;
 use watches/matching.omg;
 use watches/subscriptions.omg;
 use watch_state.omg as ws;
+use watches/live.omg;
 
 const MAX_U64: u64 = 0xffffffffffffffffu64;
 
 public data WatchReply [copy] {
     case Packet;
+    case LiveOpened(slot: u64);
     case ObjectReply(object: u64);
     case Fatal(error: |db_err|::StoreError);
 }
@@ -255,11 +257,13 @@ public machine handle_watch_open(
 {
     let bad_flags: bool = (r.argument & ~|watch_wire|::WATCH_FLAGS_KNOWN) != 0u64;
     let is_durable: bool = (r.argument & |watch_wire|::WATCH_FLAG_DURABLE) != 0u64;
+    let new_live: bool = !is_durable && (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) == 0u64;
     let is_audit: bool = (r.argument & |watch_wire|::WATCH_FLAG_AUDIT) != 0u64;
     let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
     transition {
-        obj_handle != 0u64 || bad_flags -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        bad_flags -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
         (r.object == 0u64 || is_audit) && !unscoped -> set_err(out_pkt, |abi_user|::DENIED),
+        new_live != (obj_handle != 0u64) || (!is_durable && r.len > |watch_wire|::MAX_LIVE_RING_SLOTS) -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
         is_audit && !is_durable -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
         is_audit -> blocks? open_audit(engine, gate, clock, vol, root, wt, r, out_pkt),
         is_durable -> blocks? open_durable(engine, gate, clock, vol, root, wt, r, out_pkt),
@@ -332,27 +336,30 @@ public machine handle_watch_open(
     {
         let is_resync: bool = (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) != 0u64;
         transition is_resync {
-            true -> resync_live(wt, root, r, out_pkt),
+            true -> blocks? resync_live(gate, wt, root, r, out_pkt),
             _ -> blocks? create_live_check_target(engine, gate, clock, vol, root, wt, r, out_pkt)
         }
     }
 
     machine resync_live(
+        gate: @|kernel|::Gate,
         wt: @mutable |ws|::WatchTable,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
         reaches none
+        blocks?
     {
         let live_slot_index: u64 = find_live_slot(wt, root, r.expected);
         transition live_slot_index < 8u64 {
-            true -> do_resync_live(wt, live_slot_index, r, out_pkt),
+            true -> blocks? do_resync_live(gate, wt, live_slot_index, r, out_pkt),
             _ -> set_err(out_pkt, |wire|::MISSING)
         }
     }
 
     machine do_resync_live(
+        gate: @|kernel|::Gate,
         wt: @mutable |ws|::WatchTable,
         live_slot_index: u64,
         r: @|wire|::Request,
@@ -360,28 +367,32 @@ public machine handle_watch_open(
     ) -> WatchReply
         requires live_slot_index < 8u64
         reaches none
+        blocks?
     {
         let same_scope: bool = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
         transition same_scope {
-            true -> finish_resync(wt, live_slot_index, out_pkt),
+            true -> blocks? finish_resync(gate, wt, live_slot_index, out_pkt),
             _ -> set_err(out_pkt, |abi_user|::DENIED)
         }
     }
 
     machine finish_resync(
+        gate: @|kernel|::Gate,
         wt: @mutable |ws|::WatchTable,
         live_slot_index: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
         requires live_slot_index < 8u64
         reaches none
+        blocks?
     {
         wt.slots[live_slot_index].overflow = false;
         wt.slots[live_slot_index].overflow_at_seq = 0u64;
         wt.slots[live_slot_index].consumer_head = wt.slots[live_slot_index].producer_seq;
+        let status: u64 = blocks? |live|::publish(gate, @mutable wt.slots[live_slot_index]);
         |reply|::write_reply_words(
             out_pkt,
-            0u64,
+            status,
             wt.slots[live_slot_index].watch_id,
             wt.slots[live_slot_index].producer_seq,
             wt.slots[live_slot_index].ring_cap,
@@ -425,7 +436,7 @@ public machine handle_watch_open(
         cap: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires cap >= 1u64 && cap <= 8u64
+        requires cap >= 1u64 && cap <= |watch_wire|::MAX_LIVE_RING_SLOTS
         reaches none
         blocks?
         terminates?
@@ -447,7 +458,7 @@ public machine handle_watch_open(
         cap: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires cap >= 1u64 && cap <= 8u64
+        requires cap >= 1u64 && cap <= |watch_wire|::MAX_LIVE_RING_SLOTS
         reaches none
         blocks?
         terminates?
@@ -467,7 +478,7 @@ public machine handle_watch_open(
         target_rev: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires cap >= 1u64 && cap <= 8u64
+        requires cap >= 1u64 && cap <= |watch_wire|::MAX_LIVE_RING_SLOTS
         reaches none
     {
         let live_slot_index: u64 = find_free_live_slot(wt);
@@ -486,7 +497,7 @@ public machine handle_watch_open(
         target_rev: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires live_slot_index < 8u64 && cap >= 1u64 && cap <= 8u64
+        requires live_slot_index < 8u64 && cap >= 1u64 && cap <= |watch_wire|::MAX_LIVE_RING_SLOTS
         reaches none
     {
         let new_watch_id: u64 = wt.next_live_id;
@@ -510,7 +521,7 @@ public machine handle_watch_open(
         wt.slots[live_slot_index].overflow = false;
         wt.slots[live_slot_index].overflow_at_seq = 0u64;
         |reply|::write_reply_words(out_pkt, 0u64, new_watch_id, 0u64, target_rev, cap, 0u64, 0u64, 0u64);
-        WatchReply::Packet
+        WatchReply::LiveOpened { slot: live_slot_index }
     }
 
     machine open_durable(
@@ -1070,7 +1081,7 @@ public machine handle_watch_poll(
 
     machine pack_live(
         gate: @|kernel|::Gate,
-        slot: @mutable |ws|::LiveWatchSlot,
+        slot: @mutable |live|::LiveWatchSlot,
         new_head: u64,
         max_rec: u64,
         out_pkt: @mutable [u8; 64]
@@ -1082,41 +1093,15 @@ public machine handle_watch_poll(
     {
         slot.consumer_head = new_head;
         let avail: u64 = slot.producer_seq - new_head;
-        let to_send: u64 = min_u64_8(avail, max_rec);
+        let to_send: u64 = match avail <= max_rec {
+            true -> avail,
+            _ -> max_rec
+        };
         let more: bool = avail > to_send;
-        mutable page: [u8; 4096];
         let st_flags: u64 = live_status_flags(slot.overflow, more);
-        let hdr: |watch_wire|::WatchBatchHeader = |watch_wire|::WatchBatchHeader {
-            magic: |watch_wire|::WATCH_BATCH_MAGIC,
-            watch_id: slot.watch_id,
-            status_flags: st_flags,
-            producer_seq: slot.producer_seq,
-            consumer_head: slot.consumer_head,
-            acked_seq: 0u64,
-            record_count: to_send,
-            overflow_at_seq: slot.overflow_at_seq
-        };
-        let hb: [u8; 64] = |watch_wire|::encode_watch_header(@hdr);
-        copy_64_into_page(@mutable page, 0u64, @hb);
-        pack_live_loop(@mutable page, slot, new_head, 0u64, to_send);
-        blocks? seal_page_reply(gate, @page, @hdr, out_pkt)
-    }
-
-    machine min_u64_8(
-        a: u64,
-        b: u64
-    ) -> u64
-        ensures result <= 8u64 && result <= a && result <= b
-        reaches none
-    {
-        let m: u64 = match a <= b {
-            true -> a,
-            _ -> b
-        };
-        transition m <= 8u64 {
-            true -> (m),
-            _ -> (8u64)
-        }
+        let status: u64 = blocks? |live|::publish(gate, slot);
+        |reply|::write_reply_words(out_pkt, status, slot.watch_id, st_flags, slot.producer_seq, slot.consumer_head, 0u64, to_send, slot.overflow_at_seq);
+        WatchReply::Packet
     }
 
     machine live_status_flags(
@@ -1134,46 +1119,6 @@ public machine handle_watch_poll(
             _ -> 0u64
         };
         f0 | f1
-    }
-
-    machine pack_live_loop(
-        page: @mutable [u8; 4096],
-        slot: @|ws|::LiveWatchSlot,
-        base_head: u64,
-        i: u64,
-        count: u64
-    )
-        requires i <= count && count <= 8u64
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
-    {
-        transition i < count {
-            true -> step_l(page, slot, base_head, i, count),
-            _ -> done()
-        }
-    }
-
-    machine step_l(
-        page: @mutable [u8; 4096],
-        slot: @|ws|::LiveWatchSlot,
-        base_head: u64,
-        i: u64,
-        count: u64
-    )
-        requires i < count && count <= 8u64
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
-    {
-        let seq: u64 = base_head +% i +% 1u64;
-        let ridx: u64 = (seq -% 1u64) % 8u64;
-        let eb: [u8; 64] = |watch_wire|::encode_watch_event(@slot.ring[ridx]);
-        copy_64_into_page(page, 64u64 + i * 64u64, @eb);
-        pack_live_loop(page, slot, base_head, i + 1u64, count)
-    }
-
-    machine done()
-        reaches none
-    {
     }
 
     machine poll_durable(
@@ -1502,27 +1447,30 @@ public machine handle_watch_ack(
     transition {
         obj_handle != 0u64 || r.object == 0u64 || r.len != 0u64 -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
         r.argument == |watch_wire|::WATCH_ACK_OP_ACK -> blocks? ack_durable(engine, gate, clock, vol, root, wt, r, out_pkt),
-        r.argument == |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE -> close_live(wt, root, r, out_pkt),
+        r.argument == |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE -> blocks? close_live(gate, wt, root, r, out_pkt),
         r.argument == |watch_wire|::WATCH_ACK_OP_CLOSE_DURABLE -> blocks? close_durable(engine, gate, clock, vol, root, wt, r, out_pkt),
         _ -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT)
     }
 
     machine close_live(
+        gate: @|kernel|::Gate,
         wt: @mutable |ws|::WatchTable,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
         reaches none
+        blocks?
     {
         let live_slot_index: u64 = find_live_slot(wt, root, r.object);
         transition live_slot_index < 8u64 {
-            true -> do_close_live(wt, live_slot_index, r, out_pkt),
+            true -> blocks? do_close_live(gate, wt, live_slot_index, r, out_pkt),
             _ -> set_err(out_pkt, |wire|::MISSING)
         }
     }
 
     machine do_close_live(
+        gate: @|kernel|::Gate,
         wt: @mutable |ws|::WatchTable,
         live_slot_index: u64,
         r: @|wire|::Request,
@@ -1530,23 +1478,26 @@ public machine handle_watch_ack(
     ) -> WatchReply
         requires live_slot_index < 8u64
         reaches none
+        blocks?
     {
         let same_scope: bool = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
         transition same_scope {
-            true -> clear_live(wt, live_slot_index, out_pkt),
+            true -> blocks? clear_live(gate, wt, live_slot_index, out_pkt),
             _ -> set_err(out_pkt, |abi_user|::DENIED)
         }
     }
 
     machine clear_live(
+        gate: @|kernel|::Gate,
         wt: @mutable |ws|::WatchTable,
         live_slot_index: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
         requires live_slot_index < 8u64
         reaches none
+        blocks?
     {
-        |ws|::remove_live(wt, live_slot_index);
+        blocks? |ws|::remove_live(gate, wt, live_slot_index);
         |reply|::write_reply_words(out_pkt, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         WatchReply::Packet
     }
@@ -3034,12 +2985,13 @@ public machine handle_reparent(
     {
         let commit_outcome: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
         transition commit_outcome {
-            |eng|::TxOutcome::Ok -> after_rep_commit(wt, root, obj_id, next_head, ch, out_pkt),
+            |eng|::TxOutcome::Ok -> blocks? after_rep_commit(gate, wt, root, obj_id, next_head, ch, out_pkt),
             |eng|::TxOutcome::Err { error } -> (WatchReply::Fatal { error: |db_err|::StoreError::Engine })
         }
     }
 
     machine after_rep_commit(
+        gate: @|kernel|::Gate,
         wt: @mutable |ws|::WatchTable,
         root: u8,
         obj_id: u64,
@@ -3048,8 +3000,9 @@ public machine handle_reparent(
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
         reaches none
+        blocks?
     {
-        |ws|::deliver_change_live(wt, root, ch);
+        blocks? |ws|::deliver_change_live(gate, wt, root, ch);
         |reply|::write_reply_words(out_pkt, 0u64, obj_id, next_head.revision, next_head.len, next_head.parent, 0u64, 0u64, 0u64);
         WatchReply::Packet
     }
