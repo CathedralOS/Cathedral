@@ -55,6 +55,8 @@ reaches none {
 public machine protocol_marker(mode: @[u8]) -> @[u8]
 reaches none {
     match {
+        |u|::bytes_eq(mode, "chat-alice") -> "Alice received Bob's message\nCathedral peer Chat verified\nCathedral kernel: initial program stopped: Returned(0)",
+        |u|::bytes_eq(mode, "chat-bob") -> "Bob received Alice's message\nCathedral peer Chat verified\nCathedral kernel: initial program stopped: Returned(0)",
         |u|::bytes_eq(mode, "chat-siblings") -> "Cathedral sibling Chat verified\nCathedral kernel: initial program stopped: Returned(0)",
         |u|::bytes_eq(mode, "network-chat") || |u|::bytes_eq(mode, "network-pair") -> "Cathedral chat: verified\nCathedral kernel: initial program stopped: Returned(0)",
         |u|::bytes_eq(mode, "network-test") -> "Cathedral network: verified\nCathedral kernel: initial program stopped: Returned(0)",
@@ -113,6 +115,8 @@ reaches none {
     match {
         |u|::bytes_eq(mode, "omega-apps-test") -> "tools/boot-harness-rs/profiles/omega-apps.json",
         |u|::bytes_eq(mode, "omega-chooser-test") -> "tools/boot-harness-rs/profiles/omega-chooser.json",
+        |u|::bytes_eq(mode, "chat-alice") || |u|::bytes_eq(mode, "chat-build") -> "tools/boot-harness-rs/profiles/chat-alice.json",
+        |u|::bytes_eq(mode, "chat-bob") -> "tools/boot-harness-rs/profiles/chat-bob.json",
         |u|::bytes_eq(mode, "chat-siblings") -> "tools/boot-harness-rs/profiles/chat-siblings.json",
         |u|::bytes_eq(mode, "network-chat") || |u|::bytes_eq(mode, "network-pair") -> "tools/boot-harness-rs/profiles/network-chat.json",
         |u|::bytes_eq(mode, "network-test") -> "tools/boot-harness-rs/profiles/network.json",
@@ -243,6 +247,7 @@ machine can_reuse_preview(mode: @[u8], target: @[u8]) -> bool reaches none {
 public machine is_valid_boot_mode(mode: @[u8]) -> bool
 reaches none {
     |u|::bytes_eq(mode, "build-only")
+        || |u|::bytes_eq(mode, "chat-build")
         || |u|::bytes_eq(mode, "smoke")
         || interactive_mode(mode)
         || |u|::bytes_eq(mode, "database-test")
@@ -411,15 +416,20 @@ reaches |launch_auth|::ProgramLaunch {
     let uart: bool = prefix.length == 5 && |u|::bytes_eq(prefix[0], "--uart-protocol");
     let edu: bool = prefix.length == 5 && |u|::bytes_eq(prefix[0], "--edu-protocol");
     let chat: bool = prefix.length == 5 && |u|::bytes_eq(prefix[4], protocol_marker("network-chat"));
-    let network: bool = chat || (prefix.length == 5 && |u|::bytes_eq(prefix[4], protocol_marker("network-test")));
+    let alice: bool = prefix.length == 5 && |u|::bytes_eq(prefix[4], protocol_marker("chat-alice"));
+    let bob: bool = prefix.length == 5 && |u|::bytes_eq(prefix[4], protocol_marker("chat-bob"));
+    let network: bool = alice || bob || chat || (prefix.length == 5 && |u|::bytes_eq(prefix[4], protocol_marker("network-test")));
     let net_option: @'a [u8] = match network { true -> "-netdev", false -> "-nic" };
     let net_value: @'a [u8] = match {
+        alice || bob -> "stream,id=lab,addr.type=unix,addr.path=chat.sock,server=off",
         chat -> "socket,id=lab,udp=127.0.0.1:41670,localaddr=127.0.0.1:41671",
         network -> "user,id=lab,restrict=on,ipv6=off",
         _ -> "none"
     };
     let device_option: @'a [u8] = match windowed || uart || edu || network { true -> "-device", false -> "-display" };
-    let device_value: @'a [u8] = match {network -> "virtio-net-pci,netdev=lab,addr=19.0,disable-modern=on,disable-legacy=off,romfile=,mac=52:54:00:12:34:56", windowed -> "AC97", uart -> "isa-serial,index=1", edu -> "edu,addr=19.0", _ -> "none"};
+    let device_value: @'a [u8] = match {
+        bob -> "virtio-net-pci,netdev=lab,addr=19.0,disable-modern=on,disable-legacy=off,romfile=,mac=52:54:00:12:34:57",
+        network -> "virtio-net-pci,netdev=lab,addr=19.0,disable-modern=on,disable-legacy=off,romfile=,mac=52:54:00:12:34:56", windowed -> "AC97", uart -> "isa-serial,index=1", edu -> "edu,addr=19.0", _ -> "none"};
     let env: [@'a [u8]; 0] = [];
     let start: u64 = 7 - prefix.length;
     let p0: @'a [u8] = p_at(prefix, start, 0);
@@ -771,7 +781,7 @@ reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::Stand
                 |timing|::elapsed("boot esp_and_profile_ms=", stage_start);
                 transition ok_stage {
                     true -> {
-                        transition |u|::bytes_eq(mode, "build-only") {
+                        transition |u|::bytes_eq(mode, "build-only") || |u|::bytes_eq(mode, "chat-build") {
                             true -> 0,
                             false -> blocks? resolve_and_run(
                                 repo, compiler, target, mode, timeout_ms, memory_mib,
@@ -3622,6 +3632,7 @@ reaches none {
     ok_d
         && ok_a
         && is_valid_boot_mode("build-only")
+        && is_valid_boot_mode("chat-build")
         && is_valid_boot_mode("smoke")
         && is_valid_boot_mode("minimal")
         && is_valid_boot_mode("interactive")
@@ -3678,6 +3689,8 @@ reaches none {
         && is_valid_boot_mode("network-test")
         && is_valid_boot_mode("network-chat")
         && is_valid_boot_mode("chat-siblings")
+        && is_valid_boot_mode("chat-alice")
+        && is_valid_boot_mode("chat-bob")
         && is_valid_boot_mode("network-pair")
         && is_valid_boot_mode("edu-window-test")
         && is_valid_boot_mode("uart-test")
