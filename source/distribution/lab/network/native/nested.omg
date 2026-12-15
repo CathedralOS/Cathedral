@@ -1,0 +1,180 @@
+// A parent lends the Matrix just the leaf launch. Both are separate
+// device-less processes. No upstream handles are passed to the leaf.
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {ipc_lab}/common.omg as log;
+use {packets}/page.omg;
+use {net}/channel.omg;
+use {chat}/chat.omg;
+use {broker}/service.omg;
+use {broker}/grants.omg;
+
+public machine start(
+    g: @|kernel|::Gate,
+    rx: u64,
+    tx: u64
+) -> bool
+    blocks?
+{
+    let launch: u64 = |task|::launch(g, 1);
+    let eps: [u64; 5];
+    mutable loans: [u64; 14];
+    loans[0] = |task|::launch(g, 2);
+    let child: u64 = blocks? |task|::spawn(g, launch, 0, @eps, 0, @loans, 1);
+    transition {
+        child >= |kernel|::ERROR_BASE -> false,
+        _ -> {
+            let ok: bool = match |task|::control(g, launch) {
+                |task|::Control::Ready { channel } -> {
+                    mutable msg: |channel|::Message;
+                    let passed: bool = (blocks? |page|::take(g, channel.receiver, @mutable msg)) && (blocks? |page|::publish(g, tx, @msg)) && (blocks? |page|::take(
+                        g,
+                        rx,
+                        @mutable msg
+                    )) && (blocks? |log|::send_cmd(g, tx, 1, 0, 0, 0)) && (blocks? |page|::publish(g, channel.sender, @msg)) && (blocks? done(
+                        g,
+                        channel.receiver
+                    ));
+                    _ = |kernel|::Kernel::close(g, channel.receiver);
+                    _ = |kernel|::Kernel::close(g, channel.sender);
+                    passed
+                },
+                _ -> false
+            };
+            blocks? collect(g, child, ok)
+        }
+    }
+}
+machine done(
+    g: @|kernel|::Gate,
+    rx: u64
+) -> bool
+    blocks?
+{
+    let ack: |log|::Msg = blocks? |log|::recv_msg(g, rx);
+    ack.ok && ack.w0 == 1
+}
+machine collect(
+    g: @|kernel|::Gate,
+    child: u64,
+    ok: bool
+) -> bool
+    blocks?
+{
+    match !ok {
+        true -> {
+            _ = blocks? |kernel|::Kernel::task_cancel(g, child);
+        },
+        false -> {}
+    };
+    mutable result: [u64; 8];
+    (blocks? |kernel|::Kernel::task_wait(g, child, @mutable result)) == 0 && result[0] == 0 && result[1] == 0 && ok
+}
+public machine matrix(
+    g: @|kernel|::Gate
+) -> u64
+    blocks?
+{
+    _ = |log|::write_line(g, "Network matrix has no device\n");
+    let launch: u64 = |task|::launch(g, 0);
+    let child: u64 = blocks? |kernel|::Kernel::task_spawn(g, launch, 0);
+    transition {
+        child >= |kernel|::ERROR_BASE -> 31,
+        _ -> {
+            let ok: bool = match |task|::control(g, launch) {
+                |task|::Control::Ready { channel } -> {
+                    let pass: bool = blocks? route(g, channel.receiver, channel.sender);
+                    _ = |kernel|::Kernel::close(g, channel.receiver);
+                    _ = |kernel|::Kernel::close(g, channel.sender);
+                    pass
+                },
+                _ -> false
+            };
+            transition {
+                !(blocks? collect(g, child, ok)) -> 32,
+                !(blocks? |log|::send_cmd(g, |kernel|::Kernel::bootstrap(g, 1), 1, 0, 0, 0)) -> 33,
+                _ -> 0
+            }
+        }
+    }
+}
+const LIMIT: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 1200, bytes_per_second: 2400 };
+machine route(
+    g: @|kernel|::Gate,
+    rx: u64,
+    tx: u64
+) -> bool
+    blocks?
+{
+    mutable b: |service|::Broker;
+    let root: u64 = |grants|::issue(@mutable b.grants, 1, 1, 7, 5, LIMIT);
+    let leaf: u64 = |grants|::delegate(@mutable b.grants, 1, root, 2, 1, LIMIT);
+    let listener: u64 = |grants|::issue(@mutable b.grants, 3, 1, 7, 2, LIMIT);
+    let h: u64 = |service|::connect(@mutable b, 2, leaf, 3, listener);
+    mutable m: |channel|::Message;
+    transition {
+        h == 0 || !(blocks? |page|::take(g, rx, @mutable m)) || !relay(@mutable b, h, 2, 3, @mutable m) -> false,
+        !(blocks? |page|::publish(g, |kernel|::Kernel::bootstrap(g, 1), @m)) || !(blocks? |page|::take(g, |kernel|::Kernel::bootstrap(g, 0), @mutable m)) ->
+            false,
+        !relay(@mutable b, h, 3, 2, @mutable m) || !|service|::revoke(@mutable b, 1, root, leaf) -> false,
+        !(blocks? |page|::publish(g, tx, @m)) || !(blocks? |page|::take(g, rx, @mutable m)) -> false,
+        |service|::send(@mutable b, 2, h, @m, 2) != |channel|::DENIED || |service|::connect(@mutable b, 2, leaf, 3, listener) != 0 -> false,
+        _ -> {
+            _ = |log|::write_line(g, "Nested host route withdrawn, retry denied\n");
+            let local: u64 = |grants|::issue(@mutable b.grants, 2, 2, 7, 1, LIMIT);
+            let simulated: u64 = |grants|::issue(@mutable b.grants, 4, 2, 7, 2, LIMIT);
+            let fresh: u64 = |service|::connect(@mutable b, 2, local, 4, simulated);
+            fresh != 0 && fresh != h && |service|::connect(@mutable b, 2, local, 3, listener) == 0 && relay(@mutable b, fresh, 2, 4, @mutable m)
+                && |chat|::respond(@mutable m) && relay(@mutable b, fresh, 4, 2, @mutable m) && (blocks? |page|::publish(g, tx, @m)) && (blocks? done(g, rx))
+                && |service|::close(@mutable b, 2, fresh)
+        }
+    }
+}
+machine relay(
+    b: @mutable |service|::Broker,
+    h: u64,
+    from: u64,
+    to: u64,
+    m: @mutable |channel|::Message
+) -> bool {
+    |service|::send(b, from, h, m, 1) == |channel|::OK && |service|::receive(b, to, h, m) == |channel|::OK
+}
+public machine leaf(
+    g: @|kernel|::Gate
+) -> u64
+    blocks?
+{
+    let rx: u64 = |kernel|::Kernel::bootstrap(g, 0);
+    let tx: u64 = |kernel|::Kernel::bootstrap(g, 1);
+    _ = |log|::write_line(g, "Nested Chat started without a device\n");
+    transition {
+        |task|::launch(g, 0) < |kernel|::ERROR_BASE -> 34,
+        !(blocks? round(g, rx, tx, true)) -> 35,
+        !(blocks? round(g, rx, tx, false)) -> 36,
+        _ -> {
+            _ = |log|::write_line(g, "Nested Chat verified both replies\n");
+            match blocks? |log|::send_cmd(g, tx, 1, 0, 0, 0) {
+                true -> 0,
+                false -> 37
+            }
+        }
+    }
+}
+machine round(
+    g: @|kernel|::Gate,
+    rx: u64,
+    tx: u64,
+    large: bool
+) -> bool
+    blocks?
+{
+    mutable msg: |channel|::Message;
+    match large {
+        true -> |chat|::large(@mutable msg),
+        false -> |chat|::hello(@mutable msg)
+    };
+    (blocks? |page|::publish(g, tx, @msg)) && (blocks? |page|::take(g, rx, @mutable msg)) && match large {
+        true -> |chat|::full_reply(@mutable msg),
+        false -> |chat|::replied(@msg)
+    }
+}

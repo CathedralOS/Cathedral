@@ -19,9 +19,11 @@ public machine probe(
     let mac: u64 = blocks? |driver|::start(g, h);
     mutable f: |ethernet|::Frame;
     mutable lease: |dhcp|::Lease;
-    let xid: u32 = ((|kernel|::Kernel::clock(g) & 0xffffffff) as u32) ^ 0x43617468;
+    mutable ticks: [u64; 8];
+    let read: u64 = |kernel|::Kernel::clock_read(g, |kernel|::Kernel::clock(g), @mutable ticks);
+    let xid: u32 = ((ticks[0] & 0xffffffff) as u32) ^ 0x43617468;
     transition {
-        mac != 0x525400123456 -> 3,
+        read != 0 || mac != 0x525400123456 -> 3,
         !(blocks? acquire(g, h, mac, xid, @mutable lease)) -> 22,
         lease.address != LOCAL || lease.server != ROUTER || (lease.router != 0 && lease.router != ROUTER) -> 23,
         _ -> {
@@ -51,12 +53,14 @@ machine wait_for_router(
         i >= 20000 -> 5,
         (blocks? |driver|::poll(g, h, f)) && |arp|::answer(f, mac, LOCAL, ROUTER) != 0 -> {
             _ = |log|::write_line(g, "VirtIO-net ARP gateway reply matched\n");
+            mutable ticks: [u64; 8];
+            _ = |kernel|::Kernel::clock_read(g, |kernel|::Kernel::clock(g), @mutable ticks);
             let e: |icmp|::Echo = |icmp|::Echo {
                 local: LOCAL,
                 peer: ROUTER,
                 mac: mac,
                 gateway: |arp|::answer(f, mac, LOCAL, ROUTER),
-                token: (|kernel|::Kernel::clock(g) & 0xffffffff) as u32
+                token: (ticks[0] & 0xffffffff) as u32
             };
             |icmp|::request(f, e);
             transition {

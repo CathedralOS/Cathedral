@@ -23,7 +23,11 @@ Windows IPv4 and IPv6 TCP loopback checks passed with nested withdrawal,
 peer EOF and replacement by an isolated in-memory service. The optional
 libsodium check passed separately. This does not secure the lab chat.
 The guest and linked Windows responder now also pass a full 1,200-byte
-round trip through the platform IPC adapter, VirtIO and CINE.
+round trip through the platform IPC adapter, VirtIO and CINE. In the
+network-chat profile, a separate Matrix process with a lent launch runs
+Chat as its own child. Neither has a device. After the first round trip
+the Matrix rejects the revoked host flow and reconnection and serves a
+second, shorter request locally. Both checks passed on the same leaf.
 The optional OpenSSL 3 memory-pair test passed TLS 1.3 delivery, empty
 trust store rejection and hostname rejection on Windows x64.
 IPv6 UDP and direct DNS A/AAAA codec checks pass on local fixtures.
