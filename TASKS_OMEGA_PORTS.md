@@ -441,6 +441,10 @@ ACPI-005 now verifies [saved Index references](source/platform/libraries/acpi/in
 after changes to a Buffer, String or Package member. It also checks that
 replacing the local itself leaves the selected byte intact.
 
+Direct [FieldUnit description](source/platform/libraries/acpi/aml/object-concat-described.PORT.md)
+now yields `[Field]` per ACPI 6.6 Table 19.31. Evaluating a named Field in
+an AML method still requires an explicit read completion.
+
 Pending normal, banked and indexed Field stores retain the evaluated String
 or Buffer before its declaring method retires. The runner reports the source
 and target registers at both AML widths. [Execution and fixtures](source/platform/libraries/acpi/interpreter/execution/PORT.md)

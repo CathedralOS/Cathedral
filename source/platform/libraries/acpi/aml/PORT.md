@@ -146,9 +146,8 @@ and field evaluation, logical truth operators and opcode retirement remain open.
 [Direct basic-data Concatenate](object-concat.PORT.md) composes all Integer/String/Buffer
 pairings with primary right-hand conversion, little-endian integer encoding and
 complete admission before combined capacity checks. All 314 checked pairs and
-three constant pairs pass. Other-object descriptions, reference/field policies,
-object installation and opcode retirement remain pending; aggregate counts are
-unchanged.
+three constant pairs pass. The [executor](../interpreter/execution/concat_execution.omg)
+selects the conversion, applies the target and contributes the result.
 
 [Atomic BufferField byte writes](buffer-field-writes.PORT.md) stage already-converted payloads,
 validate the full field and backing, and publish only after String encoding checks.
@@ -195,11 +194,10 @@ pairs and three constant pairs pass, including exact 32/64-bit Boolean results,
 full right admission and malformed-tail errors. Operand/reference evaluation and
 context retirement remain pending; aggregate source counts are unchanged.
 
-[Direct object descriptions](object-descriptions.PORT.md) supply the eleven represented nonbasic
-Concatenate labels without reading or validating object payloads. All 115 checked
-pairs, three constant pairs and eleven static pinned-label audits pass; receipts
-bind the final execution root and generated build text. General Concatenate
-dispatch and opcode execution remain pending; aggregate counts are unchanged.
+[Direct object descriptions](object-descriptions.PORT.md) supply twelve nonbasic
+Concatenate labels without evaluating their payloads. The original 115 checked
+pairs and three constant pairs covered eleven labels. The method suite also
+checks a FieldUnit descriptor in both operand positions.
 
 [Direct arithmetic results](object-maths.PORT.md) admit canonical Integer/String/Buffer
 operands before width-normalized mathematics. All 506 checked pairs and three
@@ -226,7 +224,7 @@ public Index observations pass, covering two-slot allocation, failure preservati
 transparent references and fresh field/reference identities. The [method suite](../interpreter/execution/PORT.md#saved-index-references)
 checks the selected byte after replacing the backing Buffer or String.
 
-[Description-aware Concatenate](object-concat-described.PORT.md) composes the eleven represented nonbasic labels with canonical basic-data conversion.
+[Description-aware Concatenate](object-concat-described.PORT.md) combines these labels with canonical basic-data conversion.
 The original 472 checked pairs, three constant pairs and 52 pinned opcode observations
 preceded Integer-plus-description support. The method executor now converts the
 type-name String to an Integer when the first operand is an Integer.

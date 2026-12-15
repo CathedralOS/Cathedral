@@ -1,5 +1,7 @@
 use {pipeline}/program.omg;
 use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/object_descriptions.omg as descriptions;
 use {aml}/byte_storage.omg;
 use {execution}/execution_model.omg;
 use {execution}/engine.omg;
@@ -91,8 +93,32 @@ machine description_width(size: |integers|::IntegerSize) -> bool {
     let direct: |concatenated|::Concatenated = |described|::concatenate(@input, DESCRIPTIONS.length, 1, @store, 0, 1, size);
     loaded.outcome == |model|::Outcome::Success && first && second && text
         && field.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && field.field_request in |request|::Request::Normal
+        && field_label(@input, @state.store, size)
         && match direct {
             |concatenated|::Concatenated::Buffer {length,bytes} -> length == expected.length && |objects|::equal(@bytes,expected,0),
             _ -> false
         }
+}
+
+// Describing the FieldUnit itself does not consume its value. The CFLD
+// method above still requires the underlying region read.
+machine field_label(input: @[u8; 1024], store: @|model|::ObjectStore, size: |integers|::IntegerSize) -> bool {
+    let field: |model|::Lookup = |namespace|::get(store.space, |methods|::path(0x30444c46));
+    let package: |model|::Lookup = |namespace|::get(store.space, |methods|::path(0x30474b50));
+    let label: bool = match |descriptions|::describe(store, field.object) {
+        |descriptions|::Description::String { length, bytes } ->
+            length == 7 && |objects|::equal(@bytes, "[Field]", 0) && bytes[7] == 0 && bytes[255] == 0,
+        _ -> false
+    };
+    let left: |concatenated|::Concatenated = |described|::concatenate(input, DESCRIPTIONS.length, 1, store, field.object, package.object, size);
+    let right: |concatenated|::Concatenated = |described|::concatenate(input, DESCRIPTIONS.length, 1, store, package.object, field.object, size);
+    field.outcome == |model|::Outcome::Success && package.outcome == |model|::Outcome::Success
+        && label && text_is(left, "[Field][Package]") && text_is(right, "[Package][Field]")
+}
+
+machine text_is(value: |concatenated|::Concatenated, expected: @[u8]) -> bool {
+    match value {
+        |concatenated|::Concatenated::String { length, bytes } -> length == expected.length && |objects|::equal(@bytes, expected, 0),
+        _ -> false
+    }
 }
