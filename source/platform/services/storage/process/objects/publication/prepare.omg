@@ -1,0 +1,352 @@
+use {wire}/metadata.omg;
+use {layout}/layout.omg;
+use {db}/error.omg;
+use {db}/records.omg;
+use {db}/crypto.omg as db_crypto;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+use objects/manifest.omg as object_manifest;
+use objects/publication/plan.omg as object_plan;
+use objects/publication/transaction.omg as object_transaction;
+use objects/publication/chunks.omg as object_chunks;
+
+public machine prepare(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable manifest_buf: [u8; 16689];
+    transition blen <= |records|::INLINE_BYTES {
+        true ->
+            blocks? prep_inline(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                id,
+                expected,
+                obj_handle,
+                payload_offset,
+                blen,
+                parent,
+                has_meta,
+                meta,
+                plan,
+                @mutable manifest_buf
+            ),
+        _ ->
+            blocks? prep_chunks(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                id,
+                expected,
+                obj_handle,
+                payload_offset,
+                blen,
+                parent,
+                has_meta,
+                meta,
+                plan,
+                @mutable manifest_buf
+            )
+    }
+}
+machine prep_inline(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @mutable [u8; 16689]
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::INLINE_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable inbuf: [u8; 4096];
+    let object_chunk_read_outcome: |ops|::UnitOutcome = blocks? |object_chunks|::read_obj_chunk(gate, obj_handle, payload_offset, blen, @mutable inbuf);
+    transition object_chunk_read_outcome {
+        |ops|::UnitOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+        |ops|::UnitOutcome::Ok ->
+            blocks? encode_in(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                id,
+                expected,
+                obj_handle,
+                payload_offset,
+                blen,
+                parent,
+                has_meta,
+                meta,
+                plan,
+                manifest_buf,
+                @mutable inbuf
+            )
+    }
+}
+machine encode_in(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @mutable [u8; 16689],
+    inbuf: @mutable [u8; 4096]
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::INLINE_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    |object_plan|::crypt_if_active(plan, 0u64, @mutable inbuf[0..blen]);
+    let mlen: u64 = |layout|::encode_inline(4032u32, @inbuf[0..blen], @mutable manifest_buf[..]);
+    |db_crypto|::zero_bytes(@mutable inbuf[0..blen]);
+    transition mlen <= |records|::MAX_MANIFEST_BYTES {
+        true ->
+            blocks? |object_transaction|::finish_prepare(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                id,
+                expected,
+                obj_handle,
+                payload_offset,
+                blen,
+                parent,
+                has_meta,
+                meta,
+                plan,
+                manifest_buf,
+                mlen,
+                0u64
+            ),
+        _ -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Corrupt })
+    }
+}
+machine prep_chunks(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @mutable [u8; 16689]
+) -> |ops|::ObjectOutcome
+    requires blen > |records|::INLINE_BYTES && blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    let cc: u64 = |layout|::chunk_count(blen, 4032u32);
+    transition cc >= 1u64 && cc <= 521u64 {
+        true ->
+            blocks? hash_chunks(engine, gate, clock, vol, root, id, expected, obj_handle, payload_offset, blen, parent, has_meta, meta, plan, manifest_buf, cc),
+        _ -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Corrupt })
+    }
+}
+machine hash_chunks(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @mutable [u8; 16689],
+    cc: u64
+) -> |ops|::ObjectOutcome
+    requires blen > |records|::INLINE_BYTES
+        && blen <= |records|::MAX_BYTES
+        && payload_offset <= 64u64
+        && expected < 0xffffffffffffffffu64
+        && cc >= 1u64
+        && cc <= 521u64
+    reaches none
+    blocks?
+    terminates?
+{
+    |object_manifest|::write_manifest_header(manifest_buf, |layout|::MODE_CHUNKS, blen, 4032u32, cc as u32);
+    mutable rbuf: [u8; 4096];
+    let payload_hash_outcome: |ops|::UnitOutcome = blocks? hash_loop(gate, obj_handle, payload_offset, blen, plan, manifest_buf, @mutable rbuf, 0u64, cc);
+    |db_crypto|::zero_bytes(@mutable rbuf[..]);
+    transition payload_hash_outcome {
+        |ops|::UnitOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+        |ops|::UnitOutcome::Ok ->
+            blocks? |object_transaction|::finish_prepare(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                id,
+                expected,
+                obj_handle,
+                payload_offset,
+                blen,
+                parent,
+                has_meta,
+                meta,
+                plan,
+                manifest_buf,
+                17u64 + cc * 32u64,
+                cc
+            )
+    }
+}
+machine hash_loop(
+    gate: @|kernel|::Gate,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @mutable [u8; 16689],
+    rbuf: @mutable [u8; 4096],
+    idx: u64,
+    cc: u64
+) -> |ops|::UnitOutcome
+    requires idx <= cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && payload_offset <= 64u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition idx < cc {
+        true -> blocks? hash_one(gate, obj_handle, payload_offset, blen, plan, manifest_buf, rbuf, idx, cc),
+        _ -> (|ops|::UnitOutcome::Ok)
+    }
+}
+machine hash_one(
+    gate: @|kernel|::Gate,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @mutable [u8; 16689],
+    rbuf: @mutable [u8; 4096],
+    idx: u64,
+    cc: u64
+) -> |ops|::UnitOutcome
+    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && payload_offset <= 64u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let base: u64 = idx * |records|::CHUNK_BYTES;
+    transition base < blen {
+        true -> blocks? compute_one(gate, obj_handle, payload_offset, blen, plan, manifest_buf, rbuf, idx, cc, base),
+        _ -> (|ops|::UnitOutcome::Ok)
+    }
+}
+machine compute_one(
+    gate: @|kernel|::Gate,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @mutable [u8; 16689],
+    rbuf: @mutable [u8; 4096],
+    idx: u64,
+    cc: u64,
+    base: u64
+) -> |ops|::UnitOutcome
+    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && base < blen
+    reaches none
+    blocks?
+    terminates?
+{
+    let rem: u64 = blen - base;
+    let clen: u64 = |object_chunks|::min_chunk(rem, |records|::CHUNK_BYTES);
+    let object_chunk_read_outcome: |ops|::UnitOutcome = blocks? |object_chunks|::read_obj_chunk(gate, obj_handle, payload_offset + base, clen, rbuf);
+    transition object_chunk_read_outcome {
+        |ops|::UnitOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
+        |ops|::UnitOutcome::Ok -> blocks? digest_and_next(gate, obj_handle, payload_offset, blen, plan, manifest_buf, rbuf, idx, cc, base, clen)
+    }
+}
+machine digest_and_next(
+    gate: @|kernel|::Gate,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @mutable [u8; 16689],
+    rbuf: @mutable [u8; 4096],
+    idx: u64,
+    cc: u64,
+    base: u64,
+    clen: u64
+) -> |ops|::UnitOutcome
+    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && base < blen && clen <= |records|::CHUNK_BYTES
+    reaches none
+    blocks?
+    terminates?
+{
+    |object_plan|::crypt_if_active(plan, base, @mutable rbuf[0..clen]);
+    let d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @rbuf[0..clen]);
+    |object_manifest|::copy_digest_into(manifest_buf, 17u64 + idx * 32u64, @d);
+    blocks? hash_loop(gate, obj_handle, payload_offset, blen, plan, manifest_buf, rbuf, idx + 1u64, cc)
+}
+machine done()
+    reaches none
+{
+}

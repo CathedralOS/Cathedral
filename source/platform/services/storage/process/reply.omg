@@ -1,0 +1,70 @@
+// All storage handlers use the same eight-word wire reply. Corrupt and engine
+// failures stop the service instead of becoming ordinary request refusals.
+use {abi}/user.omg as abi_user;
+use {wire}/storage.omg as wire;
+use {db}/error.omg as db_err;
+
+public data StatusOutcome [copy] {
+    case Code(status: u64);
+    case Fatal(error: |db_err|::StoreError);
+}
+
+public machine status_code(
+    error: |db_err|::StoreError
+) -> StatusOutcome
+    reaches none
+{
+    transition error {
+        |db_err|::StoreError::Invalid -> (StatusOutcome::Code { status: |abi_user|::INVALID_ARGUMENT }),
+        |db_err|::StoreError::TooLarge -> (StatusOutcome::Code { status: |wire|::TOO_LARGE }),
+        |db_err|::StoreError::Conflict -> (StatusOutcome::Code { status: |abi_user|::WOULD_BLOCK }),
+        |db_err|::StoreError::Capacity -> (StatusOutcome::Code { status: |abi_user|::NO_MEMORY }),
+        |db_err|::StoreError::ReopenCapacity -> (StatusOutcome::Code { status: |abi_user|::NO_MEMORY }),
+        |db_err|::StoreError::Missing -> (StatusOutcome::Code { status: |wire|::MISSING }),
+        |db_err|::StoreError::NotEmpty -> (StatusOutcome::Code { status: |abi_user|::BUSY }),
+        |db_err|::StoreError::Workspace -> (StatusOutcome::Code { status: |abi_user|::NO_MEMORY }),
+        |db_err|::StoreError::Corrupt -> (StatusOutcome::Fatal { error: |db_err|::StoreError::Corrupt }),
+        |db_err|::StoreError::Engine -> (StatusOutcome::Fatal { error: |db_err|::StoreError::Engine })
+    }
+}
+
+machine write_reply_word_le(
+    reply_packet: @mutable [u8; 64],
+    byte_offset: u64,
+    value: u64
+)
+    requires byte_offset <= 56u64
+    reaches none
+{
+    reply_packet[byte_offset] = (value & 0xffu64) as u8;
+    reply_packet[byte_offset + 1u64] = ((value >> 8u64) & 0xffu64) as u8;
+    reply_packet[byte_offset + 2u64] = ((value >> 16u64) & 0xffu64) as u8;
+    reply_packet[byte_offset + 3u64] = ((value >> 24u64) & 0xffu64) as u8;
+    reply_packet[byte_offset + 4u64] = ((value >> 32u64) & 0xffu64) as u8;
+    reply_packet[byte_offset + 5u64] = ((value >> 40u64) & 0xffu64) as u8;
+    reply_packet[byte_offset + 6u64] = ((value >> 48u64) & 0xffu64) as u8;
+    reply_packet[byte_offset + 7u64] = ((value >> 56u64) & 0xffu64) as u8;
+}
+
+public machine write_reply_words(
+    reply_packet: @mutable [u8; 64],
+    word_0: u64,
+    word_1: u64,
+    word_2: u64,
+    word_3: u64,
+    word_4: u64,
+    word_5: u64,
+    word_6: u64,
+    word_7: u64
+)
+    reaches none
+{
+    write_reply_word_le(reply_packet, 0u64, word_0);
+    write_reply_word_le(reply_packet, 8u64, word_1);
+    write_reply_word_le(reply_packet, 16u64, word_2);
+    write_reply_word_le(reply_packet, 24u64, word_3);
+    write_reply_word_le(reply_packet, 32u64, word_4);
+    write_reply_word_le(reply_packet, 40u64, word_5);
+    write_reply_word_le(reply_packet, 48u64, word_6);
+    write_reply_word_le(reply_packet, 56u64, word_7);
+}

@@ -1,0 +1,129 @@
+use {db}/error.omg;
+use {db}/records.omg;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+
+// Write manifest header directly into `out[0..17]`.
+public machine write_manifest_header(
+    out: @mutable [u8; 16689],
+    mode: u8,
+    len: u64,
+    chunk_bytes: u32,
+    count: u32
+)
+    reaches none
+{
+    out[0] = mode;
+    |ops|::put_u64_le_slice(@mutable out[..], 1u64, len);
+    out[9] = (chunk_bytes & 0xffu32) as u8;
+    out[10] = ((chunk_bytes >> 8u32) & 0xffu32) as u8;
+    out[11] = ((chunk_bytes >> 16u32) & 0xffu32) as u8;
+    out[12] = ((chunk_bytes >> 24u32) & 0xffu32) as u8;
+    out[13] = (count & 0xffu32) as u8;
+    out[14] = ((count >> 8u32) & 0xffu32) as u8;
+    out[15] = ((count >> 16u32) & 0xffu32) as u8;
+    out[16] = ((count >> 24u32) & 0xffu32) as u8;
+}
+
+public machine copy_digest_into(
+    dst: @mutable [u8; 16689],
+    base: u64,
+    d: @[u8; 32]
+)
+    requires base <= 16689u64 - 32u64
+    reaches none
+{
+    |ops|::copy_bytes(@mutable dst[..], base, @d[..], 0u64, 32u64);
+}
+
+public machine read_digest_from(
+    src: @[u8; 16689],
+    base: u64
+) -> [u8; 32]
+    requires base <= 16689u64 - 32u64
+    reaches none
+{
+    mutable out: [u8; 32];
+    |ops|::copy_bytes(@mutable out[..], 0u64, @src[..], base, 32u64);
+    out
+}
+
+// Retain a manifest (up to 16689 bytes); only allocates the 16689-byte compare
+// buffer when an existing manifest record is already present.
+public machine retain_manifest(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    key: @[u8],
+    bytes: @[u8],
+    charged: @mutable |ops|::Charged
+) -> |ops|::UnitOutcome
+    requires bytes.length <= |records|::MAX_MANIFEST_BYTES
+    reaches none
+    blocks?
+    terminates?
+{
+    let existing: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, key);
+    transition existing {
+        |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> blocks? verify_existing(engine, gate, clock, vol, key, bytes, len),
+        |eng|::GetOutcome::NotFound -> blocks? |ops|::charge_and_put_record(engine, gate, clock, vol, key, bytes, charged)
+    }
+    machine verify_existing(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        key: @[u8],
+        bytes: @[u8],
+        len: u64
+    ) -> |ops|::UnitOutcome
+        requires bytes.length <= |records|::MAX_MANIFEST_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition len != bytes.length {
+            true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
+            _ -> blocks? fetch_compare(engine, gate, clock, vol, key, bytes)
+        }
+    }
+    machine fetch_compare(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        key: @[u8],
+        bytes: @[u8]
+    ) -> |ops|::UnitOutcome
+        requires bytes.length <= |records|::MAX_MANIFEST_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable cmp_buf: [u8; 16689];
+        let bl: u64 = bytes.length;
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, key, @mutable cmp_buf[0..bl]);
+        transition g {
+            |eng|::GetOutcome::Found { len } -> check_same(len, bl, @cmp_buf[0..bl], bytes),
+            |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
+            |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) })
+        }
+    }
+    machine check_same(
+        len: u64,
+        bl: u64,
+        got: @[u8],
+        expected: @[u8]
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
+        transition len == bl && |ops|::slices_equal(got, expected) {
+            true -> (|ops|::UnitOutcome::Ok),
+            _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
+        }
+    }
+}

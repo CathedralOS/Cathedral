@@ -6,9 +6,6 @@
 
 [Source](../../../source/platform/contracts/storage/)
 
-Originally ported from `source-rs/platform/contracts/storage.rs` and
-`storage_metadata.rs`:
-
 - `metadata.omg`: strict RFC 3629 UTF-8 validator and 64-byte `Metadata` codec.
 - `entry.omg`: 80-byte `Entry` row codec for `ENTRIES` pages.
 - `storage.omg`: opcodes, `Request`/`Reply` 64-byte packet codecs, scope
@@ -30,9 +27,26 @@ This package describes wire boundaries only and imports no implementations.
 
 Start with the [native build](../../../source/platform/services/storage/native/build.omg) and [process entry](../../../source/platform/services/storage/process/main.omg).
 The [server](../../../source/platform/services/storage/process/server.omg) accepts [storage requests](../../../source/platform/contracts/storage/storage.omg)
-from its clients. [Dispatch](../../../source/platform/services/storage/process/dispatch.omg) routes them to [object operations](../../../source/platform/services/storage/process/store_ops.omg),
+from its clients. [Dispatch](../../../source/platform/services/storage/process/dispatch.omg) routes them to [object operations](../../../source/platform/services/storage/process/objects/),
 [batching](../../../source/platform/services/storage/process/batch.omg), [deletion](../../../source/platform/services/storage/process/deletion.omg) and [watches](../../../source/platform/services/storage/process/watch.omg).
 [Collection](../../../source/platform/services/storage/process/collection.omg) reclaims unreachable data.
+
+### Follow a storage request
+
+| Request | First decision | Next step |
+| --- | --- | --- |
+| List or resolve a name | [Scope and listing](../../../source/platform/services/storage/process/objects/query.omg) | [Path lookup and filtering](../../../source/platform/services/storage/process/objects/lookup.omg) |
+| Read bytes | [Choose a destination](../../../source/platform/services/storage/process/objects/read.omg) | [Decode the manifest](../../../source/platform/services/storage/process/objects/manifest.omg) |
+| Copy | [One object](../../../source/platform/services/storage/process/objects/copy.omg) | [A bounded subtree](../../../source/platform/services/storage/process/objects/tree.omg) |
+| Publish or create | [Validate the request](../../../source/platform/services/storage/process/objects/publication/publish.omg) | [Resolve keys](../../../source/platform/services/storage/process/objects/publication/keys.omg) and [prepare content](../../../source/platform/services/storage/process/objects/publication/prepare.omg) |
+
+A publish [checks the revision again](../../../source/platform/services/storage/process/objects/publication/transaction.omg)
+inside the transaction. [Staging](../../../source/platform/services/storage/process/objects/publication/stage.omg)
+returns a summary with the transaction still open. Dispatch passes the
+summary to [watch capture](../../../source/platform/services/storage/process/watch_state.omg), which commits the
+object and its watch changes together. [Store helpers](../../../source/platform/services/storage/process/store_ops.omg)
+handle aborts. The [reply encoder](../../../source/platform/services/storage/process/reply.omg) maps recoverable errors
+to wire status codes and preserves fatal storage failures.
 
 Follow the [process dependencies](../../../source/platform/services/storage/process/build.omg) for the
 [engine](#pure-omega-copy-on-write-key-value-engine), [volume](#storage-volume-envelope-and-byte-region-translation)
@@ -47,9 +61,8 @@ and [startup probes](../../../source/platform/services/storage/process/startup_p
 
 [Source](../../../source/platform/libraries/database-objects/)
 
-Pure-Omega private object store over `cathedral_storage_engine`, matching
-`source-rs/platform/libraries/database-objects` with zero `redb` or heap
-allocation. Each root owns numbered immutable-content objects arranged as a
+The private store runs on `cathedral_storage_engine` without heap allocation.
+Each root owns numbered immutable-content objects arranged as a
 tree with shared per-root chunk/manifest deduplication, exact quota accounting,
 named hierarchy indices, revision pins, and bounded-workspace reachability
 collection.
@@ -73,9 +86,7 @@ record formats and ancestry checks still apply.
 [Source](../../../source/platform/libraries/storage-engine/)
 
 `cathedral_storage_engine` is Cathedral's allocation-free, crash-safe,
-dual-superblock Copy-on-Write (CoW) B+tree key-value engine in pure Omega,
-replacing the experimental Rust `redb` adapter in
-`source-rs/platform/libraries/storage-volume/engine/`.
+dual-superblock Copy-on-Write (CoW) B+tree key-value engine in pure Omega.
 
 ### On-disk layout (4096-byte pages)
 
@@ -113,8 +124,7 @@ loss before superblock flush discards uncommitted state with zero log replay.
 
 - `error.omg`: `VolumeError` and `InvalidReason` categories.
 - `header.omg`: 4096-byte dual-copy BLAKE3-checksummed volume envelope codec
-  (`encode`, `seal`, `decode`, `select`, `geometry`), byte-for-byte compatible
-  with `source-rs/platform/libraries/storage-volume/header.rs`.
+  (`encode`, `seal`, `decode`, `select`, `geometry`).
 - `region.omg`: bounded arbitrary-byte-to-sector range validation, aligned
   batch vs read-modify-write step planning, and sticky post-failure retirement.
 
@@ -130,9 +140,6 @@ validation and zero implementation imports.
 ## ATA PIO LBA28 pure driver protocol
 
 [Source](../../../source/platform/drivers/ata-pio/)
-
-Pure-Omega port of the protocol, phase-classification, IDENTIFY validation,
-and LBA28 register-encoding logic from `source-rs/platform/drivers/ata-pio`.
 
 - `status.omg`: bounded ATA status classification (`Ready`, `Wait`, `Failed`,
   `Timeout`) and per-operation polling deadlines.

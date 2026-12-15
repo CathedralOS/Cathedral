@@ -1,0 +1,264 @@
+use {wire}/metadata.omg;
+use {db}/error.omg;
+use {db}/records.omg;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+use crypto_keys.omg as ckeys;
+
+public machine store_copy(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    source: u64,
+    expected: u64,
+    parent: u64
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let empty: [u8; 0] = [];
+    blocks? store_copy_named(engine, gate, clock, vol, root, source, expected, parent, @empty[..])
+}
+
+public machine store_copy_named(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    source: u64,
+    expected: u64,
+    parent: u64,
+    name: @[u8]
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let empty_media: [u8; 0] = [];
+    let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media[..]);
+    transition parsed {
+        |metadata|::MetadataOutcome::Invalid -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
+        |metadata|::MetadataOutcome::Valid { value } -> blocks? begin_copy(engine, gate, clock, vol, root, source, expected, parent, value.name)
+    }
+    machine begin_copy(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        expected: u64,
+        parent: u64,
+        copy_name: [u8; 32]
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
+            |eng|::TxOutcome::Ok -> blocks? check_src(engine, gate, clock, vol, root, source, expected, parent, copy_name)
+        }
+    }
+    machine check_src(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        expected: u64,
+        parent: u64,
+        copy_name: [u8; 32]
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let object_head_outcome: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, source);
+        transition object_head_outcome {
+            |records|::HeadOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |records|::HeadOutcome::Valid { head } -> blocks? verify_src(engine, gate, clock, vol, root, source, expected, parent, copy_name, @head)
+        }
+    }
+    machine verify_src(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        expected: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition src.revision != expected {
+            true -> |ops|::abort_obj(engine, vol, |error|::StoreError::Conflict),
+            _ -> blocks? check_p(engine, gate, clock, vol, root, source, parent, copy_name, src)
+        }
+    }
+    machine check_p(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let chk: |ops|::UnitOutcome = blocks? |ops|::check_parent(engine, gate, clock, vol, root, parent);
+        transition chk {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> blocks? check_manifest_exists(engine, gate, clock, vol, root, source, parent, copy_name, src)
+        }
+    }
+    machine check_manifest_exists(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @src.manifest);
+        let gm: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, @mk[..]);
+        transition gm {
+            |eng|::GetOutcome::NotFound -> |ops|::abort_obj(engine, vol, |error|::StoreError::Corrupt),
+            |eng|::GetOutcome::Err { error } -> |ops|::abort_obj(engine, vol, |ops|::map_engine_err(error)),
+            |eng|::GetOutcome::Found { len } -> blocks? load_q(engine, gate, clock, vol, root, source, parent, copy_name, src)
+        }
+    }
+    machine load_q(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let quota_read_outcome: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
+        transition quota_read_outcome {
+            |ops|::U64Outcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::U64Outcome::Ok { value } -> blocks? do_place(engine, gate, clock, vol, root, source, parent, copy_name, src, value)
+        }
+    }
+    machine do_place(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        parent: u64,
+        copy_name: [u8; 32],
+        src: @|records|::Head,
+        q: u64
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
+        let pr: |ops|::ObjectOutcome = blocks? |ckeys|::place_copied_object(engine, gate, clock, vol, root, source, src, parent, @mutable charged);
+        transition pr {
+            |ops|::ObjectOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::ObjectOutcome::Ok { object } -> blocks? copy_meta(engine, gate, clock, vol, root, source, src, object, copy_name, @mutable charged)
+        }
+    }
+    machine copy_meta(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        source: u64,
+        src: @|records|::Head,
+        object: |ops|::ObjectSummary,
+        copy_name: [u8; 32],
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mr: |ops|::MetaReadOutcome = blocks? |ops|::read_entry_meta(engine, gate, clock, vol, root, source, src.parent);
+        transition mr {
+            |ops|::MetaReadOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::MetaReadOutcome::Ok { metadata } ->
+                blocks? write_copied_meta(engine, gate, clock, vol, root, object, copy_name, metadata.media_type, charged)
+        }
+    }
+    machine write_copied_meta(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        object: |ops|::ObjectSummary,
+        copy_name: [u8; 32],
+        media_type: [u8; 32],
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let new_meta: |metadata|::Metadata = |metadata|::Metadata { name: copy_name, media_type: media_type };
+        let wr: |ops|::UnitOutcome = blocks? |ops|::write_entry_meta(engine, gate, clock, vol, root, object.id, object.parent, @new_meta, charged);
+        transition wr {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> blocks? finish(engine, gate, clock, vol, root, object, charged.bytes)
+        }
+    }
+    machine finish(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        object: |ops|::ObjectSummary,
+        final_q: u64
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rq: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition rq {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> (|ops|::ObjectOutcome::Ok { object: object })
+        }
+    }
+}

@@ -1,0 +1,455 @@
+use {omega}/language/core/math/nat.omg;
+use {wire}/metadata.omg;
+use {eng}/page.omg as eng_page;
+use {db}/error.omg;
+use {db}/records.omg;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+
+// Resolve a relative `/`-separated path from `base` in one read.
+// No `..`, no leading `/`, no empty components; `.` denotes the current base.
+public machine store_lookup(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    base: u64,
+    path: @[u8]
+) -> |ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let total: u64 = path.length;
+    transition total == 0u64 || total > |metadata|::PATH_BYTES {
+        true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
+        _ -> blocks? check_leading(engine, gate, clock, vol, root, base, path, total)
+    }
+    machine check_leading(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        base: u64,
+        path: @[u8],
+        total: u64
+    ) -> |ops|::U64Outcome
+        requires total >= 1u64 && total <= 256u64 && total == path.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition path[0] == 47u8 {
+            true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
+            _ -> blocks? check_base(engine, gate, clock, vol, root, base, path, total)
+        }
+    }
+    machine check_base(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        base: u64,
+        path: @[u8],
+        total: u64
+    ) -> |ops|::U64Outcome
+        requires total >= 1u64 && total <= 256u64 && total == path.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        let chk: |ops|::UnitOutcome = blocks? |ops|::check_parent(engine, gate, clock, vol, root, base);
+        transition chk {
+            |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+            |ops|::UnitOutcome::Ok -> blocks? walk_seg(engine, gate, clock, vol, root, base, path, 0u64, total)
+        }
+    }
+    machine find_slash(
+        path: @[u8],
+        idx: u64,
+        total: u64
+    ) -> u64
+        requires idx <= total && total <= 256u64 && total == path.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+    {
+        transition idx < total {
+            true -> check_slash(path, idx, total),
+            _ -> (total)
+        }
+    }
+    machine check_slash(
+        path: @[u8],
+        idx: u64,
+        total: u64
+    ) -> u64
+        requires idx < total && total <= 256u64 && total == path.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+    {
+        transition path[idx] == 47u8 {
+            true -> (idx),
+            _ -> find_slash(path, idx + 1u64, total)
+        }
+    }
+    machine lookup_child_name(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        parent: u64,
+        seg: @[u8]
+    ) -> |ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let empty_media: [u8; 0] = [];
+        let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(seg, @empty_media[..]);
+        transition parsed {
+            |metadata|::MetadataOutcome::Invalid -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
+            |metadata|::MetadataOutcome::Valid { value } -> blocks? fetch_name(engine, gate, clock, vol, root, parent, @value.name)
+        }
+    }
+    machine fetch_name(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        parent: u64,
+        name: @[u8; 32]
+    ) -> |ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let directory_entry_key: [u8; 42] = |records|::name_key(root, parent, name);
+        mutable child_id_bytes: [u8; 8];
+        let lookup_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @directory_entry_key[..], @mutable child_id_bytes[..]);
+        transition lookup_outcome {
+            |eng|::GetOutcome::NotFound -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Missing }),
+            |eng|::GetOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: |ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::Found { len } -> parse_child_id(@child_id_bytes, len)
+        }
+    }
+    machine parse_child_id(
+        child_id_bytes: @[u8; 8],
+        len: u64
+    ) -> |ops|::U64Outcome
+        reaches none
+    {
+        transition len == 8u64 {
+            true -> (|ops|::U64Outcome::Ok { value: |ops|::get_u64_be_slice(@child_id_bytes[..], 0u64) }),
+            _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
+        }
+    }
+    machine walk_seg(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        cur_id: u64,
+        path: @[u8],
+        start: u64,
+        total: u64
+    ) -> |ops|::U64Outcome
+        requires start < total && total <= 256u64 && total == path.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        let end: u64 = find_slash(path, start, total);
+        transition end > start && end <= total {
+            true -> blocks? handle_seg(engine, gate, clock, vol, root, cur_id, path, start, end, total),
+            _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid })
+        }
+    }
+    machine handle_seg(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        cur_id: u64,
+        path: @[u8],
+        start: u64,
+        end: u64,
+        total: u64
+    ) -> |ops|::U64Outcome
+        requires start < end && end <= total && total <= 256u64 && total == path.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        let seg_len: u64 = end - start;
+        transition seg_len == 1u64 && path[start] == 46u8 {
+            true -> blocks? after_seg(engine, gate, clock, vol, root, cur_id, path, end, total),
+            _ -> blocks? step_child(engine, gate, clock, vol, root, cur_id, path, start, end, total)
+        }
+    }
+    machine step_child(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        cur_id: u64,
+        path: @[u8],
+        start: u64,
+        end: u64,
+        total: u64
+    ) -> |ops|::U64Outcome
+        requires start < end && end <= total && total <= 256u64 && total == path.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        let child_lookup_outcome: |ops|::U64Outcome = blocks? lookup_child_name(engine, gate, clock, vol, root, cur_id, @path[start..end]);
+        transition child_lookup_outcome {
+            |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+            |ops|::U64Outcome::Ok { value } -> blocks? after_seg(engine, gate, clock, vol, root, value, path, end, total)
+        }
+    }
+    machine after_seg(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        cur_id: u64,
+        path: @[u8],
+        end: u64,
+        total: u64
+    ) -> |ops|::U64Outcome
+        requires end <= total && total <= 256u64 && total == path.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition end == total {
+            true -> (|ops|::U64Outcome::Ok { value: cur_id }),
+            _ -> blocks? check_more(engine, gate, clock, vol, root, cur_id, path, end + 1u64, total)
+        }
+    }
+    machine check_more(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        cur_id: u64,
+        path: @[u8],
+        next_start: u64,
+        total: u64
+    ) -> |ops|::U64Outcome
+        requires next_start <= total && total <= 256u64 && total == path.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition next_start < total {
+            true -> blocks? walk_seg(engine, gate, clock, vol, root, cur_id, path, next_start, total),
+            _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid })
+        }
+    }
+}
+
+// Exact media-type index range for direct children of `parent` after `after`.
+public machine store_filter(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    parent: u64,
+    media_type: @[u8],
+    after: u64,
+    out: @mutable [u64]
+) -> |ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let pf: |metadata|::FieldOutcome = |metadata|::parse_field(media_type);
+    transition pf {
+        |metadata|::FieldOutcome::Invalid -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
+        |metadata|::FieldOutcome::Valid { value } -> blocks? check_nonempty(engine, gate, clock, vol, root, parent, value, after, out)
+    }
+    machine check_nonempty(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        parent: u64,
+        kind: [u8; 32],
+        after: u64,
+        out: @mutable [u64]
+    ) -> |ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |metadata|::field_is_empty(@kind) || after == 0xffffffffffffffffu64 {
+            true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
+            _ -> blocks? check_p(engine, gate, clock, vol, root, parent, kind, after + 1u64, out)
+        }
+    }
+    machine check_p(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        parent: u64,
+        kind: [u8; 32],
+        first_id: u64,
+        out: @mutable [u64]
+    ) -> |ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let chk: |ops|::UnitOutcome = blocks? |ops|::check_parent(engine, gate, clock, vol, root, parent);
+        transition chk {
+            |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
+            |ops|::UnitOutcome::Ok -> blocks? start_scan(engine, gate, clock, vol, root, parent, kind, first_id, out)
+        }
+    }
+    machine start_scan(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        parent: u64,
+        kind: [u8; 32],
+        first_id: u64,
+        out: @mutable [u64]
+    ) -> |ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let start_arr: [u8; 50] = |records|::type_key(root, parent, @kind, first_id);
+        let sk: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@start_arr[..]);
+        let limit: u64 = out.length;
+        blocks? scan_loop(engine, gate, clock, vol, start_arr, sk, 0u64, limit, out)
+    }
+    machine scan_one(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        cur_key: @|eng_page|::KeyBuf,
+        out_key: @mutable |eng_page|::KeyBuf
+    ) -> |eng|::GetOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cur_key.len <= |eng_page|::MAX_KEY_BYTES {
+            true -> (blocks? |eng|::engine_next_key_gte(engine, gate, clock, vol, @cur_key.bytes[0..cur_key.len], out_key)),
+            _ -> (|eng|::GetOutcome::NotFound)
+        }
+    }
+    machine scan_loop(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        prefix_arr: [u8; 50],
+        cur_key: |eng_page|::KeyBuf,
+        count: u64,
+        limit: u64,
+        out: @mutable [u64]
+    ) -> |ops|::U64Outcome
+        requires count <= limit && limit == out.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition count < limit {
+            true -> blocks? step(engine, gate, clock, vol, prefix_arr, cur_key, count, limit, out),
+            _ -> (|ops|::U64Outcome::Ok { value: count })
+        }
+    }
+    machine step(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        prefix_arr: [u8; 50],
+        cur_key: |eng_page|::KeyBuf,
+        count: u64,
+        limit: u64,
+        out: @mutable [u64]
+    ) -> |ops|::U64Outcome
+        requires count < limit && limit == out.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable key: |eng_page|::KeyBuf;
+        let record_scan_outcome: |eng|::GetOutcome = blocks? scan_one(engine, gate, clock, vol, @cur_key, @mutable key);
+        transition record_scan_outcome {
+            |eng|::GetOutcome::NotFound -> (|ops|::U64Outcome::Ok { value: count }),
+            |eng|::GetOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: |ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::Found { len } -> blocks? check_prefix(engine, gate, clock, vol, prefix_arr, key, count, limit, out)
+        }
+    }
+    machine check_prefix(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        prefix_arr: [u8; 50],
+        found_key: |eng_page|::KeyBuf,
+        count: u64,
+        limit: u64,
+        out: @mutable [u64]
+    ) -> |ops|::U64Outcome
+        requires count < limit && limit == out.length
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition found_key.len == 50u64 && |ops|::slices_equal(@found_key.bytes[0..42], @prefix_arr[0..42]) {
+            true -> blocks? take_id(engine, gate, clock, vol, prefix_arr, found_key, count, limit, out),
+            _ -> (|ops|::U64Outcome::Ok { value: count })
+        }
+    }
+    machine take_id(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        prefix_arr: [u8; 50],
+        found_key: |eng_page|::KeyBuf,
+        count: u64,
+        limit: u64,
+        out: @mutable [u64]
+    ) -> |ops|::U64Outcome
+        requires count < limit && limit == out.length && found_key.len == 50u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let id: u64 = |ops|::get_u64_be_slice(@found_key.bytes[0..50], 42u64);
+        out[count] = id;
+        let next_count: u64 = count + 1u64;
+        let nk: |ops|::NextKeyOutcome = |ops|::next_key_after(@found_key);
+        transition nk {
+            |ops|::NextKeyOutcome::Exhausted -> (|ops|::U64Outcome::Ok { value: next_count }),
+            |ops|::NextKeyOutcome::Ok { key } -> blocks? scan_loop(engine, gate, clock, vol, prefix_arr, key, next_count, limit, out)
+        }
+    }
+}

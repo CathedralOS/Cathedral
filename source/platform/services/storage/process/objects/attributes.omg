@@ -1,0 +1,240 @@
+use {wire}/metadata.omg;
+use {db}/error.omg;
+use {db}/records.omg;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+
+public data MetadataHeadOutcome [copy] {
+    case Ok(head: |records|::Head, metadata: |metadata|::Metadata);
+    case Err(error: |error|::StoreError);
+}
+
+public machine store_metadata(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64
+) -> MetadataHeadOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let object_head_outcome: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, id);
+    transition object_head_outcome {
+        |records|::HeadOutcome::Err { error } -> (MetadataHeadOutcome::Err { error: error }),
+        |records|::HeadOutcome::Valid { head } -> blocks? fetch_meta(engine, gate, clock, vol, root, id, @head)
+    }
+    machine fetch_meta(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        head: @|records|::Head
+    ) -> MetadataHeadOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mr: |ops|::MetaReadOutcome = blocks? |ops|::read_entry_meta(engine, gate, clock, vol, root, id, head.parent);
+        transition mr {
+            |ops|::MetaReadOutcome::Err { error } -> (MetadataHeadOutcome::Err { error: error }),
+            |ops|::MetaReadOutcome::Ok { metadata } -> (MetadataHeadOutcome::Ok { head: |ops|::copy_head(head), metadata: metadata })
+        }
+    }
+}
+
+public machine store_set_metadata(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    value: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+    transition tx {
+        |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
+        |eng|::TxOutcome::Ok -> blocks? in_tx(engine, gate, clock, vol, root, id, expected, value)
+    }
+    machine in_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        expected: u64,
+        value: @|metadata|::Metadata
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let object_head_outcome: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, id);
+        transition object_head_outcome {
+            |records|::HeadOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |records|::HeadOutcome::Valid { head } -> blocks? check_rev(engine, gate, clock, vol, root, id, expected, @head, value)
+        }
+    }
+    machine check_rev(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        expected: u64,
+        head: @|records|::Head,
+        value: @|metadata|::Metadata
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            head.revision != expected -> |ops|::abort_obj(engine, vol, |error|::StoreError::Conflict),
+            head.revision == 0xffffffffffffffffu64 -> |ops|::abort_obj(engine, vol, |error|::StoreError::Capacity),
+            _ -> blocks? load_quota(engine, gate, clock, vol, root, id, head, value)
+        }
+    }
+    machine load_quota(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        head: @|records|::Head,
+        meta: @|metadata|::Metadata
+    ) -> |ops|::ObjectOutcome
+        requires head.revision < 0xffffffffffffffffu64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let quota_read_outcome: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
+        transition quota_read_outcome {
+            |ops|::U64Outcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::U64Outcome::Ok { value } -> blocks? apply_edit(engine, gate, clock, vol, root, id, head, meta, value)
+        }
+    }
+    machine apply_edit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        head: @|records|::Head,
+        value: |metadata|::Metadata,
+        q: u64
+    ) -> |ops|::ObjectOutcome
+        requires head.revision < 0xffffffffffffffffu64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
+        let w: |ops|::UnitOutcome = blocks? |ops|::write_entry_meta(engine, gate, clock, vol, root, id, head.parent, value, @mutable charged);
+        transition w {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> blocks? write_event_and_head(engine, gate, clock, vol, root, id, head, @mutable charged)
+        }
+    }
+    machine write_event_and_head(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        old_head: @|records|::Head,
+        charged: @mutable |ops|::Charged
+    ) -> |ops|::ObjectOutcome
+        requires old_head.revision < 0xffffffffffffffffu64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let next_head: |records|::Head = |records|::Head {
+            revision: old_head.revision + 1u64,
+            manifest: old_head.manifest,
+            len: old_head.len,
+            parent: old_head.parent
+        };
+        let hbytes: [u8; 56] = |records|::encode_head(@next_head);
+        let ek: [u8; 18] = |records|::event_key(root, id, next_head.revision);
+        let r1: |ops|::UnitOutcome = blocks? |ops|::retain_small(engine, gate, clock, vol, @ek[..], @hbytes[..], charged);
+        transition r1 {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> blocks? put_head(engine, gate, clock, vol, root, id, @next_head, @hbytes, charged.bytes)
+        }
+    }
+    machine put_head(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        id: u64,
+        next_head: @|records|::Head,
+        hbytes: @[u8; 56],
+        final_q: u64
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hk: [u8; 10] = |records|::head_key(root, id);
+        let r2: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @hk[..], @hbytes[..]);
+        transition r2 {
+            |eng|::PutOutcome::Err { error } -> |ops|::abort_obj(engine, vol, |ops|::map_engine_err(error)),
+            _ ->
+                blocks? finish_quota(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    |ops|::ObjectSummary {
+                        id: id,
+                        revision: next_head.revision,
+                        len: next_head.len,
+                        parent: next_head.parent
+                    },
+                    final_q
+                )
+        }
+    }
+    machine finish_quota(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj: |ops|::ObjectSummary,
+        final_q: u64
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let r3: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition r3 {
+            |ops|::UnitOutcome::Err { error } -> |ops|::abort_obj(engine, vol, error),
+            |ops|::UnitOutcome::Ok -> (|ops|::ObjectOutcome::Ok { object: obj })
+        }
+    }
+}

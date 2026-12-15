@@ -1,0 +1,172 @@
+// Validate the request here, resolve keys, prepare content, then recheck the
+// revision inside the write transaction. Dispatch owns the final commit.
+use {wire}/metadata.omg;
+use {wire}/deletion.omg as del_wire;
+use {db}/error.omg;
+use {db}/records.omg;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+use objects/publication/keys.omg as object_keys;
+
+public machine store_publish(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let def_m: |metadata|::Metadata = |metadata|::default_metadata();
+    let is_crypto_create: bool = id == 0u64 && expected == |del_wire|::CREATE_FLAG_CRYPTO_ERASABLE;
+    let eff_expected: u64 = match is_crypto_create {
+        true -> (0u64),
+        _ -> (expected)
+    };
+    blocks? publish_impl(engine, gate, clock, vol, root, id, eff_expected, is_crypto_create, obj_handle, payload_offset, blen, parent, false, @def_m)
+}
+
+public machine store_create_named(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    parent: u64,
+    metadata: @|metadata|::Metadata,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? store_create_named_with_mode(engine, gate, clock, vol, root, parent, metadata, false, obj_handle, payload_offset, blen)
+}
+
+public machine store_create_named_with_mode(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    parent: u64,
+    metadata: @|metadata|::Metadata,
+    crypto_create: bool,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    transition |metadata|::field_is_empty(@metadata.name) {
+        true -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
+        _ -> blocks? check_canon(engine, gate, clock, vol, root, parent, metadata, crypto_create, obj_handle, payload_offset, blen)
+    }
+    machine check_canon(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        parent: u64,
+        metadata: @|metadata|::Metadata,
+        crypto_create: bool,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let enc: [u8; 64] = |metadata|::encode(metadata);
+        let dec: |metadata|::MetadataOutcome = |metadata|::decode(@enc[..]);
+        transition dec {
+            |metadata|::MetadataOutcome::Invalid -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
+            |metadata|::MetadataOutcome::Valid { value } ->
+                blocks? verify_eq(engine, gate, clock, vol, root, parent, metadata, @value, crypto_create, obj_handle, payload_offset, blen)
+        }
+    }
+    machine verify_eq(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        parent: u64,
+        metadata: @|metadata|::Metadata,
+        decoded: @|metadata|::Metadata,
+        crypto_create: bool,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64
+    ) -> |ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |metadata|::metadata_equal(metadata, decoded) {
+            true -> blocks? publish_impl(engine, gate, clock, vol, root, 0u64, 0u64, crypto_create, obj_handle, payload_offset, blen, parent, true, metadata),
+            _ -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid })
+        }
+    }
+}
+
+machine publish_impl(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    crypto_create: bool,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        blen > |records|::MAX_BYTES -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::TooLarge }),
+        payload_offset > 64u64 -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
+        (id == 0u64 && expected != 0u64) || (id != 0u64 && parent != 0u64) -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
+        expected == 0xffffffffffffffffu64 -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Capacity }),
+        _ ->
+            blocks? |object_keys|::precheck(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                id,
+                expected,
+                crypto_create,
+                obj_handle,
+                payload_offset,
+                blen,
+                parent,
+                has_meta,
+                meta
+            )
+    }
+}

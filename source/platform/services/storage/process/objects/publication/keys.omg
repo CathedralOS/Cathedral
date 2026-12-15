@@ -1,0 +1,283 @@
+use {wire}/metadata.omg;
+use {db}/error.omg;
+use {db}/records.omg;
+use {db}/crypto.omg as db_crypto;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+use crypto_keys.omg as ckeys;
+use objects/publication/plan.omg as object_plan;
+use objects/publication/prepare.omg as object_prepare;
+
+public machine precheck(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    crypto_create: bool,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition id == 0u64 {
+        true -> blocks? resolve_new_key(engine, gate, clock, vol, root, expected, crypto_create, obj_handle, payload_offset, blen, parent, has_meta, meta),
+        _ -> blocks? precheck_head(engine, gate, clock, vol, root, id, expected, obj_handle, payload_offset, blen, parent, has_meta, meta)
+    }
+}
+machine resolve_new_key(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    expected: u64,
+    crypto_create: bool,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition crypto_create {
+        true -> blocks? peek_new_id(engine, gate, clock, vol, root, expected, obj_handle, payload_offset, blen, parent, has_meta, meta),
+        _ -> blocks? prepare_plain(engine, gate, clock, vol, root, 0u64, expected, obj_handle, payload_offset, blen, parent, has_meta, meta)
+    }
+}
+machine prepare_plain(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    let plan: |object_plan|::PublishKeyPlan = |object_plan|::empty_key_plan();
+    blocks? |object_prepare|::prepare(engine, gate, clock, vol, root, id, expected, obj_handle, payload_offset, blen, parent, has_meta, meta, @plan)
+}
+machine peek_new_id(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    let nid: |ops|::U64Outcome = blocks? |ckeys|::peek_next_object_id(engine, gate, clock, vol, root);
+    transition nid {
+        |ops|::U64Outcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+        |ops|::U64Outcome::Ok { value } ->
+            blocks? peek_new_gen(engine, gate, clock, vol, root, expected, value, obj_handle, payload_offset, blen, parent, has_meta, meta)
+    }
+}
+machine peek_new_gen(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    expected: u64,
+    next_id: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    let ng: |ops|::U64Outcome = blocks? |ckeys|::peek_next_key_gen(engine, gate, clock, vol, root);
+    transition ng {
+        |ops|::U64Outcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+        |ops|::U64Outcome::Ok { value } ->
+            blocks? build_new_plan(engine, gate, clock, vol, root, expected, next_id, value, obj_handle, payload_offset, blen, parent, has_meta, meta)
+    }
+}
+machine build_new_plan(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    expected: u64,
+    next_id: u64,
+    key_gen: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    let tick: u64 = |ckeys|::read_tick_or_zero(gate, clock);
+    let rec: |db_crypto|::RefKeyRecord = |db_crypto|::make_ref_key_record(@vol.volume_id, root, next_id, key_gen, tick);
+    let plan: |object_plan|::PublishKeyPlan = |object_plan|::PublishKeyPlan {
+        active: true,
+        is_new_key: true,
+        expected_new_id: next_id,
+        record: rec,
+        ctx: |db_crypto|::key_ctx_for(@rec, root, next_id, 1u64)
+    };
+    blocks? |object_prepare|::prepare(engine, gate, clock, vol, root, 0u64, expected, obj_handle, payload_offset, blen, parent, has_meta, meta, @plan)
+}
+machine precheck_head(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    let object_head_outcome: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, id);
+    transition object_head_outcome {
+        |records|::HeadOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+        |records|::HeadOutcome::Valid { head } ->
+            blocks? check_pre_rev(engine, gate, clock, vol, root, id, expected, head.revision, obj_handle, payload_offset, blen, parent, has_meta, meta)
+    }
+}
+machine check_pre_rev(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    cur_rev: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition cur_rev != expected {
+        true -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Conflict }),
+        _ -> blocks? resolve_existing_key(engine, gate, clock, vol, root, id, expected, obj_handle, payload_offset, blen, parent, has_meta, meta)
+    }
+}
+machine resolve_existing_key(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    let lk: |ckeys|::RefKeyLookup = blocks? |ckeys|::lookup_ref_key(engine, gate, clock, vol, root, id);
+    transition lk {
+        |ckeys|::RefKeyLookup::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
+        |ckeys|::RefKeyLookup::NotFound ->
+            blocks? prepare_plain(engine, gate, clock, vol, root, id, expected, obj_handle, payload_offset, blen, parent, has_meta, meta),
+        |ckeys|::RefKeyLookup::Found { record } ->
+            blocks? prepare_existing_key(engine, gate, clock, vol, root, id, expected, record, obj_handle, payload_offset, blen, parent, has_meta, meta)
+    }
+}
+machine prepare_existing_key(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    expected: u64,
+    rec: |db_crypto|::RefKeyRecord,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    parent: u64,
+    has_meta: bool,
+    meta: @|metadata|::Metadata
+) -> |ops|::ObjectOutcome
+    requires blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && expected < 0xffffffffffffffffu64
+    reaches none
+    blocks?
+    terminates?
+{
+    let plan: |object_plan|::PublishKeyPlan = |object_plan|::PublishKeyPlan {
+        active: true,
+        is_new_key: false,
+        expected_new_id: 0u64,
+        record: rec,
+        ctx: |db_crypto|::key_ctx_for(@rec, root, id, expected + 1u64)
+    };
+    blocks? |object_prepare|::prepare(engine, gate, clock, vol, root, id, expected, obj_handle, payload_offset, blen, parent, has_meta, meta, @plan)
+}

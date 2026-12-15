@@ -5,6 +5,7 @@
 // one CoW B+tree transaction alongside a funded, ring-retained durable
 // outcome record (BATCH_OUTCOME_RETENTION = 32 per root) for lost-reply and
 // crash reconciliation.
+use reply.omg;
 use {omega}/language/core/math/nat.omg;
 use {abi}/user.omg as abi_user;
 use {wire}/storage.omg as wire;
@@ -18,7 +19,7 @@ use {runtime}/kernel.omg;
 use {disk_eng}/volume.omg;
 use {disk_eng}/engine.omg as eng;
 use store_ops.omg as db_ops;
-use store.omg as db_store;
+use objects/query.omg as object_query;
 use crypto_keys.omg as ckeys;
 
 const MAX_U64: u64 = 0xffffffffffffffffu64;
@@ -51,74 +52,26 @@ data ManifestPrep [copy] {
     case Err(error: |db_err|::StoreError);
 }
 
-machine write_reply_word_le(
-    reply_packet: @mutable [u8; 64],
-    byte_offset: u64,
-    value: u64
-)
-    requires byte_offset <= 56u64
-    reaches none
-{
-    reply_packet[byte_offset] = (value & 0xffu64) as u8;
-    reply_packet[byte_offset + 1u64] = ((value >> 8u64) & 0xffu64) as u8;
-    reply_packet[byte_offset + 2u64] = ((value >> 16u64) & 0xffu64) as u8;
-    reply_packet[byte_offset + 3u64] = ((value >> 24u64) & 0xffu64) as u8;
-    reply_packet[byte_offset + 4u64] = ((value >> 32u64) & 0xffu64) as u8;
-    reply_packet[byte_offset + 5u64] = ((value >> 40u64) & 0xffu64) as u8;
-    reply_packet[byte_offset + 6u64] = ((value >> 48u64) & 0xffu64) as u8;
-    reply_packet[byte_offset + 7u64] = ((value >> 56u64) & 0xffu64) as u8;
-}
-
-machine write_reply_words(
-    reply_packet: @mutable [u8; 64],
-    word_0: u64,
-    word_1: u64,
-    word_2: u64,
-    word_3: u64,
-    word_4: u64,
-    word_5: u64,
-    word_6: u64,
-    word_7: u64
-)
-    reaches none
-{
-    write_reply_word_le(reply_packet, 0u64, word_0);
-    write_reply_word_le(reply_packet, 8u64, word_1);
-    write_reply_word_le(reply_packet, 16u64, word_2);
-    write_reply_word_le(reply_packet, 24u64, word_3);
-    write_reply_word_le(reply_packet, 32u64, word_4);
-    write_reply_word_le(reply_packet, 40u64, word_5);
-    write_reply_word_le(reply_packet, 48u64, word_6);
-    write_reply_word_le(reply_packet, 56u64, word_7);
-}
-
 machine set_err(
     digest_bytes: @mutable [u8; 64],
     status: u64
 ) -> BatchReply
     reaches none
 {
-    write_reply_words(digest_bytes, status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    |reply|::write_reply_words(digest_bytes, status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     BatchReply::Packet
 }
 
 machine reply_from_error(
-    digest_bytes: @mutable [u8; 64],
-    error: |db_err|::StoreError
+    out: @mutable [u8; 64],
+    err: |db_err|::StoreError
 ) -> BatchReply
     reaches none
 {
-    transition error {
-        |db_err|::StoreError::Invalid -> set_err(digest_bytes, |abi_user|::INVALID_ARGUMENT),
-        |db_err|::StoreError::TooLarge -> set_err(digest_bytes, |wire|::TOO_LARGE),
-        |db_err|::StoreError::Conflict -> set_err(digest_bytes, |abi_user|::WOULD_BLOCK),
-        |db_err|::StoreError::Capacity -> set_err(digest_bytes, |abi_user|::NO_MEMORY),
-        |db_err|::StoreError::ReopenCapacity -> set_err(digest_bytes, |abi_user|::NO_MEMORY),
-        |db_err|::StoreError::Missing -> set_err(digest_bytes, |wire|::MISSING),
-        |db_err|::StoreError::NotEmpty -> set_err(digest_bytes, |abi_user|::BUSY),
-        |db_err|::StoreError::Workspace -> set_err(digest_bytes, |abi_user|::NO_MEMORY),
-        |db_err|::StoreError::Corrupt -> (BatchReply::Fatal { error: |db_err|::StoreError::Corrupt }),
-        |db_err|::StoreError::Engine -> (BatchReply::Fatal { error: |db_err|::StoreError::Engine })
+    let status_outcome: |reply|::StatusOutcome = |reply|::status_code(err);
+    transition status_outcome {
+        |reply|::StatusOutcome::Code { status } -> set_err(out, status),
+        |reply|::StatusOutcome::Fatal { error } -> (BatchReply::Fatal { error: error })
     }
 }
 
@@ -142,7 +95,7 @@ machine reply_batch_committed(
         reaches none
     {
         let last_idx: u64 = rec.mutation_count - 1u64;
-        write_reply_words(
+        |reply|::write_reply_words(
             digest_bytes,
             0u64,
             request_id,
@@ -533,7 +486,7 @@ machine check_batch_scopes(
         blocks?
         terminates?
     {
-        let w: |db_ops|::BoolOutcome = blocks? |db_store|::store_within(engine, gate, clock, vol, root, obj, scope);
+        let w: |db_ops|::BoolOutcome = blocks? |object_query|::store_within(engine, gate, clock, vol, root, obj, scope);
         transition w {
             |db_ops|::BoolOutcome::Ok { value } -> check_bool(value),
             |db_ops|::BoolOutcome::Err { error } -> map_within_err(error)
@@ -3472,7 +3425,7 @@ public machine handle_batch_status(
         reaches none
     {
         let min_ret: u64 = compute_min_retained(cur_seq);
-        write_reply_words(out_pkt, 0u64, |batch_wire|::BATCH_STATE_UNKNOWN, cur_seq, min_ret, |db_rec|::BATCH_OUTCOME_RETENTION, 0u64, 0u64, 0u64);
+        |reply|::write_reply_words(out_pkt, 0u64, |batch_wire|::BATCH_STATE_UNKNOWN, cur_seq, min_ret, |db_rec|::BATCH_OUTCOME_RETENTION, 0u64, 0u64, 0u64);
         BatchReply::Packet
     }
 
@@ -3510,7 +3463,7 @@ public machine handle_batch_status(
     ) -> BatchReply
         reaches none
     {
-        write_reply_words(out_pkt, 0u64, |batch_wire|::BATCH_STATE_MISMATCH, rec.mutation_count, 0u64, 0u64, 0u64, 0u64, rec.seq);
+        |reply|::write_reply_words(out_pkt, 0u64, |batch_wire|::BATCH_STATE_MISMATCH, rec.mutation_count, 0u64, 0u64, 0u64, 0u64, rec.seq);
         BatchReply::Packet
     }
 
@@ -3537,7 +3490,7 @@ public machine handle_batch_status(
         reaches none
     {
         let last_idx: u64 = rec.mutation_count - 1u64;
-        write_reply_words(
+        |reply|::write_reply_words(
             out_pkt,
             0u64,
             |batch_wire|::BATCH_STATE_COMMITTED,

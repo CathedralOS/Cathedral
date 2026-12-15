@@ -1,0 +1,288 @@
+use {abi}/user.omg as abi_user;
+use {db}/error.omg;
+use {db}/records.omg;
+use {db}/crypto.omg as db_crypto;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as ops;
+use objects/manifest.omg as object_manifest;
+use objects/publication/plan.omg as object_plan;
+
+public machine read_obj_chunk(
+    gate: @|kernel|::Gate,
+    obj_handle: u64,
+    offset: u64,
+    count: u64,
+    buf: @mutable [u8; 4096]
+) -> |ops|::UnitOutcome
+    requires count <= 4096u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition count == 0u64 {
+        true -> (|ops|::UnitOutcome::Ok),
+        _ -> blocks? do_read(gate, obj_handle, offset, count, buf)
+    }
+    machine do_read(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        offset: u64,
+        count: u64,
+        buf: @mutable [u8; 4096]
+    ) -> |ops|::UnitOutcome
+        requires count >= 1u64 && count <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition obj_handle == 0u64 {
+            true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Invalid }),
+            _ -> blocks? call_read(gate, obj_handle, offset, count, buf)
+        }
+    }
+    machine call_read(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        offset: u64,
+        count: u64,
+        buf: @mutable [u8; 4096]
+    ) -> |ops|::UnitOutcome
+        requires count >= 1u64 && count <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let object_read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj_handle, offset, buf, count);
+        transition {
+            object_read_status == 0u64 -> (|ops|::UnitOutcome::Ok),
+            object_read_status == |abi_user|::NO_MEMORY -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Capacity }),
+            _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Invalid })
+        }
+    }
+}
+
+public machine min_chunk(
+    a: u64,
+    b: u64
+) -> u64
+    ensures result <= a && result <= b
+    reaches none
+{
+    transition a < b {
+        true -> (a),
+        _ -> (b)
+    }
+}
+machine retain_one_chunk(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    part: @[u8],
+    d: @[u8; 32],
+    charged: @mutable |ops|::Charged,
+    chunk_scratch: @mutable [u8; 4032]
+) -> |ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    transition part.length <= |records|::CHUNK_BYTES {
+        true -> blocks? do_retain_chunk(engine, gate, clock, vol, root, part, d, charged, chunk_scratch),
+        _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
+    }
+}
+machine do_retain_chunk(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    part: @[u8],
+    d: @[u8; 32],
+    charged: @mutable |ops|::Charged,
+    chunk_scratch: @mutable [u8; 4032]
+) -> |ops|::UnitOutcome
+    requires part.length <= |records|::CHUNK_BYTES
+    reaches none
+    blocks?
+    terminates?
+{
+    let ck: [u8; 34] = |records|::digest_key(root, |records|::KIND_CHUNK, d);
+    let r1: |ops|::UnitOutcome = blocks? |ops|::retain_record(engine, gate, clock, vol, @ck[..], part, charged, @mutable chunk_scratch[..]);
+    transition r1 {
+        |ops|::UnitOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
+        |ops|::UnitOutcome::Ok -> blocks? retain_idx(engine, gate, clock, vol, root, d, charged)
+    }
+}
+machine retain_idx(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    d: @[u8; 32],
+    charged: @mutable |ops|::Charged
+) -> |ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let kk: [u8; 34] = |records|::digest_key(root, |records|::KIND_CHUNK_INDEX, d);
+    let empty: [u8; 0] = [];
+    blocks? |ops|::retain_small(engine, gate, clock, vol, @kk[..], @empty[..], charged)
+}
+public machine write_chunks_loop(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @[u8; 16689],
+    idx: u64,
+    cc: u64,
+    charged: @mutable |ops|::Charged,
+    chunk_scratch: @mutable [u8; 4032]
+) -> |ops|::UnitOutcome
+    requires idx <= cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && payload_offset <= 64u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition idx < cc {
+        true -> blocks? write_chunk_step(engine, gate, clock, vol, root, obj_handle, payload_offset, blen, plan, manifest_buf, idx, cc, charged, chunk_scratch),
+        _ -> (|ops|::UnitOutcome::Ok)
+    }
+}
+machine write_chunk_step(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @[u8; 16689],
+    idx: u64,
+    cc: u64,
+    charged: @mutable |ops|::Charged,
+    chunk_scratch: @mutable [u8; 4032]
+) -> |ops|::UnitOutcome
+    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && payload_offset <= 64u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let base: u64 = idx * |records|::CHUNK_BYTES;
+    transition base < blen {
+        true -> blocks? do_chunk(engine, gate, clock, vol, root, obj_handle, payload_offset, blen, plan, manifest_buf, idx, cc, base, charged, chunk_scratch),
+        _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
+    }
+}
+machine do_chunk(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @[u8; 16689],
+    idx: u64,
+    cc: u64,
+    base: u64,
+    charged: @mutable |ops|::Charged,
+    chunk_scratch: @mutable [u8; 4032]
+) -> |ops|::UnitOutcome
+    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && base < blen
+    reaches none
+    blocks?
+    terminates?
+{
+    let clen: u64 = min_chunk(blen - base, |records|::CHUNK_BYTES);
+    mutable rbuf: [u8; 4096];
+    let object_chunk_read_outcome: |ops|::UnitOutcome = blocks? read_obj_chunk(gate, obj_handle, payload_offset + base, clen, @mutable rbuf);
+    transition object_chunk_read_outcome {
+        |ops|::UnitOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
+        |ops|::UnitOutcome::Ok ->
+            blocks? store_chunk_buf(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                obj_handle,
+                payload_offset,
+                blen,
+                plan,
+                manifest_buf,
+                idx,
+                cc,
+                base,
+                clen,
+                @mutable rbuf,
+                charged,
+                chunk_scratch
+            )
+    }
+}
+machine store_chunk_buf(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    plan: @|object_plan|::PublishKeyPlan,
+    manifest_buf: @[u8; 16689],
+    idx: u64,
+    cc: u64,
+    base: u64,
+    clen: u64,
+    rbuf: @mutable [u8; 4096],
+    charged: @mutable |ops|::Charged,
+    chunk_scratch: @mutable [u8; 4032]
+) -> |ops|::UnitOutcome
+    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && payload_offset <= 64u64 && base < blen && clen <= |records|::CHUNK_BYTES
+    reaches none
+    blocks?
+    terminates?
+{
+    |object_plan|::crypt_if_active(plan, base, @mutable rbuf[0..clen]);
+    let d: [u8; 32] = |object_manifest|::read_digest_from(manifest_buf, 17u64 + idx * 32u64);
+    let chunk_retention_outcome: |ops|::UnitOutcome = blocks? retain_one_chunk(engine, gate, clock, vol, root, @rbuf[0..clen], @d, charged, chunk_scratch);
+    |db_crypto|::zero_bytes(@mutable rbuf[0..clen]);
+    transition chunk_retention_outcome {
+        |ops|::UnitOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
+        |ops|::UnitOutcome::Ok ->
+            blocks? write_chunks_loop(
+                engine,
+                gate,
+                clock,
+                vol,
+                root,
+                obj_handle,
+                payload_offset,
+                blen,
+                plan,
+                manifest_buf,
+                idx + 1u64,
+                cc,
+                charged,
+                chunk_scratch
+            )
+    }
+}
