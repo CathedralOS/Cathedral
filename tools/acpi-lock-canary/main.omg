@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Adapted from rust-osdev/acpi 257aa561, tests/global_lock.rs,
+// copyright 2018 Isaac Woods. Only the hosted test spawns threads.
+use {tables}/global_lock.omg as lock;
+use {system}/worker_pool.omg as workers;
+use {system}/worker_pool_state.omg as pool_state;
+use {omega}/language/core/concurrency/wait_wake.omg as wait;
+use {omega}/language/core/memory/layout.omg as layout;
+
+const RESERVED: u32 = 0xa5a55a58;
+const A: u64 = 1;
+const B: u64 = 2;
+
+// A is the coordinator. B is the only worker in the pool, so both
+// one-ticket batches run on that same OS thread. The first dispatch
+// joins the failed poll before A releases. The second resumes the wait.
+public machine entry()
+    reaches |wait|::WaitWake
+    blocks?
+    terminates?
+    crashes? Trap
+    crashes? Abort
+{
+    mutable pool: |pool_state|::WorkerPoolState;
+    |workers|::initialize(@mutable pool);
+    let slot: @|pool_state|::WorkerSlot = @pool.slots[0];
+    slot.arg0.store(RESERVED as u64, Publish);
+    let acquired: bool = enter(@slot.arg0, A, 0);
+    let handles: |pool_state|::WorkerPoolHandles = blocks? |workers|::start_tasks(@pool, 1);
+    let count: u64 = handles.worker_count;
+    blocks? |workers|::dispatch_tasks(@pool, count, 1, 1);
+    let timeout: u64 = slot.arg1.load(Receive);
+    let waited: bool = timeout == 10000 && slot.arg0.load(Receive) == tagged(A, RESERVED | 2);
+    let released: bool = leave(@slot.arg0, A);
+    blocks? |workers|::dispatch_tasks(@pool, count, 1, timeout);
+    blocks? |workers|::shutdown_and_join(@pool, move handles);
+    transition acquired && count == 1 && waited && released
+        && slot.arg1.load(Receive) == 1 && slot.arg0.load(Receive) == RESERVED as u64 {
+        true -> {},
+        false -> { crash Trap; }
+    }
+}
+
+public Handoff satisfies |pool_state|::WorkerTask {
+    machine run(pool: @|pool_state|::WorkerPoolState, worker_id: u64, ticket: u64, task_arg: u64)
+        reaches none
+        terminates?
+    {
+        let slot: @|pool_state|::WorkerSlot = @pool.slots[0];
+        let response: u64 = match task_arg {
+            1 -> request(slot),
+            10000 -> resume_wait(slot),
+            _ -> 0
+        };
+        slot.arg1.store(response, Publish);
+    }
+}
+
+machine resume_wait(slot: @|pool_state|::WorkerSlot) -> u64 {
+    match enter(@slot.arg0, B, 10000) && leave(@slot.arg0, B) {
+        true -> 1,
+        false -> 0
+    }
+}
+
+machine request(slot: @|pool_state|::WorkerSlot) -> u64 {
+    let held: |lock|::Ownership = |lock|::Ownership::Held { owner: A, depth: 1 };
+    transition slot.arg0.load(Receive) == tagged(A, RESERVED | 2)
+        && |lock|::acquire(held, B, 0, RESERVED | 2) in |lock|::Plan::Timeout {
+        false -> 0,
+        true -> match |lock|::acquire(held, B, 10000, RESERVED | 2) {
+            |lock|::Plan::WaitForOwner { timeout } -> timeout as u64,
+            _ -> 0
+        }
+    }
+}
+
+// Upper half identifies the owner, lower half preserves all FACS bits.
+// Each release must compare against precisely that owner's acquired word.
+machine tagged(owner: u64, word: u32) -> u64 {
+    ((owner & 0xffffffff) << 32) | (word as u64)
+}
+
+machine enter(word: @AtomicU64, caller: u64, timeout: u16) -> bool {
+    let plan: |lock|::Plan = |lock|::acquire(|lock|::Ownership::Free, caller, timeout, RESERVED);
+    match exchange(word, plan, 0, caller) {
+        |lock|::Result::Updated { next, notify } -> !notify && match next {
+            |lock|::Ownership::Held { owner, depth } -> owner == caller && depth == 1,
+            _ -> false
+        },
+        _ -> false
+    }
+}
+
+machine leave(word: @AtomicU64, caller: u64) -> bool {
+    let held: |lock|::Ownership = |lock|::Ownership::Held { owner: caller, depth: 1 };
+    let plan: |lock|::Plan = |lock|::release(held, caller, RESERVED | 2);
+    match exchange(word, plan, caller, 0) {
+        |lock|::Result::Updated { next, notify } -> !notify && next in |lock|::Ownership::Free,
+        _ -> false
+    }
+}
+
+machine exchange(word: @AtomicU64, plan: |lock|::Plan, before: u64, after: u64) -> |lock|::Result {
+    transition plan {
+        |lock|::Plan::Compare { exchange as proposal,.. } -> {
+            let result: |layout|::AtomicCompareExchangeOutcome<u64> = word.compare_exchange(
+                tagged(before, proposal.expected), tagged(after, proposal.desired), ReceivePublish, Receive);
+            |lock|::after_exchange(plan, result in |layout|::AtomicCompareExchangeOutcome::Exchanged)
+        },
+        _ -> |lock|::Result::InvalidState
+    }
+}

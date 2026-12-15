@@ -459,7 +459,9 @@ checks serialization and firmware acquisition requests at both widths.
 The [single-caller simulation](tools/acpi-method-canary/global_lock_execution.omg)
 runs both serialized methods and all four acquisitions and releases. MAIN
 returns zero, or eight with the one-byte change to CHEK's success result.
-Concurrent execution and a live synchronization provider remain open.
+The [threaded handoff](tools/acpi-lock-canary/main.omg) checks the pinned
+two-thread schedule with a simulated FACS word. The live synchronization
+provider and concurrent AML execution remain open.
 
 The [hosted adapter path test](tools/acpi-method-canary/adapter_path.omg)
 covers the Rust adapter's filename replacement and byte limits. It does

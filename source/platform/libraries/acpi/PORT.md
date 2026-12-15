@@ -2,9 +2,9 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 855
-translated, 35 omitted and 691 pending source anchors. The fixture inventory
-records 62 native translations, one Rust-only omission and three pending
+The pinned corpus contains 52 Rust files. Its current source map records 858
+translated, 35 omitted and 688 pending source anchors. The fixture inventory
+records 63 native translations, one Rust-only omission and two pending
 cases among the 66 Rust tests. It includes compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
@@ -793,8 +793,29 @@ All four original tests passed at the Rust pin. On Linux x86-64 with Omega
 verified uncontended and nested ownership with simulated FACS words.
 It also replayed the two callers' ordered requests, including the failed poll
 and a 10,000 ms wait request. This replay does not test concurrent execution.
-The multithreaded test remains pending. A failed compare on either
-acquisition or release returns only a retry decision.
+A failed compare on either acquisition or release returns only a retry decision.
+
+The [threaded handoff](../../../../tools/acpi-lock-canary/main.omg) runs
+the pinned A/B schedule in a separate Linux x86-64 process. A acquires
+before starting the single resident worker B. The first dispatch completes
+only after B observes A holding the word, checks its own zero-timeout poll
+and returns the wait plan's 10,000 ms timeout. A checks the word and
+releases, then dispatches that timeout back to B. B acquires and releases
+on the same OS thread. Each exchange compares the owner tag and all 32
+simulated FACS bits together. The coordinator joins B and verifies the
+success reply and the original reserved bits. Dispatch completion supplies
+the barriers. This exercises neither a wall-clock deadline nor a live FACS.
+
+With Omega `51901d1fca68`, the following check passed 200 consecutive
+runs. The process trace confirmed one worker thread. Changing A's release
+to use B's owner tag trapped as expected. Omega `7c4e09cba19` refused
+synchronization admission at machine 0, tag 152, including on a reduced
+worker-pool example with no ACPI calls.
+
+```sh
+omega build --target linux_x86_64 --build-dir "$PWD/build/native-lock" tools/acpi-lock-canary/build.omg
+timeout 8 build/native-lock/omega-program
+```
 
 The [single-caller simulation](../../../../tools/acpi-method-canary/global_lock_execution.omg)
 executes the original Rust fixture with both serialization flags intact.
