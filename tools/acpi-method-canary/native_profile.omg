@@ -7,6 +7,7 @@ use {execution}/execution_model.omg as exec;
 use {execution}/engine.omg;
 use {integers}/integers.omg;
 use {pipeline}/native_identity.omg as native;
+use {pipeline}/evaluation.omg;
 use {pipeline}/program.omg;
 use {pipeline}/module_initialization.omg as init;
 use {pipeline}/device_initialization.omg as devices;
@@ -121,7 +122,27 @@ machine width(size: |integers|::IntegerSize) -> bool {
     let ready: bool = host.outcome in |init|::InitializationOutcome::Loaded && host.program.sources.count == 1
         && host.program.store.space.read_only_count == 4 && host.program.store.space.count == 10;
     ready && host.program.length == 25 && seeded(@host.program.store.space) && unprofiled(size)
-        && argument_types(host.program, size) && queries(host.program, size) && immutable(host.program, size) && collisions(host.program)
+        && required_query(host.program, size) && argument_types(host.program, size)
+        && queries(host.program, size) && immutable(host.program, size) && collisions(host.program)
+}
+
+machine required_query(initial: |program|::Program, size: |integers|::IntegerSize) -> bool {
+    mutable state: |program|::Program = initial;
+    mutable args: [|model|::Value; 7];
+    let query: |model|::Path = |methods|::path(OSI);
+    args[0] = |model|::Value::Integer { number: 1 };
+    let rejected: bool = match |evaluation|::evaluate(@mutable state, query, @args, 1, size, 64) {
+        |evaluation|::Evaluation::Method { result } -> |methods|::error(result, |exec|::ExecutionOutcome::UnsupportedValue),
+        _ -> false
+    };
+    // The native profile supplies the String "Cathedral" at bytes 6 through 14.
+    args[0] = |model|::Value::String { string_storage: |model|::StringStorage::Source {
+        string_source: |model|::Span { unit: state.unit, start: 6, end: 15 }
+    } };
+    rejected && match |evaluation|::evaluate(@mutable state, query, @args, 1, size, 64) {
+        |evaluation|::Evaluation::Method { result } -> |methods|::number(result, 0),
+        _ -> false
+    }
 }
 
 // iASL -oa. ASKI, ASKB and ASKS call _OSI with One, Buffer { 0 } and

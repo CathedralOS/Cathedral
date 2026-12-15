@@ -610,7 +610,9 @@ Notify resolves the target identity and evaluates the value before requesting OS
 
 Device initialization runs the root and system-bus methods before the device walk and preserves children of functioning bridges. A stopped initializer returns its pending Field, connection bytes or host request with the failing path. [Ordering, status rules and reference traces](source/platform/libraries/acpi/pipeline/PORT.md#device-initialization)
 
-Named evaluation now distinguishes an absent object from a method that fails during execution. [Program outcomes and comparisons](source/platform/libraries/acpi/pipeline/PORT.md#optional-named-evaluation)
+[Named evaluation](source/platform/libraries/acpi/pipeline/PORT.md#optional-named-evaluation)
+reports the requested path for a missing required object. Optional queries
+return absence for that leaf. Both preserve failures inside a method.
 
 Four original uACPI README examples now have a pinned MIT source, compiled fixtures and three-way results. [Provenance and observations](source/platform/libraries/acpi/PORT.md#uacpi-readme-examples)
 
