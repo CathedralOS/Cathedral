@@ -1241,7 +1241,7 @@ machine continue_after_exit(
         terminates?
         ensures false
     {
-        asm { hlt }
+        halt_processor();
         transition {
             _ -> retain_roots(roots)
         }
@@ -1256,7 +1256,7 @@ machine continue_after_exit(
         terminates?
         ensures false
     {
-        asm { hlt }
+        halt_processor();
         transition {
             _ -> halt_exited(exited, runtime)
         }
@@ -1278,12 +1278,7 @@ machine continue_after_exit(
         terminates?
         ensures false
     {
-        asm { out 1019, 128 } // LCR: DLAB on — divisor latch reachable
-        asm { out 1016, 1 } // divisor low  = 1 -> 115200 baud
-        asm { out 1017, 0 } // divisor high = 0
-        asm { out 1019, 3 } // LCR: 8N1, DLAB off
-        asm { out 1018, 7 } // FCR: enable + clear both FIFOs
-        asm { out 1020, 11 } // MCR: DTR | RTS | OUT2
+        initialize_uart();
         transition {
             _ -> to_mib(roots, best_pages, 0)
         }
@@ -1318,7 +1313,7 @@ machine continue_after_exit(
         ensures false
     {
         mutable lsr: u8 = 0;
-        asm { in lsr, 1021 }
+        read_line_status(@write lsr);
         transition (lsr & 32) == 0 {
             true -> owned_wait_busy(roots, mib, remaining_polls),
             _ -> owned_send(roots, mib)
@@ -1350,12 +1345,7 @@ machine continue_after_exit(
         terminates?
         ensures false
     {
-        asm { out 1016, 79 } // 'O'
-        asm { out 1016, 119 } // 'w'
-        asm { out 1016, 110 } // 'n'
-        asm { out 1016, 101 } // 'e'
-        asm { out 1016, 100 } // 'd'
-        asm { out 1016, 32 } // ' '
+        write_owned_prefix();
         transition {
             _ -> digits_wait(roots, mib, MAX_UART_STATUS_POLLS)
         }
@@ -1373,7 +1363,7 @@ machine continue_after_exit(
         ensures false
     {
         mutable lsr: u8 = 0;
-        asm { in lsr, 1021 }
+        read_line_status(@write lsr);
         transition (lsr & 32) == 0 {
             true -> digits_wait_busy(roots, mib, remaining_polls),
             _ -> report_size(roots, mib)
@@ -1421,12 +1411,7 @@ machine continue_after_exit(
         terminates?
         ensures false
     {
-        asm { out 1016, 57 } // '9'
-        asm { out 1016, 57 } // '9'
-        asm { out 1016, 57 } // '9'
-        asm { out 1016, 57 } // '9'
-        asm { out 1016, 57 } // '9'
-        asm { out 1016, 43 } // '+'
+        write_oversized_value();
         transition {
             _ -> tail_send(roots)
         }
@@ -1492,7 +1477,7 @@ machine continue_after_exit(
         ensures false
     {
         let byte: u8 = digit as u8;
-        asm { out 1016, byte }
+        write_digit(byte);
         transition {
             _ -> thousands(roots, rest, 0, 1)
         }
@@ -1561,7 +1546,7 @@ machine continue_after_exit(
         ensures false
     {
         let byte: u8 = digit as u8;
-        asm { out 1016, byte }
+        write_digit(byte);
         transition {
             _ -> hundreds(roots, rest, 0, 1)
         }
@@ -1630,7 +1615,7 @@ machine continue_after_exit(
         ensures false
     {
         let byte: u8 = digit as u8;
-        asm { out 1016, byte }
+        write_digit(byte);
         transition {
             _ -> tens(roots, rest, 0, 1)
         }
@@ -1699,7 +1684,7 @@ machine continue_after_exit(
         ensures false
     {
         let byte: u8 = digit as u8;
-        asm { out 1016, byte }
+        write_digit(byte);
         transition {
             _ -> ones_digit(roots, 48 + rest)
         }
@@ -1716,7 +1701,7 @@ machine continue_after_exit(
         ensures false
     {
         let byte: u8 = digit as u8;
-        asm { out 1016, byte }
+        write_digit(byte);
         transition {
             _ -> tail_send(roots)
         }
@@ -1731,12 +1716,7 @@ machine continue_after_exit(
         terminates?
         ensures false
     {
-        asm { out 1016, 32 } // ' '
-        asm { out 1016, 77 } // 'M'
-        asm { out 1016, 105 } // 'i'
-        asm { out 1016, 66 } // 'B'
-        asm { out 1016, 13 } // CR
-        asm { out 1016, 10 } // LF
+        write_mib_suffix();
         transition {
             _ -> enter_kernel(roots)
         }
@@ -1760,4 +1740,77 @@ machine continue_after_exit(
             _ -> halt_exited(exited, runtime)
         }
     }
+}
+
+asm machine initialize_uart()
+    reaches |assembly|::PortIo
+{
+    out 1019, 128; // LCR: DLAB on — divisor latch reachable
+    out 1016, 1; // divisor low  = 1 -> 115200 baud
+    out 1017, 0; // divisor high = 0
+    out 1019, 3; // LCR: 8N1, DLAB off
+    out 1018, 7; // FCR: enable + clear both FIFOs
+    out 1020, 11; // MCR: DTR | RTS | OUT2
+    ret;
+}
+
+asm machine write_owned_prefix()
+    reaches |assembly|::PortIo
+{
+    out 1016, 79; // 'O'
+    out 1016, 119; // 'w'
+    out 1016, 110; // 'n'
+    out 1016, 101; // 'e'
+    out 1016, 100; // 'd'
+    out 1016, 32; // ' '
+    ret;
+}
+
+asm machine write_oversized_value()
+    reaches |assembly|::PortIo
+{
+    out 1016, 57; // '9'
+    out 1016, 57; // '9'
+    out 1016, 57; // '9'
+    out 1016, 57; // '9'
+    out 1016, 57; // '9'
+    out 1016, 43; // '+'
+    ret;
+}
+
+asm machine write_mib_suffix()
+    reaches |assembly|::PortIo
+{
+    out 1016, 32; // ' '
+    out 1016, 77; // 'M'
+    out 1016, 105; // 'i'
+    out 1016, 66; // 'B'
+    out 1016, 13; // CR
+    out 1016, 10; // LF
+    ret;
+}
+
+asm machine halt_processor()
+    reaches |assembly|::MachineControl
+{
+    hlt;
+    ret;
+}
+
+asm machine read_line_status(
+    value: @write u8
+)
+    reaches |assembly|::PortIo
+{
+    in $value, 1021;
+    ret;
+}
+
+asm machine write_digit(
+    value: u8
+)
+    reaches |assembly|::PortIo
+{
+    out 1016, value;
+    ret;
 }

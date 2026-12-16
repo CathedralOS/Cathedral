@@ -89,19 +89,17 @@ machine exercise_native(
     // No firmware calls or enabled interrupts remain after this handoff.
     // Re-read the live CPU control registers right before switching CR3; an
     // earlier check does not prove the CPU is still in the same paging mode now.
-    asm { cli }
+    disable_interrupts();
     mutable control0: u64 = 0;
     mutable control3: u64 = 0;
     mutable control4: u64 = 0;
     mutable extended_features: u64 = 0;
     mutable page_attributes: u64 = 0;
-    let extended_feature_register: u32 = 3221225600;
-    let page_attribute_register: u32 = 631;
-    asm { read_cr0 control0 }
-    asm { read_cr3 control3 }
-    asm { read_cr4 control4 }
-    asm { rdmsr extended_features, extended_feature_register }
-    asm { rdmsr page_attributes, page_attribute_register }
+    read_cr0_value(@write control0);
+    read_cr3_value(@write control3);
+    read_cr4_value(@write control4);
+    read_msr::<3221225600u32>(@write extended_features);
+    read_msr::<631u32>(@write page_attributes);
     let profile: |profile|::BootstrapPagingProfile = |profile|::BootstrapPagingProfile {
         control0: control0,
         control4: control4,
@@ -135,9 +133,9 @@ machine exercise_native(
     {
         // The selected profile has neither PGE nor PCID. MOV CR3 is the
         // local serializing publication and complete non-global TLB flush.
-        asm { mov cr3, root }
+        install_root(root);
         mutable installed: u64 = 0;
-        asm { mov installed, cr3 }
+        read_cr3_value(@write installed);
         transition installed == root {
             true -> probe_mapped(mapping, previous),
             _ -> wrong()
@@ -153,9 +151,9 @@ machine exercise_native(
         // Only call `probe` right after installing the replacement CR3 above. The
         // mapped view ends when `probe` returns, even if a readback check fails.
         let verified: bool = probe((@mutable mapping.destination) as @mutable |extent|::Extent in |extent|::Extent::Granted);
-        asm { mov cr3, previous }
+        install_root(previous);
         mutable restored: u64 = 0;
-        asm { mov restored, cr3 }
+        read_cr3_value(@write restored);
         transition restored == previous {
             true -> verified,
             _ -> wrong()
@@ -256,4 +254,58 @@ machine probe(
             _ -> false
         }
     }
+}
+
+asm machine disable_interrupts()
+    reaches |assembly|::MachineControl
+{
+    cli;
+    ret;
+}
+
+asm machine read_cr0_value(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    read_cr0 $value;
+    ret;
+}
+
+asm machine read_cr3_value(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+    ensures ($value & 4095u64) == 0u64 && $value <= 0xF_FFFF_FFFF_F000u64
+{
+    read_cr3 $value;
+    ret;
+}
+
+asm machine read_cr4_value(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    read_cr4 $value;
+    ret;
+}
+
+asm machine read_msr<const Selector: u32>(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    rdmsr $value, Selector;
+    ret;
+}
+
+asm machine install_root(
+    root: u64
+)
+    requires (root & 4095u64) == 0u64 && root <= 0xF_FFFF_FFFF_F000u64
+    reaches |assembly|::MachineControl
+{
+    write_cr3 root;
+    ret;
 }

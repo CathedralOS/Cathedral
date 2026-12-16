@@ -203,7 +203,7 @@ machine execute_switch_to_user(
         reaches |assembly|::MachineControl + |assembly|::InterruptControl
         ensures false
     {
-        asm { write_cr3 cr3 }
+        install_root(cr3);
         |priv_exit|::enter_user_full_context_iretq(rip, rflags, rsp, gprs);
     }
     machine invalid()
@@ -211,7 +211,7 @@ machine execute_switch_to_user(
         crashes Trap
         ensures false
     {
-        asm { cli }
+        disable_interrupts();
         crash Trap;
     }
 }
@@ -248,7 +248,7 @@ public machine execute_resume_kernel(
         reaches |assembly|::MachineControl + |assembly|::InterruptControl
         ensures false
     {
-        asm { write_cr3 cr3 }
+        install_root(cr3);
         |priv_exit|::resume_kernel_full_context_iretq(rip, rflags, rsp, gprs);
     }
     machine invalid()
@@ -256,7 +256,7 @@ public machine execute_resume_kernel(
         crashes Trap
         ensures false
     {
-        asm { cli }
+        disable_interrupts();
         crash Trap;
     }
 }
@@ -310,7 +310,7 @@ machine prepare_exception_trap(
         reaches |assembly|::MachineControl
     {
         mutable cr2: u64 = 0u64;
-        asm { read_cr2 cr2 }
+        read_cr2_value(@write cr2);
         TrapDispatch::ResumeKernel { target: capture_user_trap(ctx, arrival, vector, cr2) }
     }
 }
@@ -334,7 +334,7 @@ machine handle_exception(
         crashes Trap
         ensures false
     {
-        asm { cli }
+        disable_interrupts();
         crash Trap;
     }
 }
@@ -370,7 +370,7 @@ machine prepare_irq_trap(
     {
         // COM2 IIR = 0x2FA (762). Ignore stale latched edges when bit 0 is set.
         mutable iir: u8 = 0u8;
-        asm { in iir, 762 }
+        read_interrupt_id(@write iir);
         transition (iir & 1u8) != 0u8 {
             true -> done(),
             _ -> mask_and_latch(ctx)
@@ -384,9 +384,9 @@ machine prepare_irq_trap(
         // Mask IRQ3 (bit 3 = 0x08) on master PIC (0x21 = 33) before EOI so a
         // stalled user driver cannot cause an interrupt storm.
         mutable mask: u8 = 0u8;
-        asm { in mask, 33 }
+        read_pic_mask(@write mask);
         let next_mask: u8 = mask | 8u8;
-        asm { out 33, next_mask }
+        write_pic_mask(next_mask);
         ctx.state.irq_serial_pending.store(1u64, NoOrdering);
     }
     machine inc(
@@ -501,7 +501,7 @@ public SerialIrqHandler satisfies SerialIrqRoot {
     }
 }
 
-// Vector 48 (0x30): Ring-0 Work executes `asm { int 48 }` to save its own
+// Vector 48 (0x30): Ring-0 Work executes `int 48` to save its own
 // continuation frame and enter Ring-3 user mode on `user_enter_cr3`.
 public UserEnterHandler satisfies UserEnterRoot {
     machine enter(
@@ -538,4 +538,64 @@ public UserYieldHandler satisfies UserYieldRoot {
     {
         handle_exception(acknowledgement, 129u64, false);
     }
+}
+
+asm machine install_root(
+    root: u64
+)
+    requires (root & 4095u64) == 0u64 && root <= 0xF_FFFF_FFFF_F000u64
+    reaches |assembly|::MachineControl
+{
+    write_cr3 root;
+    ret;
+}
+
+asm machine disable_interrupts()
+    reaches |assembly|::MachineControl
+{
+    cli;
+    ret;
+}
+
+asm machine read_cr2_value(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    read_cr2 $value;
+    ret;
+}
+
+asm machine read_interrupt_id(
+    value: @write u8
+)
+    reaches |assembly|::PortIo
+{
+    in $value, 762;
+    ret;
+}
+
+asm machine read_pic_mask(
+    value: @write u8
+)
+    reaches |assembly|::PortIo
+{
+    in $value, 33;
+    ret;
+}
+
+asm machine write_pic_mask(
+    value: u8
+)
+    reaches |assembly|::PortIo
+{
+    out 33, value;
+    ret;
+}
+
+asm machine enter_user_interrupt()
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
+    int 48;
+    ret;
 }

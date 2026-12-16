@@ -37,17 +37,18 @@ public machine port_in8(
     reaches |assembly|::PortIo
 {
     mutable value: u8 = 0u8;
-    asm { in value, port }
+    read_port_u8(@write value, port);
     value
 }
 
-public machine port_out8(
+public asm machine port_out8(
     port: u16,
     value: u8
 )
     reaches |assembly|::PortIo
 {
-    asm { out port, value }
+    out port, value;
+    ret;
 }
 
 public machine port_in16(
@@ -56,17 +57,18 @@ public machine port_in16(
     reaches |assembly|::PortIo
 {
     mutable value: u16 = 0u16;
-    asm { inw value, port }
+    read_port_u16(@write value, port);
     value
 }
 
-public machine port_out16(
+public asm machine port_out16(
     port: u16,
     value: u16
 )
     reaches |assembly|::PortIo
 {
-    asm { outw port, value }
+    outw port, value;
+    ret;
 }
 
 public machine port_in32(
@@ -75,17 +77,18 @@ public machine port_in32(
     reaches |assembly|::PortIo
 {
     mutable value: u32 = 0u32;
-    asm { inl value, port }
+    read_port_u32(@write value, port);
     value
 }
 
-public machine port_out32(
+public asm machine port_out32(
     port: u16,
     value: u32
 )
     reaches |assembly|::PortIo
 {
-    asm { outl port, value }
+    outl port, value;
+    ret;
 }
 
 public machine read_tsc(
@@ -93,7 +96,7 @@ public machine read_tsc(
     reaches none
 {
     mutable value: u64 = 0u64;
-    asm { rdtsc value }
+    read_timestamp(@write value);
     value
 }
 
@@ -145,17 +148,21 @@ public machine cpu_time_us(
     }
 }
 
-public machine idle_wait_for_irq()
+public asm machine idle_wait_for_irq()
     reaches |assembly|::MachineControl + |assembly|::InterruptControl
 {
-    asm { sti; hlt; cli }
+    sti;
+    hlt;
+    cli;
+    ret;
 }
 
-public machine enter_user_interrupt()
+public asm machine enter_user_interrupt()
     reaches |assembly|::MachineControl + |assembly|::InterruptControl
 {
-    asm { cli }
-    asm { int 48 }
+    cli;
+    int 48;
+    ret;
 }
 
 // --- PIC IRQ1 (keyboard) & IRQ3 (COM2) line masking -------------------------
@@ -559,7 +566,7 @@ public machine fx_save_to_pool(
     reaches none
 {
     let fx_off: u64 = |rstate|::fx_slot_offset(fx_base_frame, slot);
-    asm clobbers r10 { fxsave64 @mutable scratch.bytes }
+    save_fx(scratch);
     copy_out(@scratch.bytes, pool, fx_off, 0u64);
 
     machine copy_out(
@@ -685,12 +692,7 @@ public machine run_user_with_fx(
         reaches |assembly|::MachineControl + |assembly|::InterruptControl
     {
         mutable kernel_fx: |fx|::FxSaveStorage;
-        asm clobbers r10 { fxsave64 @mutable kernel_fx.bytes }
-        asm clobbers r10 { fxrstor64 @scratch.bytes }
-        asm { cli }
-        asm { int 48 }
-        asm clobbers r10 { fxsave64 @mutable scratch.bytes }
-        asm clobbers r10 { fxrstor64 @kernel_fx.bytes }
+        swap_user_fx(scratch, @mutable kernel_fx);
     }
 
     machine copy_in(
@@ -771,4 +773,68 @@ public machine run_user_with_fx(
         reaches none
     {
     }
+}
+
+asm machine read_port_u8(
+    value: @write u8,
+    port: u16
+)
+    reaches |assembly|::PortIo
+{
+    in $value, port;
+    ret;
+}
+
+asm machine read_port_u16(
+    value: @write u16,
+    port: u16
+)
+    reaches |assembly|::PortIo
+{
+    inw $value, port;
+    ret;
+}
+
+asm machine read_port_u32(
+    value: @write u32,
+    port: u16
+)
+    reaches |assembly|::PortIo
+{
+    inl $value, port;
+    ret;
+}
+
+asm machine read_timestamp(
+    value: @write u64
+)
+    reaches none
+{
+    rdtsc $value;
+    ret;
+}
+
+asm machine save_fx(
+    scratch: @mutable |fx|::FxSaveStorage
+)
+    reaches none
+{
+    fxsave64 @mutable scratch.bytes;
+    ret;
+}
+
+// No ordinary call may run while the user's floating-point controls are live.
+asm machine swap_user_fx(
+    scratch: @mutable |fx|::FxSaveStorage,
+    kernel_fx: @mutable |fx|::FxSaveStorage
+)
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
+    fxsave64 @mutable kernel_fx.bytes;
+    fxrstor64 @scratch.bytes;
+    cli;
+    int 48;
+    fxsave64 @mutable scratch.bytes;
+    fxrstor64 @kernel_fx.bytes;
+    ret;
 }

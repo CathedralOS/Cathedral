@@ -87,7 +87,7 @@ machine publish_tick(
         crashes Trap
         ensures false
     {
-        asm { cli }
+        disable_interrupts();
         crash Trap;
     }
 }
@@ -137,8 +137,8 @@ machine enter_ring3_once(
     context.state.user_enter_gprs[14].store(gprs[14], NoOrdering);
     // Keep Ring-0 interrupts masked across `int 48` so the saved Ring-0
     // continuation resumes masked right here after a Ring-3 trap returns.
-    asm { cli }
-    asm { int 48 }
+    disable_interrupts();
+    enter_user_interrupt();
 }
 
 machine load_trap_gprs(
@@ -346,7 +346,7 @@ machine wait_one_timer_step(
     requires observed <= 8
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 {
-    asm { cli }
+    disable_interrupts();
     transition |wake|::claim_pending(@context.state.wake) {
         |wake|::TimerRootWakeClaim::Idle -> sleep(previous, observed),
         |wake|::TimerRootWakeClaim::Claimed { observed_time } -> received(context, state, previous, observed, observed_time)
@@ -356,7 +356,7 @@ machine wait_one_timer_step(
         previous: u64,
         observed: u64
     ) -> TimerWakeStep {
-        asm { sti; hlt }
+        wait_for_interrupt();
         TimerWakeStep::Retry { previous: previous, observed: observed }
     }
 
@@ -540,7 +540,7 @@ machine park_forever(
     reaches |assembly|::MachineControl + |assembly|::InterruptControl
     terminates?
 {
-    asm { cli; hlt }
+    halt_masked();
     park_forever()
 }
 
@@ -622,4 +622,34 @@ machine timer_work(
         |hw|::qemu_debug_exit(|hw|::QEMU_EXIT_SUCCESS);
         park_forever()
     }
+}
+
+asm machine disable_interrupts()
+    reaches |assembly|::MachineControl
+{
+    cli;
+    ret;
+}
+
+asm machine enter_user_interrupt()
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
+    int 48;
+    ret;
+}
+
+asm machine wait_for_interrupt()
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
+    sti;
+    hlt;
+    ret;
+}
+
+asm machine halt_masked()
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
+    cli;
+    hlt;
+    ret;
 }
