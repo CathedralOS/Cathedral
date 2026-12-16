@@ -1,12 +1,8 @@
 use apps/chat.omg;
 use apps/sandbox.omg;
-use main.omg as app;
-use {system}/arguments.omg as args;
-use checks/x11_checks.omg;
-use checks/page_checks.omg;
 // Regression checks drive the same picker, workspace and app adapters as
 // the native event pump. Keep native window dispatch covered separately.
-use {system}/console.omg;
+use checks/fixtures.omg;
 use workspace/workspace.omg;
 use windows/nesting.omg;
 use windows/projection.omg;
@@ -23,7 +19,6 @@ use workspace/desk.omg;
 use windows/chrome.omg;
 use {decisions}/layout.omg;
 use {matrix}/children/configuration/placement.omg as rect;
-use stock.omg;
 use checks/ink_checks.omg;
 use checks/utility_checks.omg;
 use checks/object_checks.omg;
@@ -71,31 +66,11 @@ use {hosted}/channel.omg;
 use {session}/session.omg;
 use {contracts}/user.omg;
 
-machine linux_start()
+public machine entry()
     blocks?
     crashes? Trap
     terminates?
 {
-    mutable flag: [u8; 16];
-    let checks: bool = match |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
-        |args|::ArgumentRead::Ok { length } -> length == 7 && @flag[..7] == "--check",
-        _ -> false
-    };
-    transition checks {
-        true -> blocks? entry(),
-        _ -> blocks? |app|::entry_start()
-    }
-}
-
-machine entry()
-    blocks?
-    crashes? Trap
-    terminates?
-{
-    verify(|x11_checks|::verify(), "FAIL: Linux X11 event translation");
-    |console|::Console::write_line("PASS: X11 resize, capture, shifted text, repeat, focus and window-manager close");
-    verify(|page_checks|::verify(), "FAIL: Linux sparse page contents, stack order or allocation");
-    |console|::Console::write_line("PASS: sparse Linux pages, replaced slots, retained data and dirty state");
     blocks? nested_stock();
     scale();
     geometry();
@@ -120,8 +95,8 @@ machine entry()
     verify(|action_checks|::verify(), "FAIL: command matching or approval");
     verify(|stock_checks|::verify(), "FAIL: stock presentation");
     verify(|stock_checks|::clipping(), "FAIL: magnification clipped or misrouted a client edge");
-    |console|::Console::write_line("PASS: odd client edges and stale pointer cancellation in a wrapped queue");
-    check(blocks? |stock|::mount(@mutable w.library));
+    |fixtures|::Fixtures::report("PASS: odd client edges and stale pointer cancellation in a wrapped queue");
+    check(blocks? |fixtures|::Fixtures::mount(@mutable w.library));
     match w.library.folio_ready {
         true -> {
             blocks? files_workflow();
@@ -133,7 +108,7 @@ machine entry()
     match w.library.shell_ready {
         true -> {
             check(|stock_checks|::shell(@w.library));
-            |console|::Console::write_line("PASS: Background CXE painted and resized without storage");
+            |fixtures|::Fixtures::report("PASS: Background CXE painted and resized without storage");
             blocks? shell();
             w.library.shell_ready = false;
         },
@@ -143,14 +118,14 @@ machine entry()
         true -> {
             verify(|stock_checks|::exercise(@w.library), "FAIL: staged Colors and Notes input, save or relaunch");
             verify(|stock_checks|::magnified(@w.library), "FAIL: scaled stock Notes toolbar or stale click");
-            |console|::Console::write_line("PASS: cancelled an obsolete Save during resize, then saved and copied at 2x");
+            |fixtures|::Fixtures::report("PASS: cancelled an obsolete Save during resize, then saved and copied at 2x");
             loss_check(@w.library.images[1]);
             w.library.ready = false;
-            |console|::Console::write_line("PASS: launched and saved both stock CXEs, verified isolation and relaunch");
+            |fixtures|::Fixtures::report("PASS: launched and saved both stock CXEs, verified isolation and relaunch");
         },
         false -> {}
     };
-    |console|::Console::write_line("PASS: desktop text, clipping, utility actions and stock backing");
+    |fixtures|::Fixtures::report("PASS: desktop text, clipping, utility actions and stock backing");
     |workspace|::start(@mutable w, @mutable s);
     check(!w.io.failed && w.io.exchanges > 0 && !w.io.kernel.scheduler.has_current);
     check(w.io.kernel.tasks[0].report.ipc_sent == w.io.exchanges);
@@ -170,7 +145,7 @@ machine entry()
     check(w.levels[0].bar.app.expanded && |tasks|::active(@w.levels[0].bar.owner) == 0);
     click(@mutable w, @mutable s, 296, 552);
     check(!w.levels[0].bar.app.expanded && |tasks|::active(@w.levels[0].bar.owner) == 2);
-    |console|::Console::write_line("PASS: idle desktop, scoped resources, Apps refresh and on-demand launch");
+    |fixtures|::Fixtures::report("PASS: idle desktop, scoped resources, Apps refresh and on-demand launch");
     check(w.levels[0].bar.rights.parts == 7 && w.levels[0].colors.rights.parts == 7);
     check(w.levels[0].background.painted == 1 && w.levels[0].background.rights.parts == 1);
     check(w.levels[0].background.rights.last_refusal == |service|::UNAVAILABLE);
@@ -217,8 +192,8 @@ machine entry()
     check(w.io.kernel.tasks[14].report.ipc_sent > 0);
     check(w.io.kernel.tasks[4].report.ipc_sent > 0 && w.io.kernel.tasks[6].report.ipc_received > 0);
     check(w.io.kernel.tasks[16].report.ipc_sent > 0);
-    |console|::Console::write_line("PASS: scheduled picker and three launcher IPC pairs returned to idle");
-    |console|::Console::write_line("PASS: user selection, nested Notes, protected close, ticket retirement and profile separation");
+    |fixtures|::Fixtures::report("PASS: scheduled picker and three launcher IPC pairs returned to idle");
+    |fixtures|::Fixtures::report("PASS: user selection, nested Notes, protected close, ticket retirement and profile separation");
     providers(@mutable w, @mutable s);
     switching(@mutable w, @mutable s);
     optional_storage(@mutable w, @mutable s);
@@ -363,7 +338,7 @@ machine compact(
     );
     click(w, s, bar.x +| expanded.left +| 32, middle);
     verify(mark(@w.levels[0], s) && !w.levels[0].bar.app.expanded, "FAIL: compact bar did not return");
-    |console|::Console::write_line("PASS: centered Ask, Files, icon-only pins and catalogue install control");
+    |fixtures|::Fixtures::report("PASS: centered Ask, Files, icon-only pins and catalogue install control");
     arrange(w, s, bar);
     machine plain(
         s: @|screen|::Screen,
@@ -415,7 +390,7 @@ machine arrange(
     pin(w, s, 0, 3, true);
     pin(w, s, 0, 2, true);
     verify(!w.io.failed && |tasks|::active(@w.levels[0].bar.owner) == 0, "FAIL: closing tiled clients");
-    |console|::Console::write_line("PASS: two live clients, tile, change focus, single and close");
+    |fixtures|::Fixtures::report("PASS: two live clients, tile, change focus, single and close");
 }
 
 machine stacked(
@@ -447,7 +422,7 @@ machine stacked(
         "FAIL: child resolution"
     );
     check(mark(@w.levels[0], @w.layers[1].behind) && mark(@w.levels[2], s) && w.layers[2].behind.pixels[8 * 800 + 8] == 0x233850 && !w.io.failed);
-    |console|::Console::write_line("PASS: mouse-launched Matrices retain their local monitors and Choosers");
+    |fixtures|::Fixtures::report("PASS: mouse-launched Matrices retain their local monitors and Choosers");
     pin(w, s, 2, |tasks|::NOTES, false);
     key(w, s, 15);
     resized(w, s);
@@ -461,7 +436,7 @@ machine stacked(
     key(w, s, 6);
     pin(w, s, 0, |tasks|::MATRIX, true);
     verify(w.depth == 1 && w.live == 1 && !w.io.failed, "FAIL: parent close");
-    |console|::Console::write_line("PASS: parent task switch, protected descendant, restored draft and parent X");
+    |fixtures|::Fixtures::report("PASS: parent task switch, protected descendant, restored draft and parent X");
     |workspace|::leave(w, s, true);
     let large: |settings|::Record = |settings|::Record { revision: 7, height: 128, margin: 40 };
     w.realms[0].config = large;
@@ -474,7 +449,7 @@ machine stacked(
     verify(w.levels[2].bar.view.bar.height == 128 && w.levels[2].bar.directory.config.height == 128, "FAIL: large margin bar");
     pin(w, s, 2, |tasks|::NOTES, false);
     verify(|tasks|::active(@w.levels[2].bar.owner) == |tasks|::NOTES && !w.io.failed, "FAIL: large margin notes");
-    |console|::Console::write_line("PASS: maximum saved spacing still leaves a clickable third bar and editor");
+    |fixtures|::Fixtures::report("PASS: maximum saved spacing still leaves a clickable third bar and editor");
 }
 
 machine resized(
@@ -508,7 +483,7 @@ machine resized(
     );
     verify(mark(@w.levels[0], @w.layers[1].behind) && !w.io.failed, "FAIL: 4K mark");
     |workspace|::resize(w, s, |viewport|::baseline());
-    |console|::Console::write_line("PASS: 1080p and 4096 x 2304 views, three bars, odd-width parked restore and unchanged Notes draft");
+    |fixtures|::Fixtures::report("PASS: 1080p and 4096 x 2304 views, three bars, odd-width parked restore and unchanged Notes draft");
 }
 
 // The same branch carries a dirty Notes editor through both frame
@@ -620,7 +595,7 @@ machine floating(
         w.depth == 3 && !w.io.failed && w.levels[2].notes.app.draft[0] == 97 && |tasks|::ticket(@w.levels[1].bar.owner, 4) == ticket,
         "FAIL: nested draft or ticket after restore"
     );
-    |console|::Console::write_line("PASS: nested window drag, resize, three bars, parent focus, compact fallback and retained draft");
+    |fixtures|::Fixtures::report("PASS: nested window drag, resize, three bars, parent focus, compact fallback and retained draft");
 }
 
 machine frame_click(
@@ -669,7 +644,7 @@ machine paint_checks(
     check(!s.dirty && stale[0] != 0 && outside[0] != 0 && layer[0] != 0);
     s.dirty = previous;
     |bus|::leave(b);
-    |console|::Console::write_line("PASS: presentation-only Background and rejected stale, oversized or non-base paint");
+    |fixtures|::Fixtures::report("PASS: presentation-only Background and rejected stale, oversized or non-base paint");
 }
 
 machine lookup(
@@ -706,11 +681,11 @@ machine lookup(
     check(b.bells[3].wait == 0 && |budget|::ipc_charged_channels(@b.kernel.ipc, 7) == 0);
     check(!|bells|::signal(@mutable b.kernel, 7, signal, b.tick));
     check(!|bells|::consume(@mutable b.kernel, 6, wait, b.tick));
-    |console|::Console::write_line("PASS: notification wait transfer, provider signal, wake and release of all charges");
+    |fixtures|::Fixtures::report("PASS: notification wait transfer, provider signal, wake and release of all charges");
     check(!b.failed && !|endpoints|::ready(@b.stores[3]));
     check(!|channel|::send(@mutable b.kernel, 6, old, b.tick).ok);
-    |console|::Console::write_line("PASS: delegated storage channels retired and the old endpoint is unusable");
-    |console|::Console::write_line("PASS: broker acquisition, incompatible version, missing service, repeated part and wrong provider");
+    |fixtures|::Fixtures::report("PASS: delegated storage channels retired and the old endpoint is unusable");
+    |fixtures|::Fixtures::report("PASS: broker acquisition, incompatible version, missing service, repeated part and wrong provider");
 }
 
 machine catalogues(
@@ -739,7 +714,7 @@ machine catalogues(
     let reader: |regions|::LimitsPair = |regions|::regions_charged(@w.io.kernel.regions, 0);
     check(owner.private_pages == 0 && reader.shared_pages == 0 && !w.io.failed);
     |bus|::leave(@mutable w.io);
-    |console|::Console::write_line("PASS: scoped Chooser catalogue, bounded rows, zero tail and released grants");
+    |fixtures|::Fixtures::report("PASS: scoped Chooser catalogue, bounded rows, zero tail and released grants");
 }
 
 machine geometry()
@@ -769,7 +744,7 @@ machine geometry()
     check(large.width == 4096 && large.height == 2304 && portrait.height == 3840 && portrait.width == 2160);
     check(!|viewport|::supported(|viewport|::parse("4096x4096", 0, 0, 0)));
     check(!|viewport|::supported(|viewport|::parse("800x600x", 0, 0, 0)));
-    |console|::Console::write_line("PASS: monitor fallback, restore bounds, adaptive, portrait, fixed and oversized clients");
+    |fixtures|::Fixtures::report("PASS: monitor fallback, restore bounds, adaptive, portrait, fixed and oversized clients");
 }
 
 machine scale()
@@ -794,7 +769,7 @@ machine scale()
     check(|viewport|::map(small, 480 | (0xffffu64 << 16)) == 799);
     let minimized: |viewport|::Frame = |viewport|::fit(0, 0, inspector);
     check(!|viewport|::inside(minimized, 0) && |viewport|::map(minimized, 123) == 0);
-    |console|::Console::write_line("PASS: desktop and inspector scaling, ignored margins, captured release and minimized window");
+    |fixtures|::Fixtures::report("PASS: desktop and inspector scaling, ignored margins, captured release and minimized window");
 }
 
 machine optional_storage(
@@ -836,7 +811,7 @@ machine optional_storage(
     |workspace|::shortcut(w, s, 1);
     check(!w.levels[1].notes.app.temporary && w.levels[1].notes.app.draft[0] == 98);
     |workspace|::leave(w, s, false);
-    |console|::Console::write_line("PASS: absent storage, temporary Notes, required Colors, child discard and fresh grants");
+    |fixtures|::Fixtures::report("PASS: absent storage, temporary Notes, required Colors, child discard and fresh grants");
 }
 
 machine switching(
@@ -860,7 +835,7 @@ machine switching(
     check(w.refused && w.depth == 1 && w.live == 3);
     |workspace|::leave(w, s, false);
     check(w.refused && w.depth == 1 && w.live == 3);
-    |console|::Console::write_line("PASS: parked grandchild protected against parent close and logout");
+    |fixtures|::Fixtures::report("PASS: parked grandchild protected against parent close and logout");
     |workspace|::toggle(w, true);
     |workspace|::shortcut(w, s, 2);
     let current: [u64; 8] = |tasks|::row(@w.levels[0].bar.owner, 2);
@@ -881,7 +856,7 @@ machine switching(
     |workspace|::leave(w, s, false);
     check(w.depth == 1 && w.live == 1 && w.realms[5].notes.count == 1);
     check(!|tasks|::select(@mutable w.levels[0].bar.owner, instance[1]));
-    |console|::Console::write_line("PASS: resumed original tickets and drafts, inherited changes and retired the full subtree");
+    |fixtures|::Fixtures::report("PASS: resumed original tickets and drafts, inherited changes and retired the full subtree");
 }
 
 machine storage_frames(
@@ -929,7 +904,7 @@ machine storage_frames(
     check(clear(b, 6) && clear(b, 7) && clear(b, 12) && clear(b, 13));
     |bus|::leave(b);
     |bus|::retire(b, 6);
-    |console|::Console::write_line("PASS: scoped storage IPC, wrong provider, copy policy, revision and extent checks");
+    |fixtures|::Fixtures::report("PASS: scoped storage IPC, wrong provider, copy policy, revision and extent checks");
     machine clear(
         b: @|bus|::Bus,
         slot: u64
@@ -979,7 +954,7 @@ machine providers(
     |workspace|::toggle(w, false);
     check(w.depth == 3 && w.seat.withheld_at == 2 && w.read_only_at == 2);
     check(w.levels[2].bar.directory.read_only);
-    |console|::Console::write_line("PASS: descendant cannot override an ancestor restriction");
+    |fixtures|::Fixtures::report("PASS: descendant cannot override an ancestor restriction");
     |workspace|::shortcut(w, s, 1);
     key(w, s, 15);
     check(w.levels[2].notes.app.length == 0 && w.seat.path[1].children[0].grant.keys == 0);
@@ -989,13 +964,13 @@ machine providers(
     check(w.depth == 2 && w.seat.withheld_at == 0);
     key(w, s, 5);
     check(w.levels[1].colors.revision == original);
-    |console|::Console::write_line("PASS: restored keyboard delivery with Colors still read-only");
+    |fixtures|::Fixtures::report("PASS: restored keyboard delivery with Colors still read-only");
     |workspace|::shortcut(w, s, 1);
     key(w, s, 16);
     key(w, s, 6);
     check(w.levels[1].notes.app.length == 1 && w.levels[1].notes.files.count == 0);
     check(!|workspace|::can_leave(w, 1));
-    |console|::Console::write_line("PASS: inherited restrictions denied keys and protected unsaved work");
+    |fixtures|::Fixtures::report("PASS: inherited restrictions denied keys and protected unsaved work");
     |workspace|::toggle(w, false);
     // The editor first reconciles a failed write, then permits a new one.
     key(w, s, 6);
@@ -1005,7 +980,7 @@ machine providers(
     |workspace|::toggle(w, false);
     |workspace|::leave(w, s, false);
     check(w.depth == 1 && w.read_only_at == 0 && !w.levels[0].bar.directory.read_only);
-    |console|::Console::write_line("PASS: inherited input and storage restrictions, write retry and parent restoration");
+    |fixtures|::Fixtures::report("PASS: inherited input and storage restrictions, write retry and parent restoration");
 }
 
 machine status_placement()
@@ -1022,7 +997,7 @@ machine status_placement()
     check(!|rendering|::inline_status(@bar));
     bar.width = 1008;
     check(!|rendering|::inline_status(@bar));
-    |console|::Console::write_line("PASS: narrow Settings status and wide guest footer");
+    |fixtures|::Fixtures::report("PASS: narrow Settings status and wide guest footer");
 }
 
 // Closing the launcher's request channel must not silently fall back to
@@ -1044,7 +1019,7 @@ machine disconnected(
     let count: u64 = w.io.exchanges;
     |workspace|::shortcut(w, s, 2);
     check(w.depth == 1 && w.io.failed && w.io.exchanges == count);
-    |console|::Console::write_line("PASS: closed kernel endpoint prevented a nested launch");
+    |fixtures|::Fixtures::report("PASS: closed kernel endpoint prevented a nested launch");
 }
 
 machine configure(
@@ -1058,7 +1033,7 @@ machine configure(
     let before: |settings|::Record = w.realms[0].config;
     pin(w, s, 0, 0, false);
     check(w.levels[0].bar.app.editing);
-    |console|::Console::write_line("PASS: opened stock Settings with the local Matrix object");
+    |fixtures|::Fixtures::report("PASS: opened stock Settings with the local Matrix object");
     // Select Height + with keyboard focus on the launcher. Margin + by mouse.
     key(w, s, 4);
     key(w, s, 5);
@@ -1068,15 +1043,15 @@ machine configure(
     // The first explicit Colors launch can checkpoint the initial layout.
     // Unsaved edits must preserve the exact pre-edit record.
     check(w.realms[0].config.revision == before.revision && w.realms[0].config.height == before.height && w.realms[0].config.margin == before.margin);
-    |console|::Console::write_line("PASS: unsaved layout blocked logout and stayed out of storage");
+    |fixtures|::Fixtures::report("PASS: unsaved layout blocked logout and stayed out of storage");
     click(w, s, 532, 570);
     check((w.levels[0].bar.interpreted || w.levels[0].bar.app.setting_status == 16) && |workspace|::can_leave(w, 0));
     check(w.realms[0].config.revision == 2 && w.levels[0].bar.view.bar.y == 480);
     check(w.levels[0].bar.view.app.width == 752 && w.levels[0].bar.view.app.height == 448);
-    |console|::Console::write_line("PASS: applied the new bar geometry and resized the application");
+    |fixtures|::Fixtures::report("PASS: applied the new bar geometry and resized the application");
     click(w, s, 616, 540);
     check(!w.levels[0].bar.app.editing);
-    |console|::Console::write_line("PASS: Settings focus, draft protection, save and live Matrix placement");
+    |fixtures|::Fixtures::report("PASS: Settings focus, draft protection, save and live Matrix placement");
 }
 
 machine routed()
@@ -1101,7 +1076,7 @@ machine routed()
     check(denied.event.kind == 0);
     let allowed: |routing|::Delivery = |routing|::route(@mutable seat, 2, 1, letter);
     check(!allowed.bar && allowed.event.kind & 255 == 2 && allowed.event.a == 15);
-    |console|::Console::write_line("PASS: delegated view, pointer capture, host bounds and key grants");
+    |fixtures|::Fixtures::report("PASS: delegated view, pointer capture, host bounds and key grants");
 }
 
 machine persisted(
@@ -1131,10 +1106,10 @@ machine persisted(
     check(!restarted.changed && !restarted.io.failed && |resume|::position(@restarted) == destination);
     |workspace|::up(@mutable restarted, @mutable display);
     check(|tasks|::active(@restarted.levels[0].bar.owner) == |tasks|::NOTES && restarted.levels[0].notes.app.length == 0);
-    |console|::Console::write_line("PASS: relaunched profile, Matrix and Notes through Chooser without drafts");
+    |fixtures|::Fixtures::report("PASS: relaunched profile, Matrix and Notes through Chooser without drafts");
     image.bytes[482] = image.bytes[482] ^ 1;
     check(|snapshot|::sequence(@image) == 0);
-    |console|::Console::write_line("PASS: committed records only, draft exclusion and damaged checkpoint refusal");
+    |fixtures|::Fixtures::report("PASS: committed records only, draft exclusion and damaged checkpoint refusal");
 }
 
 machine drag(
@@ -1262,7 +1237,7 @@ machine manifests()
     sample[176] = 1;
     check(!|requirements|::scan(@mutable r, @sample[..]));
     check(!|requirements|::scan(@mutable r, @sample[0..271]));
-    |console|::Console::write_line("PASS: service scan and stock Matrix import matching with and without storage");
+    |fixtures|::Fixtures::report("PASS: service scan and stock Matrix import matching with and without storage");
 }
 
 // Previews receive the same one-seat stream identity as the Files
@@ -1332,7 +1307,7 @@ machine images()
     check(|image|::load(@mutable program, @sample[..]) in |image|::Result::Loaded);
     check(program.bytes[0] == 33 && program.bytes[1] == 0);
     check(program.geometry.segments[0].file_size == 1 && program.geometry.stack_pages == program.stack_pages);
-    |console|::Console::write_line("PASS: program decoding, replacement, zero fill and rejected image preservation");
+    |fixtures|::Fixtures::report("PASS: program decoding, replacement, zero fill and rejected image preservation");
 }
 
 // A freestanding x86-64 fixture with a read-only CTHIMP03 segment. Its
@@ -1403,7 +1378,7 @@ machine copy_dispatch()
             && w.levels[0].notes.files.count == 1,
         "FAIL: ignoring a copy changed storage"
     );
-    |console|::Console::write_line("PASS: Files approved one saved revision without a draft, directory or write");
+    |fixtures|::Fixtures::report("PASS: Files approved one saved revision without a draft, directory or write");
 }
 
 machine independent(
@@ -1499,7 +1474,7 @@ machine independent(
     verify(!|workspace|::pulse(@mutable w, @mutable s) && w.levels[1].guests[0].state == |runner|::ACTIVE, "FAIL: a parked Matrix kept running");
     verify(|install|::change(@mutable w, @mutable s, @file, 5) in |packages|::Result::Removed, "FAIL: remove closed item");
     verify(w.shelves[0].items[0].length == 0 && w.shelves[1].items[0].length == 8400, "FAIL: realm isolation");
-    |console|::Console::write_line("PASS: private installs, metadata, actual x64 exit, slot reuse and nested import policy");
+    |fixtures|::Fixtures::report("PASS: private installs, metadata, actual x64 exit, slot reuse and nested import policy");
     machine ask_test(
         w: @mutable |workspace|::Session,
         s: @mutable |screen|::Screen,
@@ -1540,7 +1515,7 @@ machine persistence(
     p.bytes[4096] = 184;
     verify(|archive|::validate(p, @page, sum) && p.files.items[0].words[0] == 65, "FAIL: valid archive");
 }
-machine verify(
+public machine verify(
     value: bool,
     message: @[u8]
 )
@@ -1549,7 +1524,7 @@ machine verify(
     transition value {
         true -> {},
         false -> {
-            |console|::Console::write_line(message);
+            |fixtures|::Fixtures::report(message);
             crash Trap;
         }
     }
@@ -1591,7 +1566,7 @@ machine cathedral(
     file.bytes[8199] = 53;
     verify(!|requirements|::scan(@mutable r, @file.bytes[0..8400]), "FAIL: declaration runs into icon");
     file.bytes[8199] = 51;
-    |console|::Console::write_line("PASS: CTHIMG01 target, ABI, exact lengths, sealed pages, entry, stack, regions and mandatory declaration");
+    |fixtures|::Fixtures::report("PASS: CTHIMG01 target, ABI, exact lengths, sealed pages, entry, stack, regions and mandatory declaration");
     machine admitted(
         bytes: @[u8],
         padded: bool
@@ -1701,7 +1676,7 @@ machine coexistence()
     );
     |workspace|::shortcut(@mutable w, @mutable s, 3);
     verify(|workspace|::pulse(@mutable w, @mutable s) && w.levels[0].guests[0].state == |runner|::EMPTY, "FAIL: independent ELF relaunch");
-    |console|::Console::write_line("PASS: failed CTH admission, retry beside a live ELF, distinct stores and independent exits");
+    |fixtures|::Fixtures::report("PASS: failed CTH admission, retry beside a live ELF, distinct stores and independent exits");
     |lifecycle_checks|::exercise(@mutable w, @mutable s, @mutable file);
     verify(|cabinet_checks|::verify(@w.shelves[0]), "FAIL: workspace folders and snapshot recovery");
 }
@@ -1835,7 +1810,7 @@ machine windows()
     key(@mutable w, @mutable s, 6);
     click(@mutable w, @mutable s, notes.x +| notes.width -| 18, notes.y +| 18);
     verify(w.levels[0].windows.focus == 7 && w.levels[0].windows.items[3].ticket == 0, "FAIL: close did not return to Files");
-    |console|::Console::write_line("PASS: overlapping windows, redraw without wakes, focus, snap, resize, restore and protected close");
+    |fixtures|::Fixtures::report("PASS: overlapping windows, redraw without wakes, focus, snap, resize, restore and protected close");
     verify(|window_checks|::verify(@mutable w, @mutable s), "FAIL: scoped window preferences");
     panels(@mutable w, @mutable s);
     machine panels(
@@ -1872,7 +1847,7 @@ machine windows()
         check(w.levels[1].windows.focus == 0);
         |workspace|::up(w, s);
         verify(w.levels[0].windows.focus == 8 && !w.io.failed, "FAIL: lost parent windows");
-        |console|::Console::write_line("PASS: scoped command approval, settings publication, read-only and per-Matrix panel focus");
+        |fixtures|::Fixtures::report("PASS: scoped command approval, settings publication, read-only and per-Matrix panel focus");
     }
 }
 
@@ -1883,7 +1858,7 @@ machine nested_stock()
 {
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
-    check(blocks? |stock|::mount(@mutable w.library));
+    check(blocks? |fixtures|::Fixtures::mount(@mutable w.library));
     match w.library.folio_ready {
         true -> {
             |workspace|::start(@mutable w, @mutable s);
@@ -1900,7 +1875,7 @@ machine nested_stock()
             verify(w.levels[2].bar.interpreter.state == |runner|::PARKED, "FAIL: Chooser did not park");
             verify(w.levels[2].bar.reported, "FAIL: stock grandchild chooser");
             verify(!w.io.failed, "FAIL: stock grandchild IPC");
-            |console|::Console::write_line("PASS: full stock nested desktops");
+            |fixtures|::Fixtures::report("PASS: full stock nested desktops");
         },
         false -> {}
     };
@@ -1913,7 +1888,7 @@ machine shell()
 {
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
-    check(blocks? |stock|::mount(@mutable w.library));
+    check(blocks? |fixtures|::Fixtures::mount(@mutable w.library));
     check(w.library.shell_ready);
     w.library.folio_ready = false;
     |workspace|::start(@mutable w, @mutable s);
@@ -1921,7 +1896,7 @@ machine shell()
         w.picker.interpreted && !w.io.failed && w.picker.interpreter.state == |runner|::PARKED && w.picker.interpreter.session.chooser,
         "FAIL: interpreted profile picker"
     );
-    |console|::Console::write_line("PASS: Chooser CXE surveyed the user directory and parked");
+    |fixtures|::Fixtures::report("PASS: Chooser CXE surveyed the user directory and parked");
     click(@mutable w, @mutable s, 400, 300);
     verify(w.picker.directory.users == 1 && w.depth == 0 && !w.io.failed, "FAIL: create profile in Chooser");
     key(@mutable w, @mutable s, 5);
@@ -1929,7 +1904,7 @@ machine shell()
         w.depth == 1 && w.levels[0].bar.interpreted && w.levels[0].bar.reported && w.levels[0].bar.app.dock.pitch != 0 && !w.io.failed,
         "FAIL: enter interpreted desktop"
     );
-    |console|::Console::write_line("PASS: interpreted picker created a user and entered the launcher");
+    |fixtures|::Fixtures::report("PASS: interpreted picker created a user and entered the launcher");
     |workspace|::compose(@mutable w, @mutable s);
     let steps: u64 = w.levels[0].tools.steps;
     verify(steps == w.levels[0].bar.interpreter.machine_state.steps +| w.levels[0].wall.app.machine_state.steps && steps > 0, "FAIL: local shell counters");
@@ -1956,7 +1931,7 @@ machine shell()
     );
     |workspace|::float_child(@mutable w, @mutable s);
     |workspace|::resize(@mutable w, @mutable s, |viewport|::baseline());
-    |console|::Console::write_line("PASS: floating interpreted Chooser, child Notes and move with retained focus");
+    |fixtures|::Fixtures::report("PASS: floating interpreted Chooser, child Notes and move with retained focus");
     |workspace|::up(@mutable w, @mutable s);
     verify(w.depth == 1 && w.live == 2 && !w.io.failed && w.levels[0].windows.focus == 2, "FAIL: child or parent lost on return");
     mutable file: |packages|::Source;
@@ -1971,7 +1946,7 @@ machine shell()
         |install|::change(@mutable w, @mutable s, @file, 5) in |packages|::Result::Removed && w.levels[0].bar.app.entries.count == 4 && !w.io.failed,
         "FAIL: interpreted catalogue removal"
     );
-    |console|::Console::write_line("PASS: interpreted app launch and independent nested Chooser instances");
+    |fixtures|::Fixtures::report("PASS: interpreted app launch and independent nested Chooser instances");
 }
 
 // Install the same Notes image as an independent app. It receives a
@@ -2013,7 +1988,7 @@ machine loss_check(
     verify(|loss|::branch(@mutable w, 0), "FAIL: saved install reported loss");
     click(@mutable w, @mutable s, r.x +| r.width -| 18, r.y +| 18);
     verify(!|workspace|::needs_prompt(@mutable w, @mutable s) && w.levels[0].guests[0].state == |runner|::EMPTY, "FAIL: saved install refused ordinary close");
-    |console|::Console::write_line("PASS: live installed Notes protected changes and closed after save without a prompt");
+    |fixtures|::Fixtures::report("PASS: live installed Notes protected changes and closed after save without a prompt");
     |workspace|::shortcut(@mutable w, @mutable s, 2);
     |workspace|::shortcut(@mutable w, @mutable s, 3);
     check(park(@mutable w, @mutable s, 1, 4096));
@@ -2037,7 +2012,7 @@ machine loss_check(
     verify(w.live == 2 && w.depth == 1 && |loss|::branch(@mutable w, 0), "FAIL: parked nested save");
     |workspace|::leave(@mutable w, @mutable s, true);
     verify(w.depth == 0 && w.live == 0 && w.shelves[1].items[0].files.count == 1, "FAIL: logout lost a private publication");
-    |console|::Console::write_line("PASS: parent logout surveyed a parked child without advancing its installed app");
+    |fixtures|::Fixtures::report("PASS: parent logout surveyed a parked child without advancing its installed app");
 }
 // A real installed editor keeps its draft through changes of scale and
 // client size. Send clicks in the coordinates supplied by Windows.
@@ -2075,7 +2050,7 @@ machine magnify(
         park(w, s, 0, 4096) && w.shelves[0].items[0].files.writes == 1 && w.shelves[0].items[0].files.items[0].words[0] == 0x613153544e,
         "FAIL: magnified Save hit the wrong target"
     );
-    |console|::Console::write_line("PASS: installed editor at 2x, narrow fallback, restored grant and one pointer save");
+    |fixtures|::Fixtures::report("PASS: installed editor at 2x, narrow fallback, restored grant and one pointer save");
 }
 machine park(
     w: @mutable |workspace|::Session,
@@ -2102,7 +2077,7 @@ machine files_workflow()
 {
     mutable w: |workspace|::Session;
     mutable s: |screen|::Screen;
-    check(blocks? |stock|::mount(@mutable w.library));
+    check(blocks? |fixtures|::Fixtures::mount(@mutable w.library));
     |workspace|::start(@mutable w, @mutable s);
     click(@mutable w, @mutable s, 400, 300);
     key(@mutable w, @mutable s, 5);
@@ -2182,7 +2157,7 @@ machine files_workflow()
             && w.levels[0].guests[0].session.edit.outcome == |editing|::SAVED,
         "FAIL: one-use owner save"
     );
-    |console|::Console::write_line("PASS: Files and Folio created a folder and document, declined and retried a scoped save, refused replay");
+    |fixtures|::Fixtures::report("PASS: Files and Folio created a folder and document, declined and retried a scoped save, refused replay");
     |workspace|::shortcut(@mutable w, @mutable s, 2);
     |workspace|::hotkey(@mutable w, @mutable s, 7);
     verify(
@@ -2216,7 +2191,7 @@ machine files_workflow()
             && w.cabinets[0].items[2].revision == 0,
         "FAIL: moved child Files pointer or cabinet isolation"
     );
-    |console|::Console::write_line("PASS: moved nested Files submitted a pointer-selected folder only to its own owner");
+    |fixtures|::Fixtures::report("PASS: moved nested Files submitted a pointer-selected folder only to its own owner");
     |workspace|::up(@mutable w, @mutable s);
     replace(@mutable w, @mutable s);
 
@@ -2264,7 +2239,7 @@ machine files_workflow()
                 && w.levels[0].files.process.session.browser.catalogue.epoch != 0,
             "FAIL: granted browse by program identity"
         );
-        |console|::Console::write_line("PASS: replacement Files, permission loss during approval and simultaneous ordinary launch");
+        |fixtures|::Fixtures::report("PASS: replacement Files, permission loss during approval and simultaneous ordinary launch");
         match w.library.ready {
             true -> programs(w, s, @mutable file),
             false -> {}
@@ -2305,7 +2280,7 @@ machine files_workflow()
             idle(w, s, 1000) && w.objects[0].items[2].files.count == 1 && w.levels[0].notes.files.count == 0 && w.objects[1].items[2].files.count == 0,
             "FAIL: redirected file-backed Notes writes"
         );
-        |console|::Console::write_line("PASS: Files launched a third CXE with its own Notes storage and no inherited role");
+        |fixtures|::Fixtures::report("PASS: Files launched a third CXE with its own Notes storage and no inherited role");
         verify(
             |install|::file(w, s, file) in |packages|::Result::Filed && idle(w, s, 1000) && !|workspace|::open_file(w, s, 4, open.intent.revision),
             "FAIL: file edition or second import"
@@ -2334,7 +2309,7 @@ machine files_workflow()
                 && w.levels[0].sources[1] == 3 && idle(w, s, 1000) && w.levels[0].programs[1].session.storage.scope.volume.count == 1,
             "FAIL: new instance of the same file did not share its committed volume"
         );
-        |console|::Console::write_line("PASS: distinct Notes files, title-bar close and two instances sharing one file volume");
+        |fixtures|::Fixtures::report("PASS: distinct Notes files, title-bar close and two instances sharing one file volume");
         |workspace|::discard_subtree(w, s);
         click(w, s, 324, 300);
         verify(
@@ -2352,7 +2327,7 @@ machine files_workflow()
         choose_last(w, s, 7);
         key(w, s, 5);
         verify(w.levels[0].windows.focus == 18 && !w.levels[0].prompt.visible, "FAIL: final task selection");
-        |console|::Console::write_line("PASS: eight file-backed windows, refusal without focus loss and last-page task selection");
+        |fixtures|::Fixtures::report("PASS: eight file-backed windows, refusal without focus loss and last-page task selection");
     }
     machine fill(
         w: @mutable |workspace|::Session,
@@ -2453,5 +2428,5 @@ machine picker_test()
         ) == 0,
         "FAIL: held input selected an editor"
     );
-    |console|::Console::write_line("PASS: Open with pointer rows, arrow selection, held Enter suppression and cancellation");
+    |fixtures|::Fixtures::report("PASS: Open with pointer rows, arrow selection, held Enter suppression and cancellation");
 }

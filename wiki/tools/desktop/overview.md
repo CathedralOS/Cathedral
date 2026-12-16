@@ -739,3 +739,26 @@ omega build --target linux_x86_64 --build-dir build/host/desktop-check tools/des
 build/host/desktop-check/omega-program --check
 build/host/desktop-check/omega-program --check-nesting
 ```
+
+### Portable workspace checks on macOS and Linux
+
+Build the shared workspace checks on Apple silicon with the following
+commands. Use `macos_x86_64` on an Intel Mac or `linux_x86_64` on Linux.
+
+```sh
+omega build --profile portable --target macos_arm64 --build-dir build/host/cine-check tools/desktop/build.omg
+build/host/cine-check/omega-program && echo "CINE workspace checks passed"
+```
+
+The checker takes no arguments and runs silently. A failed assertion traps.
+The [linked fixtures](../../../tools/desktop/checks/fixtures.omg) exercise
+the same workspace, app, IPC and interpreter assertions as the linked
+Linux suite. The [Linux entry point](../../../tools/desktop/host/linux/start.omg)
+owns X11 and sparse storage checks. Use the normal Linux build for those
+checks, the six staged apps or the ten-level parking exercise.
+
+The Mac targets have been cross-built on Linux. Native execution still
+needs verification on each architecture. This profile opens no window.
+The interactive Mac host needs window, input, file and page providers.
+It also needs a way to accommodate the active workspace when native calls
+use the loader's stack. The portable checker avoids those calls.

@@ -7,6 +7,8 @@ use host/linux/files.omg as linux_files;
 use host/windows/files.omg as windows_files;
 use main.omg as app;
 use check.omg;
+use host/linux/start.omg as linux_start;
+use checks/fixtures.omg;
 use host/pages.omg;
 use host/linux/pages.omg as linux_pages;
 use host/windows/pages.omg as windows_pages;
@@ -29,6 +31,32 @@ machine build(
     builder: @mutable BuildPlan
 ) {
     builder.product = BuildProduct::Application { name: "cathedral" };
+    builder.identifier = "org.cathedral.desktop";
+    builder.subsystem = Subsystem::Gui;
+    dependencies(builder);
+    Build::select_provider::<|fixtures|::Fixtures, |fixtures|::Hosted>(builder, linux_x86_64);
+    desktop(builder)
+}
+
+// Keep the assertion path free of console, file and window imports.
+// Omega can then provide the stack measured for the workspace on Darwin.
+machine build_profile_portable(
+    builder: @mutable BuildPlan
+) {
+    builder.product = BuildProduct::Application { name: "cine_workspace_check" };
+    builder.subsystem = Subsystem::Console;
+    dependencies(builder);
+    Build::select_provider::<|fixtures|::Fixtures, |fixtures|::Linked>(builder, linux_x86_64);
+    Build::select_provider::<|fixtures|::Fixtures, |fixtures|::Linked>(builder, macos_arm64);
+    Build::select_provider::<|fixtures|::Fixtures, |fixtures|::Linked>(builder, macos_x86_64);
+    Build::bind(builder, linux_x86_64::ProgramEntry, |check|::entry);
+    Build::bind(builder, macos_arm64::ProgramEntry, |check|::entry);
+    Build::bind(builder, macos_x86_64::ProgramEntry, |check|::entry);
+}
+
+machine dependencies(
+    builder: @mutable BuildPlan
+) {
     mutable chat: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/distribution/applications/chat/app" });
     |dependency|::with_alias(@mutable chat, "chat");
     _ = Build::dependency(builder, chat);
@@ -41,9 +69,7 @@ machine build(
     mutable receipt: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/distribution/desktop/documents" });
     |dependency|::with_alias(@mutable receipt, "delivery");
     _ = Build::dependency(builder, receipt);
-    builder.identifier = "org.cathedral.desktop";
     Build::enable_unsafe::<|trust|::ForeignCodeExecution>(builder);
-    Build::enable_unsafe::<|trust|::RawMemoryRead>(builder);
     let allowed: [BoundaryServiceReference; 19] = [
         Build::service::<|streams|::ProcessArguments>(builder),
         Build::service::<|native_exec|::NativeImageLoad>(builder),
@@ -131,6 +157,12 @@ machine build(
     mutable world: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/platform/libraries/matrix/world" });
     |dependency|::with_alias(@mutable world, "world");
     _ = Build::dependency(builder, world);
+}
+
+machine desktop(
+    builder: @mutable BuildPlan
+) {
+    Build::enable_unsafe::<|trust|::RawMemoryRead>(builder);
     Build::bind_native::<|windows_source|::Select::decode>(
         builder,
         windows_x86_64,
@@ -413,7 +445,7 @@ machine build(
         }
     );
     Build::bind(builder, windows_x86_64::ProgramEntry, |app|::entry_start);
-    Build::bind(builder, linux_x86_64::ProgramEntry, |check|::linux_start);
+    Build::bind(builder, linux_x86_64::ProgramEntry, |linux_start|::start);
     Build::select_provider::<|port|::Surface, |linux_host|::LinuxSurface>(builder, linux_x86_64);
     Build::select_provider::<|port|::Surface, |windows_host|::WindowsSurface>(builder, windows_x86_64);
     Build::bind_native::<|channel|::Socket::create>(builder, linux_x86_64, |native|::ForeignBinding::Syscall { number: 41 });
@@ -460,5 +492,4 @@ machine build(
     Build::bind_native::<|linux_pages|::Memory::restore>(builder, linux_x86_64, |native|::ForeignBinding::Syscall { number: 17 });
     Build::bind_native::<|linux_pages|::Memory::truncate>(builder, linux_x86_64, |native|::ForeignBinding::Syscall { number: 77 });
     Build::bind_native::<|linux_pages|::Memory::close>(builder, linux_x86_64, |native|::ForeignBinding::Syscall { number: 3 });
-    builder.subsystem = Subsystem::Gui;
 }
