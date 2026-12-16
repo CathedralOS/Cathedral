@@ -60,6 +60,27 @@ storage and child lifetime. Installed and nested programs enter through the
 The [trace build](../../../source/distribution/desktop/session/trace-storage/build.omg) keeps the session policy while
 measuring storage latency.
 
+## Live update notices
+
+The [seat owner](../../../source/distribution/matrix/boot/process/activation.omg)
+can submit an update notice through its control connection to the user
+Matrix. It supplies an application slot, request ID, target version and
+optional object. [Forwarding](../../../source/distribution/matrix/process/children/forward/updates.omg)
+returns either a submission failure or the current child incarnation
+without waiting for the application. A later status query matches the
+request, incarnation, version and object before reporting a decision.
+
+[Notes](../../../source/distribution/applications/notes/process/services/control.omg)
+opts in on its owner connection. It defers activation until natural exit,
+preserving the current document and draft. A notice never triggers a save
+or a restart. [Offline installation](installation.md) publishes the next
+launch reference without a running guest.
+
+The [live probe](../../../source/distribution/matrix/boot/process/supervision/update_probe.omg)
+offers a test version first to an empty slot and then to a running Notes
+instance. It observes submission and deferral separately before allowing
+the session suspension test to proceed.
+
 ## Protected desktop recovery
 
 Hold either physical OS key for 150 ticks (about 1.5 seconds) while the
