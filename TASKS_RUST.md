@@ -15,9 +15,25 @@ boundary checks also passed. Stock Omega 0.1.0-alpha.5 still needs the
 [parser](https://github.com/CathedralOS/Omega/pull/18548) and
 [hardware entry](https://github.com/CathedralOS/Omega/pull/18585) backports.
 
-Reopening the saved kernel with `omega psi inspect --artifact` still fails
-with `scalar field predicate has no readable declared root`. This also
-reproduced with the patched alpha.5 compiler and its kernel artifact.
+The development compiler now reopens the saved UEFI kernel.
+[Omega #18898](https://github.com/CathedralOS/Omega/pull/18898) checks
+the CR3 assembly machine’s guarantees against its written output.
+[Omega #18916](https://github.com/CathedralOS/Omega/pull/18916) preserves
+the boot phase’s proven facts when a checked provider consumes a separate
+firmware table. Both fixes are needed to inspect this kernel.
+
+At Cathedral `9e8e288a`, Omega `a5427212cc2` (the tested head of #18916)
+compiled all 325 kernel sources. QEMU smoke passed W^X, timer wakes, the
+Ring-3 syscall and fault containment. The reader checked the
+74,665,304-byte artifact in about 13 minutes on the Linux cloud host.
+
+```sh
+omega psi inspect --artifact build/boot-harness-rs/omega-kernel/terminal.psi \
+  --max-psi-input-bytes 200000000 > /tmp/kernel-inspection.txt
+```
+
+The patched alpha.5 compiler still rejects the saved kernel at the scalar
+field predicate check.
 
 The [preview tools](wiki/tools/boot/harness.md#try-an-independently-built-app)
 use `build/preview.cxe` by default and require a current preview plan.
