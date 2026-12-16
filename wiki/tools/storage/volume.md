@@ -68,13 +68,16 @@ volume-cli verify-stored-colors <SEED> <GUEST> <OFFSET> <BYTES>
 volume-cli verify-stored-notes <SEED> <GUEST> <OFFSET> <BYTES>
 ```
 
-The [installer](../../../tools/storage/installer/commands.omg) prepares a scratch copy,
+The [installer](../../../tools/storage/installer/commands.omg) backs up the image,
+prepares a scratch copy,
 [seeds programs](../../../tools/storage/installer/seed.omg), applies
 [label](../../../tools/storage/installer/labels.omg) and
 [hierarchy](../../../tools/storage/installer/hierarchy.omg) upgrades, then
-[backs up and publishes](../../../tools/storage/installer/compact.omg) the result.
+[compacts and publishes](../../../tools/storage/installer/compact.omg) the result.
 See the [installation guide](../../architecture/distribution/installation.md)
-for migration rules.
+for migration rules. `REALM_PROGRAM` lists candidates. `STOCK_SELECTED`
+identifies the template digest to pass on the next successful update.
+Use it only after a verified install. Diagnostics list private overrides.
 
 For the store-backed Notes test, run
 `volume-cli verify-stored-notes <seed-image> <guest-image> <offset> <bytes>`.

@@ -4,6 +4,13 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+F5 now uses [stock receipts](wiki/architecture/distribution/installation.md#named-realm-programs)
+to upgrade exact prior copies and report preserved programs. The two-boot
+`desktop-omega-ui` test launched the replacement Notes image and reopened
+the private UI copy from its original slot. A repeat install and mismatched
+template left all recorded heads intact. Invalid prior input left the test
+image byte-identical. Offline installation has no live notice recipients.
+
 The stock mixer now accepts [scoped playback requests](wiki/architecture/distribution/workspace.md)
 and keeps mixing. Focus Tone and press **E** to toggle its preference.
 Mixer and Matrix tests passed on both backends. The audio lab verified
