@@ -1,3 +1,4 @@
+use {text_input}/main.omg as text_input;
 // Shared hit geometry with page.omg. Background clicks never edit a file.
 use files.omg;
 use {notes}/operations.omg as op;
@@ -43,9 +44,9 @@ public machine event(
     terminates?
 {
     transition input {
-        |op|::Input::Key { group, code, action } -> {
+        |op|::Input::Key { channel, group, code, action } -> {
             transition {
-                action == 1 || (action == 2 && (code < 6 || code > 14)) -> key(b, code),
+                action == 1 || (action == 2 && (code < 6 || code > 14)) -> typed(b, channel, group, code, action),
                 (action & |shortcuts|::MODIFIERS) != 0 -> chord(b, code, action),
                 _ -> (0)
             }
@@ -53,13 +54,16 @@ public machine event(
         |op|::Input::Pointer { channel, group, buttons, x, y } -> {
             let down: bool = (buttons & 1) == 1;
             let start: bool = down && !b.pressed;
+            match start {
+                true -> reset_text(b),
+                false -> {}
+            };
             match start || channel == b.pointer {
                 true -> {
                     b.pressed = down;
                     b.pointer = channel;
                 },
-                false -> {
-                }
+                false -> {}
             };
             let dx: u64 = left(b.editor.width);
             let dy: u64 = top(b.editor.height);
@@ -71,8 +75,7 @@ public machine event(
                     // the final endpoint in the original viewport.
                     match inside && y >= dy +| 32 && y < dy +| 128 {
                         true -> place(b, x -| dx, (y -| dy) / 16),
-                        false -> {
-                        }
+                        false -> {}
                     };
                     b.dragging = down;
                     b.editor.dirty = true;
@@ -81,15 +84,19 @@ public machine event(
                 _ -> (0)
             }
         },
+        |op|::Input::KeysCancelled { channel } -> {
+            |text_input|::cancel(@mutable b.editor.text_input, channel);
+            0
+        },
         |op|::Input::Cancel { channel, retire } -> {
+            |text_input|::cancel(@mutable b.editor.text_input, channel);
             match channel == b.pointer {
                 true -> {
                     b.pressed = false;
                     b.dragging = false;
                     b.editor.dirty = true;
                 },
-                false -> {
-                }
+                false -> {}
             };
             0
         },
@@ -214,9 +221,46 @@ machine cancel_prompt(
     b.editor.dirty = true;
 }
 
+public machine reset_text(
+    b: @mutable |files|::Cabinet
+) {
+    |text_input|::clear(@mutable b.editor.text_input);
+}
+
+machine typed(
+    b: @mutable |files|::Cabinet,
+    channel: u64,
+    group: u64,
+    code: u64,
+    action: u64
+) -> u64
+    terminates?
+{
+    transition b.listing || b.blocked || (code >= 6 && code <= 10) {
+        true -> key(b, code),
+        _ -> {
+            let update: |text_input|::Update = |text_input|::feed(@mutable b.editor.text_input, channel, group, code, action);
+            transition update {
+                |text_input|::Update::Commit { scalar } -> dispatch(b, 0, scalar),
+                |text_input|::Update::Unhandled -> dispatch(b, code, 0),
+                _ -> (0)
+            }
+        }
+    }
+}
 machine key(
     b: @mutable |files|::Cabinet,
     code: u64
+) -> u64
+    terminates?
+{
+    reset_text(b);
+    dispatch(b, code, 0)
+}
+machine dispatch(
+    b: @mutable |files|::Cabinet,
+    code: u64,
+    scalar: u64
 ) -> u64
     terminates?
 {
@@ -273,7 +317,7 @@ machine key(
         },
         b.listing || b.blocked || code == NEW -> (0),
         _ -> {
-            |editing|::edit(b, code);
+            |editing|::edit(b, code, scalar);
             0
         }
     }

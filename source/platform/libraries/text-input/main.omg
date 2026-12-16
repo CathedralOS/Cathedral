@@ -1,0 +1,158 @@
+// One context per text target. Keep independent pending compositions
+// for the four streams in a Matrix grant. Channel names are local.
+use {keys}/input.omg;
+use layout.omg;
+
+public data Context {
+    layout: u64;
+    streams: [Composition; 4];
+}
+data Composition [copy] {
+    channel: u64;
+    group: u64;
+    first: u64;
+}
+public data Update [copy] {
+    case Unhandled;
+    case Preedit(first: u64);
+    case Commit(scalar: u64);
+    case Cancelled;
+}
+
+// Call on retarget, layout change or loss of the interaction.
+public machine reset(
+    context: @mutable Context,
+    layout: u64
+)
+    reaches none
+{
+    context.layout = layout;
+    clear(context);
+}
+public machine clear(
+    context: @mutable Context
+)
+    reaches none
+{
+    context.streams[0].channel = 0;
+    context.streams[1].channel = 0;
+    context.streams[2].channel = 0;
+    context.streams[3].channel = 0;
+}
+
+machine find(
+    context: @Context,
+    channel: u64
+) -> u64
+    reaches none
+{
+    transition {
+        context.streams[0].channel == channel -> (0),
+        context.streams[1].channel == channel -> (1),
+        context.streams[2].channel == channel -> (2),
+        context.streams[3].channel == channel -> (3),
+        _ -> (4)
+    }
+}
+
+// CANCEL_KEYS, cancellation and retirement all end preedit. Do not
+// clear a different channel's state or turn cancellation into text.
+public machine cancel(
+    context: @mutable Context,
+    channel: u64
+)
+    reaches none
+{
+    let index: u64 = find(context, channel);
+    match index < 4 {
+        true -> {
+            context.streams[index].channel = 0;
+        },
+        _ -> {}
+    };
+}
+
+// The stock layout uses F7 followed by two hexadecimal digits for a
+// printable Latin-1 scalar. A partial sequence never edits a document.
+// Releases and autorepeat cannot complete or restart a composition.
+public machine feed(
+    context: @mutable Context,
+    channel: u64,
+    group: u64,
+    key: u64,
+    edge: u64
+) -> Update
+    reaches none
+{
+    let symbol: u64 = |layout|::symbol(context.layout, key);
+    let index: u64 = find(context, channel);
+    transition {
+        channel == 0 || group == 0 || (edge != (|input|::PRESS as u64) && edge != (|input|::REPEAT as u64)) -> (Update::Unhandled),
+        edge == (|input|::REPEAT as u64) && (index < 4 || key == (|input|::F7 as u64)) -> (Update::Unhandled),
+        key == (|input|::F7 as u64) -> start(context, channel, group),
+        index < 4 -> next(context, index, group, symbol),
+        symbol != 0 -> (Update::Commit { scalar: symbol }),
+        _ -> (Update::Unhandled)
+    }
+}
+
+machine start(
+    context: @mutable Context,
+    channel: u64,
+    group: u64
+) -> Update
+    reaches none
+{
+    cancel(context, channel);
+    let index: u64 = find(context, 0);
+    transition index < 4 {
+        true -> {
+            context.streams[index] = Composition { channel: channel, group: group, first: 0 };
+            Update::Preedit { first: 0 }
+        },
+        _ -> (Update::Cancelled)
+    }
+}
+
+machine next(
+    context: @mutable Context,
+    index: u64,
+    group: u64,
+    symbol: u64
+) -> Update
+    requires index < 4
+    reaches none
+{
+    let pending: Composition = context.streams[index];
+    context.streams[index].channel = 0;
+    transition {
+        pending.group != group && symbol != 0 -> (Update::Commit { scalar: symbol }),
+        pending.group != group || hex_digit(symbol) >= 16 -> (Update::Cancelled),
+        pending.first == 0 -> {
+            context.streams[index] = Composition { channel: pending.channel, group: group, first: symbol };
+            Update::Preedit { first: symbol }
+        },
+        _ -> finish(hex_digit(pending.first) *| 16 +| hex_digit(symbol))
+    }
+}
+machine hex_digit(
+    symbol: u64
+) -> u64
+    reaches none
+{
+    transition {
+        symbol >= 48 && symbol <= 57 -> (symbol -| 48),
+        symbol >= 97 && symbol <= 102 -> (symbol -| 87),
+        _ -> (16)
+    }
+}
+machine finish(
+    scalar: u64
+) -> Update
+    reaches none
+{
+    transition (scalar >= 32 && scalar <= 126) || (scalar >= 160 && scalar <= 255) {
+        true -> (Update::Commit { scalar: scalar }),
+        _ -> (Update::Cancelled)
+    }
+}
