@@ -61,14 +61,20 @@ workspace by default on Windows and Linux x86-64. Linux needs a local
 Linux suite. The [providers](tools/desktop/host/) cover the window, program
 selection, workspace file operations and private page stacks. Windows
 keeps its placement file and compression. Linux delegates outer placement
-to the window manager and stores uncompressed pages in anonymous memory
+to the window manager and stores parked sessions in sparse anonymous memory
 files. The Linux path prompt accepts printable ASCII. Direct input to
 Files and isolated previews carries the same channel and focus group as
 input routed to a workspace window. The stock checks use that contract
 when they deliver keyboard input directly to an app.
 
-With Omega 0.1.0-alpha.5 the Linux default build passed 52 linked checks,
-76 with all six staged apps, and `--check-nesting` in both configurations.
+In the linked ten-level check the largest Linux memory file used 41 MiB
+of allocated blocks, down from 1,161 MiB at the same logical size. This
+measures the parked stack alone. The active workspace remains large.
+The [page test](tools/desktop/checks/page_checks.omg) checks sparse
+allocation, retained data, dirty state and reuse of a zeroed slot.
+
+With Omega 0.1.0-alpha.5 the Linux default build passed 53 linked checks,
+77 with all six staged apps, and `--check-nesting` in both configurations.
 An authenticated Xvfb display with Openbox exercised the Linux F5 command,
 user creation, Notes, Colors, Files, drag and resize, a nested Matrix,
 cancel and confirm on close, saved relaunch, the second-writer refusal,

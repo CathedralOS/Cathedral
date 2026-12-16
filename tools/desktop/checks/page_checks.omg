@@ -1,0 +1,56 @@
+// Exercise the actual Linux provider. A hole must read back as zero even
+// after replacing a longer-lived nonzero record at the same offset.
+use host/pages.omg;
+use host/linux/files.omg as linux_files;
+use workspace/workspace.omg;
+
+public machine verify(
+) -> bool
+    terminates?
+{
+    mutable stack: |pages|::Stack;
+    mutable w: |workspace|::Session;
+    w.base_depth = 3;
+    w.objects[8].bytes[4194303] = 71;
+    w.refused = true;
+    let ok: bool = |pages|::Pages::push(@mutable stack, @mutable w, true) && sparse(@stack) && exercise(@mutable stack, @mutable w);
+    |pages|::Pages::clear(@mutable stack);
+    ok && stack.handle == 0 && stack.top.address == 0
+}
+
+// Linux x86-64 stat reports st_blocks in 512-byte units.
+machine sparse(
+    stack: @|pages|::Stack
+) -> bool {
+    mutable stat: [i64; 18];
+    let size: u64 = size_of::<|workspace|::Session>();
+    transition stack.handle > 0 && stack.handle - 1 <= 9223372036854775807 {
+        true ->
+            |linux_files|::Raw::inspect((stack.handle - 1) as i64, @mutable stat) == 0 && stat[6] > 0 && stat[6] as u64 == size && stat[8] >= 0
+                && (stat[8] as u64) < size / 512,
+        _ -> false
+    }
+}
+machine exercise(
+    stack: @mutable |pages|::Stack,
+    w: @mutable |workspace|::Session
+) -> bool
+    terminates?
+{
+    w.base_depth = 6;
+    w.objects[8].bytes[4194303] = 0;
+    w.objects[0].bytes[8192] = 125;
+    w.refused = false;
+    let pushed: bool = |pages|::Pages::push(stack, w, false);
+    w.objects[0].bytes[8192] = 0;
+    transition pushed && stack.top.pending && |pages|::Pages::pop(stack, w) && w.objects[0].bytes[8192] == 125 && !w.refused {
+        true -> {
+            w.objects[0].bytes[8192] = 0;
+            let replaced: bool = |pages|::Pages::push(stack, w, false);
+            w.objects[0].bytes[8192] = 90;
+            replaced && |pages|::Pages::pop(stack, w) && w.base_depth == 6 && w.objects[0].bytes[8192] == 0 && |pages|::Pages::pop(stack, w) && w.base_depth == 3
+                && w.objects[8].bytes[4194303] == 71 && w.refused && stack.top.address == 0
+        },
+        _ -> false
+    }
+}

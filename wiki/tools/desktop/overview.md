@@ -643,8 +643,11 @@ following transport separately.
 CINE [parks a view](../../../tools/desktop/workspace/branches.omg) between input turns.
 Two private stacks hold ancestors and parked descendants.
 [Windows](../../../tools/desktop/host/windows/pages.omg) compresses each page.
-[Linux](../../../tools/desktop/host/linux/pages.omg) uses anonymous memory files
-with one uncompressed session per page. Deep stacks can consume substantial memory.
+[Linux](../../../tools/desktop/host/linux/pages.omg) uses sparse anonymous
+memory files. Each record spans one whole session. CINE writes nonzero
+4 KiB blocks and any partial tail. The kernel supplies zeros for the
+holes on restore. Reusing a slot discards its previous contents first.
+Deep stacks with dense data can still consume substantial memory.
 Only the active view runs. Opening a fresh view copies the verified
 executables, inherits restrictions and starts a separate bus. Returning
 restores the parked owners, not a new launch. These process-local pages
@@ -713,7 +716,9 @@ app arguments as the GUI. The [native check](../../../tools/desktop/checks/branc
 ten levels, resizes the host, parks and reopens a branch under a narrower grant and
 returns through the parked parents. Exit zero means success.
 
-On Linux x86-64, `--check` runs a [workspace check](../../../tools/desktop/check.omg) with the same
+On Linux x86-64, `--check` tests X11 event translation and
+[sparse page allocation and reuse](../../../tools/desktop/checks/page_checks.omg)
+without opening a display. It then runs a [workspace check](../../../tools/desktop/check.omg) with the same
 picker, task catalogue, editor, presentation and close logic. Mouse
 checks sample the three launchers, switch at an ancestor, protect a
 draft, reopen the branch and close it from the parent. The suite also
