@@ -6,6 +6,7 @@ use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use {runtime}/time.omg;
 use control.omg;
+use supervision/update_probe.omg;
 use diagnostic.omg;
 use protocol.omg;
 use storage/provider.omg;
@@ -45,6 +46,7 @@ public data ProbeState [copy] {
     read_scene_committed: bool;
     read_done: bool;
     live_service_triggered: bool;
+    update_incarnation: u64;
     user_stalled: bool;
     recovery_observed: bool;
 }
@@ -1134,11 +1136,34 @@ public machine observe_live_service(
             |control|::PacketResult::Ok { words } -> {
                 transition {
                     words[0] != 0u64 || words[1] != 0x9b7028u64 -> (0u64),
-                    probe.live_service_stage == 3u64 && !state.recovery_observed -> blocks? stall_user(gate, clock, session_peer, state),
+                    probe.live_service_stage == 3u64 && !state.recovery_observed -> blocks? offer_update(gate, clock, session_peer, state),
                     _ -> blocks? inject(gate, input_task, display_task, session_task, probe, state)
                 }
             },
             |control|::PacketResult::Failed { code } -> (code)
+        }
+    }
+
+    // The real editor has a dirty draft. Offer a new version over the
+    // owner channel. Reaching the suspension fixture requires an explicit
+    // deferral from that incarnation while its draft remains visible.
+    machine offer_update(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session_peer: @mutable |conn|::Peer,
+        state: @mutable ProbeState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |update_probe|::step(gate, clock, session_peer, state.update_incarnation) {
+            |update_probe|::Progress::Waiting { incarnation } -> {
+                state.update_incarnation = incarnation;
+                0
+            },
+            |update_probe|::Progress::Deferred -> blocks? stall_user(gate, clock, session_peer, state),
+            |update_probe|::Progress::Failed { code } -> (code)
         }
     }
 

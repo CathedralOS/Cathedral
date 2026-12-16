@@ -1,0 +1,91 @@
+// An authorized live publisher addresses a particular application through
+// the session and its user Matrix. The owner's submission receipt and a
+// later observation of the app's reply are deliberately separate calls.
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use control.omg;
+use protocol.omg;
+
+public data Notice [copy] {
+    slot: u64;
+    request_id: u64;
+    version: u64;
+    object: u64;
+}
+public data Submission [copy] {
+    case Sent(incarnation: u64);
+    case Failed(code: u64);
+}
+
+public machine submit(
+    gate: @|kernel|::Gate,
+    peer: @mutable |conn|::Peer,
+    clock: u64,
+    notice: Notice
+) -> Submission
+    reaches none
+    blocks?
+    terminates?
+{
+    let packet: [u64; 8] = |protocol|::route(
+        [
+            |matrix|::UPDATE_NOTIFY,
+            notice.slot,
+            notice.request_id,
+            notice.version,
+            notice.object,
+            |matrix|::UPDATE_FLAG_NOTIFY,
+            0,
+            0
+        ],
+        1
+    );
+    transition blocks? |control|::request(gate, peer, clock, @packet) {
+        |control|::PacketResult::Ok { words } -> accepted(words, notice.request_id),
+        |control|::PacketResult::Failed { code } -> (Submission::Failed { code: code })
+    }
+    machine accepted(
+        words: [u64; 8],
+        request_id: u64
+    ) -> Submission {
+        transition {
+            words[0] != 0 -> (Submission::Failed { code: words[0] }),
+            words[1] != 0 && words[2] == request_id && (words[3] | words[4] | words[5] | words[6] | words[7]) == 0 ->
+                (Submission::Sent { incarnation: words[1] }),
+            _ -> (Submission::Failed { code: |kernel|::IO_ERROR })
+        }
+    }
+}
+
+// Reject a status for a reused slot or a superseding request. Silence
+// or a disconnected owner cannot establish a safe restart.
+public machine observe(
+    gate: @|kernel|::Gate,
+    peer: @mutable |conn|::Peer,
+    clock: u64,
+    notice: Notice,
+    incarnation: u64
+) -> |control|::PacketResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let packet: [u64; 8] = |protocol|::route([|matrix|::UPDATE_STATUS, notice.slot, 0, 0, 0, 0, 0, 0], 1);
+    transition blocks? |control|::request(gate, peer, clock, @packet) {
+        |control|::PacketResult::Ok { words } -> checked(words, notice, incarnation),
+        |control|::PacketResult::Failed { code } -> (|control|::PacketResult::Failed { code: code })
+    }
+    machine checked(
+        words: [u64; 8],
+        notice: Notice,
+        incarnation: u64
+    ) -> |control|::PacketResult {
+        transition {
+            words[0] != 0 -> (|control|::PacketResult::Failed { code: words[0] }),
+            incarnation != 0 && words[2] == notice.request_id && words[3] == incarnation && words[4] == notice.version && words[6] == notice.object && words[7] == 0 ->
+                (|control|::PacketResult::Ok { words: words }),
+            _ -> (|control|::PacketResult::Failed { code: |kernel|::IO_ERROR })
+        }
+    }
+}

@@ -1,0 +1,100 @@
+// A dirty stock Notes editor is visible. First record failure on a
+// vacant slot. Then require an explicit, incarnation-bound deferral
+// from the running editor before testing session suspension.
+use activation.omg;
+use control.omg;
+use diagnostic.omg;
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+
+public data Progress [copy] {
+    case Waiting(incarnation: u64);
+    case Deferred;
+    case Failed(code: u64);
+}
+
+public machine step(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    peer: @mutable |conn|::Peer,
+    incarnation: u64
+) -> Progress
+    reaches none
+    blocks?
+    terminates?
+{
+    // The session workload launches Tone first, then Notes.
+    let notice: |activation|::Notice = |activation|::Notice { slot: 2, request_id: 17, version: 2, object: 0 };
+    transition incarnation == 0 {
+        true -> blocks? missing(gate, clock, peer, notice),
+        _ -> blocks? observe(gate, clock, peer, notice, incarnation)
+    }
+    machine missing(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        peer: @mutable |conn|::Peer,
+        notice: |activation|::Notice
+    ) -> Progress
+        reaches none
+        blocks?
+        terminates?
+    {
+        let absent: |activation|::Notice = |activation|::Notice { slot: 3, request_id: 16, version: 2, object: 0 };
+        transition blocks? |activation|::submit(gate, peer, clock, absent) {
+            |activation|::Submission::Failed { code } -> {
+                transition code == |kernel|::PEER_CLOSED {
+                    true -> {
+                        |diagnostic|::write_line(gate, "Cathedral probe: vacant slot reported update submission failure\n");
+                        blocks? submit(gate, clock, peer, notice)
+                    },
+                    _ -> (Progress::Failed { code: code })
+                }
+            },
+            _ -> (Progress::Failed { code: |kernel|::IO_ERROR })
+        }
+    }
+    machine submit(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        peer: @mutable |conn|::Peer,
+        notice: |activation|::Notice
+    ) -> Progress
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |activation|::submit(gate, peer, clock, notice) {
+            |activation|::Submission::Failed { code } -> (Progress::Failed { code: code }),
+            |activation|::Submission::Sent { incarnation } -> {
+                |diagnostic|::write_line(gate, "Cathedral probe: update submitted to user Matrix\n");
+                Progress::Waiting { incarnation: incarnation }
+            }
+        }
+    }
+    machine observe(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        peer: @mutable |conn|::Peer,
+        notice: |activation|::Notice,
+        incarnation: u64
+    ) -> Progress
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |activation|::observe(gate, peer, clock, notice, incarnation) {
+            |control|::PacketResult::Failed { code } -> (Progress::Failed { code: code }),
+            |control|::PacketResult::Ok { words } -> {
+                transition {
+                    words[1] == |matrix|::UPDATE_STATE_PENDING -> (Progress::Waiting { incarnation: incarnation }),
+                    words[1] == |matrix|::UPDATE_STATE_DEFERRED && words[5] == 0 -> {
+                        |diagnostic|::write_line(gate, "Cathedral probe: Notes deferred update with draft intact\n");
+                        Progress::Deferred
+                    },
+                    _ -> (Progress::Failed { code: |kernel|::IO_ERROR })
+                }
+            }
+        }
+    }
+}

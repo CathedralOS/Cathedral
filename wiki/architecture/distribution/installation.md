@@ -92,9 +92,9 @@ separately because the disk may already have advanced.
 ### Activation
 
 F5 works offline with an exclusive disk lock. There are no running guest
-targets to notify. The next launch resolves the selected revision. An
-updater with an active owner connection uses the [Matrix update protocol](../../../source/distribution/matrix/process/children/forward/updates.omg)
-separately. A submitted notice alone establishes neither readiness nor a
+targets to notify. The next launch resolves the selected revision. The
+[session owner](session.md#live-update-notices) can submit an independent
+notice to a live application through its Matrix. A submitted notice alone establishes neither readiness nor a
 restart. See the [activation contract](../../spec/execution/updates.md).
 
 The [desktop upgrade workload](../../../tools/boot/harness/workloads/stock_upgrade.omg)
