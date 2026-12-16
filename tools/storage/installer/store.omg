@@ -1,6 +1,6 @@
 // Host CoW B+tree scan/copy/compare utilities, pure-Omega object store
 // operations (streaming chunked content publication, metadata, path resolution,
-// subtree copy, reachability collection), and Matrix config codec.
+// subtree copy, reachability collection), and Matrix config encoding.
 use {kernel}/executable.omg;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/math/nat.omg;
@@ -50,11 +50,6 @@ public data MatrixConfig [copy] {
     gap: u64;
     app_surfaces: u64;
     keys: u64;
-}
-
-public data MatrixConfigOutcome [copy] {
-    case Ok(cfg: MatrixConfig);
-    case Err;
 }
 
 // Compute the lexicographically smallest key strictly greater than `key`.
@@ -1943,8 +1938,8 @@ machine program_prefix(
     reaches none
 {
     mutable h: |executable|::Header;
-    let legacy: bool = bytes.length >= 4 && bytes[0] == 127 && bytes[1] == 69 && bytes[2] == 76 && bytes[3] == 70;
-    legacy || |executable|::decode(bytes, length, false, @mutable h)
+    let elf: bool = bytes.length >= 4 && bytes[0] == 127 && bytes[1] == 69 && bytes[2] == 76 && bytes[3] == 70;
+    elf || |executable|::decode(bytes, length, false, @mutable h)
 }
 public machine store_is_program(
     eng: @|heng|::Engine,
@@ -3664,7 +3659,7 @@ public machine store_collect_root(
     }
 }
 
-// Matrix configuration codec.
+// Stock Matrix configuration.
 
 public machine matrix_config_default(
 ) -> MatrixConfig
@@ -3704,83 +3699,4 @@ public machine matrix_config_encode(
     |io|::put_u64_le(@mutable out[..], 88u64, cfg.app_surfaces);
     |io|::put_u64_le(@mutable out[..], 96u64, cfg.keys);
     out
-}
-
-public machine matrix_config_decode(
-    bytes: @[u8]
-) -> MatrixConfigOutcome
-    reaches none
-{
-    transition bytes.length == 104u64 {
-        true -> decode_104(bytes),
-        _ -> (MatrixConfigOutcome::Err)
-    }
-    machine decode_104(
-        bytes: @[u8]
-    ) -> MatrixConfigOutcome
-        requires bytes.length == 104u64
-        reaches none
-    {
-        let is_v1: bool = |io|::bytes_eq(@bytes[0..8], "CTHMAT01");
-        let is_v2: bool = |io|::bytes_eq(@bytes[0..8], "CTHMAT02");
-        transition is_v1 || is_v2 {
-            true -> check_fields(bytes, is_v1),
-            _ -> (MatrixConfigOutcome::Err)
-        }
-    }
-    machine check_fields(
-        bytes: @[u8],
-        legacy: bool
-    ) -> MatrixConfigOutcome
-        requires bytes.length == 104u64
-        reaches none
-    {
-        mutable launcher: [u8; 32];
-        |io|::copy_bytes(@mutable launcher[..], 0u64, bytes, 8u64, 32u64);
-        let l_len: u64 = |metadata|::text_len(@launcher);
-        let pf: |metadata|::FieldOutcome = |metadata|::parse_field(@launcher[0..l_len]);
-        let canon_ok: bool = match pf {
-            |metadata|::FieldOutcome::Valid { value } -> l_len > 0u64 && |metadata|::field_equal(@value, @launcher),
-            _ -> false
-        };
-        let lp: u64 = |io|::get_u64_le(bytes, 40u64);
-        let ap: u64 = |io|::get_u64_le(bytes, 48u64);
-        let ar: u64 = |io|::get_u64_le(bytes, 56u64);
-        let w3: u64 = |io|::get_u64_le(bytes, 64u64);
-        let w4: u64 = |io|::get_u64_le(bytes, 72u64);
-        let w5: u64 = |io|::get_u64_le(bytes, 80u64);
-        let asurf: u64 = |io|::get_u64_le(bytes, 88u64);
-        let keys: u64 = |io|::get_u64_le(bytes, 96u64);
-        let margin: u64 = match legacy && w3 > 8u64 {
-            true -> 8u64,
-            false -> w3
-        };
-        let lh: u64 = match legacy {
-            true -> 80u64,
-            false -> w4
-        };
-        let gap: u64 = match legacy && w5 > 8u64 {
-            true -> 8u64,
-            false -> w5
-        };
-        let valid: bool = canon_ok && w3 <= 4096u64 && w4 <= 4096u64 && w5 <= 4096u64 && lp <= 128u64 && ap <= 1024u64 && ar <= 1536u64 && asurf <= 64u64
-            && (keys & (0xffffffffffffffffu64 ^ VALID_KEY_MASK)) == 0u64;
-        transition valid {
-            true ->
-                (MatrixConfigOutcome::Ok {
-                    cfg: MatrixConfig {
-                        launcher: launcher,
-                        launcher_pages: lp,
-                        app_pages: ap,
-                        app_readers: ar,
-                        margin: margin,
-                        launcher_height: lh,
-                        gap: gap,
-                        app_surfaces: asurf,
-                        keys: keys
-                    }
-                }),
-            _ -> (MatrixConfigOutcome::Err)
-        }
-    }
 }

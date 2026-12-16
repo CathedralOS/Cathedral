@@ -7,7 +7,7 @@
 //   launch\t<idx>\t<dir>
 //   prog\t<idx>\t<parent>\t<is_folder>\t<dir_or_->\t<title_or_->
 //   realm\t<idx>\t<path>\t<pkg|dir>\t<dir_or_directive>\t<title_or_->
-//   meta\t<label_migration_or_->\t<app_close_0_or_1>\t<has_disk_0_or_1>
+//   meta\t<stock_desktop_0_or_1>\t<has_disk_0_or_1>
 
 use budgets.omg as bud;
 use profile/output.omg;
@@ -36,8 +36,7 @@ data ObjFields {
 }
 
 data MetaState {
-    label_migration: StrVal;
-    app_close: bool;
+    stock_desktop: bool;
     has_disk: bool;
 }
 
@@ -852,14 +851,9 @@ public machine plan_entries(
     transition out.err == |output|::PERR_OK {
         true -> {
             |output|::pout_slice(out, "meta\t");
-            match meta.label_migration.present && meta.label_migration.len > 0 {
-                true -> |output|::pout_slice(out, sv_slice(@meta.label_migration)),
-                false -> |output|::pout_byte(out, 45)
-            };
-            |output|::pout_byte(out, 9);
             |output|::pout_byte(
                 out,
-                match meta.app_close {
+                match meta.stock_desktop {
                     true -> 49,
                     false -> 48
                 }
@@ -987,8 +981,7 @@ public machine plan_entries(
             |bud|::slice_eq(k, "launches") -> do_simple_arr(s, vp, out, meta, "launch"),
             |bud|::slice_eq(k, "programs") -> do_pr_arr(s, vp, out, meta, false),
             |bud|::slice_eq(k, "realm_programs") -> do_pr_arr(s, vp, out, meta, true),
-            |bud|::slice_eq(k, "label_migration") -> do_label_mig(s, vp, out, meta),
-            |bud|::slice_eq(k, "app_close_migration") -> do_app_close(s, vp, out, meta),
+            |bud|::slice_eq(k, "stock_desktop") -> do_stock_desktop(s, vp, out, meta),
             _ -> do_skip(s, vp, out, meta)
         }
     }
@@ -1056,37 +1049,7 @@ public machine plan_entries(
             false -> set_err(out)
         }
     }
-    machine do_label_mig(
-        s: @[u8],
-        p: u64,
-        out: @mutable |output|::PlanOut,
-        meta: @mutable MetaState
-    )
-        requires p <= s.length
-        terminates?
-    {
-        let nr: |bud|::PosRes = |bud|::starts_lit(s, p, "null");
-        transition nr.ok {
-            true -> after_f(s, |bud|::skip_ws(s, nr.next), out, meta),
-            false -> do_label_str(s, p, out, meta)
-        }
-    }
-    machine do_label_str(
-        s: @[u8],
-        p: u64,
-        out: @mutable |output|::PlanOut,
-        meta: @mutable MetaState
-    )
-        requires p <= s.length
-        terminates?
-    {
-        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
-        transition sr.ok && copy_str(@s[sr.start..sr.end], @mutable meta.label_migration) {
-            true -> after_f(s, |bud|::skip_ws(s, sr.next), out, meta),
-            false -> set_err(out)
-        }
-    }
-    machine do_app_close(
+    machine do_stock_desktop(
         s: @[u8],
         p: u64,
         out: @mutable |output|::PlanOut,
@@ -1097,11 +1060,11 @@ public machine plan_entries(
     {
         let br: |bud|::IntRes = parse_bool_val(s, p);
         transition br.ok {
-            true -> store_app_close(s, br.val != 0, br.next, out, meta),
+            true -> store_stock_desktop(s, br.val != 0, br.next, out, meta),
             false -> set_err(out)
         }
     }
-    machine store_app_close(
+    machine store_stock_desktop(
         s: @[u8],
         v: bool,
         nxt: u64,
@@ -1111,7 +1074,7 @@ public machine plan_entries(
         requires nxt <= s.length
         terminates?
     {
-        meta.app_close = v;
+        meta.stock_desktop = v;
         after_f(s, |bud|::skip_ws(s, nxt), out, meta)
     }
     machine after_f(
@@ -1151,10 +1114,10 @@ public machine entries_self_test(
     terminates?
 {
     mutable out: |output|::PlanOut;
-    let sample: @[u8] = "{\"startup\":{\"label_migration\":\"distribution/migrations/readable-labels.txt\",\"app_close_migration\":true,\"initial\":{\"entry\":\"distribution/matrix/boot/native/main.omg\"},\"executables\":[{\"entry\":\"distribution/desktop/recovery/native/main.omg\"}],\"launches\":[{\"entry\":\"platform/services/display/native/main.omg\"},{\"entry\":\"platform/services/storage/native/main.omg\",\"disk\":true}],\"programs\":[{\"folder\":true},{\"entry\":\"distribution/applications/notes/native/main.omg\",\"inside\":0,\"display_title\":\"NOTES\"}],\"realm_programs\":[{\"path\":\"Apps\",\"folder\":true},{\"path\":\"Apps/Notes\",\"entry\":\"distribution/applications/notes/native/main.omg\",\"display_title\":\"NOTES\"},{\"path\":\"Apps/Matrix\",\"matrix_config\":true},{\"path\":\"Nested\",\"copy\":\"Apps\"}]}}";
+    let sample: @[u8] = "{\"startup\":{\"stock_desktop\":true,\"initial\":{\"entry\":\"distribution/matrix/boot/native/main.omg\"},\"executables\":[{\"entry\":\"distribution/desktop/recovery/native/main.omg\"}],\"launches\":[{\"entry\":\"platform/services/display/native/main.omg\"},{\"entry\":\"platform/services/storage/native/main.omg\",\"disk\":true}],\"programs\":[{\"folder\":true},{\"entry\":\"distribution/applications/notes/native/main.omg\",\"inside\":0,\"display_title\":\"NOTES\"}],\"realm_programs\":[{\"path\":\"Apps\",\"folder\":true},{\"path\":\"Apps/Notes\",\"entry\":\"distribution/applications/notes/native/main.omg\",\"display_title\":\"NOTES\"},{\"path\":\"Apps/Matrix\",\"matrix_config\":true},{\"path\":\"Nested\",\"copy\":\"Apps\"}]}}";
     plan_entries(sample, @mutable out);
     let n0: u64 = clamp_u64(out.len, |output|::PLAN_OUT_CAP);
-    let expected: @[u8] = "init\tdistribution/matrix/boot/native\nexec\t0\tdistribution/desktop/recovery/native\nlaunch\t0\tplatform/services/display/native\nlaunch\t1\tplatform/services/storage/native\nprog\t0\t0\t1\t-\t-\nprog\t1\t1\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tApps\tdir\t@folder\t-\nrealm\t1\tApps/Notes\tpkg\tdistribution/applications/notes/native\tNOTES\nrealm\t2\tApps/Matrix\tdir\t@matrix-config\t-\nrealm\t3\tNested\tdir\t@copy=Apps\t-\nmeta\tdistribution/migrations/readable-labels.txt\t1\t1\n";
+    let expected: @[u8] = "init\tdistribution/matrix/boot/native\nexec\t0\tdistribution/desktop/recovery/native\nlaunch\t0\tplatform/services/display/native\nlaunch\t1\tplatform/services/storage/native\nprog\t0\t0\t1\t-\t-\nprog\t1\t1\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tApps\tdir\t@folder\t-\nrealm\t1\tApps/Notes\tpkg\tdistribution/applications/notes/native\tNOTES\nrealm\t2\tApps/Matrix\tdir\t@matrix-config\t-\nrealm\t3\tNested\tdir\t@copy=Apps\t-\nmeta\t1\t1\n";
     let ok1: bool = out.err == |output|::PERR_OK && |bud|::slice_eq(@out.bytes[0..n0], expected);
 
     // Negative twin: missing /main.omg suffix must fail.

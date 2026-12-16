@@ -4,6 +4,15 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The [desktop installer](wiki/architecture/distribution/installation.md) now
+requires the saved disk's complete stock receipt. Use a fresh disk for
+untracked installations. Matrix and Chooser accept CTHMAT02. A regression
+disk with User 1 at object 91 exposed an object scan capped at 64 entries.
+Refreshing by user and name updated Notes at object 93, preserved a private
+replacement and left all heads stable on repeat. The native policy test
+checks version refusal without rewriting geometry. The two-boot
+`desktop-omega-ui` workload also exercises the bootstrap Colors slot.
+
 The [session owner](wiki/architecture/distribution/session.md#live-update-notices)
 now distinguishes a failed submission, a sent notice and a matching
 application decision. Stock Notes defers until natural exit. All five

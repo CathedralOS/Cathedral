@@ -1,0 +1,146 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {db_fmt}/records.omg;
+use io.omg;
+use disk/volume.omg as hvol;
+use disk/engine.omg as heng;
+use installer/store.omg as hst;
+use installer/roots.omg;
+
+// A desktop has many objects before its first user. Only user roots
+// belong in the bounded user list. Resolve each stock child by name,
+// then check its own template history before changing any content.
+public machine refresh_copies(
+    eng: @mutable |heng|::Engine,
+    vol: @mutable |hvol|::HostVolume
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+{
+    mutable users: |roots|::U64List;
+    transition (blocks? |roots|::collect_stock_roots(eng, vol, @mutable users)) && users.count <= |roots|::MAX_USERS && (blocks? visit(eng, vol, @users, 1)) {
+        true -> true,
+        false -> {
+            |io|::err_line("refresh: failed updating stock user copies");
+            false
+        }
+    }
+    machine visit(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        users: @|roots|::U64List,
+        i: u64
+    ) -> bool
+        requires users.count <= |roots|::MAX_USERS
+        blocks?
+        terminates?
+    {
+        transition i < users.count {
+            true -> {
+                let user: u64 = users.items[i];
+                transition (blocks? refresh(eng, vol, user, 3)) && (blocks? child(eng, vol, user, "Desktop", 4)) && (blocks? child(eng, vol, user, "Notes", 5))
+                        && (blocks? child(eng, vol, user, "Colors", 6)) {
+                    true -> blocks? visit(eng, vol, users, i + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+    machine child(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64,
+        name: @[u8],
+        template: u64
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        transition blocks? |hst|::store_named(eng, vol, 0u8, user, name) {
+            |hst|::OptU64::Some { value } -> blocks? refresh(eng, vol, value, template),
+            |hst|::OptU64::None -> true,
+            _ -> false
+        }
+    }
+    machine refresh(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        obj: u64,
+        template: u64
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let current: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, obj);
+        let target: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, template);
+        transition current {
+            |records|::HeadOutcome::Valid { head } ->
+                match target {
+                    |records|::HeadOutcome::Valid { head as stock } -> blocks? select_copy(eng, vol, obj, template, @head, @stock),
+                    _ -> false
+                },
+            _ -> false
+        }
+    }
+    machine select_copy(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        obj: u64,
+        template: u64,
+        cur: @|records|::Head,
+        target: @|records|::Head
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        transition {
+            |io|::bytes_eq(@cur.manifest[..], @target.manifest[..]) -> true,
+            !(blocks? |roots|::manifest_in_template_events(eng, vol, template, @cur.manifest)) -> true,
+            cur.revision == 0xFFFF_FFFF_FFFF_FFFFu64 -> false,
+            _ -> blocks? publish_same_content(eng, vol, obj, cur, target)
+        }
+    }
+    machine publish_same_content(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        obj: u64,
+        cur: @|records|::Head,
+        target: @|records|::Head
+    ) -> bool
+        requires cur.revision < 0xFFFF_FFFF_FFFF_FFFFu64
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    {
+        let h: |records|::Head = |records|::Head {
+            revision: cur.revision + 1,
+            manifest: target.manifest,
+            len: target.len,
+            parent: cur.parent
+        };
+        let enc: [u8; 56] = |records|::encode_head(@h);
+        let hk: [u8; 10] = |records|::head_key(0u8, obj);
+        let ek: [u8; 18] = |records|::event_key(0u8, obj, h.revision);
+        let o1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @enc[..]);
+        let o2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @ek[..], @enc[..]);
+        let ok1: bool = match o1 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        let ok2: bool = match o2 {
+            |heng|::PutOutcome::Err { error } -> false,
+            _ -> true
+        };
+        transition ok1 && ok2 {
+            true -> {
+                |io|::out_str("REFRESH: updated stock object ");
+                |io|::out_u64(obj);
+                |io|::out_nl();
+                true
+            },
+            false -> false
+        }
+    }
+}

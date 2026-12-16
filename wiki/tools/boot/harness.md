@@ -170,11 +170,11 @@ Each full preview build records its installation plan in
 The first line of a new plan is `CXE\t1` with a tab separator. An older
 plan without this marker retains its numbered `.elf` paths.
 The replacement launch reuses that plan, EFI image, bundle, numbered
-programs, migration labels and host tools. It validates the app on every
+programs and host tools. It validates the app on every
 run and trims legacy ELF files. The first replacement installs a fresh guarded volume.
 The [disk check](../../../tools/boot/harness/image/preview_disk.omg) records BLAKE3 digests of
 the installation inputs and the finished disk. A later launch checks
-the plan, trimmed app, numbered programs, labels and whole disk before
+the plan, trimmed app, numbered programs and whole disk before
 reusing it. A changed input, damaged disk or missing record triggers a
 fresh install. An invalid app stops the launch.
 
@@ -424,9 +424,9 @@ Click **NEW USER** to create a user, click its avatar to enter, then click **Not
 
 Close any running QEMU before starting F5. The installer and QEMU enforce file locks on the saved storage extent.
 
-The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. The logical root quota is 8 MiB, including installed code and nested snapshots. Label migration upgrades recognized stock launchers so old Notes/Colors keep data while gaining labels; customized programs stay untouched. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each packaged program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before replacing the locked saved disk. Errors leave the original disk intact before replacement. A repeat install can still compact the volume and create a backup when it reports zero updated root programs. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
+The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. The logical root quota is 8 MiB, including installed code and nested snapshots. Keep the [stock receipt](../../architecture/distribution/installation.md#named-realm-programs) `cathedral-storage.raw.stock` with the disk. A missing or incomplete receipt stops the update. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each packaged program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before replacing the locked saved disk. Errors leave the original disk intact before replacement. A repeat install can still compact the volume and create a backup when it reports zero updated root programs. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
 
-Full-image replacement is offline maintenance, not a power-loss-atomic commit. Errors attempt rollback; an interruption mid-copy requires restoring the content-named backup. Standalone migration commands keep their older per-stage backups. Extent and root caps remain lab limits, and maintenance errors abort without formatting.
+Full-image replacement is offline maintenance, not a power-loss-atomic commit. Errors attempt rollback; an interruption mid-copy requires restoring the content-named backup. Extent and root caps remain lab limits, and maintenance errors abort without formatting.
 
 If installation rejects an older saved disk, choose **Fresh install**
 to boot independently while keeping the saved image for recovery.

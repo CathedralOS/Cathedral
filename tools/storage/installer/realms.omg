@@ -389,7 +389,7 @@ public machine do_realm_programs(
     {
         transition idx < triples {
             true -> blocks? step_triple(eng, vol, args, add_start, idx, triples, roots, snap, blocked),
-            _ -> blocks? upgrade_matrix_budgets(eng, vol, roots, 0u64)
+            _ -> blocks? recompute_end(eng, vol)
         }
     }
     machine step_triple(
@@ -1477,39 +1477,6 @@ public machine do_realm_programs(
             _ -> false
         }
     }
-    machine upgrade_matrix_budgets(
-        eng: @mutable |heng|::Engine,
-        vol: @mutable |hvol|::HostVolume,
-        roots: @|roots|::U64List,
-        ri: u64
-    ) -> bool
-        requires ri <= roots.count && roots.count <= |roots|::MAX_USERS
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-    {
-        transition ri < roots.count {
-            true -> blocks? step_budget(eng, vol, roots, ri),
-            _ -> blocks? recompute_end(eng, vol)
-        }
-    }
-    machine step_budget(
-        eng: @mutable |heng|::Engine,
-        vol: @mutable |hvol|::HostVolume,
-        roots: @|roots|::U64List,
-        ri: u64
-    ) -> bool
-        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-    {
-        let ok: bool = blocks? upgrade_one_matrix(eng, vol, roots, ri);
-        transition ok {
-            true -> blocks? upgrade_matrix_budgets(eng, vol, roots, ri + 1u64),
-            _ -> (false)
-        }
-    }
     machine recompute_end(
         eng: @mutable |heng|::Engine,
         vol: @mutable |hvol|::HostVolume
@@ -1522,169 +1489,6 @@ public machine do_realm_programs(
         match qr {
             |hst|::OptU64::Some { value } -> true,
             _ -> fail("realm: failed recomputing quota")
-        }
-    }
-    machine upgrade_one_matrix(
-        eng: @mutable |heng|::Engine,
-        vol: @mutable |hvol|::HostVolume,
-        roots: @|roots|::U64List,
-        ri: u64
-    ) -> bool
-        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-    {
-        let root: u64 = roots.items[ri];
-        let mid: |hst|::OptU64 = blocks? |hst|::store_named(eng, vol, 0u8, root, "Matrix");
-        transition mid {
-            |hst|::OptU64::Some { value as id } -> blocks? check_budget(eng, vol, roots, ri, root, id),
-            _ -> (true)
-        }
-    }
-    machine check_budget(
-        eng: @mutable |heng|::Engine,
-        vol: @mutable |hvol|::HostVolume,
-        roots: @|roots|::U64List,
-        ri: u64,
-        root: u64,
-        id: u64
-    ) -> bool
-        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-    {
-        let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, id);
-        transition hr {
-            |records|::HeadOutcome::Valid { head } -> blocks? read_mcfg(eng, vol, roots, ri, root, id, @head.manifest),
-            _ -> (true)
-        }
-    }
-    machine read_mcfg(
-        eng: @mutable |heng|::Engine,
-        vol: @mutable |hvol|::HostVolume,
-        roots: @|roots|::U64List,
-        ri: u64,
-        root: u64,
-        id: u64,
-        manifest: @[u8; 32]
-    ) -> bool
-        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-    {
-        let mk: [u8; 34] = |records|::digest_key(0u8, |records|::KIND_MANIFEST, manifest);
-        mutable mbuf: [u8; 256];
-        let mg: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @mk[..], @mutable mbuf[..]);
-        transition mg {
-            |heng|::GetOutcome::Found { len } -> blocks? maybe_upgrade_cfg(eng, vol, roots, ri, root, id, @mbuf, len),
-            _ -> fail("realm: missing Matrix config manifest")
-        }
-    }
-    machine maybe_upgrade_cfg(
-        eng: @mutable |heng|::Engine,
-        vol: @mutable |hvol|::HostVolume,
-        roots: @|roots|::U64List,
-        ri: u64,
-        root: u64,
-        id: u64,
-        mbuf: @[u8; 256],
-        mlen: u64
-    ) -> bool
-        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-    {
-        transition mlen == 121u64 && mbuf[0] == 0u8 {
-            true -> blocks? decode_and_bump(eng, vol, roots, ri, root, id, @mbuf[17..121]),
-            _ -> (true)
-        }
-    }
-    machine decode_and_bump(
-        eng: @mutable |heng|::Engine,
-        vol: @mutable |hvol|::HostVolume,
-        roots: @|roots|::U64List,
-        ri: u64,
-        root: u64,
-        id: u64,
-        raw: @[u8]
-    ) -> bool
-        requires ri < roots.count && roots.count <= |roots|::MAX_USERS && raw.length == 104u64
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-    {
-        let dec: |hst|::MatrixConfigOutcome = |hst|::matrix_config_decode(raw);
-        transition dec {
-            |hst|::MatrixConfigOutcome::Ok { cfg } -> blocks? apply_bump(eng, vol, roots, ri, root, id, cfg),
-            _ -> (true)
-        }
-    }
-    machine apply_bump(
-        eng: @mutable |heng|::Engine,
-        vol: @mutable |hvol|::HostVolume,
-        roots: @|roots|::U64List,
-        ri: u64,
-        root: u64,
-        id: u64,
-        orig: |hst|::MatrixConfig
-    ) -> bool
-        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-    {
-        mutable cfg: |hst|::MatrixConfig = orig;
-        let bump_lp: bool = cfg.launcher_pages == 48u64 || cfg.launcher_pages == 64u64;
-        let bump_app: bool = (cfg.app_pages == 32u64 && cfg.app_readers == 4u64 && cfg.app_surfaces == 6u64) || (cfg.app_pages == 80u64 && cfg.app_readers == 64u64
-            && cfg.app_surfaces == 9u64) || (cfg.app_pages == 128u64 && cfg.app_readers == 128u64 && cfg.app_surfaces == 10u64) || (cfg.app_pages == 384u64
-            && cfg.app_readers == 768u64 && cfg.app_surfaces == 32u64);
-        transition bump_lp || bump_app {
-            true -> blocks? write_bumped(eng, vol, roots, ri, root, id, orig, bump_lp, bump_app),
-            _ -> (true)
-        }
-    }
-    machine write_bumped(
-        eng: @mutable |heng|::Engine,
-        vol: @mutable |hvol|::HostVolume,
-        roots: @|roots|::U64List,
-        ri: u64,
-        root: u64,
-        id: u64,
-        orig: |hst|::MatrixConfig,
-        bump_lp: bool,
-        bump_app: bool
-    ) -> bool
-        requires ri < roots.count && roots.count <= |roots|::MAX_USERS
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-    {
-        mutable cfg: |hst|::MatrixConfig = orig;
-        cfg.launcher_pages = match bump_lp {
-            true -> 96u64,
-            false -> cfg.launcher_pages
-        };
-        cfg.app_pages = match bump_app {
-            true -> 384u64,
-            false -> cfg.app_pages
-        };
-        cfg.app_readers = match bump_app {
-            true -> 768u64,
-            false -> cfg.app_readers
-        };
-        cfg.app_surfaces = match bump_app {
-            true -> 64u64,
-            false -> cfg.app_surfaces
-        };
-        let enc: [u8; 104] = |hst|::matrix_config_encode(@cfg);
-        let ok: bool = blocks? |roots|::put_object_bytes(eng, vol, id, root, @enc[..]);
-        transition ok {
-            true -> (true),
-            _ -> fail("realm: failed updating Matrix config budget")
         }
     }
 }
