@@ -27,6 +27,7 @@ public data StreamSlot [copy] {
     read_pos: u64;
     client_gain_q16: u64;
     paused: bool;
+    exclusive_requested: bool;
     underruns: u64;
     malformed: u64;
     consumed_frames: u64;
@@ -56,7 +57,7 @@ public data CloseOutcome [copy] {
 }
 
 public data StatusOutcome [copy] {
-    case Ok(consumed_frames: u64, underruns: u64, malformed: u64, state: u64, eff_gain_q16: u64, eff_muted: u64);
+    case Ok(consumed_frames: u64, underruns: u64, malformed: u64, state: u64, eff_gain_q16: u64, eff_muted: u64, requested: u64);
     case Err(code: u64);
 }
 
@@ -87,6 +88,7 @@ public machine empty_stream(
         read_pos: 0u64,
         client_gain_q16: |afmt|::GAIN_UNITY,
         paused: false,
+        exclusive_requested: false,
         underruns: 0u64,
         malformed: 0u64,
         consumed_frames: 0u64
@@ -296,6 +298,7 @@ public machine mixer_open(
             read_pos: 0u64,
             client_gain_q16: gain,
             paused: false,
+            exclusive_requested: false,
             underruns: 0u64,
             malformed: 0u64,
             consumed_frames: 0u64
@@ -356,6 +359,75 @@ machine caller_authorized(
         stream_slot.is_system -> (is_system_caller),
         is_system_caller -> (true),
         _ -> (stream_slot.owner_scope == owner_scope)
+    }
+}
+
+// Admission records a preference on this stream incarnation alone. The
+// stock host keeps mixing, including the reserved OS channel, so the
+// preference has no place in the ancestor gain/mute calculation.
+public machine request_exclusive(
+    m: @mutable MixerState,
+    stream: u64,
+    scope: u64,
+    requested: bool
+) -> u64
+    reaches none
+{
+    let i: u64 = find_stream_by_id(m, stream);
+    transition i < MAX_STREAMS {
+        true -> set(m, i, scope, requested),
+        _ -> (|uabi|::DENIED)
+    }
+    machine set(
+        m: @mutable MixerState,
+        i: u64,
+        scope: u64,
+        requested: bool
+    ) -> u64
+        requires i < MAX_STREAMS
+        reaches none
+    {
+        transition !m.streams[i].is_system && caller_authorized(m.streams[i], scope, false) {
+            true -> {
+                m.streams[i].exclusive_requested = requested;
+                0
+            },
+            _ -> (|uabi|::DENIED)
+        }
+    }
+}
+
+public machine withdraw_exclusive(
+    m: @mutable MixerState,
+    scope: u64,
+    mask: u64
+)
+    reaches none
+{
+    clear(m, scope, mask, 0)
+    machine clear(
+        m: @mutable MixerState,
+        scope: u64,
+        mask: u64,
+        i: u64
+    )
+        requires i <= MAX_STREAMS
+        reaches none
+        terminates by MAX_STREAMS - i
+    {
+        transition i < MAX_STREAMS {
+            true -> {
+                let stream: StreamSlot = m.streams[i];
+                match stream.active && !stream.is_system && |aproto|::scope_matches(stream.owner_scope, scope, mask) {
+                    true -> {
+                        m.streams[i].exclusive_requested = false;
+                    },
+                    _ -> {}
+                };
+                clear(m, scope, mask, i + 1)
+            },
+            _ -> {}
+        }
     }
 }
 
@@ -512,7 +584,11 @@ public machine mixer_status(
             malformed: stream_slot.malformed,
             state: state,
             eff_gain_q16: effective_policy.gain_q16,
-            eff_muted: muted_u
+            eff_muted: muted_u,
+            requested: match stream_slot.exclusive_requested {
+                true -> 1,
+                _ -> 0
+            }
         }
     }
 }
@@ -711,8 +787,7 @@ public machine mixer_policy_revoke(
     {
         transition policy_rule_index < MAX_POLICY_RULES {
             true -> clear_one(mixer_state, target, mask, policy_rule_index),
-            _ -> {
-            }
+            _ -> {}
         }
     }
     machine clear_one(

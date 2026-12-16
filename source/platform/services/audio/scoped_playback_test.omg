@@ -77,10 +77,51 @@ machine require(
     crashes? Trap
 {
     transition ok {
-        true -> {
-        },
+        true -> {},
         _ -> {
             crash Trap;
         }
     }
+}
+
+// Exclusive is scoped intent. Even simultaneous admissions preserve the
+// parent attenuation, independent sibling state and reserved OS channel.
+public machine preferences_follow_stream_lifetimes()
+    satisfies ScopedPlaybackTests::run
+    crashes? Trap
+    terminates?
+{
+    mutable m: |mixer|::MixerState;
+    |mixer|::mixer_init(@mutable m);
+    require(|mixer|::mixer_policy_set(@mutable m, 1, 15, 32768, false) == 0);
+    require(|mixer|::mixer_policy_set(@mutable m, 33, 255, |format|::GAIN_UNITY, true) == 0);
+    require(open_slot(@mutable m, 33, 101) == 0);
+    require(open_slot(@mutable m, 49, 102) == 1);
+    let system: |mixer|::OpenOutcome = |mixer|::mixer_open(@mutable m, 33, true, 103, 5, |format|::GAIN_UNITY);
+    let ready: bool = match system {
+        |mixer|::OpenOutcome::Ok { stream_id, slot_idx } -> slot_idx == 2,
+        _ -> false
+    };
+    require(ready);
+    let a: u64 = m.streams[0].stream_id;
+    let b: u64 = m.streams[1].stream_id;
+    let os: u64 = m.streams[2].stream_id;
+    require(|mixer|::request_exclusive(@mutable m, a, 49, true) != 0);
+    require(|mixer|::request_exclusive(@mutable m, os, 33, true) != 0);
+    require(|mixer|::request_exclusive(@mutable m, a, 33, true) == 0);
+    require(|mixer|::request_exclusive(@mutable m, b, 49, true) == 0);
+    require(m.streams[0].exclusive_requested && m.streams[1].exclusive_requested);
+    check_policy(@m, 0, true);
+    check_policy(@m, 1, false);
+    let reserved: |mixer|::EffectivePolicy = |mixer|::mixer_effective_policy(@m, 2);
+    require(!reserved.muted && reserved.gain_q16 == |format|::GAIN_UNITY);
+    |mixer|::withdraw_exclusive(@mutable m, 33, 255);
+    require(!m.streams[0].exclusive_requested && m.streams[1].exclusive_requested);
+    check_policy(@m, 0, true);
+    require(|mixer|::request_exclusive(@mutable m, b, 49, false) == 0 && !m.streams[1].exclusive_requested);
+    require(|mixer|::request_exclusive(@mutable m, a, 33, true) == 0);
+    mutable handles: [u64; 8];
+    require(|mixer|::mixer_policy_revoke(@mutable m, 33, 255, @mutable handles) == 1);
+    require(open_slot(@mutable m, 33, 104) == 0 && !m.streams[0].exclusive_requested);
+    require(|mixer|::request_exclusive(@mutable m, a, 33, true) != 0);
 }

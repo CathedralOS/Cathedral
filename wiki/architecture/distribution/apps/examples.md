@@ -66,6 +66,11 @@ button to close Tone. To close it with Enter, first click the Tone window
 background to move keyboard focus from the chooser. Reopening Tone starts a
 new stream.
 
+With Tone focused, press **E** to ask for exclusive playback. The stop square
+turns orange while the service reports an outstanding request. Press **E**
+again to release it. The square returns to cream on release or owner
+withdrawal. The stock host keeps mixing and the mute key still applies.
+
 The process acquires stock Matrix interaction through its installed broker,
 fills a five-page shared ring with stereo S16LE samples, and grants a read view
 to the audio service through its parent. The aligned sample pattern repeats at

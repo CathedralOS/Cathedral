@@ -11,6 +11,7 @@ public data Stream {
     writer: |memory|::Writer;
     id: u64;
     published: u64;
+    exclusive_requested: bool;
 }
 
 public machine open(
@@ -127,6 +128,25 @@ public machine open(
     }
 }
 
+// Service status remains authoritative if an enclosing owner withdraws
+// a request between input events. A declined preference leaves playback live.
+public machine toggle_exclusive(
+    gate: @|kernel|::Gate,
+    service: @mutable |services|::Services,
+    clock: u64,
+    stream: @Stream
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let request: [u64; 8] = |protocol|::exclusive(stream.id, !stream.exclusive_requested);
+    transition blocks? |services|::exchange(gate, service, clock, @request) {
+        |services|::Reply::Failed { code } -> (code),
+        |services|::Reply::Received { words } -> (0u64)
+    }
+}
+
 public machine replenish(
     gate: @|kernel|::Gate,
     service: @mutable |services|::Services,
@@ -160,6 +180,7 @@ public machine replenish(
         blocks?
     {
         let read: u64 = words[1];
+        stream.exclusive_requested = words[7] == 1;
         transition {
             words[0] != 0u64 -> (words[0]),
             read > stream.published || read > 0xFFFF_FFFF_FFFF_EFFFu64 -> (|kernel|::IO_ERROR),
