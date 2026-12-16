@@ -1,0 +1,274 @@
+// Core X11 in little-endian order. Finish synchronous server queries before
+// selecting events so event data never gets mistaken for a setup reply.
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use host/x11/authority.omg;
+use host/x11/state.omg as x;
+use host/linux/channel.omg;
+
+public machine open(
+    c: @mutable |x|::Connection,
+    title: @[u8],
+    chat: bool
+) -> bool
+    terminates?
+{
+    mutable display: [u8; 4096];
+    let length: u64 = |channel|::environment("DISPLAY=", @mutable display);
+    transition length >= 2 && length <= 8 && display[0] == 58 {
+        true -> {
+            let end: u64 = digits(@display[..length], 1);
+            match end >= 2 && end <= 6 && end <= length && (end == length || @display[end..length] == ".0") {
+                true -> start(c, @display[1..end], title, chat),
+                _ -> false
+            }
+        },
+        _ -> false
+    }
+    machine digits(
+        text: @[u8],
+        index: u64
+    ) -> u64
+        terminates?
+    {
+        transition index < text.length && text[index] >= 48 && text[index] <= 57 {
+            true -> digits(text, index + 1),
+            _ -> index
+        }
+    }
+}
+machine start(
+    c: @mutable |x|::Connection,
+    display: @[u8],
+    title: @[u8],
+    chat: bool
+) -> bool
+    terminates?
+{
+    c.fd = |channel|::connect(display);
+    transition c.fd >= 0 {
+        true -> {
+            mutable header: [u8; 8];
+            let ready: bool = |authority|::setup(c.fd, display) && |channel|::read(c.fd, @mutable header[..]) && header[0] == 1;
+            let count: u64 = |x|::short(@header[..], 6) * 4;
+            let ok: bool = ready && server(c, count, chat) && configure(c, title);
+            match !ok {
+                true -> {
+                    _ = |channel|::Socket::close(c.fd);
+                },
+                _ -> {}
+            };
+            ok
+        },
+        _ -> false
+    }
+}
+machine server(
+    c: @mutable |x|::Connection,
+    count: u64,
+    chat: bool
+) -> bool
+    terminates?
+{
+    mutable data: [u8; 262144];
+    transition count >= 32 && count <= 262144 && |channel|::read(c.fd, @mutable data [..count]) {
+        true -> {
+            let vendor: u64 = |x|::short(@data [..], 16);
+            let formats: u64 = data [21] as u64;
+            let root: u64 = 32 + ((vendor + 3) / 4) * 4 + formats * 8;
+            let base: u32 = |bytes|::load_u32_le(@data [..], 4);
+            let mask: u32 = |bytes|::load_u32_le(@data [..], 8);
+            // ZPixmap transfer uses 24 useful bits in little-endian BGRX words.
+            transition data [20] > 0 && data [22] == 0 && mask & 3 == 3 && root + 40 <= count && root + 40 <= 262144 && |x|::short(@data [..], 18) >= 32768
+                    && data [root + 38] == 24 && format(@data [root -| formats * 8..root], 0) {
+                true -> {
+                    c.root = |bytes|::load_u32_le(@data [..], root);
+                    c.window = base | 1;
+                    c.gc = base | 2;
+                    c.first = data [26];
+                    c.last = data [27];
+                    c.width = match chat || |x|::short(@data [..], root + 20) < 1100 {
+                        true -> 800,
+                        _ -> 1024
+                    };
+                    c.height = match chat || |x|::short(@data [..], root + 22) < 840 {
+                        true -> 600,
+                        _ -> 768
+                    };
+                    keymap(c)
+                },
+                _ -> false
+            }
+        },
+        _ -> false
+    }
+    machine format(
+        formats: @[u8],
+        offset: u64
+    ) -> bool
+        terminates?
+    {
+        transition offset < 262144 && offset + 8 <= formats.length {
+            true ->
+                match (formats[offset] == 24 && formats[offset + 1] == 32 && formats[offset + 2] == 32) {
+                    true -> true,
+                    _ -> format(formats, offset + 8)
+                },
+            _ -> false
+        }
+    }
+}
+// Query actual keysyms. Never assume Linux evdev or a particular keycode offset.
+machine keymap(
+    c: @mutable |x|::Connection
+) -> bool
+    terminates?
+{
+    mutable request: [u8; 8] = [101, 0, 2, 0, 0, 0, 0, 0];
+    mutable reply: [u8; 32];
+    mutable data: [u8; 262144];
+    let low: u64 = c.first as u64;
+    let high: u64 = c.last as u64;
+    transition low > 0 && high >= low && high - low + 1 <= 255 {
+        true -> {
+            request[4] = c.first;
+            request[5] = (high - low + 1) as u8;
+            let ok: bool = |channel|::send(c.fd, @request[..]) && |channel|::read(c.fd, @mutable reply[..]) && reply[0] == 1;
+            let stride: u64 = (reply[1] as u64) * 4;
+            let length: u64 = (|bytes|::load_u32_le(@reply[..], 4) as u64) * 4;
+            match ok && stride >= 4 && length <= 262144 && length == (high - low + 1) * stride && |channel|::read(c.fd, @mutable data [..length]) {
+                true -> load(c, @data [..length], low, stride),
+                _ -> false
+            }
+        },
+        _ -> false
+    }
+    machine load(
+        c: @mutable |x|::Connection,
+        data: @[u8],
+        index: u64,
+        stride: u64
+    ) -> bool
+        terminates?
+    {
+        transition {
+            data.length == 0 -> true,
+            index < 256 && stride >= 4 && data.length >= stride -> {
+                c.keys[index * 2] = |bytes|::load_u32_le(data, 0);
+                c.keys[index * 2 + 1] = match stride >= 8 &&
+                data.length >= 8 {
+                    true -> |bytes|::load_u32_le(data, 4), _ -> 0
+                }
+                ;
+                load(c, @data [stride..], index + 1, stride)
+            },
+            _ -> false
+        }
+    }
+}
+machine atom(
+    fd: i64,
+    name: @[u8]
+) -> u32
+    terminates?
+{
+    mutable request: [u8; 32];
+    mutable reply: [u8; 32];
+    transition name.length <= 24 {
+        true -> {
+            let words: u64 = 2 + (name.length + 3) / 4;
+            request[0] = 16;
+            request[2] = words as u8;
+            request[4] = name.length as u8;
+            |channel|::put(@mutable request[..], 8, name);
+            match |channel|::send(fd, @request[..words * 4]) && |channel|::read(fd, @mutable reply[..]) && reply[0] == 1 {
+                true -> |bytes|::load_u32_le(@reply[..], 8),
+                _ -> 0
+            }
+        },
+        _ -> 0
+    }
+}
+machine configure(
+    c: @mutable |x|::Connection,
+    title: @[u8]
+) -> bool
+    terminates?
+{
+    let protocols: u32 = atom(c.fd, "WM_PROTOCOLS");
+    let deletion: u32 = atom(c.fd, "WM_DELETE_WINDOW");
+    c.protocols = protocols;
+    c.deletion = deletion;
+    mutable window: [u8; 40];
+    window[0] = 1;
+    window[2] = 10;
+    |x|::word(@mutable window[..], 4, c.window);
+    |x|::word(@mutable window[..], 8, c.root);
+    |x|::half(
+        @mutable window[..],
+        16,
+        match c.width == 1024 {
+            true -> 1024,
+            _ -> 800
+        }
+    );
+    |x|::half(
+        @mutable window[..],
+        18,
+        match c.height == 768 {
+            true -> 768,
+            _ -> 600
+        }
+    );
+    window[22] = 1;
+    |x|::word(@mutable window[..], 28, 0x802);
+    |x|::word(@mutable window[..], 36, 0x22804f);
+    mutable gc: [u8; 16];
+    gc[0] = 55;
+    gc[2] = 4;
+    |x|::word(@mutable gc[..], 4, c.gc);
+    |x|::word(@mutable gc[..], 8, c.window);
+    mutable close: [u8; 28];
+    close[0] = 18;
+    close[2] = 7;
+    close[12] = 4;
+    close[16] = 32;
+    close[20] = 1;
+    |x|::word(@mutable close[..], 4, c.window);
+    |x|::word(@mutable close[..], 8, c.protocols);
+    |x|::word(@mutable close[..], 24, c.deletion);
+    mutable show: [u8; 8];
+    show[0] = 8;
+    show[2] = 2;
+    |x|::word(@mutable show[..], 4, c.window);
+    c.repaint = true;
+    c.focus = true;
+    c.protocols != 0 && c.deletion != 0 && |channel|::send(c.fd, @window[..]) && |channel|::send(c.fd, @gc[..]) && property(c, 39, title) && property(
+        c,
+        67,
+        "cathedral\x00Cathedral\x00"
+    ) && |channel|::send(c.fd, @close[..]) && |channel|::send(c.fd, @show[..])
+}
+machine property(
+    c: @|x|::Connection,
+    atom: u32,
+    text: @[u8]
+) -> bool
+    terminates?
+{
+    mutable packet: [u8; 128];
+    transition text.length <= 104 {
+        true -> {
+            let words: u64 = 6 + (text.length + 3) / 4;
+            packet[0] = 18;
+            packet[2] = words as u8;
+            |x|::word(@mutable packet[..], 4, c.window);
+            |x|::word(@mutable packet[..], 8, atom);
+            packet[12] = 31;
+            packet[16] = 8;
+            packet[20] = text.length as u8;
+            |channel|::put(@mutable packet[..], 24, text);
+            |channel|::send(c.fd, @packet[..words * 4])
+        },
+        _ -> false
+    }
+}

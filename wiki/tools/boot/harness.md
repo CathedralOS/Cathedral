@@ -40,14 +40,14 @@ For a user-installed LLVM toolchain, append its binary directory after the Omega
 
 ## VS Code launches
 
-Select **QEMU** or **Windows** in [Run and Debug](../../../.vscode/launch.json).
+Select **QEMU** or **CINE** in [Run and Debug](../../../.vscode/launch.json).
 Press **F5** and choose **Fresh install** (the default) or **Saved install**.
 Close the previous window before starting another run.
 
-**Windows** opens the [native workspace](../desktop/overview.md).
+**CINE** opens the [native workspace](../desktop/overview.md) on x86-64 Windows or Linux with X11 or XWayland.
 Fresh sessions live in memory. Saved sessions use `build/native-workspace.bin`.
-With `clang.exe` and `ld.lld.exe` in `LLVM_BIN` or `C:\Program Files\LLVM\bin`,
-F5 also prepares Notes, Colors, Background and Chooser for CINE. Without LLVM it launches
+When clang and ld.lld are available in `LLVM_BIN`, F5 also prepares all six stock apps.
+Windows additionally checks `C:\Program Files\LLVM\bin` and Linux looks alongside clang on PATH. Without LLVM it launches
 the built-in versions. See [stock application builds](#stock-application-builds).
 
 **QEMU** runs the full distribution with AC'97 audio. Windows starts QEMU
@@ -104,7 +104,7 @@ digests of the packaged files, each encoded as 64 lowercase hex digits.
 | `--shell=` | `Background.cxe` | `Chooser.cxe` |
 | `--files=` | `Files.cxe` | `Folio.cxe` |
 
-Windows F5 validates all three options together, then passes them as separate
+CINE F5 validates all three options together, then passes them as separate
 arguments to the native desktop for this launch only. This pins the
 bytes from a trusted local build. A filename or a title alone cannot
 select that role. Missing LLVM skips staging and produces no launch arguments.

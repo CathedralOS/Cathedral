@@ -1,18 +1,41 @@
-# Interactive Windows workspace
+# CINE on Windows and Linux
 
 [Tools](../index.md) · [Source](../../../tools/desktop/)
 
-Select **Windows** in VS Code's **Run and Debug** menu and press **F5**.
+Select **CINE** in VS Code's **Run and Debug** menu and press **F5**.
 Choose **Fresh install** for a temporary session or **Saved install** to
 keep users, apps and files between runs. Both choices build the native
-desktop and open the user picker. With LLVM available, Windows F5 also
+desktop and open the user picker. With LLVM available, F5 also
 [stages Chooser, Background, Notes, Colors, Files and Folio](stock.md) and verifies the
 six Cathedral executables before startup. Without LLVM or with the direct
 launch below, the desktop uses linked versions of these apps. This choice does not change the
 interpreter used for independent installs.
 
-On Windows x86-64 with Omega on PATH you can also run these commands
-from the Cathedral root.
+### Linux x86-64
+
+Run from the Cathedral root with Omega on PATH and a local X11 or XWayland display.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/host/desktop tools/desktop/build.omg
+build/host/desktop/omega-program --saved
+```
+
+The [Linux adapter](../../../tools/desktop/host/linux/surface.omg) uses
+[core X11](../../../tools/desktop/host/x11/) on the local Unix socket.
+It reads `DISPLAY` (`:N` or `:N.0`) and looks for the display cookie in
+`XAUTHORITY` or `~/.Xauthority`. Use a 24-bit display with little-endian
+32-bit pixels. A Wayland session needs XWayland. Remote displays and
+native Wayland are unsupported. The window manager handles outer placement.
+
+For a local file prompt, type a path relative to the working directory
+or an absolute path, then press **Enter**. This field accepts printable
+ASCII. **Backspace** deletes and **Esc** cancels. Confirm host prompts
+with **Y** or decline with **N** or **Esc**. A missing display exits with
+a diagnostic. The [regression checks](#regression-check) run headlessly.
+
+### Windows x86-64
+
+Run these commands from the Cathedral root with Omega on PATH.
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/host/desktop tools/desktop/build.omg
@@ -25,7 +48,7 @@ No QEMU, firmware or guest disk is involved.
 
 ### Try the two Chat panes
 
-After the Windows build above, run `.\build\host\desktop\omega-program.exe --chat`.
+Run the desktop executable with `--chat` on either host.
 This opens a temporary workspace with Alice on the left and Bob on the right.
 Type up to 34 printable ASCII characters and press **Enter**. Click the other
 pane or press **Tab** to reply. Each pane keeps a draft and eight recent
@@ -106,7 +129,7 @@ More [utility instructions](utilities.md) and [command examples](operations.md)
 cover storage restrictions, approvals and history. Try **Ctrl+Space**,
 type **open files**, press **Enter** to review and **Enter** to approve.
 **Esc** cancels. The **>_** button opens Terminal. Neither panel has
-access to a Windows shell or a network service. On narrow desktops some
+access to a host shell or a network service. On narrow desktops some
 buttons disappear. The shortcuts still work when the keyboard is granted.
 The mouse wheel moves the selection in a focused owner panel or command
 list. It does not generate keyboard events for a guest app.
@@ -115,11 +138,11 @@ list. It does not generate keyboard events for a guest app.
 
 Drag an edge or maximize the window. Each visible Matrix gets a new
 view of the available space, keeping its bar, open apps and drafts.
-A parked child gets the new bounds when it returns. The first window
+A parked child gets the new bounds when it returns. On Windows the first window
 occupies 85% of the monitor's work area in each dimension. Ordinary
 launches remember the window position, normal size and maximized state
 in `build/window-placement.bin`, even in temporary mode. To reset
-[window placement](../../../tools/desktop/windows/placement.omg), close the window and move that
+[window placement](../../../tools/desktop/host/windows/placement.omg), close the window and move that
 file aside. It is independent of your user data.
 
 For reproducible tests, pin the Matrix view with `--size=WIDTHxHEIGHT`
@@ -135,7 +158,7 @@ reserves 8 pixels on either side and 104 vertically for the bar, gap
 and margins. An ordinary adaptive run at the same client size gives
 the app exactly the same view.
 
-The [viewport](../../../tools/desktop/windows/viewport.omg) uses the Windows client dimensions in
+The [viewport](../../../tools/desktop/windows/viewport.omg) uses the host client dimensions in
 logical pixels. The supported range starts at 800 × 600, with up to
 4096 pixels per axis and 9,437,184 pixels total. This includes landscape
 and portrait 4K. An unsupported preset falls back to adaptive sizing.
@@ -171,7 +194,7 @@ at the picker regardless of the last destination.
 
 1. Click **New User** in Chooser, then select **User 1**. Create up to
    three local profiles. These are development workspaces with separate
-   data. They have no passwords or Windows account integration.
+   data. They have no passwords or host account integration.
 2. The new desktop shows Dusk and an icon bar. Click the three colored
    circles or press F9 for Colors, then press Enter to toggle its background.
    Click the white page for Notes or press
@@ -196,8 +219,8 @@ at the picker regardless of the last destination.
    affected level, including hidden children. Resume the relevant level
    and save through the editor before retrying. To discard all unsaved
    changes in the current subtree, press **F8** a second time after a
-   refusal. A Windows dialog asks for confirmation and defaults to Cancel.
-6. The X on an app window closes that app. The X in the outer Windows
+   refusal. The host asks for confirmation. Dismissing the prompt cancels the action.
+6. The X on an app window closes that app. The X in the outer host
    title bar closes the workspace and asks before discarding an unsaved draft.
 7. Restart the saved workspace. Select the same user, open Nested and press
    F10. The saved child note is available again. A temporary launch starts
@@ -221,7 +244,7 @@ the cells. Choosing there asks the owner for a launch. Selecting a pin switches 
 open a workspace executable through Files and approve a fresh launch.
 Click **Apps** again to return to task switching.
 
-The Windows presentation adapter samples [Dusk](../../../source/distribution/applications/background/app/dusk.omg)
+The desktop samples [Dusk](../../../source/distribution/applications/background/app/dusk.omg)
 inside the empty app pane after Background's paint succeeds. The installed
 Background uses its existing solid paint. Both use the distribution's Chooser.
 
@@ -235,7 +258,7 @@ Background uses its existing solid paint. Both use the distribution's Chooser.
    Cathedral ABI and has no security audit for untrusted binaries.
 2. Enter a user or child Matrix. Open the **Apps** grid and click **+** to the
    left of the island, or press **Insert** directly. Narrow bars may only
-   have room for the keyboard shortcut. Choose a file in the Windows picker.
+   have room for the keyboard shortcut. Choose a file in the host picker.
    If you already inspected it with F6 and F8, press **Insert** in the
    inspector to install the exact snapshot you reviewed.
 3. **Insert** fills an empty pin first. With both pins occupied, a CXE
@@ -259,8 +282,8 @@ file editor that runs as an independent CXE. Save two files and press F4
 to browse them. Each Matrix has its own copy and private volume. Removing
 the app deletes that volume.
 
-The Windows picker only supplies bytes on explicit host input. No app
-gets a Windows path, network authority or file handle. The
+The host picker only supplies bytes on explicit host input. No app
+gets a host path, network authority or file handle. The
 [installer](../../../tools/desktop/programs/install.omg) requires a writable Matrix outside Settings.
 Each image may use up to 2 MiB. Two pinned snapshots retain the older
 profile layout, support legacy images and are eligible for Files role
@@ -292,7 +315,7 @@ including while another app covers it. A save can finish in the background.
 A parked Matrix waits until selected again. Unsupported
 instructions, traps and exhausted budgets stop that task. The host
 never executes guest code natively and never forwards an unknown call
-to Windows. These are in-process development checks. Use the guest
+to the host OS. These are in-process development checks. Use the guest
 kernel for full syscall coverage and hardware tests.
 
 ### Choose a Files app
@@ -315,7 +338,7 @@ owner's menu to reset it.
 
 Close the app, right-click its icon in the current Matrix and choose
 **Update**. The number identifies the same installation slot as in Ask
-and Files. Pick a trusted, compatible CXE in the Windows dialog.
+and Files. Pick a trusted, compatible CXE in the host prompt.
 Check the confirmation before approving. For an app with Storage, approval
 lets the selected code read and change **all of this installation’s private
 files** on launch. Cancel is the default. Press Escape or click outside the
@@ -412,13 +435,13 @@ fresh Save makes a [new request](../../architecture/distribution/documents.md#on
 Close the restricted level to retire its switches or toggle them back
 at the level that set them. The switches are temporary, including in
 a saved workspace. These tests exercise Cathedral's local input grants
-and service replies in a trusted process. They provide no Windows
+and service replies in a trusted process. They provide no host OS
 security boundary.
 
 ### Check a program
 
 Open the inspector with **F6**, then press **F8** or click **F8 Open**.
-Choose a local Cathedral x86-64 file in the Windows dialog. This loads
+Choose a local Cathedral x86-64 file in the host prompt. This loads
 the image for inspection. Check the status and press F2 to see the
 requested services before choosing F5 or F9. Cancel leaves the previous
 selection intact. Use Escape to stop a preview before opening another
@@ -433,7 +456,9 @@ The last successful load remains visible if the new file cannot be read
 or fails validation. An existing guest build supplies a sample at
 `build/omega-user/distribution/applications/notes/native/program.elf`.
 
-The [reader](../../../tools/desktop/apps/preview.omg) opens one snapshot read-only, excluding writers.
+The [reader](../../../tools/desktop/apps/preview.omg) reads a bounded snapshot through one handle.
+Windows excludes writers. Linux checks for a regular file and rejects a final symlink.
+Finish writing an executable before opening it.
 The [image loader](../../../tools/desktop/programs/image.omg) uses the kernel's
 [shared decoder](../../../source/kernel/core/user_tasks/admission/program.omg), copies the
 initialized bytes, zero-fills the remaining memory and reports the entry,
@@ -496,7 +521,7 @@ declaration. Background still receives only Interaction.
 
 The store holds eight records, each up to 244 bytes. No guest receives
 the saved workspace file or a host path. F5 keeps successful writes
-from this snapshot only. Exiting the Windows host discards everything
+from this snapshot only. Exiting CINE discards everything
 in this store.
 
 ### Check a program's service requirements
@@ -520,7 +545,10 @@ A malformed declaration rejects the replacement.
 
 ## What survives a restart
 
-The [Windows storage adapter](../../../tools/desktop/programs/services/storage.omg) exclusively opens
+The [checkpoint service](../../../tools/desktop/programs/services/storage.omg)
+uses a [host file adapter](../../../tools/desktop/host/files.omg) for
+exact transfers and flushes. Windows uses exclusive sharing and Linux uses
+a nonblocking advisory lock. Both keep the saved session in
 `build/native-workspace.bin` relative to the working directory. Start
 from the repository root after building. Close an existing saved window
 before opening another. The [checkpoint](../../../tools/desktop/files/archive/snapshot.omg) keeps profiles,
@@ -565,7 +593,12 @@ private volume. A temporary workspace still loses its data on exit.
 
 ## Execution boundary
 
-[The window](../../../tools/desktop/main.omg) is one ahead-of-time Windows executable. It links
+[CINE](../../../tools/desktop/main.omg) is one native executable per host.
+[The build](../../../tools/desktop/build.omg) selects the Windows or Linux
+providers for the [window and event loop](../../../tools/desktop/host/surface.omg),
+[workspace files](../../../tools/desktop/host/files.omg), [program selection](../../../tools/desktop/workspace/selection.omg)
+and [private page stacks](../../../tools/desktop/host/pages.omg). The workspace,
+compositor, interpreter and checkpoint format are shared. CINE links
 the distribution's [Chooser](../../../source/distribution/applications/chooser/app/main.omg),
 [Background](../../../source/distribution/applications/background/app/main.omg),
 [Colors](../../../source/distribution/applications/colors/app/main.omg) and
@@ -581,7 +614,7 @@ state. [Input routing](../../../tools/desktop/workspace/routing.omg) delegates t
 through the picker and each visible level using Cathedral's
 [World library](../../../source/platform/libraries/matrix/world/level.omg).
 World assigns local group and channel names and captures a press for the
-original child. Windows capture keeps releases outside the window visible.
+original child. Windows capture and X11 pointer grabs keep releases outside the window visible.
 Each owner delegates a local monitor through World with the inherited
 input restrictions. The [host compositor](../../../tools/desktop/windows/projection.omg) clips the
 [frame](../../../tools/desktop/windows/nesting.omg) to the parent grant and copies matching rows at
@@ -608,8 +641,11 @@ process-local [syscall adapter](../../../tools/hosted/x64/core/bridge.omg) and
 [service broker](../../../tools/hosted/x64/core/services/mail.omg). The linked apps use the
 following transport separately.
 
-The Windows host [parks a view](../../../tools/desktop/workspace/branches.omg) between input turns.
-The two private stacks hold compressed ancestors and parked descendants.
+CINE [parks a view](../../../tools/desktop/workspace/branches.omg) between input turns.
+Two private stacks hold ancestors and parked descendants.
+[Windows](../../../tools/desktop/host/windows/pages.omg) compresses each page.
+[Linux](../../../tools/desktop/host/linux/pages.omg) uses anonymous memory files
+with one uncompressed session per page. Deep stacks can consume substantial memory.
 Only the active view runs. Opening a fresh view copies the verified
 executables, inherits restrictions and starts a separate bus. Returning
 restores the parked owners, not a new launch. These process-local pages
@@ -673,12 +709,12 @@ even for direct instructions outside the supplied gate.
 
 ## Regression check
 
-On Windows pass `--check-nesting` first, followed by the same staged
+On either host pass `--check-nesting` first, followed by the same staged
 app arguments as the GUI. The [native check](../../../tools/desktop/checks/branch_checks.omg) opens
 ten levels, resizes the host, parks and reopens a branch under a narrower grant and
 returns through the parked parents. Exit zero means success.
 
-The Linux x86-64 target runs a [workspace check](../../../tools/desktop/check.omg) with the same
+On Linux x86-64, `--check` runs a [workspace check](../../../tools/desktop/check.omg) with the same
 picker, task catalogue, editor, presentation and close logic. Mouse
 checks sample the three launchers, switch at an ancestor, protect a
 draft, reopen the branch and close it from the parent. The suite also
@@ -688,7 +724,7 @@ corruption refusal, slot reuse, scoped imports and nested visibility. It checks
 per-task IPC counters, scoped reads and writes, malformed
 catalogue rows and short receive limits, released page
 charges and the effect of closing a launcher endpoint on nested launch.
-With both [staging arguments](stock.md), it also drives the interpreted
+With the [staging arguments](stock.md), it also drives the interpreted
 picker and launcher, checks nested app launches and applies layout changes.
 The regular suite checks floating nested desktops, parent focus, live
 drag and resize before release, small-screen fallback and draft retention. Test
@@ -696,5 +732,6 @@ window creation, key dispatch and title-bar close separately with the GUI.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/desktop-check tools/desktop/build.omg
-build/host/desktop-check/omega-program
+build/host/desktop-check/omega-program --check
+build/host/desktop-check/omega-program --check-nesting
 ```

@@ -2,7 +2,7 @@
 
 [Tools](../index.md) · [Source](../../../tools/desktop/)
 
-The Windows launcher can stage the distribution's desktop and app
+The CINE launcher on Windows and Linux can stage the distribution's desktop and app
 executables and pass their digests to the desktop. Use the usual Notes and
 Colors buttons or F10 and F9. Each running app has a private interpreter in
 its own Matrix.
@@ -101,7 +101,7 @@ the local Matrix offer. Both require Interaction. Colors requires Storage.
 Notes accepts an Interaction-only offer and then runs with a temporary draft.
 Granting Storage exposes a private [volume](../../../tools/hosted/x64/core/services/volume.omg).
 The guest gets Cathedral service operations and receives no host path or
-Windows file handle.
+host file handle.
 
 The desktop seeds the volume from the profile and Matrix's existing
 committed records. Notes keeps up to eight NTS1 documents and Colors keeps
@@ -123,8 +123,8 @@ keeps its conservative guard on edits.
 
 [Stock checks](../../../tools/desktop/checks/stock_checks.omg) exercise maximum-length documents,
 revision checks, malformed records and isolation in memory. For the
-additional interpreter tests, run the Linux desktop check binary from the
-repository root with the complete `--stock=…` and `--shell=…` arguments
+additional interpreter tests, run the Linux desktop from the repository
+root with `--check` followed by `--stock=…`, `--shell=…` and `--files=…`
 from the same harness build. The app test delivers real key events,
 switches storage offers and verifies relaunch from committed records.
 The wallpaper test checks storage refusal, clipped drawing, replay without

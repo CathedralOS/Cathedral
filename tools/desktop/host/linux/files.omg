@@ -1,0 +1,187 @@
+use {system}/calling.omg as abi;
+use {system}/families/posix/byte_view_calling.omg as views;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use host/files.omg;
+public boundary trait Raw: |abi|::Calling<|views|::LinuxX86ByteViewCalling> {
+    machine open(
+        path: @[u8; 27],
+        flags: i32,
+        mode: i32
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::FilesystemMetadataQuery;
+    machine inspect(
+        file: i64,
+        stat: @mutable [i64; 18]
+    ) -> i64
+        reaches |fs|::FilesystemMetadataQuery;
+    machine lock(
+        file: i64,
+        operation: i32
+    ) -> i64
+        reaches |fs|::FilesystemMetadataQuery;
+    machine seek(
+        file: i64,
+        offset: i64,
+        origin: i32
+    ) -> i64
+        reaches |fs|::FilesystemMetadataQuery;
+    machine read(
+        file: i64,
+        buffer: @mutable [u8]
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentRead;
+    machine write(
+        file: i64,
+        buffer: @[u8]
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentWrite;
+    machine sync(
+        file: i64
+    ) -> i64
+        reaches |fs|::FilesystemContentWrite;
+    machine close(
+        file: i64
+    ) -> i64
+        reaches none;
+}
+
+// Linux x86-64 stat. st_mode is the low word at 24 and st_size is at 48.
+machine regular(
+    file: i64
+) -> i64
+    reaches |fs|::FilesystemMetadataQuery
+{
+    mutable stat: [i64; 18];
+    transition Raw::inspect(file, @mutable stat) == 0 && (stat[3] & 61440) == 32768 {
+        true -> stat[6],
+        _ -> -1
+    }
+}
+public LinuxFiles satisfies |files|::Files {
+    machine open_workspace(
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::FilesystemMetadataQuery
+    {
+        let path: [u8; 27] = "build/native-workspace.bin\x00";
+        // O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_CREAT | O_RDWR, owner-only.
+        let file: i64 = blocks? Raw::open(@path, 0xa0842, 384);
+        transition file >= 0 {
+            true ->
+                match regular(file) >= 0 && Raw::lock(file, 6) == 0 {
+                    true -> file,
+                    _ -> {
+                        _ = Raw::close(file);
+                        -1
+                    }
+                },
+            _ -> -1
+        }
+    }
+    machine length(
+        file: i64
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemMetadataQuery
+    {
+        regular(file)
+    }
+    machine seek(
+        file: i64,
+        offset: i64
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemMetadataQuery
+    {
+        offset >= 0 && offset <= 153657344 && Raw::seek(file, offset, 0) == offset
+    }
+    machine flush(
+        file: i64
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        Raw::sync(file) == 0
+    }
+    machine close(
+        file: i64
+    )
+        blocks?
+        reaches none
+    {
+        _ = Raw::close(file);
+    }
+    machine read(
+        file: i64,
+        buffer: @mutable [u8; 20480]
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        (blocks? Raw::read(file, @mutable buffer[..20480])) == 20480 as i64
+    }
+    machine write(
+        file: i64,
+        buffer: @[u8; 20480]
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        (blocks? Raw::write(file, @buffer[..20480])) == 20480 as i64
+    }
+    machine read_program(
+        file: i64,
+        buffer: @mutable [u8; 2097152],
+        count: u32
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        transition count <= 2097152 {
+            true -> (blocks? Raw::read(file, @mutable buffer[..count])) == count as i64,
+            _ -> false
+        }
+    }
+    machine write_program(
+        file: i64,
+        buffer: @[u8; 2097152],
+        count: u32
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        transition count <= 2097152 {
+            true -> (blocks? Raw::write(file, @buffer[..count])) == count as i64,
+            _ -> false
+        }
+    }
+    machine read_arena(
+        file: i64,
+        buffer: @mutable [u8; 4194304],
+        count: u32
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        transition count <= 4194304 {
+            true -> (blocks? Raw::read(file, @mutable buffer[..count])) == count as i64,
+            _ -> false
+        }
+    }
+    machine write_arena(
+        file: i64,
+        buffer: @[u8; 4194304],
+        count: u32
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        transition count <= 4194304 {
+            true -> (blocks? Raw::write(file, @buffer[..count])) == count as i64,
+            _ -> false
+        }
+    }
+}

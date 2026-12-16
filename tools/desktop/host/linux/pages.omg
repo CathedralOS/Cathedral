@@ -1,0 +1,139 @@
+use {system}/calling.omg as abi;
+use {system}/families/posix/byte_view_calling.omg as views;
+use host/pages.omg;
+use workspace/workspace.omg;
+// A private, close-on-exec memory file per direction. Page.address is the
+// end offset, zero for an empty stack. No paths or external images enter it.
+public boundary trait Memory: |abi|::Calling<|views|::LinuxX86ByteViewCalling> {
+    machine create(
+        name: @[u8; 5],
+        flags: u32
+    ) -> i64
+        reaches none;
+    machine save(
+        file: u64,
+        session: @|workspace|::Session,
+        count: u64,
+        offset: u64
+    ) -> i64
+        reaches none;
+    machine restore(
+        file: u64,
+        session: @mutable |workspace|::Session,
+        count: u64,
+        offset: u64
+    ) -> i64
+        reaches none;
+    machine truncate(
+        file: u64,
+        size: u64
+    ) -> i64
+        reaches none;
+    machine close(
+        file: u64
+    ) -> i64
+        reaches none;
+}
+public LinuxPages satisfies |pages|::Pages {
+    machine clear(
+        stack: @mutable |pages|::Stack
+    )
+        reaches none
+    {
+        match stack.handle != 0 {
+            true -> {
+                _ = Memory::close(stack.handle - 1);
+            },
+            _ -> {}
+        };
+        let empty: |pages|::Stack;
+        $stack = empty;
+    }
+    machine push(
+        stack: @mutable |pages|::Stack,
+        w: @mutable |workspace|::Session,
+        dirty: bool
+    ) -> bool
+        reaches none
+    {
+        match stack.handle == 0 {
+            true -> {
+                let name: [u8; 5] = "CINE\x00";
+                let file: i64 = Memory::create(@name, 1);
+                match file >= 0 {
+                    true -> {
+                        stack.handle = (file as u64) + 1;
+                    },
+                    _ -> {}
+                };
+            },
+            _ -> {}
+        };
+        let count: u64 = size_of::<|workspace|::Session>();
+        let offset: u64 = stack.top.address;
+        transition stack.handle > 0 && offset <= 9223372036854775807 -| count {
+            true -> {
+                w.link = stack.top;
+                let result: i64 = Memory::save(stack.handle - 1, w, size_of::<|workspace|::Session>(), offset);
+                match result >= 0 && result as u64 == count {
+                    true -> {
+                        stack.top = |workspace|::Page {
+                            address: offset +| count,
+                            length: count,
+                            pending: dirty || stack.top.pending
+                        };
+                        true
+                    },
+                    _ -> {
+                        _ = Memory::truncate(stack.handle - 1, offset);
+                        false
+                    }
+                }
+            },
+            _ -> false
+        }
+    }
+    machine pop(
+        stack: @mutable |pages|::Stack,
+        destination: @mutable |workspace|::Session
+    ) -> bool
+        reaches none
+    {
+        let page: |workspace|::Page = stack.top;
+        transition stack.handle > 0 && page.length == size_of::<|workspace|::Session>() && page.address >= page.length && page.length > 0 {
+            true -> {
+                let result: i64 = Memory::restore(stack.handle - 1, destination, size_of::<|workspace|::Session>(), page.address - page.length);
+                match result >= 0 && result as u64 == page.length && destination.link.address == page.address - page.length {
+                    true -> {
+                        retire(stack, destination.link);
+                        true
+                    },
+                    _ -> false
+                }
+            },
+            _ -> false
+        }
+    }
+    machine drop_top(
+        stack: @mutable |pages|::Stack,
+        previous: |workspace|::Page
+    )
+        reaches none
+    {
+        retire(stack, previous)
+    }
+}
+machine retire(
+    stack: @mutable |pages|::Stack,
+    previous: |workspace|::Page
+)
+    reaches none
+{
+    match stack.handle > 0 {
+        true -> {
+            _ = Memory::truncate(stack.handle - 1, previous.address);
+        },
+        _ -> {}
+    };
+    stack.top = previous;
+}

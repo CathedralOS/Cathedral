@@ -1,0 +1,88 @@
+// Local X11 setup uses length-prefixed, big-endian Xauthority records.
+// Read only the selected display's MIT cookie. Never put it in diagnostics
+// or in persistent desktop state. The setup packet is private to connect.
+use host/linux/channel.omg;
+
+machine field(
+    data: @[u8],
+    start: u64
+) -> u64 {
+    transition data.length <= 1048576 && start < 1048576 && start + 2 <= data.length {
+        true -> start +| 2 +| (data [start] as u64) * 256 +| (data [start + 1] as u64),
+        _ -> 1048577
+    }
+}
+machine find(
+    data: @[u8],
+    display: @[u8],
+    header: @mutable [u8; 48]
+) -> bool
+    terminates?
+{
+    let number: u64 = field(data, 2);
+    let protocol: u64 = field(data, number);
+    let value: u64 = field(data, protocol);
+    let end: u64 = field(data, value);
+    transition end <= data.length && data.length >= 4 && end > 0 && number >= 4 && number <= protocol && protocol <= value && value <= end && data.length <= 1048576 {
+        true -> {
+            let local: bool = (data [0] == 1 && data [1] == 0) || (data [0] == 255 && data [1] == 255);
+            transition local && number + 2 <= protocol && (number + 2 == protocol || @data [number + 2..protocol] == display) && protocol + 2 <= value
+                    && @data [protocol + 2..value] == "MIT-MAGIC-COOKIE-1" && value + 18 == end {
+                true -> {
+                    header[6] = 18;
+                    header[8] = 16;
+                    |channel|::put(@mutable header[..], 12, "MIT-MAGIC-COOKIE-1");
+                    |channel|::put(@mutable header[..], 32, @data [value + 2..end]);
+                    true
+                },
+                _ -> find(@data [end..], display, header)
+            }
+        },
+        _ -> false
+    }
+}
+public machine setup(
+    fd: i64,
+    display: @[u8]
+) -> bool
+    terminates?
+{
+    mutable path: [u8; 4096];
+    let size: u64 = |channel|::environment("XAUTHORITY=", @mutable path);
+    let valid: bool = match size == 0 {
+        true -> {
+            let base: u64 = |channel|::environment("HOME=", @mutable path);
+            match base > 0 && base <= 4083 {
+                true -> {
+                    |channel|::put(@mutable path[..], base, "/.Xauthority\x00");
+                    true
+                },
+                _ -> false
+            }
+        },
+        _ -> size < 4096
+    };
+    mutable header: [u8; 48];
+    header[0] = 108;
+    header[2] = 11;
+    let file: i64 = match valid {
+        true -> |channel|::Socket::open(@path, 0x80800, 0),
+        _ -> -1
+    };
+    let authenticated: bool = match file >= 0 {
+        true -> {
+            mutable data: [u8; 1048576];
+            let count: i64 = |channel|::Socket::read(file, @mutable data [..]);
+            _ = |channel|::Socket::close(file);
+            match count > 0 && count <= 1048576 {
+                true -> find(@data [..count as u64], display, @mutable header),
+                _ -> false
+            }
+        },
+        _ -> false
+    };
+    transition authenticated {
+        true -> |channel|::send(fd, @header[..]),
+        _ -> |channel|::send(fd, @header[..12])
+    }
+}

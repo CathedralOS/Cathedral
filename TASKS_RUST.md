@@ -38,6 +38,28 @@ desktop-live-recovery boots passed with intact guards. The lab suspended
 the entire user subtree before requesting recovery. Cancelling preserved
 the session, and sign-out required a separate warning and confirmation.
 
+### CINE on Linux x86-64
+
+The [desktop](wiki/tools/desktop/overview.md) now opens an interactive
+workspace by default on Windows and Linux x86-64. Linux needs a local
+24-bit X11 display or XWayland. Use `--check` for the previous headless
+Linux suite. The [providers](tools/desktop/host/) cover the window, program
+selection, workspace file operations and private page stacks. Windows
+keeps its placement file and compression. Linux delegates outer placement
+to the window manager and stores uncompressed pages in anonymous memory
+files. The Linux path prompt accepts printable ASCII.
+
+With Omega 0.1.0-alpha.5 the Linux default build passed 52 linked checks,
+76 with all six staged apps, and `--check-nesting` in both configurations.
+An authenticated Xvfb display with Openbox exercised the Linux F5 command,
+user creation, Notes, Colors, Files, drag and resize, a nested Matrix,
+cancel and confirm on close, saved relaunch, the second-writer refusal,
+Chat and loading a local CXE. Source layout, process boundary and formatting
+passed. The Windows target cross-built. Live Windows, XWayland and physical
+desktop testing remain open. macOS still needs a native host provider.
+
+### Storage watches
+
 Live [watch delivery](wiki/architecture/platform/storage.md#follow-a-change-watch)
 uses a caller-funded page per registration. The QEMU client checks page charges
 and refunds, reads before polling, rejects missing and oversized rings, and
@@ -341,14 +363,14 @@ clears user and lock state on replacement without replenishing service budgets.
 
 ### VS Code launch choices
 
-[Run and Debug](.vscode/launch.json) offers QEMU and Windows. F5 prompts
+[Run and Debug](.vscode/launch.json) offers QEMU and CINE. F5 prompts
 for Fresh install (default) or Saved install. QEMU uses a disposable
-`guest.raw` or the persistent `cathedral-storage.raw`. Windows uses a
+`guest.raw` or the persistent `cathedral-storage.raw`. CINE uses a
 temporary workspace or `native-workspace.bin`. See the
 [launch guide](wiki/tools/boot/harness.md#vs-code-launches) for
 command-line previews, accelerator options and tests.
 
-Both choices matched the previous launch commands on all supported hosts.
+Earlier verification covered the QEMU and Windows launch commands.
 The harness self-test and F5 guest memory check passed. Bash, Zsh and
 Dash parsed both staged launch branches. The VS Code UI, PowerShell and
 full boots were not exercised for this configuration change.

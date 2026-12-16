@@ -1,0 +1,119 @@
+use {omega}/language/core/process/process_exit.omg;
+
+use windows/screen.omg;
+use windows/viewport.omg;
+use workspace/selection.omg;
+use host/surface.omg;
+use host/linux/channel.omg;
+use host/x11/open.omg as setup;
+use host/x11/present.omg;
+use host/x11/events.omg;
+use host/x11/dialog.omg;
+use {system}/console.omg;
+
+machine refresh(
+    window: @mutable |surface|::Window
+) {
+    window.alive = !window.x11.lost;
+    window.captured = window.x11.buttons;
+    window.focused = window.x11.focus;
+    window.width = window.x11.width;
+    window.height = window.x11.height;
+}
+
+public LinuxSurface satisfies |surface|::Surface {
+    machine create(
+        window: @mutable |surface|::Window,
+        saved: bool,
+        chat: bool
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let title: @[u8] = match {
+            chat -> "Cathedral - Chat",
+            saved -> "Cathedral - Native workspace (saved)",
+            _ -> "Cathedral - Native workspace (temporary)"
+        };
+        let opened: bool = |setup|::open(@mutable window.x11, title, chat);
+        match !opened {
+            true -> {
+                |console|::Console::write_line("Cathedral needs a local 24-bit X11 or XWayland display. Check DISPLAY and XAUTHORITY, or run --check.");
+                |process_exit|::ProcessExit::exit_process(1);
+            },
+            _ -> {}
+        };
+        refresh(window);
+        opened
+    }
+    machine destroy(
+        window: @mutable |surface|::Window,
+        remember: bool
+    )
+        blocks?
+    {
+        _ = |channel|::Socket::close(window.x11.fd);
+        window.alive = false;
+    }
+    machine poll(
+        window: @mutable |surface|::Window
+    ) -> |screen|::Event
+        terminates?
+    {
+        let item: |screen|::Event = |events|::poll(@mutable window.x11);
+        refresh(window);
+        item
+    }
+    machine paint(
+        window: @mutable |surface|::Window,
+        s: @|screen|::Screen,
+        frame: |viewport|::Frame
+    )
+        requires frame.width <= 32767
+            && frame.height <= 32767
+            && frame.left <= 32767
+            && frame.top <= 32767
+            && frame.source.width <= 4096
+            && frame.source.height <= 4136
+        terminates?
+    {
+        |present|::show(@mutable window.x11, s, frame)
+    }
+    machine capture(
+        window: @mutable |surface|::Window,
+        hold: bool
+    ) {
+        // X11 implicitly grabs the pointer for the duration of a button press.
+        window.x11.buttons = hold;
+    }
+    machine browse(
+        window: @mutable |surface|::Window,
+        path: @mutable |selection|::Path
+    ) -> |selection|::Outcome
+        blocks?
+        terminates?
+    {
+        |dialog|::browse(@mutable window.x11, path)
+    }
+    machine notice(
+        window: @mutable |surface|::Window,
+        text: @[u8],
+        confirm: bool
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        |dialog|::notice(@mutable window.x11, text, confirm)
+    }
+    machine paint_pending(
+        window: @mutable |surface|::Window
+    ) {
+    }
+    machine wait() {
+        |channel|::wait()
+    }
+    machine now(
+    ) -> u64 {
+        |channel|::now()
+    }
+}

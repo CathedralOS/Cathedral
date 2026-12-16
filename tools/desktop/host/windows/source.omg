@@ -1,0 +1,213 @@
+use {omega}/language/core/math/nat.omg;
+use {system}/arguments.omg as args;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/authority/process_authority.omg as process;
+use workspace/selection.omg;
+public boundary trait File {
+    machine open(
+        path: @[u16; 32768],
+        access: u32,
+        sharing: u32,
+        security: u64,
+        disposition: u32,
+        flags: u32,
+        template: u64
+    ) -> i64
+        requires access == 0x80000000 && security == 0 && template == 0 && sharing == 1 && disposition == 3
+        reaches |fs|::FilesystemContentRead
+        blocks?;
+    machine error(
+    ) -> u32
+        reaches |fs|::FilesystemContentRead;
+}
+public WindowsSource satisfies |selection|::Source {
+    machine choose(
+        p: @mutable |selection|::Path,
+        explicit: bool
+    )
+        reaches |process|::ProcessArguments
+    {
+        choose_file(p, explicit)
+    }
+    machine open(
+        p: @|selection|::Path,
+        fallback: u64
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        let file: i64 = match fallback == 0 {
+            true -> blocks? File::open(@p.wide, 0x80000000, 1, 0, 3, 0x00200080, 0),
+            _ -> {
+                mutable legacy: |selection|::Path;
+                legacy_path(@mutable legacy, fallback == 2);
+                blocks? File::open(@legacy.wide, 0x80000000, 1, 0, 3, 0x00200080, 0)
+            }
+        };
+        transition file == -1 && File::error() == 2 {
+            true -> -2,
+            _ -> file
+        }
+    }
+}
+
+public boundary trait Select {
+    machine decode(
+        code_page: u32,
+        flags: u32,
+        bytes: @[u8; 98304],
+        length: i32,
+        destination: @mutable [u16; 32768],
+        capacity: i32
+    ) -> i32
+        requires code_page == 65001 && flags == 8 && length > 0 && length <= 98304 && capacity == 32767
+        reaches |process|::ProcessArguments;
+    machine open(
+        dialog: @mutable [u64; 19]
+    ) -> i32
+        reaches |presentation|::WindowManagement + |presentation|::WindowEventDispatch + |fs|::DirectoryEnumeration + |fs|::FilesystemMetadataQuery
+        blocks?;
+    machine error(
+    ) -> u32
+        reaches |presentation|::WindowManagement;
+}
+
+machine choose_file(
+    p: @mutable |selection|::Path,
+    explicit: bool
+) {
+    mutable bytes: [u8; 98304];
+    transition explicit {
+        false -> standard(p),
+        true -> {
+            transition |args|::ProcessArgumentReader::read_argument(2, @mutable bytes[..]) {
+                |args|::ArgumentRead::End -> standard(p),
+                |args|::ArgumentRead::Ok { length } -> {
+                    p.named = true;
+                    transition length > 0 && length <= 98304 {
+                        true -> decode(p, @bytes, length as i32),
+                        false -> {
+                            p.valid = false;
+                        }
+                    }
+                },
+                _ -> {
+                    p.named = true;
+                    p.valid = false;
+                }
+            }
+        }
+    }
+}
+machine standard(
+    p: @mutable |selection|::Path
+) {
+    // build\\preview.cxe
+    let name: [u16; 18] = [
+        98,
+        117,
+        105,
+        108,
+        100,
+        92,
+        112,
+        114,
+        101,
+        118,
+        105,
+        101,
+        119,
+        46,
+        99,
+        120,
+        101,
+        0
+    ];
+    copy_name(p, @name, 0);
+    p.valid = true;
+    p.named = false;
+}
+machine legacy_path(
+    p: @mutable |selection|::Path,
+    elf: bool
+) {
+    standard(p);
+    match elf {
+        true -> {
+            p.wide[14] = 101;
+            p.wide[15] = 108;
+            p.wide[16] = 102;
+        },
+        false -> {
+            p.wide[15] = 116;
+            p.wide[16] = 104;
+        }
+    }
+}
+machine copy_name(
+    p: @mutable |selection|::Path,
+    name: @[u16; 18],
+    i: u64
+)
+    terminates by i -> |nat|::Nat::IncreasingTo(18u64)
+{
+    transition i < 18 {
+        true -> {
+            p.wide[i] = name[i];
+            transition {
+                _ -> copy_name(p, name, i + 1)
+            }
+        },
+        false -> {}
+    }
+}
+machine decode(
+    p: @mutable |selection|::Path,
+    bytes: @[u8; 98304],
+    length: i32
+)
+    requires length > 0 && length <= 98304
+{
+    let n: i32 = Select::decode(65001, 8, bytes, length, @mutable p.wide, 32767);
+    transition n > 0 && n < 32768 {
+        true -> {
+            p.wide[n as u64] = 0;
+            p.valid = true;
+        },
+        false -> {
+            p.valid = false;
+        }
+    }
+}
+
+// OPENFILENAMEW on Win64 is 152 bytes. The only pointer into our
+// memory is a local buffer, live for the synchronous call. No hook,
+// template or callback. NOCHANGEDIR keeps workspace paths stable.
+public machine browse(
+    window: u64,
+    p: @mutable |selection|::Path
+) -> |selection|::Outcome
+    blocks?
+{
+    mutable dialog: [u64; 19];
+    mutable path: [u16; 32768];
+    dialog[0] = 152;
+    dialog[1] = window;
+    dialog[6] = address_of(@mutable path[0]) as u64;
+    dialog[7] = 32768;
+    // DONTADDTORECENT, ENABLESIZING, EXPLORER, FILEMUSTEXIST,
+    // PATHMUSTEXIST, NOCHANGEDIR, HIDEREADONLY.
+    dialog[12] = 0x0288180c;
+    let result: i32 = blocks? Select::open(@mutable dialog);
+    transition {
+        result != 0 -> {
+            p.wide = path;
+            p.named = true;
+            p.valid = true;
+            |selection|::Outcome::Selected
+        },
+        Select::error() != 0 -> (|selection|::Outcome::Failed),
+        _ -> (|selection|::Outcome::Cancel)
+    }
+}

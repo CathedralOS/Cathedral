@@ -7,7 +7,7 @@
 Host builds use `build/host/` so an earlier checkout’s compiler records
 can stay in `build/tools/`. Keep saved disks and workspaces in place.
 
-For an interactive desktop, choose **QEMU** or **Windows** in
+For an interactive desktop, choose **QEMU** or **CINE** in
 [Run and Debug](../../.vscode/launch.json), press **F5** and choose a
 [fresh or saved install](boot/harness.md#vs-code-launches).
 

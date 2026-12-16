@@ -1,12 +1,10 @@
 use apps/chat.omg;
-use {omega}/language/core/authority/time_authority.omg as time;
 use {omega}/language/core/process/process_exit.omg as process;
-use {system}/families/windows/gui_host.omg as gui;
 use {delivery}/shortcuts.omg;
-use windows/window.omg as win;
+use host/prompts.omg;
+use host/surface.omg as port;
 use windows/screen.omg;
 use windows/viewport.omg;
-use windows/placement.omg;
 use workspace/workspace.omg;
 use windows/projection.omg;
 use windows/panes.omg;
@@ -29,23 +27,12 @@ use apps/inspector.omg;
 use apps/sandbox.omg;
 use programs/image.omg;
 
-public boundary trait Clock {
-    machine milliseconds(
-    ) -> u64
-        reaches |time|::ClockObservation;
-    machine sleep(
-        milliseconds: u32
-    )
-        reaches |time|::ClockObservation + |time|::ExecutionDelay;
-}
-
 data Desktop {
     surface: |screen|::Screen;
     output: |screen|::Screen;
     width: i32;
     height: i32;
     frame: |viewport|::Frame;
-    position: |placement|::Position;
     fixed: |viewport|::Size;
     overlay: bool;
     session: |workspace|::Session;
@@ -65,13 +52,13 @@ data Desktop {
     capture_depth: u64;
 }
 
-machine entry_start()
+public machine entry_start()
     blocks?
     terminates?
 {
     match |chat|::requested() {
         true -> {
-            chat_window();
+            blocks? chat_window();
             |process|::ProcessExit::exit_process(0);
         },
         false -> {}
@@ -93,96 +80,8 @@ machine desktop()
     terminates?
 {
     mutable d: Desktop;
-    // Windows supplies the dialog class and the resize/maximize controls.
-    let class_name: [u8; 7] = [35, 51, 50, 55, 55, 48, 0];
     let mode: |storage|::Mode = |storage|::requested();
     let saved: bool = mode in |storage|::Mode::Saved || mode in |storage|::Mode::Resume;
-    let temporary: [u8; 41] = [
-        67,
-        97,
-        116,
-        104,
-        101,
-        100,
-        114,
-        97,
-        108,
-        32,
-        45,
-        32,
-        78,
-        97,
-        116,
-        105,
-        118,
-        101,
-        32,
-        119,
-        111,
-        114,
-        107,
-        115,
-        112,
-        97,
-        99,
-        101,
-        32,
-        40,
-        116,
-        101,
-        109,
-        112,
-        111,
-        114,
-        97,
-        114,
-        121,
-        41,
-        0
-    ];
-    let persistent: [u8; 37] = [
-        67,
-        97,
-        116,
-        104,
-        101,
-        100,
-        114,
-        97,
-        108,
-        32,
-        45,
-        32,
-        78,
-        97,
-        116,
-        105,
-        118,
-        101,
-        32,
-        119,
-        111,
-        114,
-        107,
-        115,
-        112,
-        97,
-        99,
-        101,
-        32,
-        40,
-        115,
-        97,
-        118,
-        101,
-        100,
-        41,
-        0
-    ];
-    let title: @[u8] = match saved {
-        true -> @persistent[..],
-        false -> @temporary[..]
-    };
     let direct: bool = mode in |storage|::Mode::Preview || mode in |storage|::Mode::Scratch;
     match !direct {
         true -> {
@@ -195,29 +94,22 @@ machine desktop()
         },
         false -> {}
     };
-    let p: |placement|::Position = blocks? |placement|::initial();
-    d.position = p;
-    let style: u32 = match p.maximized {
-        true -> 0x11cf0000,
-        false -> 0x10cf0000
-    };
-    let window: u64 = |gui|::WindowsGuiHost::window_create(@class_name[..], title, style, p.x, p.y, p.width, p.height);
-    transition window != 0 {
+    mutable native: |port|::Window;
+    let opened: bool = blocks? |port|::Surface::create(@mutable native, saved, false);
+    transition opened {
         true -> {
             let staged: bool = direct || (blocks? |stock|::mount(@mutable d.session.library));
             let ready: bool = staged && (!saved || (blocks? |storage|::mount(@mutable d.store, @mutable d.session)));
             match ready {
                 true -> {
-                    mutable client: |gui|::WindowsRectangle;
-                    _ = |gui|::WindowsGuiHost::client_rectangle(window, @mutable client);
-                    d.surface.size = |viewport|::desktop(client.right, client.bottom, d.fixed);
+                    d.surface.size = |viewport|::desktop(native.width, native.height, d.fixed);
                     |workspace|::start(@mutable d.session, @mutable d.surface);
                     let destination: u64 = d.session.destination;
                     match mode in |storage|::Mode::Resume && !d.store.recovered {
                         true -> |resume|::open(@mutable d.session, @mutable d.surface, destination),
                         false -> {}
                     };
-                    |selection|::choose(@mutable d.inspector.path, direct);
+                    |selection|::Source::choose(@mutable d.inspector.path, direct);
                     match direct {
                         true -> {
                             d.sample.scratch = mode in |storage|::Mode::Scratch;
@@ -225,23 +117,18 @@ machine desktop()
                         },
                         false -> {}
                     };
-                    blocks? pump(window, @mutable d);
+                    blocks? pump(@mutable native, @mutable d);
                     |branches|::finish(@mutable d.path);
-                    match !direct && !|viewport|::supported(d.fixed) {
-                        true -> {
-                            blocks? |placement|::save(d.position);
-                        },
-                        false -> {}
-                    };
                 },
                 false -> {
                     match staged {
-                        true -> blocks? |win|::unavailable(window),
-                        false -> blocks? |win|::explain(window, "Could not verify the staged apps. Rebuild the stock apps and start Cathedral again.")
+                        true -> blocks? |prompts|::unavailable(@mutable native),
+                        false ->
+                            blocks? |prompts|::explain(@mutable native, "Could not verify the staged apps. Rebuild the stock apps and start Cathedral again.")
                     };
-                    _ = |gui|::WindowsGuiHost::window_destroy(window);
                 }
             };
+            blocks? |port|::Surface::destroy(@mutable native, ready && !direct && !|viewport|::supported(d.fixed));
             transition {
                 _ -> blocks? |storage|::unmount(@mutable d.store)
             }
@@ -251,16 +138,16 @@ machine desktop()
 }
 
 machine pump(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop
 )
     blocks?
     terminates?
 {
-    mutable message: |gui|::WindowsMessage;
-    let received: bool = |win|::receive(window, @mutable message);
+    let message: |screen|::Event = |port|::Surface::poll(window);
+    let received: bool = message.kind != 0;
     // Capture can transfer during dispatch without a queued button-up.
-    match d.down && |win|::Messages::captured() != window {
+    match d.down && !window.captured {
         true -> {
             let pos: u64 = d.last;
             d.frame_motion = false;
@@ -274,19 +161,16 @@ machine pump(
         false -> {}
     };
     transition {
-        !|gui|::WindowsGuiHost::is_window(window) -> {},
+        !window.alive -> {},
         received -> {
-            let kind: u64 = |gui|::windows_message_kind(@message);
+            let kind: u64 = message.kind;
             match kind == 256 || kind == 260 {
                 true -> measure(window, d),
                 false -> {}
             };
-            let key: u64 = |gui|::windows_message_word_parameter(@message);
-            // The #32770 dialog can handle WM_CLOSE during dispatch and post
-            // only WM_COMMAND / IDCANCEL to the queue for a title-bar click.
-            let cancelled: bool = |gui|::windows_message_window(@message) == window && kind == 0x0111 && (key & 0xffff) == 2;
+            let key: u64 = message.a;
             transition {
-                cancelled || kind == 16 || kind == 18 || (kind == 274 && key & 0xfff0 == 0xf060) || (kind == 260 && key == 115) -> {
+                kind == 16 -> {
                     // Record navigation on exit, without flushing the disk for every switch.
                     match d.store.saved && d.session.base_depth == 0 && !d.session.io.failed && !d.store.recovered {
                         true -> {
@@ -296,10 +180,8 @@ machine pump(
                     };
                     let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
                     let clean: bool = saved && !|branches|::pending(@d.path) && |loss|::branch(@mutable d.session, 0);
-                    transition clean || (blocks? |win|::discard(window)) {
-                        true -> {
-                            _ = |gui|::WindowsGuiHost::window_destroy(window);
-                        },
+                    transition clean || (blocks? |prompts|::discard(window)) {
+                        true -> {},
                         false -> {
                             d.surface.dirty = true;
                             transition {
@@ -311,25 +193,25 @@ machine pump(
                 _ -> {
                     match kind == 513 || kind == 514 || kind == 516 {
                         true -> {
-                            blocks? button(window, d, kind, message.words[3]);
+                            blocks? button(window, d, kind, message.b);
                         },
                         false -> {
-                            blocks? host_input(window, d, kind, key, message.words[3]);
+                            blocks? host_input(window, d, kind, key, message.b);
                         }
                     };
                     blocks? navigate(window, d);
                     match |workspace|::needs_prompt(@mutable d.session, @mutable d.surface) {
                         true -> {
-                            let discard: bool = blocks? |win|::discard_app(window);
+                            let discard: bool = blocks? |prompts|::discard_app(window);
                             |workspace|::confirm(@mutable d.session, @mutable d.surface, discard);
                             d.surface.dirty = true;
                         },
                         false -> {}
                     };
                     d.surface.dirty = d.surface.dirty || d.session.io.failed;
-                    match kind == 514 && |win|::Messages::captured() == window {
+                    match kind == 514 && window.captured {
                         true -> {
-                            _ = |win|::Messages::release();
+                            |port|::Surface::capture(window, false);
                         },
                         false -> {}
                     };
@@ -352,11 +234,9 @@ machine pump(
             }
         },
         _ -> {
-            |placement|::observe(window, @mutable d.position);
             measure(window, d);
-            // The dialog may repaint exposed areas synchronously without
-            // posting WM_PAINT when focus returns from another window.
-            let foreground: bool = |gui|::WindowsGuiHost::foreground_window() == window;
+            // A host can restore focus without a separate paint event.
+            let foreground: bool = window.focused;
             d.surface.dirty = d.surface.dirty || (foreground && !d.foreground);
             d.foreground = foreground;
             match !foreground {
@@ -426,7 +306,7 @@ machine pump(
             };
             d.surface.dirty = false;
             match !ran && !|sandbox|::active(@d.sample) {
-                true -> Clock::sleep(8),
+                true -> |port|::Surface::wait(),
                 false -> {}
             };
             transition {
@@ -437,7 +317,7 @@ machine pump(
 }
 
 machine decisions(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop
 )
     blocks?
@@ -462,10 +342,10 @@ machine decisions(
             let answer: u64 = match {
                 !d.foreground || n == 0 || n > 122 -> 0,
                 d.picker.review.prompt.info -> {
-                    blocks? |win|::explain(window, @d.picker.review.prompt.bytes[0..n]);
+                    blocks? |prompts|::explain(window, @d.picker.review.prompt.bytes[0..n]);
                     0
                 },
-                _ -> blocks? |win|::ask(window, @d.picker.review.prompt.bytes[0..n])
+                _ -> blocks? |prompts|::ask(window, @d.picker.review.prompt.bytes[0..n])
             };
             transition {
                 _ -> complete(d, answer)
@@ -488,7 +368,7 @@ machine complete(
 }
 
 machine choose(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop,
     choice: u64
 )
@@ -502,7 +382,7 @@ machine choose(
         _ -> {
             let confirm: |decision|::Prompt = |broker|::recipient(@d.session, @d.picker.review, choice);
             let n: u64 = confirm.length;
-            let ok: bool = n > 0 && n <= 122 && (blocks? |win|::ask(window, @confirm.bytes[0..n])) == 1;
+            let ok: bool = n > 0 && n <= 122 && (blocks? |prompts|::ask(window, @confirm.bytes[0..n])) == 1;
             transition {
                 _ ->
                     complete(
@@ -532,18 +412,16 @@ machine inspect(
 // client before a click as well as at idle, and coalesce a drag into one
 // new grant. Finish any captured press against its original layout.
 machine measure(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop
 )
     terminates?
 {
-    mutable rect: |gui|::WindowsRectangle;
-    let ok: i32 = |gui|::WindowsGuiHost::client_rectangle(window, @mutable rect);
     let warning: bool = !d.inspector.visible && (d.session.refused || d.session.io.failed || (d.store.saved && d.session.changed) || (d.store.recovered
         && d.session.depth == 0));
-    match ok != 0 {
+    match window.alive {
         true -> {
-            let changed: bool = rect.right != d.width || rect.bottom != d.height;
+            let changed: bool = window.width != d.width || window.height != d.height;
             match changed {
                 true -> {
                     d.menu.target = 0;
@@ -551,8 +429,8 @@ machine measure(
                 },
                 false -> {}
             };
-            d.width = rect.right;
-            d.height = rect.bottom;
+            d.width = window.width;
+            d.height = window.height;
             let size: |viewport|::Size = |viewport|::desktop(d.width, d.height, d.fixed);
             let active: bool = d.width > 0 && d.height > 0;
             match {
@@ -585,7 +463,7 @@ machine measure(
 }
 
 machine button(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop,
     kind: u64,
     raw: u64
@@ -614,7 +492,7 @@ machine button(
     };
     match (!outside || frame) && !picking && d.menu.target == 0 && control == 0 && kind == 513 && hit && !d.inspector.visible && (physical >> 16) < d.session.host.height {
         true -> {
-            _ = |win|::Messages::capture(window);
+            |port|::Surface::capture(window, true);
         },
         false -> {}
     };
@@ -657,13 +535,13 @@ machine button(
                         menu.target == 5 -> "Use app 1 as Files? It can list names and request launches. Opening content and changing files need approval.",
                         _ -> "Use app 2 as Files? It can list names and request launches. Opening content and changing files need approval."
                     };
-                    transition (blocks? |win|::ask(window, message)) == 1 && !|install|::assign(@mutable d.session, @mutable d.surface, menu) {
-                        true -> blocks? |win|::explain(window, "Use a closed CXE that runs with Interaction only in a writable workspace."),
+                    transition (blocks? |prompts|::ask(window, message)) == 1 && !|install|::assign(@mutable d.session, @mutable d.surface, menu) {
+                        true -> blocks? |prompts|::explain(window, "Use a closed CXE that runs with Interaction only in a writable workspace."),
                         false -> {}
                     }
                 },
                 choice in |install|::Pick::Update -> blocks? browse_install(window, d, menu.target),
-                choice in |install|::Pick::Remove && (blocks? |win|::remove_app(window)) -> blocks? apply_install(window, d, menu.target),
+                choice in |install|::Pick::Remove && (blocks? |prompts|::remove_app(window)) -> blocks? apply_install(window, d, menu.target),
                 _ -> {}
             }
         },
@@ -681,7 +559,7 @@ machine button(
 }
 
 machine browse_install(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop,
     target: u64
 )
@@ -689,7 +567,7 @@ machine browse_install(
     terminates?
 {
     d.surface.dirty = true;
-    transition blocks? |selection|::browse(window, @mutable d.inspector.path) {
+    transition blocks? |port|::Surface::browse(window, @mutable d.inspector.path) {
         |selection|::Outcome::Selected -> {
             blocks? select_image(d);
             transition {
@@ -704,13 +582,13 @@ machine browse_install(
             }
         },
         |selection|::Outcome::Cancel -> {},
-        |selection|::Outcome::Failed -> blocks? |win|::explain(window, "Windows could not open the file picker.")
+        |selection|::Outcome::Failed -> blocks? |prompts|::explain(window, "Could not open the file picker.")
     }
 }
-// The Windows dialogs are synchronous. No workspace event, Matrix switch
+// The host dialogs are synchronous. No workspace event, Matrix switch
 // or file reread occurs between reviewing the snapshot and authorizing it.
 machine review_update(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop,
     target: u64
 )
@@ -719,7 +597,7 @@ machine review_update(
 {
     // The native picker may leave its erased rectangle behind until
     // the next paint. Restore the workspace before blocking for consent.
-    |win|::paint_pending(window);
+    |port|::Surface::paint_pending(window);
     |workspace|::compose(@mutable d.session, @mutable d.surface);
     display(window, d);
     let result: |packages|::Result = |install|::update(@mutable d.session, @mutable d.surface, @d.inspector.source, target, false);
@@ -728,7 +606,7 @@ machine review_update(
     let browser: bool = realm < 9 && d.session.depth > 0 && d.session.user > 0 && d.session.cabinets[realm].role == target;
     transition {
         !files && !(result in |packages|::Result::Review) -> blocks? outcome(window, d, result),
-        blocks? |win|::approve_update(window, target, files, browser) -> {
+        blocks? |prompts|::approve_update(window, target, files, browser) -> {
             let selected: |packages|::Result = |install|::update(@mutable d.session, @mutable d.surface, @d.inspector.source, target, true);
             transition {
                 _ -> blocks? outcome(window, d, selected)
@@ -738,7 +616,7 @@ machine review_update(
     }
 }
 machine apply_install(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop,
     remove: u64
 )
@@ -752,7 +630,7 @@ machine apply_install(
     }
 }
 machine outcome(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop,
     result: |packages|::Result
 )
@@ -768,27 +646,27 @@ machine outcome(
             d.inspector.visible = false;
         },
         |packages|::Result::Removed -> {},
-        |packages|::Result::Exists -> blocks? |win|::explain(window, "This exact app is already installed here."),
+        |packages|::Result::Exists -> blocks? |prompts|::explain(window, "This exact app is already installed here."),
         |packages|::Result::Updated -> {
             let saved: bool = blocks? |storage|::commit(@mutable d.store, @mutable d.session);
             transition {
-                !saved -> blocks? |win|::explain(window, "Updated in memory. Could not confirm the saved checkpoint. Press F5 to retry."),
-                d.session.io.failed -> blocks? |win|::explain(window, "Updated this workspace, but the launcher did not refresh."),
+                !saved -> blocks? |prompts|::explain(window, "Updated in memory. Could not confirm the saved checkpoint. Press F5 to retry."),
+                d.session.io.failed -> blocks? |prompts|::explain(window, "Updated this workspace, but the launcher did not refresh."),
                 // Success is visible in the refreshed launcher. Another
                 // dialog here would swallow the next shortcut.
                 _ -> {}
             }
         },
-        |packages|::Result::Full -> blocks? |win|::explain(window, "This workspace is full. Free a file entry or some executable storage in Files."),
-        |packages|::Result::Running -> blocks? |win|::explain(window, "Close this app before updating or removing it."),
+        |packages|::Result::Full -> blocks? |prompts|::explain(window, "This workspace is full. Free a file entry or some executable storage in Files."),
+        |packages|::Result::Running -> blocks? |prompts|::explain(window, "Close this app before updating or removing it."),
         |packages|::Result::Denied ->
-            blocks? |win|::explain(window, "Select a writable Matrix and close Settings first. Updates also require access to app storage."),
-        |packages|::Result::CxeOnly -> blocks? |win|::explain(window, "Choose a CXE for a workspace file or a pinned CXE update."),
+            blocks? |prompts|::explain(window, "Select a writable Matrix and close Settings first. Updates also require access to app storage."),
+        |packages|::Result::CxeOnly -> blocks? |prompts|::explain(window, "Choose a CXE for a workspace file or a pinned CXE update."),
         |packages|::Result::DifferentServices ->
-            blocks? |win|::explain(window, "This build changes the app's service or resource declaration. Install it separately."),
-        |packages|::Result::TooLarge -> blocks? |win|::explain(window, "This desktop accepts apps up to 2 MiB."),
-        |packages|::Result::Unsupported -> blocks? |win|::explain(window, "The app needs a valid declaration and services offered by this Matrix."),
-        _ -> blocks? |win|::explain(window, "Choose a readable Cathedral x86-64 executable up to 2 MiB.")
+            blocks? |prompts|::explain(window, "This build changes the app's service or resource declaration. Install it separately."),
+        |packages|::Result::TooLarge -> blocks? |prompts|::explain(window, "This desktop accepts apps up to 2 MiB."),
+        |packages|::Result::Unsupported -> blocks? |prompts|::explain(window, "The app needs a valid declaration and services offered by this Matrix."),
+        _ -> blocks? |prompts|::explain(window, "Choose a readable Cathedral x86-64 executable up to 2 MiB.")
     }
 }
 
@@ -819,7 +697,7 @@ machine reload(
     }
 }
 machine navigate(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop
 )
     blocks?
@@ -829,13 +707,13 @@ machine navigate(
         d.session.park_branch -> {
             d.session.park_branch = false;
             match !|branches|::up(@mutable d.path, @mutable d.session, @mutable d.surface, true) {
-                true -> blocks? |win|::explain(window, "Could not park this desktop. Close unused apps and retry."),
+                true -> blocks? |prompts|::explain(window, "Could not park this desktop. Close unused apps and retry."),
                 false -> {}
             };
         },
         d.session.close_branch -> {
             match !|branches|::close(@mutable d.path, @mutable d.session, @mutable d.surface) {
-                true -> blocks? |win|::explain(window, "Could not restore the parent. Press F8 to retry."),
+                true -> blocks? |prompts|::explain(window, "Could not restore the parent. Press F8 to retry."),
                 false -> {}
             };
         },
@@ -851,7 +729,7 @@ machine navigate(
                 false -> {
                     let keep: bool = d.path.children.top.address != 0;
                     |workspace|::return_from_branch(@mutable d.session, @mutable d.surface, keep);
-                    blocks? |win|::explain(window, "Could not open Nested. Close unused apps or check the workspace save.")
+                    blocks? |prompts|::explain(window, "Could not open Nested. Close unused apps or check the workspace save.")
                 }
             }
         },
@@ -859,7 +737,7 @@ machine navigate(
     }
 }
 machine host_input(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop,
     kind: u64,
     key: u64,
@@ -957,7 +835,7 @@ machine host_input(
         },
         d.inspector.visible && ((press && key == 119) || (kind == 513 && y >= 168 && y < 210 && x < 520)) -> {
             d.surface.dirty = true;
-            transition blocks? |selection|::browse(window, @mutable d.inspector.path) {
+            transition blocks? |port|::Surface::browse(window, @mutable d.inspector.path) {
                 |selection|::Outcome::Selected -> blocks? select_image(d),
                 |selection|::Outcome::Cancel -> {},
                 |selection|::Outcome::Failed -> {
@@ -974,7 +852,7 @@ machine host_input(
         },
         d.inspector.visible && kind != 15 -> {},
         d.session.refused && d.session.depth > 0 && !d.down && press && key == 119 && !|workspace|::can_leave(@d.session, d.session.depth -| 1) -> {
-            match blocks? |win|::discard_subtree(window) {
+            match blocks? |prompts|::discard_subtree(window) {
                 true -> |workspace|::discard_subtree(@mutable d.session, @mutable d.surface),
                 false -> {
                     d.session.refused = false;
@@ -1187,7 +1065,7 @@ machine pointer(
 }
 
 machine display(
-    window: u64,
+    window: @mutable |port|::Window,
     d: @mutable Desktop
 )
     terminates?
@@ -1201,129 +1079,64 @@ machine display(
                 false -> {}
             };
             transition {
-                _ -> present(window, @d.output, d.frame, d.width, d.height)
+                _ -> present(window, @d.output, d.frame)
             }
         },
-        false -> present(window, @d.surface, d.frame, d.width, d.height)
+        false -> present(window, @d.surface, d.frame)
     }
 }
 machine present(
-    window: u64,
+    window: @mutable |port|::Window,
     s: @|screen|::Screen,
-    frame: |viewport|::Frame,
-    width: i32,
-    height: i32
-) {
+    frame: |viewport|::Frame
+)
+    terminates?
+{
     transition frame.width > 0 && frame.width <= 32767 && frame.height > 0 && frame.height <= 32767 && frame.left <= 32767 && frame.top <= 32767
             && frame.source.width <= 4096 && frame.source.height <= 4136 && frame.source.width *| frame.source.height <= 9601024 {
-        true ->
-            paint(
-                window,
-                s,
-                frame.left as i32,
-                frame.top as i32,
-                frame.width as i32,
-                frame.height as i32,
-                width,
-                height,
-                frame.source.width as i32,
-                frame.source.height as i32
-            ),
+        true -> |port|::Surface::paint(window, s, frame),
         false -> {}
     }
-}
-
-machine paint(
-    window: u64,
-    s: @|screen|::Screen,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    width: i32,
-    height: i32,
-    columns: i32,
-    rows: i32
-) {
-    let device: u64 = |gui|::WindowsGuiHost::get_dc(window);
-    let info: [i32; 11] = [40, columns, 0 -| rows, 2097153, 0, 0, 0, 0, 0, 0, 0];
-    // PatBlt BLACKNESS touches only the unused margins.
-    match width > w {
-        true -> {
-            _ = |win|::Display::black(device, 0, 0, x, height, 0x42);
-            _ = |win|::Display::black(device, x +| w, 0, width -| x -| w, height, 0x42);
-        },
-        false -> {}
-    };
-    match height > h {
-        true -> {
-            _ = |win|::Display::black(device, x, 0, w, y, 0x42);
-            _ = |win|::Display::black(device, x, y +| h, w, height -| y -| h, 0x42);
-        },
-        false -> {}
-    };
-    _ = |win|::Display::blit(device, x, y, w, h, 0, 0, columns, rows, @s.pixels, @info, 0, 0x00cc0020);
-    _ = |gui|::WindowsGuiHost::release_dc(window, device);
 }
 
 // A separate temporary workspace keeps Chat out of the saved desktop and
 // gives it no host network, file picker or storage operations.
 machine chat_window()
+    blocks?
     terminates?
 {
     mutable desk: |chat|::Desk;
     mutable s: |screen|::Screen;
-    let class_name: [u8; 7] = [35, 51, 50, 55, 55, 48, 0];
-    let title: [u8; 17] = [
-        67,
-        97,
-        116,
-        104,
-        101,
-        100,
-        114,
-        97,
-        108,
-        32,
-        45,
-        32,
-        67,
-        104,
-        97,
-        116,
-        0
-    ];
-    let window: u64 = |gui|::WindowsGuiHost::window_create_client(@class_name[..], @title[..], 0x10cf0000, 60, 60, 800, 600);
-    |chat|::select(@mutable desk, 1);
-    s.dirty = true;
-    transition {
-        _ -> chat_events(window, @mutable desk, @mutable s)
+    mutable native: |port|::Window;
+    transition blocks? |port|::Surface::create(@mutable native, false, true) {
+        true -> {
+            |chat|::select(@mutable desk, 1);
+            s.dirty = true;
+            chat_events(@mutable native, @mutable desk, @mutable s);
+            blocks? |port|::Surface::destroy(@mutable native, false);
+        },
+        _ -> {}
     }
 }
 machine chat_events(
-    window: u64,
+    window: @mutable |port|::Window,
     desk: @mutable |chat|::Desk,
     s: @mutable |screen|::Screen
 )
     terminates?
 {
-    mutable msg: |gui|::WindowsMessage;
-    let received: bool = |gui|::WindowsGuiHost::pump_message(@mutable msg);
-    let kind: u64 = |gui|::windows_message_kind(@msg);
-    let key: u64 = |gui|::windows_message_word_parameter(@msg);
+    let msg: |screen|::Event = |port|::Surface::poll(window);
+    let kind: u64 = msg.kind;
+    let key: u64 = msg.a;
+    let received: bool = kind != 0;
     transition {
-        window == 0 || !|gui|::WindowsGuiHost::is_window(window) -> {},
-        received && (kind == 16 || kind == 18 || (kind == 273 && (key & 0xffff) == 2)) -> {
-            _ = |gui|::WindowsGuiHost::window_destroy(window);
-        },
+        !window.alive || kind == 16 -> {},
         _ -> {
-            mutable client: |gui|::WindowsRectangle;
-            _ = |gui|::WindowsGuiHost::client_rectangle(window, @mutable client);
-            let f: |viewport|::Frame = |viewport|::fit(client.right, client.bottom, |viewport|::baseline());
-            let now: u64 = Clock::milliseconds();
-            match received && |gui|::windows_message_window(@msg) == window {
+            let f: |viewport|::Frame = |viewport|::fit(window.width, window.height, |viewport|::baseline());
+            let now: u64 = |port|::Surface::now();
+            match received {
                 true -> {
-                    let raw: u64 = msg.words[3];
+                    let raw: u64 = msg.b;
                     match kind != 513 || |viewport|::inside(f, raw) {
                         true -> {
                             let p: u64 = |viewport|::map(f, raw);
@@ -1338,13 +1151,13 @@ machine chat_events(
             match |chat|::poll(desk, now) || s.dirty {
                 true -> {
                     |chat|::draw(desk, s);
-                    present(window, s, f, client.right, client.bottom);
+                    present(window, s, f);
                     s.dirty = false;
                 },
                 false -> {}
             };
             match !received {
-                true -> Clock::sleep(8),
+                true -> |port|::Surface::wait(),
                 false -> {}
             };
             transition {
