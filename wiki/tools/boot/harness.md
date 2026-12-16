@@ -135,11 +135,7 @@ and copy its `program.cxe` to `build/preview.cxe`. An app such as
 already includes its title and icon. For an unlabelled app you can also
 [decorate the copy](../packaging/elf-trim.md#build-a-cathedral-image).
 The harness checks the app and stages the entire file, including both
-display records. Use a fresh full build the first time so the kernel
-and Matrix both understand the new format.
-
-Only if the file is missing does the harness try `build/preview.cth`
-and then `build/preview.elf`. A malformed preferred file stops staging.
+display records. A missing or invalid `build/preview.cxe` stops staging.
 For a local example copy `build/apps/Colors.cxe` from a
 [stock application build](#stock-application-builds) to `build/preview.cxe`. Use one of the [preview modes](#optional-qemu-modes).
 For example, on Windows with Omega and QEMU on PATH, run
@@ -151,7 +147,7 @@ build/host/harness/omega-program.exe --boot "$PWD" (Get-Command omega.exe).Sourc
 
 Create a user and enter that workspace. Use the arrow at
 the right edge of the last app tile to page through the catalogue. Open
-the app's title on the second page, next to Tone. An ELF is labeled **Preview**. For Colors, click inside
+the app's title on the second page, next to Tone. For Colors, click inside
 the app before pressing Enter to toggle its background. Pressing Enter
 with the launcher focused can open a second instance.
 Replace the file between runs to try a different program.
@@ -167,14 +163,13 @@ and reopen it. The note lasts until the end of that guest session.
 
 Each full preview build records its installation plan in
 `build/boot-harness-rs/<mode>/preview-plan.tsv` after building the disk.
-The first line of a new plan is `CXE\t1` with a tab separator. An older
-plan without this marker retains its numbered `.elf` paths.
-The replacement launch reuses that plan, EFI image, bundle, numbered
-programs and host tools. It validates the app on every
-run and trims legacy ELF files. The first replacement installs a fresh guarded volume.
+The first line must be `CXE\t1` with a tab separator. Rebuild the preview
+if the plan is out of date. The replacement launch reuses the plan, EFI
+image, bundle, numbered programs and host tools. It validates the app on
+every run. The first replacement installs a fresh guarded volume.
 The [disk check](../../../tools/boot/harness/image/preview_disk.omg) records BLAKE3 digests of
 the installation inputs and the finished disk. A later launch checks
-the plan, trimmed app, numbered programs and whole disk before
+the plan, staged app, numbered programs and whole disk before
 reusing it. A changed input, damaged disk or missing record triggers a
 fresh install. An invalid app stops the launch.
 
