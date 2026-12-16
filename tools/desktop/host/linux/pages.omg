@@ -1,3 +1,4 @@
+use {omega}/language/core/memory/unsafe.omg as trust;
 use {system}/calling.omg as abi;
 use {system}/families/posix/byte_view_calling.omg as views;
 use host/pages.omg;
@@ -12,8 +13,7 @@ public boundary trait Memory: |abi|::Calling<|views|::LinuxX86ByteViewCalling> {
         reaches none;
     machine save(
         file: u64,
-        session: @|workspace|::Session,
-        count: u64,
+        data: @[u8],
         offset: u64
     ) -> i64
         reaches none;
@@ -54,7 +54,8 @@ public LinuxPages satisfies |pages|::Pages {
         w: @mutable |workspace|::Session,
         dirty: bool
     ) -> bool
-        reaches none
+        terminates?
+        reaches |trust|::RawMemoryRead
     {
         match stack.handle == 0 {
             true -> {
@@ -74,8 +75,11 @@ public LinuxPages satisfies |pages|::Pages {
         transition stack.handle > 0 && offset <= 9223372036854775807 -| count {
             true -> {
                 w.link = stack.top;
-                let result: i64 = Memory::save(stack.handle - 1, w, size_of::<|workspace|::Session>(), offset);
-                match result >= 0 && result as u64 == count {
+                let file: u64 = stack.handle - 1;
+                // Remove any tail left by an interrupted or failed retirement before
+                // extending. The kernel supplies zeroes for every unwritten hole.
+                let prepared: bool = Memory::truncate(file, offset) == 0 && Memory::truncate(file, offset +| count) == 0;
+                match prepared && snapshot(file, w, offset) {
                     true -> {
                         stack.top = |workspace|::Page {
                             address: offset +| count,
@@ -136,4 +140,76 @@ machine retire(
         _ -> {}
     };
     stack.top = previous;
+}
+
+// A Session is a complete, initialized value while the event loop is parked.
+// Borrow its representation only for this synchronous transfer. Neither
+// the byte view nor the word view can outlive the immutable session loan.
+machine snapshot(
+    file: u64,
+    w: @|workspace|::Session,
+    offset: u64
+) -> bool
+    reaches |trust|::RawMemoryRead
+    terminates?
+{
+    let address_value: u64 = address_of(w) as u64;
+    let count: u64 = size_of::<|workspace|::Session>();
+    copy_page(file, offset, address_value, count)
+}
+machine copy_page(
+    file: u64,
+    offset: u64,
+    address_value: u64,
+    count: u64
+) -> bool
+    reaches |trust|::RawMemoryRead
+    terminates?
+{
+    let bytes: @[u8] = |trust|::borrow_slice_at::<u8>(address_value, count);
+    let words: @[u64] = |trust|::borrow_slice_at::<u64>(address_value, count / 8);
+    save_blocks(file, offset, bytes, words)
+}
+
+// Only skip complete zero blocks. Write the partial tail verbatim so no
+// assumption about trailing bytes or the next record's alignment is needed.
+machine save_blocks(
+    file: u64,
+    offset: u64,
+    bytes: @[u8],
+    words: @[u64]
+) -> bool
+    terminates?
+{
+    transition {
+        bytes.length == 0 -> true,
+        bytes.length < 4096 -> Memory::save(file, bytes, offset) == bytes.length as i64,
+        words.length >= 512 -> {
+            let empty: bool = zero(@words[..512], 0);
+            transition empty || Memory::save(file, @bytes[..4096], offset) == 4096 {
+                true -> save_blocks(file, offset +| 4096, @bytes[4096..], @words[512..]),
+                _ -> false
+            }
+        },
+        _ -> false
+    }
+}
+machine zero(
+    words: @[u64],
+    i: u64
+) -> bool
+    requires words.length == 512
+    terminates?
+{
+    transition {
+        i == 512 -> true,
+        i <= 504 -> {
+            let bits: u64 = words[i] | words[i + 1] | words[i + 2] | words[i + 3] | words[i + 4] | words[i + 5] | words[i + 6] | words[i + 7];
+            transition bits == 0 {
+                true -> zero(words, i + 8),
+                _ -> false
+            }
+        },
+        _ -> false
+    }
 }
