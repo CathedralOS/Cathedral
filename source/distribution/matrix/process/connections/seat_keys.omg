@@ -1,0 +1,73 @@
+// Only the session's physical source reaches this adapter. Both OS keys
+// stay out of application masks. A repeat cannot start or extend a hold.
+use {input_contract}/input.omg;
+use {runtime}/time.omg;
+use {shared}/state.omg as shared_state;
+use {world}/demand.omg;
+
+// The stock desktop clock ticks at 100 Hz.
+const HOLD_TICKS: u64 = 150u64;
+const RECOVERY: u64 = 3u64;
+
+public machine reset(
+    context: @mutable |shared_state|::State
+) {
+    context.os_left_held = false;
+    context.os_right_held = false;
+}
+
+public machine key(
+    context: @mutable |shared_state|::State,
+    now: u64,
+    key: u64,
+    edge: u64
+) {
+    let left: bool = key == (|input|::OS_LEFT as u64);
+    let start: bool = edge == (|input|::PRESS as u64) && eligible(context);
+    match edge != (|input|::REPEAT as u64) {
+        true -> {
+            match left {
+                true -> {
+                    context.os_left_held = start;
+                    context.os_left_due = |time|::after(now, HOLD_TICKS);
+                },
+                _ -> {
+                    context.os_right_held = start;
+                    context.os_right_due = |time|::after(now, HOLD_TICKS);
+                }
+            };
+        },
+        _ -> {}
+    };
+}
+
+machine eligible(
+    context: @|shared_state|::State
+) -> bool {
+    context.user_session && !context.has_parent && context.slots[1].live && !context.world.children[1].locked && context.pending_lock == 0u64
+}
+
+public machine advance(
+    context: @mutable |shared_state|::State,
+    now: u64
+) {
+    match context.os_left_held || context.os_right_held {
+        true -> {
+            let due: bool = (context.os_left_held && |time|::reached(now, context.os_left_due)) || (context.os_right_held && |time|::reached(
+                now,
+                context.os_right_due
+            ));
+            match {
+                !eligible(context) -> reset(context),
+                due -> {
+                    reset(context);
+                    // Fence input before the owner observes the request.
+                    context.pending_lock = RECOVERY;
+                    _ = |demand|::set_locked(@mutable context.world, 1u64, true);
+                },
+                _ -> {}
+            };
+        },
+        _ -> {}
+    };
+}

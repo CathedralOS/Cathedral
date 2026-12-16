@@ -21,6 +21,7 @@ use {world}/input/describe.omg;
 use {world}/input/capacity.omg;
 use {world}/demand.omg;
 use scene.omg;
+use seat_keys.omg;
 
 public const POINTER_STREAM: u64 = 1u64;
 public const KEYBOARD_STREAM: u64 = 2u64;
@@ -89,11 +90,12 @@ public machine bind_streams(
 }
 // The device was reset or lost: interrupt both streams everywhere they were delivered.
 public machine cancel_streams(
-    local: @mutable |level|::World
+    context: @mutable |shared_state|::State
 ) {
-    let bound: u64 = bind_streams(local);
+    |seat_keys|::reset(context);
+    let bound: u64 = bind_streams(@mutable context.world);
     transition bound == 0u64 {
-        true -> cancel_both(local),
+        true -> cancel_both(@mutable context.world),
         _ -> done()
     }
     machine cancel_both(
@@ -133,6 +135,7 @@ public machine step(
     blocks?
     terminates?
 {
+    |seat_keys|::advance(context, now);
     transition {
         context.source.peer.receiver == 0u64 || context.source.peer.fault != 0u64 -> (0u64),
         context.presentation_work.active -> (0u64),
@@ -185,7 +188,7 @@ machine receive(
         blocks?
         terminates?
     {
-        cancel_streams(@mutable context.world);
+        cancel_streams(context);
         blocks? |server_main|::close(gate, @mutable context.source);
         0u64
     }
@@ -218,6 +221,10 @@ machine served(
         terminates?
     {
         transition {
+            frame.payload[1] == (|input_contract|::OS_LEFT as u64) || frame.payload[1] == (|input_contract|::OS_RIGHT as u64) -> {
+                |seat_keys|::key(context, now, frame.payload[1], frame.payload[2]);
+                blocks? reply_ok(gate, context, issued)
+            },
             frame.payload[1] == (|input_contract|::AUDIO_MUTE as u64) && frame.payload[2] == (|input_contract|::PRESS as u64) ->
                 blocks? mute_focused(gate, context, issued),
             frame.payload[1] == (|input_contract|::AUDIO_MUTE as u64) -> blocks? reply_ok(gate, context, issued),
@@ -389,7 +396,7 @@ machine keyed(
     machine reset(
         context: @mutable |shared_state|::State
     ) -> [u64; 8] {
-        cancel_streams(@mutable context.world);
+        cancel_streams(context);
         ok()
     }
 }

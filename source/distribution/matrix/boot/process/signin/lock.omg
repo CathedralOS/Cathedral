@@ -10,6 +10,7 @@ use signin/picker.omg;
 public data LockPollResult [copy] {
     case Idle;
     case Unlock(keys: u64);
+    case SignOut;
     case Closed;
     case Fatal(code: u64);
 }
@@ -50,7 +51,8 @@ public machine show_lock_screen(
     clock: u64,
     login: @mutable |picker|::LoginState,
     width: u64,
-    height: u64
+    height: u64,
+    recovering: bool
 ) -> u64
     reaches none
     blocks?
@@ -58,7 +60,7 @@ public machine show_lock_screen(
 {
     let stopped: u64 = blocks? |picker|::stop_slot(gate, session_peer, clock, 0u64);
     transition stopped == 0u64 {
-        true -> blocks? run_locked_ui(gate, session_peer, clock, login, width, height),
+        true -> blocks? run_locked_ui(gate, session_peer, clock, login, width, height, recovering),
         _ -> (stopped)
     }
 
@@ -68,7 +70,8 @@ public machine show_lock_screen(
         clock: u64,
         login: @mutable |picker|::LoginState,
         width: u64,
-        height: u64
+        height: u64,
+        recovering: bool
     ) -> u64
         reaches none
         blocks?
@@ -76,7 +79,10 @@ public machine show_lock_screen(
     {
         let run: [u64; 8] = [
             |protocol|::SEAT_RECOVERY,
-            |protocol|::RECOVERY_LOCKED,
+            match recovering {
+                true -> |protocol|::RECOVERY_DESKTOP,
+                _ -> |protocol|::RECOVERY_LOCKED
+            },
             0,
             0,
             0,
@@ -187,7 +193,7 @@ public machine lock_session(
     login: @mutable |picker|::LoginState,
     width: u64,
     height: u64,
-    suspend_subtree: bool
+    mode: u64
 ) -> u64
     reaches none
     blocks?
@@ -196,7 +202,7 @@ public machine lock_session(
     let seat: [u64; 8] = [|matrix|::SEAT_LOCK, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64];
     let s1: u64 = blocks? |picker|::request_status(gate, session_peer, clock, @seat);
     transition s1 == 0u64 {
-        true -> blocks? maybe_suspend(gate, session_peer, clock, login, width, height, suspend_subtree),
+        true -> blocks? maybe_suspend(gate, session_peer, clock, login, width, height, mode),
         _ -> (s1)
     }
 
@@ -207,13 +213,13 @@ public machine lock_session(
         login: @mutable |picker|::LoginState,
         width: u64,
         height: u64,
-        suspend_subtree: bool
+        mode: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let s2: u64 = match suspend_subtree {
+        let s2: u64 = match mode == 2u64 {
             true -> {
                 let req: [u64; 8] = [
                     |matrix|::SLOT_SUSPEND,
@@ -230,7 +236,7 @@ public machine lock_session(
             false -> 0u64
         };
         transition s2 == 0u64 {
-            true -> blocks? launch_ui(gate, session_peer, clock, login, width, height, suspend_subtree),
+            true -> blocks? launch_ui(gate, session_peer, clock, login, width, height, mode),
             _ -> (s2)
         }
     }
@@ -242,18 +248,19 @@ public machine lock_session(
         login: @mutable |picker|::LoginState,
         width: u64,
         height: u64,
-        suspend_subtree: bool
+        mode: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let s3: u64 = blocks? show_lock_screen(gate, session_peer, clock, login, width, height);
+        let s3: u64 = blocks? show_lock_screen(gate, session_peer, clock, login, width, height, mode == |protocol|::SEAT_HOLD);
         transition s3 == 0u64 {
             true -> {
-                match suspend_subtree {
-                    true -> |diagnostic|::write_line(gate, "Cathedral desktop: session locked (suspended)\n"),
-                    false -> |diagnostic|::write_line(gate, "Cathedral desktop: session locked (running)\n")
+                match {
+                    mode == |protocol|::SEAT_HOLD -> |diagnostic|::write_line(gate, "Cathedral desktop: protected seat acquired\n"),
+                    mode == 2u64 -> |diagnostic|::write_line(gate, "Cathedral desktop: session locked (suspended)\n"),
+                    _ -> |diagnostic|::write_line(gate, "Cathedral desktop: session locked (running)\n")
                 };
                 0u64
             },
@@ -359,6 +366,7 @@ public machine lock_screen_poll(
     {
         transition {
             words[0] == |kernel|::PEER_CLOSED -> (LockPollResult::Closed),
+            words[0] == 0u64 && words[1] == |protocol|::RECOVERY_SIGN_OUT -> (LockPollResult::SignOut),
             words[0] == 0u64 && words[1] == 1u64 -> (LockPollResult::Unlock { keys: words[2] }),
             _ -> (LockPollResult::Idle)
         }

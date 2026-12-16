@@ -24,11 +24,12 @@ data State {
     clock: u64;
     pointers: |pointers|::Pointers;
     launcher: bool;
-    locked: bool;
+    mode: u64;
     lock_keys: u64;
     probes: bool;
     failed: bool;
     retry: bool;
+    sign_out: bool;
     has_painted: bool;
     painted_failed: bool;
     epoch: u64;
@@ -104,12 +105,14 @@ machine log_visible(
     gate: @|kernel|::Gate,
     failed: bool,
     launcher: bool,
-    locked: bool
+    mode: u64
 ) -> u64
     reaches none
 {
     transition {
-        locked -> write_locked(gate),
+        mode == |protocol|::DESKTOP -> write_chunk(gate, "Cathedral desktop: protected recovery visible\n"),
+        mode == |protocol|::CONFIRM -> write_chunk(gate, "Cathedral desktop: confirm sign out\n"),
+        mode == |protocol|::LOCKED -> write_locked(gate),
         launcher -> write_launcher(gate),
         failed -> write_signin(gate),
         _ -> write_starting(gate)
@@ -251,7 +254,7 @@ public machine run(
     mutable state: State;
     state.clock = |kernel|::Kernel::clock(gate);
     state.launcher = argument == |protocol|::LAUNCHER;
-    state.locked = argument == |protocol|::LOCKED;
+    state.mode = argument;
     state.failed = argument != |protocol|::STARTING;
     state.probes = probes;
     transition state.clock < |kernel|::ERROR_BASE {
@@ -452,7 +455,7 @@ public machine run(
     {
         transition {
             state.launcher -> blocks? verify_no_extra_exec(gate, state),
-            state.locked -> blocks? probe_lock_attenuation(gate, state),
+            state.mode == |protocol|::LOCKED || state.mode == |protocol|::DESKTOP -> blocks? probe_lock_attenuation(gate, state),
             _ -> blocks? loop_poll(gate, state)
         }
     }
@@ -738,7 +741,7 @@ public machine run(
         blocks?
         terminates?
     {
-        let status: u64 = blocks? |screen|::paint(gate, @mutable state.services, state.clock, view, state.surface, state.failed, state.launcher, state.locked);
+        let status: u64 = blocks? |screen|::paint(gate, @mutable state.services, state.clock, view, state.surface, state.failed, state.launcher, state.mode);
         transition status == 0u64 {
             true -> blocks? finish_paint(gate, state, snapshot, view, event, clicked),
             _ -> blocks? cleanup_and_exit(gate, state, 255u64)
@@ -760,10 +763,10 @@ public machine run(
     {
         let current_failed: bool = state.failed;
         let current_launcher: bool = state.launcher;
-        let current_locked: bool = state.locked;
+        let current_mode: u64 = state.mode;
         state.has_painted = true;
         state.painted_failed = current_failed;
-        let logged: u64 = log_visible(gate, current_failed, current_launcher, current_locked);
+        let logged: u64 = log_visible(gate, current_failed, current_launcher, current_mode);
         transition logged == 0u64 {
             true -> blocks? check_probes(gate, state, snapshot, view, event, clicked),
             _ -> blocks? cleanup_and_exit(gate, state, 255u64)
@@ -870,7 +873,16 @@ public machine run(
     {
         transition {
             state.failed && event[3u64] == (|input|::ENTER as u64) && event[4u64] == (|input|::PRESS as u64) -> blocks? set_retry(gate, state, snapshot),
-            state.locked && event[4u64] == (|input|::PRESS as u64) -> blocks? count_lock_key(gate, state, snapshot),
+            state.mode == |protocol|::DESKTOP && event[3] == (|input|::F2 as u64) && event[4] == (|input|::PRESS as u64) && !state.retry -> {
+                state.mode = |protocol|::CONFIRM;
+                state.has_painted = false;
+                blocks? loop_poll(gate, state)
+            },
+            state.mode == |protocol|::CONFIRM && state.has_painted && event[3] == (|input|::F3 as u64) && event[4] == (|input|::PRESS as u64) && !state.retry -> {
+                state.sign_out = true;
+                blocks? after_view(gate, state, snapshot)
+            },
+            state.mode == |protocol|::LOCKED && event[4u64] == (|input|::PRESS as u64) -> blocks? count_lock_key(gate, state, snapshot),
             _ -> blocks? after_view(gate, state, snapshot)
         }
     }
@@ -897,6 +909,7 @@ public machine run(
         blocks?
         terminates?
     {
+        state.sign_out = false;
         state.retry = true;
         blocks? after_view(gate, state, snapshot)
     }
@@ -1091,8 +1104,11 @@ public machine run(
     {
         let was_set: bool = state.retry;
         state.retry = false;
-        transition was_set {
-            true -> (1u64),
+        let end: bool = state.sign_out;
+        state.sign_out = false;
+        transition {
+            end && state.mode == |protocol|::CONFIRM -> (|protocol|::SIGN_OUT),
+            was_set -> (1u64),
             _ -> (0u64)
         }
     }
