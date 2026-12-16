@@ -165,6 +165,11 @@ build/host/desktop/omega-program
 ```
 
 Append `--saved` for persistence or `--check` for headless checks.
+
+On Apple silicon and Intel Macs, the [portable CINE checks](wiki/tools/desktop/overview.md#portable-workspace-checks-on-macos-and-linux)
+build the linked workspace tests. The interactive host currently runs on
+Windows and Linux x86-64.
+
 For a fresh full OS boot on Linux, run the following commands.
 
 ```sh

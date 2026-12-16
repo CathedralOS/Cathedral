@@ -82,6 +82,21 @@ Chat and loading a local CXE. Source layout, process boundary and formatting
 passed. The Windows target cross-built. Live Windows, XWayland and physical
 desktop testing remain open. macOS still needs a native host provider.
 
+### CINE on macOS
+
+The [portable profile](wiki/tools/desktop/overview.md#portable-workspace-checks-on-macos-and-linux)
+runs the linked workspace assertions without native window, console or
+filesystem calls. The Linux x86-64 executable exited zero. Omega
+0.1.0-alpha.5 cross-built Mach-O executables for Apple silicon and Intel.
+Run each on a matching Mac before treating either as verified. Success is
+silent and an assertion failure traps. The normal Linux entry retains
+the X11 and page checks, staged app arguments and individual reports.
+
+An earlier arm64 build of the shared suite with native imports needed
+1,005,605,728 bytes on a call path against an 8 MiB loader stack budget.
+Sparse storage helps parked sessions only. Address active storage or
+entry-stack support before integrating the interactive Mac providers.
+
 ### Storage watches
 
 Live [watch delivery](wiki/architecture/platform/storage.md#follow-a-change-watch)
