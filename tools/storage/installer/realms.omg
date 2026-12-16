@@ -8,6 +8,7 @@ use disk/volume.omg as hvol;
 use disk/engine.omg as heng;
 use installer/store.omg as hst;
 use installer/roots.omg;
+use installer/selections.omg;
 
 // Reserve the three command words and six volume fields. The parsed
 // program pair count further reduces what can fit in each invocation.
@@ -694,8 +695,11 @@ public machine do_realm_programs(
             @prev_dig[..]
         ));
         transition {
-            is_blk -> (true),
-            customized -> blocks? push_blocked(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path_ai),
+            is_blk -> |selections|::skipped(3, path, "custom template ancestor"),
+            customized -> {
+                _ = |selections|::preserved(3, path, @snap.digests[idx]);
+                blocks? push_blocked(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path_ai)
+            },
             _ -> blocks? apply_for_roots(eng, vol, args, add_start, idx, triples, roots, snap, blocked, path, src, 0u64, cur_dig, has_prev, prev_dig, 0u64)
         }
     }
@@ -961,7 +965,8 @@ public machine do_realm_programs(
                     tr,
                     name
                 ),
-            _ -> (true)
+            |hst|::OptU64::None -> |selections|::skipped(root, path, "missing parent"),
+            _ -> (false)
         }
     }
     machine check_parent_stock(
@@ -1090,7 +1095,7 @@ public machine do_realm_programs(
                     parent,
                     name
                 ),
-            _ -> (true)
+            _ -> |selections|::skipped(root, path, "private parent")
         }
     }
     machine apply_in_parent(
@@ -1132,9 +1137,10 @@ public machine do_realm_programs(
             kind == 2u64 -> blocks? do_mcfg_entry(eng, vol, parent, name, ex),
             _ -> blocks? do_copy_entry(eng, vol, root, parent, name, src, ex)
         };
-        transition ok {
-            true -> (true),
-            _ -> fail("realm: failed installing entry")
+        transition {
+            !ok -> fail("realm: failed installing entry"),
+            kind == 0 -> blocks? |selections|::verify(eng, vol, root, path, cur_dig),
+            _ -> (true)
         }
     }
     machine do_prog_entry(
@@ -1199,6 +1205,7 @@ public machine do_realm_programs(
         let eq_prev: bool = has_prev && |io|::bytes_eq(@head.manifest[..], @prev_dig[..]);
         transition {
             eq_cur -> blocks? |hst|::store_describe(eng, vol, 0u8, id, name, "application/x-executable"),
+            eq_prev && head.revision == 0xFFFF_FFFF_FFFF_FFFFu64 -> (false),
             eq_prev && head.revision < 0xFFFF_FFFF_FFFF_FFFFu64 -> blocks? put_prog_at(eng, vol, id, parent, head.revision + 1u64, false, name, src),
             _ -> (true)
         }
