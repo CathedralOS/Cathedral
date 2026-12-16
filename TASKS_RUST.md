@@ -4,6 +4,13 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The [session owner](wiki/architecture/distribution/session.md#live-update-notices)
+now distinguishes a failed submission, a sent notice and a matching
+application decision. Stock Notes defers until natural exit. All five
+`desktop-live-recovery` boots and both `update-test` boots passed with
+intact guards. The session case observed an empty slot refusal, then a
+separate editor deferral with a dirty draft before the recovery hold.
+
 F5 now uses [stock receipts](wiki/architecture/distribution/installation.md#named-realm-programs)
 to upgrade exact prior copies and report preserved programs. The two-boot
 `desktop-omega-ui` test launched the replacement Notes image and reopened
