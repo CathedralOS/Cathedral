@@ -10,6 +10,7 @@ use projects/tools.omg as reg;
 use util.omg as u;
 use image/preview_disk.omg;
 use image/stock.omg;
+use image/stock_receipt.omg;
 use {omega}/language/core/cryptography/blake3.omg as hash;
 
 const DIR_CAP: u64 = 160;
@@ -1570,7 +1571,7 @@ machine stage_disk_volume(
                 res.has_disk = true;
                 let ok_set: bool = |u|::p_set(@mutable res.disk_path, disk_p);
                 match ok_set && (plan.prog_count > 0 || plan.realm_count > 0) {
-                    true -> blocks? seed_programs(repo, out_dir, mode, disk_p, plan, tp, write_verify, res),
+                    true -> blocks? seed_programs(repo, out_dir, mode, disk_p, plan, tp, write_verify, exists, res),
                     false -> ok_set
                 }
             },
@@ -1615,6 +1616,7 @@ machine stage_disk_volume(
         plan: @EntryPlan,
         tp: @ToolPaths,
         write_verify: bool,
+        reuse_disk: bool,
         res: @mutable StageResult
     ) -> bool
         blocks?
@@ -1633,7 +1635,7 @@ machine stage_disk_volume(
             false -> !preview_mode(mode) || (plan.realm_count < MAX_REALM && (blocks? stage_preview(repo, out_dir, tp, @mutable preview)))
         };
         transition ok_tr && extra && fits_install(plan.prog_count, plan.realm_count, preview.len != 0) {
-            true -> blocks? write_and_install(repo, out_dir, disk_p, plan, tp, |u|::pslice(@preview), write_verify, res),
+            true -> blocks? write_and_install(repo, out_dir, disk_p, plan, tp, |u|::pslice(@preview), write_verify, reuse_disk, res),
             false -> false
         }
     }
@@ -1726,6 +1728,7 @@ machine stage_disk_volume(
         out_dir: @[u8],
         disk_p: @[u8],
         plan: @EntryPlan,
+        prior: @[u8],
         dst: @mutable |u|::OutBuf
     ) -> bool
         reaches none
@@ -1746,7 +1749,7 @@ machine stage_disk_volume(
                 false -> "false\n"
             }
         ) && |u|::o_append_u64(dst, np) && |u|::o_append(dst, "\n");
-        ok_hdr && add_progs(out_dir, plan, dst, 0, np) && add_realms(out_dir, plan, dst, 0, nr, true)
+        ok_hdr && add_progs(out_dir, plan, dst, 0, np) && add_realms(out_dir, plan, dst, 0, nr, true, prior)
     }
 
     machine build_verify_args(
@@ -1761,7 +1764,7 @@ machine stage_disk_volume(
         let np: u64 = |u|::clamp_u64(plan.prog_count, MAX_PROG);
         let nr: u64 = |u|::clamp_u64(plan.realm_count, MAX_REALM);
         let ok_hdr: bool = |u|::o_append(dst, disk_p) && |u|::o_append(dst, "\n4096\n33554432\n");
-        ok_hdr && add_progs(out_dir, plan, dst, 0, np) && add_realms(out_dir, plan, dst, 0, nr, false)
+        ok_hdr && add_progs(out_dir, plan, dst, 0, np) && add_realms(out_dir, plan, dst, 0, nr, false, "")
     }
 
     machine add_progs(
@@ -1794,7 +1797,8 @@ machine stage_disk_volume(
         dst: @mutable |u|::OutBuf,
         i: u64,
         n: u64,
-        with_known: bool
+        with_known: bool,
+        prior: @[u8]
     ) -> bool
         requires i <= n && n <= MAX_REALM
         terminates by n - i
@@ -1810,11 +1814,11 @@ machine stage_disk_volume(
                     dst,
                     |u|::pslice(@tp_item)
                 ) && |u|::o_append(dst, "\n") && match with_known {
-                    true -> |u|::o_append(dst, "-\n"),
+                    true -> |stock_receipt|::previous(prior, dslice(@plan.realms[i].path), dst),
                     false -> true
                 };
                 match ok {
-                    true -> add_realms(out_dir, plan, dst, i + 1, n, with_known),
+                    true -> add_realms(out_dir, plan, dst, i + 1, n, with_known, prior),
                     false -> false
                 }
             },
@@ -1830,17 +1834,25 @@ machine stage_disk_volume(
         tp: @ToolPaths,
         preview: @[u8],
         write_verify: bool,
+        reuse_disk: bool,
         res: @mutable StageResult
     ) -> bool
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |fs_auth|::FilesystemMetadataQuery
     {
         mutable args_buf: |u|::OutBuf;
         mutable args_path: |u|::PathBuf;
         mutable at_arg: |u|::PathBuf;
-        let ok_w: bool = build_install_args(repo, out_dir, disk_p, plan, @mutable args_buf) && append_preview(@mutable args_buf, preview, true)
-            && |u|::p_join(
+        mutable receipt: |stock_receipt|::Receipt;
+        let ok_w: bool = (blocks? |stock_receipt|::load(disk_p, reuse_disk, @mutable receipt)) && build_install_args(
+            repo,
+            out_dir,
+            disk_p,
+            plan,
+            |u|::oslice(@receipt.prior),
+            @mutable args_buf
+        ) && append_preview(@mutable args_buf, preview, true) && |u|::p_join(
             out_dir,
             match tp.reuse {
                 true -> "preview-refresh.args",
@@ -1864,23 +1876,9 @@ machine stage_disk_volume(
             false -> ok_w
         };
         transition ok_v {
-            true -> blocks? run_install(repo, |u|::pslice(@tp.volume_cli), |u|::pslice(@at_arg)),
+            true -> blocks? |stock_receipt|::install(repo, |u|::pslice(@tp.volume_cli), |u|::pslice(@at_arg), @receipt),
             false -> false
         }
-    }
-
-    machine run_install<'a>(
-        repo: @[u8],
-        vcli: @[u8],
-        at_arg: @'a[u8]
-    ) -> bool
-        blocks?
-        terminates?
-        reaches |launch_auth|::ProgramLaunch
-    {
-        let env: [@'a[u8]; 0] = [];
-        let av: [@'a[u8]; 2] = ["install", at_arg];
-        blocks? |u|::spawn_inherit(vcli, @av[..], repo, @env[..]) == 0
     }
 }
 
@@ -2393,4 +2391,5 @@ public machine self_test(
     );
     fits_install(6, 56, true) && !fits_install(6, 57, true) && fits_install(6, 57, false) && fits_install(16, 51, false) && !fits_install(16, 52, false)
         && !fits_install(16, 51, true) && ok1 && ok_preview && ok_ui && ok_storage && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw && |stock|::self_test()
+        && |stock_receipt|::self_test()
 }

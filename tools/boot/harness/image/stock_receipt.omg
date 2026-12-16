@@ -1,0 +1,109 @@
+// A host-owned receipt belongs to the saved disk. The installer emits
+// STOCK_SELECTED only for a verified template choice. Candidate lines and
+// user overrides must never authorize a replacement on a later build.
+use util.omg as u;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/console.omg;
+
+public data Receipt {
+    path: |u|::PathBuf;
+    prior: |u|::OutBuf;
+}
+
+public machine load(
+    disk: @[u8],
+    reuse: bool,
+    receipt: @mutable Receipt
+) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    receipt.prior.len = 0;
+    let ready: bool = |u|::p_set(@mutable receipt.path, disk) && |u|::p_append(@mutable receipt.path, ".stock");
+    let path: @[u8] = |u|::pslice(@receipt.path);
+    ready && (!reuse || !(blocks? |u|::is_regular_file(path)) || ((blocks? |u|::read_file_out(path, @mutable receipt.prior)) && receipt.prior.len < |u|::OUT_CAP))
+}
+
+public machine previous(
+    log: @[u8],
+    path: @[u8],
+    dst: @mutable |u|::OutBuf
+) -> bool
+    reaches none
+{
+    scan(log, path, dst, 0, log.length)
+    machine scan(
+        log: @[u8],
+        path: @[u8],
+        dst: @mutable |u|::OutBuf,
+        i: u64,
+        fuel: u64
+    ) -> bool
+        requires i <= log.length
+        terminates by fuel
+    {
+        let end: u64 = |u|::find_byte(log, i, 10);
+        let line: @[u8] = @log[i..end];
+        transition {
+            end == log.length -> |u|::o_append(dst, "-\n"),
+            selected(line, path) && end >= 64 -> (|u|::o_append(dst, @log[end - 64..end]) && |u|::o_append(dst, "\n")),
+            end < log.length && fuel > 0 -> scan(log, path, dst, end + 1, fuel - 1),
+            _ -> (false)
+        }
+    }
+    machine selected(
+        line: @[u8],
+        path: @[u8]
+    ) -> bool {
+        let tag: @[u8] = "STOCK_SELECTED ";
+        transition line.length >= tag.length && line.length - tag.length >= 65 {
+            true -> (|u|::starts_with(line, tag) && line[line.length - 65] == 32 && |u|::bytes_eq(@line[tag.length..line.length - 65], path)),
+            _ -> (false)
+        }
+    }
+}
+
+machine fail(
+    message: @[u8]
+) -> bool
+    reaches |proc_auth|::StandardError
+{
+    _ = |u|::fail(message);
+    false
+}
+
+public machine install<'a>(
+    repo: @[u8],
+    vcli: @[u8],
+    at_arg: @'a[u8],
+    receipt: @Receipt
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let env: [@'a[u8]; 0] = [];
+    let av: [@'a[u8]; 2] = ["install", at_arg];
+    mutable report: |u|::OutBuf;
+    let rc: i32 = blocks? |u|::capture_with_diagnostics(vcli, @av[..], repo, @env[..], @mutable report);
+    transition {
+        rc != 0 -> fail("Installation failed. Previous stock receipt retained."),
+        report.len >= |u|::OUT_CAP -> fail("Disk published but installer report too large to save."),
+        _ -> {
+            |console|::Console::write(|u|::oslice(@report));
+            |u|::info("Activation on next launch. Offline install, no live notification targets.");
+            (blocks? |u|::write_file(|u|::pslice(@receipt.path), |u|::oslice(@report))) || fail("Disk published but stock receipt write failed.")
+        }
+    }
+}
+
+public machine self_test(
+) -> bool {
+    mutable dst: |u|::OutBuf;
+    let sample: @[u8] = "REALM_PROGRAM Apps/Note 1111111111111111111111111111111111111111111111111111111111111111\nSTOCK_SELECTED Apps/My Notes 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nSTOCK_SELECTED Other 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    previous(sample, "Apps/Note", @mutable dst) && previous(sample, "Apps/My Notes", @mutable dst) && previous(sample, "Other", @mutable dst)
+        && |u|::bytes_eq(|u|::oslice(@dst), "-\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n-\n")
+}

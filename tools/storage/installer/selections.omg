@@ -1,0 +1,98 @@
+// The stock receipt reads only verified template selections from stdout.
+// Per-user exceptions use the diagnostics stream, keeping the captured
+// receipt bounded independently of the number of stock roots.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/stderr.omg;
+use {db_fmt}/records.omg;
+use io.omg;
+use disk/volume.omg as hvol;
+use disk/engine.omg as heng;
+use installer/store.omg as hst;
+
+public machine skipped(
+    root: u64,
+    path: @[u8],
+    reason: @[u8]
+) -> bool
+    reaches |proc_auth|::StandardError
+{
+    mutable digits: [u8; 24];
+    let n: u64 = |io|::fmt_u64(root, @mutable digits);
+    |stderr|::ErrorConsole::write("Preserved root ");
+    |stderr|::ErrorConsole::write(@digits[0..n]);
+    |stderr|::ErrorConsole::write(" / ");
+    |stderr|::ErrorConsole::write(path);
+    |stderr|::ErrorConsole::write("   ");
+    |stderr|::ErrorConsole::write_line(reason);
+    true
+}
+
+public machine preserved(
+    root: u64,
+    path: @[u8],
+    manifest: @[u8; 32]
+) -> bool
+    reaches |proc_auth|::StandardError
+{
+    mutable digest: [u8; 64];
+    |io|::encode_hex_32(manifest, @mutable digest);
+    skipped(root, path, @digest[..])
+}
+
+// Resolve the published name again, independently of the allocation or
+// revision path. Fail staging if the template did not take the candidate.
+public machine verify(
+    eng: @|heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    root: u64,
+    path: @[u8],
+    expected: @[u8; 32]
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+{
+    transition blocks? |hst|::store_resolve(eng, vol, 0, root, path) {
+        |hst|::OptU64::Some { value as id } -> blocks? head_of(eng, vol, root, path, expected, id),
+        _ -> (false)
+    }
+    machine head_of(
+        eng: @|heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u64,
+        path: @[u8],
+        expected: @[u8; 32],
+        id: u64
+    ) -> bool
+        blocks?
+        terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
+    {
+        transition blocks? |hst|::store_read_head(eng, vol, 0, id) {
+            |records|::HeadOutcome::Valid { head } -> report(root, path, expected, @head.manifest),
+            _ -> (false)
+        }
+    }
+    machine report(
+        root: u64,
+        path: @[u8],
+        expected: @[u8; 32],
+        actual: @[u8; 32]
+    ) -> bool
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    {
+        transition {
+            !|io|::bytes_eq(@expected[..], @actual[..]) -> (root != 3 && preserved(root, path, actual)),
+            root == 3 -> {
+                |io|::out_str("STOCK_SELECTED ");
+                |io|::out_str(path);
+                |io|::out_str(" ");
+                |io|::out_hex(@actual[..]);
+                |io|::out_nl();
+                true
+            },
+            _ -> (true)
+        }
+    }
+}

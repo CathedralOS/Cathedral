@@ -1,0 +1,107 @@
+// Between the two desktop-omega-ui boots, give User 1 a private Tone
+// executable (the traced UI). Publish Notes at the stock Omega UI name
+// and Colors at Tone. Both launch choices are observable on cold boot.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use image/stock_receipt.omg as stock;
+use util.omg as u;
+
+public machine apply(
+    repo: @[u8],
+    cli: @[u8],
+    dir: @[u8],
+    disk: @[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    mutable receipt: |stock|::Receipt;
+    mutable path: |u|::PathBuf;
+    mutable original: |u|::OutBuf;
+    mutable args: |u|::OutBuf;
+    mutable ui: |u|::PathBuf;
+    mutable at: |u|::PathBuf;
+    let ok: bool = blocks? |stock|::load(disk, true, @mutable receipt) && |u|::p_join(dir, "install.args", @mutable path) && blocks? |u|::read_file_out(
+        |u|::pslice(@path),
+        @mutable original
+    ) && plan(|u|::oslice(@original), |u|::oslice(@receipt.prior), @mutable ui, @mutable args) && |u|::p_join(dir, "upgrade.args", @mutable path)
+        && blocks? |u|::write_file(|u|::pslice(@path), |u|::oslice(@args)) && |u|::p_set(@mutable at, "@") && |u|::p_append(@mutable at, |u|::pslice(@path));
+    ok && blocks? customize(repo, cli, disk, |u|::pslice(@ui)) && blocks? |stock|::install(repo, cli, |u|::pslice(@at), @receipt)
+}
+
+machine customize<'a>(
+    repo: @[u8],
+    cli: @[u8],
+    disk: @'a[u8],
+    ui: @'a[u8]
+) -> bool
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+{
+    let env: [@'a[u8]; 0] = [];
+    let av: [@'a[u8]; 6] = ["failure-fixture", disk, "4096", "33554432", "path:Tone", ui];
+    blocks? |u|::spawn_inherit(cli, @av[..], repo, @env[..]) == 0
+}
+
+// Keep the six base pairs from the stock disk, then submit just the
+// two changed references. Find the named entry independently of its
+// location among the triples.
+machine plan(
+    src: @[u8],
+    prior: @[u8],
+    ui: @mutable |u|::PathBuf,
+    args: @mutable |u|::OutBuf
+) -> bool {
+    let count: u64 = after(src, 0, 5);
+    let start: u64 = after(src, count, 1);
+    let notes: u64 = after(src, start, 9);
+    let end_notes: u64 = |u|::find_byte(src, notes, 10);
+    let colors: u64 = after(src, end_notes, 2);
+    let end_colors: u64 = |u|::find_byte(src, colors, 10);
+    let entries: u64 = after(src, end_colors, 1);
+    let valid: bool = count < start && start <= src.length && |u|::bytes_eq(@src[count..start], "6\n") && entries < src.length && locate(src, entries, ui, 64);
+    valid && |u|::o_append(args, @src[0..entries]) && |u|::o_append(args, "Omega UI\n") && |u|::o_append(args, @src[notes..end_notes]) && |u|::o_append(
+        args,
+        "\n"
+    ) && |stock|::previous(prior, "Omega UI", args) && |u|::o_append(args, "Tone\n") && |u|::o_append(args, @src[colors..end_colors]) && |u|::o_append(
+        args,
+        "\n"
+    ) && |stock|::previous(prior, "Tone", args)
+}
+
+machine after(
+    src: @[u8],
+    start: u64,
+    n: u64
+) -> u64
+    requires start <= src.length
+    ensures result <= src.length
+    terminates by n
+{
+    let end: u64 = |u|::find_byte(src, start, 10);
+    transition {
+        n == 0 -> (start),
+        end < src.length && n > 0 -> after(src, end + 1, n - 1),
+        _ -> (src.length)
+    }
+}
+machine locate(
+    src: @[u8],
+    i: u64,
+    ui: @mutable |u|::PathBuf,
+    fuel: u64
+) -> bool
+    requires i <= src.length
+    terminates by fuel
+{
+    let next: u64 = after(src, i, 1);
+    let end: u64 = |u|::find_byte(src, next, 10);
+    transition {
+        next < i || next >= src.length || fuel == 0 -> (false),
+        |u|::bytes_eq(@src[i..next], "Omega UI\n") -> |u|::p_set(ui, @src[next..end]),
+        _ -> locate(src, after(src, end, 2), ui, fuel - 1)
+    }
+}
