@@ -1,0 +1,163 @@
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use host/linux/channel.omg;
+use host/x11/state.omg as x;
+use windows/screen.omg;
+
+// Preserve the desktop's existing input codes. Chat and the path prompt
+// also receive a text event after a printable key. No global input hooks.
+machine event(
+    kind: u64,
+    key: u64,
+    raw: u64
+) -> |screen|::Event {
+    |screen|::Event { kind: kind, a: key, b: raw }
+}
+machine key(
+    symbol: u64
+) -> u64 {
+    transition {
+        symbol >= 97 && symbol <= 122 -> symbol - 32,
+        symbol >= 0xffbe && symbol <= 0xffc9 -> symbol - 0xffbe + 112,
+        symbol >= 0xffb0 && symbol <= 0xffb9 -> symbol - 0xffb0 + 48,
+        symbol == 0xffe1 || symbol == 0xffe2 -> 16,
+        symbol == 0xffe3 || symbol == 0xffe4 -> 17,
+        symbol == 0xff0d || symbol == 0xff8d -> 13,
+        _ ->
+            match symbol {
+                0xff08 -> 8,
+                0xff09 -> 9,
+                0xff1b -> 27,
+                0xff50 -> 36,
+                0xff51 -> 37,
+                0xff52 -> 38,
+                0xff53 -> 39,
+                0xff54 -> 40,
+                0xff55 -> 33,
+                0xff56 -> 34,
+                0xff57 -> 35,
+                0xff63 -> 45,
+                0xffff -> 46,
+                44 -> 188,
+                96 -> 192,
+                _ ->
+                    match symbol <= 126 {
+                        true -> symbol,
+                        _ -> 0
+                    }
+            }
+    }
+}
+machine keyboard(
+    c: @mutable |x|::Connection,
+    packet: @[u8; 32],
+    press: bool
+) -> |screen|::Event {
+    let code: u64 = packet[1] as u64;
+    let symbol: u64 = c.keys[code * 2] as u64;
+    let shifted: u64 = c.keys[code * 2 + 1] as u64;
+    let flags: u64 = packet[28] as u64;
+    let letter: bool = symbol >= 97 && symbol <= 122;
+    let upper: bool = (flags & 1 != 0) != (letter && flags & 2 != 0);
+    let text: u64 = match upper && shifted != 0 {
+        true -> shifted,
+        _ -> symbol
+    };
+    let value: u64 = key(symbol);
+    let repeat: bool = c.held[code];
+    c.held[code] = press;
+    c.text = match {
+        !press || flags & 12 != 0 -> 0,
+        text >= 32 && text <= 126 -> text,
+        value == 13 || value == 9 || value == 8 -> value,
+        _ -> 0
+    };
+    transition {
+        !press -> event(257, value, 0),
+        value == 115 && flags & 8 != 0 -> event(16, 0, 0),
+        _ ->
+            event(
+                256,
+                value,
+                match repeat {
+                    true -> 0x40000000,
+                    _ -> 0
+                }
+            )
+    }
+}
+public machine poll(
+    c: @mutable |x|::Connection
+) -> |screen|::Event
+    terminates?
+{
+    mutable packet: [u8; 32];
+    transition {
+        c.lost -> event(16, 0, 0),
+        c.text != 0 -> {
+            let text: u64 = c.text;
+            c.text = 0;
+            event(258, text, 0)
+        },
+        c.repaint -> {
+            c.repaint = false;
+            event(15, 0, 0)
+        },
+        _ -> {
+            let read: i32 = |channel|::event(c.fd, @mutable packet);
+            transition {
+                read == 0 -> event(0, 0, 0),
+                read < 0 -> {
+                    c.lost = true;
+                    event(16, 0, 0)
+                },
+                _ -> decode(c, @packet)
+            }
+        }
+    }
+}
+
+// Decode exactly one fixed-size X11 core event. The high bit is SendEvent,
+// set on WM_DELETE_WINDOW messages sent by the window manager.
+public machine decode(
+    c: @mutable |x|::Connection,
+    packet: @[u8; 32]
+) -> |screen|::Event {
+    let kind: u8 = packet[0] & 127;
+    let coordinate: u64 = |bytes|::load_u32_le(@packet[..], 24) as u64;
+    transition {
+        kind == 0 || kind == 17 -> {
+            c.lost = true;
+            event(16, 0, 0)
+        },
+        kind == 33 && packet[1] == 32 && |bytes|::load_u32_le(@packet[..], 4) == c.window && |bytes|::load_u32_le(@packet[..], 8) == c.protocols && |bytes|::load_u32_le(@packet[..], 12) == c.deletion ->
+            event(16, 0, 0),
+        kind == 22 -> {
+            c.width = |x|::short(@packet[..], 20) as i32;
+            c.height = |x|::short(@packet[..], 22) as i32;
+            event(5, 0, 0)
+        },
+        kind == 9 -> {
+            c.focus = true;
+            event(15, 0, 0)
+        },
+        kind == 10 -> {
+            c.focus = false;
+            c.buttons = false;
+            let keys: [bool; 256];
+            c.held = keys;
+            event(8, 0, 0)
+        },
+        kind == 12 -> event(15, 0, 0),
+        kind == 2 || kind == 3 -> keyboard(c, packet, kind == 2),
+        kind == 4 && packet[1] == 1 -> {
+            c.buttons = true;
+            event(513, 0, coordinate)
+        },
+        kind == 5 && packet[1] == 1 -> event(514, 0, coordinate),
+        kind == 4 && packet[1] == 3 -> event(516, 0, coordinate),
+        kind == 4 && packet[1] == 4 -> event(522, 0x00780000, coordinate),
+        kind == 4 && packet[1] == 5 -> event(522, 0xff880000, coordinate),
+        kind == 6 -> event(512, 0, coordinate),
+        _ -> event(1, 0, 0)
+    }
+}

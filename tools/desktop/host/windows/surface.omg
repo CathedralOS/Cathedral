@@ -1,0 +1,216 @@
+use {system}/families/windows/gui_host.omg as gui;
+use {omega}/language/core/authority/time_authority.omg as time;
+
+use windows/screen.omg;
+use windows/viewport.omg;
+use host/windows/placement.omg;
+use workspace/selection.omg;
+use host/windows/source.omg as picker;
+use host/surface.omg;
+use host/windows/window.omg as win;
+public boundary trait Clock {
+    machine milliseconds(
+    ) -> u64
+        reaches |time|::ClockObservation;
+    machine sleep(
+        milliseconds: u32
+    )
+        reaches |time|::ClockObservation + |time|::ExecutionDelay;
+}
+
+machine refresh(
+    window: @mutable |surface|::Window
+) {
+    let handle: u64 = window.handle;
+    mutable rect: |gui|::WindowsRectangle;
+    window.alive = handle != 0 && |gui|::WindowsGuiHost::is_window(handle);
+    window.captured = |win|::Messages::captured() == handle;
+    window.focused = |gui|::WindowsGuiHost::foreground_window() == handle;
+    match |gui|::WindowsGuiHost::client_rectangle(handle, @mutable rect) != 0 {
+        true -> {
+            window.width = rect.right;
+            window.height = rect.bottom;
+        },
+        _ -> {}
+    };
+}
+machine blit(
+    window: u64,
+    s: @|screen|::Screen,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    width: i32,
+    height: i32,
+    columns: i32,
+    rows: i32
+) {
+    let device: u64 = |gui|::WindowsGuiHost::get_dc(window);
+    let info: [i32; 11] = [40, columns, 0 -| rows, 2097153, 0, 0, 0, 0, 0, 0, 0];
+    // PatBlt BLACKNESS touches only the unused margins.
+    match width > w {
+        true -> {
+            _ = |win|::Display::black(device, 0, 0, x, height, 0x42);
+            _ = |win|::Display::black(device, x +| w, 0, width -| x -| w, height, 0x42);
+        },
+        false -> {}
+    };
+    match height > h {
+        true -> {
+            _ = |win|::Display::black(device, x, 0, w, y, 0x42);
+            _ = |win|::Display::black(device, x, y +| h, w, height -| y -| h, 0x42);
+        },
+        false -> {}
+    };
+    _ = |win|::Display::blit(device, x, y, w, h, 0, 0, columns, rows, @s.pixels, @info, 0, 0x00cc0020);
+    _ = |gui|::WindowsGuiHost::release_dc(window, device);
+}
+
+public WindowsSurface satisfies |surface|::Surface {
+    machine create(
+        window: @mutable |surface|::Window,
+        saved: bool,
+        chat: bool
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let title: @[u8] = match {
+            chat -> "Cathedral - Chat\x00",
+            saved -> "Cathedral - Native workspace (saved)\x00",
+            _ -> "Cathedral - Native workspace (temporary)\x00"
+        };
+        let class_name: @[u8] = "#32770\x00";
+        window.handle = match chat {
+            true -> |gui|::WindowsGuiHost::window_create_client(class_name, title, 0x10cf0000, 60, 60, 800, 600),
+            false -> {
+                let p: |placement|::Position = blocks? |placement|::initial();
+                window.position = p;
+                let style: u32 = match p.maximized {
+                    true -> 0x11cf0000,
+                    _ -> 0x10cf0000
+                };
+                |gui|::WindowsGuiHost::window_create(class_name, title, style, p.x, p.y, p.width, p.height)
+            }
+        };
+        refresh(window);
+        window.alive
+    }
+    machine destroy(
+        window: @mutable |surface|::Window,
+        remember: bool
+    )
+        blocks?
+    {
+        match window.alive {
+            true -> {
+                _ = |gui|::WindowsGuiHost::window_destroy(window.handle);
+            },
+            _ -> {}
+        };
+        match remember {
+            true -> {
+                blocks? |placement|::save(window.position);
+            },
+            _ -> {}
+        };
+        window.alive = false;
+    }
+    machine poll(
+        window: @mutable |surface|::Window
+    ) -> |screen|::Event
+        terminates?
+    {
+        mutable message: |gui|::WindowsMessage;
+        let received: bool = |win|::receive(window.handle, @mutable message);
+        refresh(window);
+        let kind: u64 = |gui|::windows_message_kind(@message);
+        let key: u64 = |gui|::windows_message_word_parameter(@message);
+        // The dialog procedure can translate a title bar click into IDCANCEL.
+        let cancel: bool = |gui|::windows_message_window(@message) == window.handle && kind == 0x0111 && (key & 0xffff) == 2;
+        transition {
+            !received -> {
+                |placement|::observe(window.handle, @mutable window.position);
+                |screen|::Event { kind: 0, a: 0, b: 0 }
+            },
+            cancel || kind == 16 || kind == 18 || (kind == 274 && key & 0xfff0 == 0xf060) || (kind == 260 && key == 115) ->
+                |screen|::Event { kind: 16, a: 0, b: 0 },
+            _ -> |screen|::Event { kind: kind, a: key, b: message.words[3] }
+        }
+    }
+    machine paint(
+        window: @mutable |surface|::Window,
+        s: @|screen|::Screen,
+        frame: |viewport|::Frame
+    )
+        requires frame.width <= 32767
+            && frame.height <= 32767
+            && frame.left <= 32767
+            && frame.top <= 32767
+            && frame.source.width <= 4096
+            && frame.source.height <= 4136
+        terminates?
+    {
+        blit(
+            window.handle,
+            s,
+            frame.left as i32,
+            frame.top as i32,
+            frame.width as i32,
+            frame.height as i32,
+            window.width,
+            window.height,
+            frame.source.width as i32,
+            frame.source.height as i32
+        )
+    }
+    machine capture(
+        window: @mutable |surface|::Window,
+        hold: bool
+    ) {
+        match hold {
+            true -> {
+                _ = |win|::Messages::capture(window.handle);
+            },
+            _ -> {
+                _ = |win|::Messages::release();
+            }
+        };
+    }
+    machine browse(
+        window: @mutable |surface|::Window,
+        path: @mutable |selection|::Path
+    ) -> |selection|::Outcome
+        blocks?
+        terminates?
+    {
+        blocks? |picker|::browse(window.handle, path)
+    }
+    machine notice(
+        window: @mutable |surface|::Window,
+        text: @[u8],
+        confirm: bool
+    ) -> bool
+        blocks?
+        terminates?
+    {
+        let flags: u32 = match confirm {
+            true -> 0x131,
+            _ -> 0x40
+        };
+        (blocks? |win|::notice(window.handle, text, flags)) == 1
+    }
+    machine paint_pending(
+        window: @mutable |surface|::Window
+    ) {
+        |win|::paint_pending(window.handle)
+    }
+    machine wait() {
+        Clock::sleep(8)
+    }
+    machine now(
+    ) -> u64 {
+        Clock::milliseconds()
+    }
+}

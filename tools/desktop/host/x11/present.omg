@@ -1,0 +1,132 @@
+use host/linux/channel.omg;
+use host/x11/state.omg as x;
+use windows/screen.omg;
+use windows/viewport.omg;
+
+// PutImage is limited by the server's maximum request length. 32K words
+// (including the six-word header) fit the negotiated minimum. The host and
+// guest agree on BGRX. Only the viewport is resampled, bars stay black.
+public machine show(
+    c: @mutable |x|::Connection,
+    s: @|screen|::Screen,
+    f: |viewport|::Frame
+)
+    terminates?
+{
+    mutable packet: [u8; 131072];
+    transition !c.lost && c.width > 0 && c.height > 0 && c.width <= 32762 && c.height <= 32767 && f.width > 0 && f.height > 0 && f.source.width <= 4096
+            && f.source.height <= 4136 {
+        true -> {
+            packet[0] = 72;
+            packet[1] = 2;
+            packet[21] = 24;
+            |x|::word(@mutable packet[..], 4, c.window);
+            |x|::word(@mutable packet[..], 8, c.gc);
+            let width: u64 = c.width as u64;
+            let height: u64 = c.height as u64;
+            let ok: bool = tile(c.fd, s, f, width, height, 0, @mutable packet);
+            c.lost = !ok;
+        },
+        _ -> {}
+    }
+}
+machine tile(
+    fd: i64,
+    s: @|screen|::Screen,
+    f: |viewport|::Frame,
+    width: u64,
+    height: u64,
+    top: u64,
+    packet: @mutable [u8; 131072]
+) -> bool
+    requires width > 0 && width <= 32762 && height <= 32767 && f.width > 0 && f.height > 0
+    terminates?
+{
+    transition top < height {
+        true -> {
+            let limit: u64 = 32762 / width;
+            let rows: u64 = match limit < height - top {
+                true -> limit,
+                _ -> height - top
+            };
+            let count: u64 = width *| rows;
+            transition rows > 0 && rows <= 32767 && count <= 32762 {
+                true -> {
+                    |x|::half(@mutable packet[..], 2, count + 6);
+                    |x|::half(@mutable packet[..], 12, width);
+                    |x|::half(@mutable packet[..], 14, rows);
+                    |x|::half(@mutable packet[..], 18, top);
+                    // The usual desktop matches the client pixel for pixel.
+                    let direct: bool = f.left == 0 && f.top == 0 && width == f.width && height == f.height && width == f.source.width && height == f.source.height;
+                    let sent: bool = match direct {
+                        true -> |channel|::send(fd, @packet[..24]) && |channel|::pixels(fd, @s.pixels, top *| width, count),
+                        _ -> {
+                            line(s, f, width, top, 0, rows, @mutable packet[..]);
+                            let length: u64 = 24 + count * 4;
+                            length <= 131072 && |channel|::send(fd, @packet[..length])
+                        }
+                    };
+                    transition sent {
+                        true -> tile(fd, s, f, width, height, top + rows, packet),
+                        _ -> false
+                    }
+                },
+                _ -> false
+            }
+        },
+        _ -> true
+    }
+}
+machine line(
+    s: @|screen|::Screen,
+    f: |viewport|::Frame,
+    width: u64,
+    top: u64,
+    row: u64,
+    rows: u64,
+    packet: @mutable [u8]
+)
+    requires f.width > 0 && f.height > 0
+    terminates?
+{
+    transition row < rows {
+        true -> {
+            let y: u64 = top +| row;
+            let source: u64 = match y >= f.top && y - f.top < f.height {
+                true -> (((y - f.top) *| f.source.height) / f.height) *| f.source.width,
+                _ -> 9601024
+            };
+            pixel(s, f, width, source, 0, 24 +| row *| width *| 4, packet);
+            line(s, f, width, top, row + 1, rows, packet)
+        },
+        _ -> {}
+    }
+}
+machine pixel(
+    s: @|screen|::Screen,
+    f: |viewport|::Frame,
+    width: u64,
+    source: u64,
+    column: u64,
+    offset: u64,
+    packet: @mutable [u8]
+)
+    requires f.width > 0
+    terminates?
+{
+    transition column < width && offset <= 131068 && offset + 4 <= packet.length {
+        true -> {
+            let index: u64 = match column >= f.left && column - f.left < f.width {
+                true -> source +| ((column - f.left) *| f.source.width) / f.width,
+                _ -> 9601024
+            };
+            let color: u32 = match index < 9601024 {
+                true -> s.pixels[index],
+                _ -> 0
+            };
+            |x|::word(packet, offset, color);
+            pixel(s, f, width, source, column + 1, offset + 4, packet)
+        },
+        _ -> {}
+    }
+}

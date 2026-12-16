@@ -1,0 +1,296 @@
+use {system}/calling.omg as abi;
+use {system}/families/posix/byte_view_calling.omg as views;
+use {omega}/language/core/authority/presentation_authority.omg as gui;
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/authority/time_authority.omg as time;
+
+// Only local Unix display sockets. X11 transport never opens an Internet
+// connection or forwards display credentials to a child.
+public boundary trait Socket: |abi|::Calling<|views|::LinuxX86ByteViewCalling> {
+    machine create(
+        family: i32,
+        kind: i32,
+        protocol: i32
+    ) -> i64
+        reaches |gui|::WindowManagement;
+    machine connect(
+        fd: i64,
+        path: @[u8; 110],
+        length: u32
+    ) -> i64
+        reaches |gui|::WindowManagement;
+    machine send(
+        fd: i64,
+        data: @[u8],
+        flags: u32,
+        destination: u64,
+        size: u64
+    ) -> i64
+        requires destination == 0 && size == 0
+        reaches |gui|::SurfacePresentation;
+    machine send_words(
+        fd: i64,
+        src: u64,
+        length: u64,
+        flags: u32,
+        destination: u64,
+        size: u64
+    ) -> i64
+        requires length <= 131048 && flags == 0x4000 && destination == 0 && size == 0
+        reaches |gui|::SurfacePresentation;
+    machine receive(
+        fd: i64,
+        data: @mutable [u8],
+        flags: u32,
+        source: u64,
+        size: u64
+    ) -> i64
+        requires source == 0 && size == 0
+        reaches |gui|::WindowEventObservation;
+    machine open(
+        path: @[u8; 4096],
+        flags: i32,
+        mode: i32
+    ) -> i64
+        reaches |fs|::FilesystemContentRead;
+    machine read(
+        fd: i64,
+        data: @mutable [u8]
+    ) -> i64
+        reaches |fs|::FilesystemContentRead;
+    machine close(
+        fd: i64
+    ) -> i64
+        reaches none;
+    machine clock(
+        id: i32,
+        value: @mutable [u64; 2]
+    ) -> i64
+        reaches |time|::ClockObservation;
+    machine sleep(
+        duration: @[u64; 2],
+        left: u64
+    ) -> i64
+        requires left == 0
+        reaches |time|::ExecutionDelay;
+}
+// Like the system argument reader, use procfs so a standalone Linux
+// image can keep its compiler-owned stack. Only copy the named field.
+public machine environment(
+    name: @[u8],
+    destination: @mutable [u8; 4096]
+) -> u64
+    terminates?
+{
+    mutable path: [u8; 4096];
+    put(@mutable path[..], 0, "/proc/self/environ\x00");
+    let file: i64 = Socket::open(@path, 0x80000, 0);
+    transition file >= 0 {
+        true -> {
+            mutable stream: [u8; 2097152];
+            let used: u64 = load(file, @mutable stream[..], 0);
+            _ = Socket::close(file);
+            transition used <= 2097152 {
+                true -> find(@stream[..used], name, destination),
+                _ -> 0
+            }
+        },
+        _ -> 0
+    }
+    machine load(
+        file: i64,
+        room: @mutable [u8],
+        used: u64
+    ) -> u64
+        terminates?
+    {
+        let count: i64 = Socket::read(file, room);
+        transition {
+            count == -4 -> load(file, room, used),
+            count > 0 && count as u64 <= room.length -> load(file, @mutable room[count as u64..], used +| count as u64),
+            _ -> used
+        }
+    }
+    machine find(
+        data: @[u8],
+        name: @[u8],
+        out: @mutable [u8; 4096]
+    ) -> u64
+        terminates?
+    {
+        let end: u64 = boundary_at(data, 0);
+        transition {
+            end >= data.length -> 0,
+            end >= name.length && @data [..name.length] == name -> {
+                let size: u64 = end - name.length;
+                match size < 4096 {
+                    true -> {
+                        put(@mutable out[..], 0, @data [name.length..end]);
+                        out[size] = 0;
+                        size
+                    },
+                    _ -> 4096
+                }
+            },
+            _ -> find(@data [end + 1..], name, out)
+        }
+    }
+    machine boundary_at(
+        data: @[u8],
+        i: u64
+    ) -> u64
+        terminates?
+    {
+        transition i < data.length && data [i] != 0 {
+            true -> boundary_at(data, i + 1),
+            _ -> i
+        }
+    }
+}
+public machine connect(
+    display: @[u8]
+) -> i64
+    terminates?
+{
+    let fd: i64 = Socket::create(1, 0x80001, 0);
+    transition fd >= 0 && display.length > 0 && display.length <= 5 {
+        true -> {
+            mutable path: [u8; 110];
+            path[0] = 1;
+            put(@mutable path[..], 2, "/tmp/.X11-unix/X");
+            put(@mutable path[..], 18, display);
+            let count: u32 = (19 + display.length) as u32;
+            match Socket::connect(fd, @path, count) == 0 {
+                true -> fd,
+                _ -> {
+                    path[2] = 0;
+                    put(@mutable path[..], 3, "/tmp/.X11-unix/X");
+                    put(@mutable path[..], 19, display);
+                    match Socket::connect(fd, @path, count) == 0 {
+                        true -> fd,
+                        _ -> {
+                            _ = Socket::close(fd);
+                            -1
+                        }
+                    }
+                }
+            }
+        },
+        _ -> -1
+    }
+}
+public machine put(
+    destination: @mutable [u8],
+    offset: u64,
+    data: @[u8]
+)
+    terminates?
+{
+    transition data.length > 0 && offset < destination.length {
+        true -> {
+            destination[offset] = data [0];
+            put(destination, offset + 1, @data [1..])
+        },
+        _ -> {}
+    }
+}
+public machine send(
+    fd: i64,
+    data: @[u8]
+) -> bool
+    terminates?
+{
+    transition data.length > 0 {
+        true -> {
+            let count: i64 = Socket::send(fd, data, 0x4000, 0, 0);
+            match {
+                count == -4 -> send(fd, data),
+                count > 0 && count as u64 <= data.length -> send(fd, @data [count as u64..]),
+                _ -> false
+            }
+        },
+        _ -> true
+    }
+}
+public machine read(
+    fd: i64,
+    data: @mutable [u8]
+) -> bool
+    terminates?
+{
+    transition data.length > 0 {
+        true -> {
+            let count: i64 = Socket::receive(fd, data, 0, 0, 0);
+            match {
+                count == -4 -> read(fd, data),
+                count > 0 && count as u64 <= data.length -> read(fd, @mutable data [count as u64..]),
+                _ -> false
+            }
+        },
+        _ -> true
+    }
+}
+public machine event(
+    fd: i64,
+    packet: @mutable [u8; 32]
+) -> i32
+    terminates?
+{
+    let count: i64 = Socket::receive(fd, @mutable packet[..], 64, 0, 0);
+    transition {
+        count == -11 || count == -4 -> 0,
+        count > 0 && count <= 32 && read(fd, @mutable packet[count as u64..]) -> 1,
+        _ -> -1
+    }
+}
+public machine now(
+) -> u64 {
+    mutable stamp: [u64; 2];
+    _ = Socket::clock(1, @mutable stamp);
+    stamp[0] *| 1000 +| stamp[1] / 1000000
+}
+public machine wait() {
+    let delay: [u64; 2] = [0, 8000000];
+    _ = Socket::sleep(@delay, 0);
+}
+
+// Borrow a contiguous tile of the desktop framebuffer until send returns.
+// The syscall takes bytes. Keep the full array live across short writes,
+// including a short write ending midway through a pixel.
+public machine pixels(
+    fd: i64,
+    words: @[u32; 9601024],
+    start: u64,
+    count: u64
+) -> bool
+    terminates?
+{
+    transition start < 9601024 && count <= 32762 && start + count <= 9601024 {
+        true -> transfer(fd, words, start, count, 0),
+        _ -> false
+    }
+    machine transfer(
+        fd: i64,
+        words: @[u32; 9601024],
+        start: u64,
+        count: u64,
+        done: u64
+    ) -> bool
+        requires start < 9601024 && count <= 32762 && start + count <= 9601024
+        terminates?
+    {
+        let size: u64 = count * 4;
+        transition done < size {
+            true -> {
+                let base: u64 = address_of(@words[start]) as u64;
+                let sent: i64 = Socket::send_words(fd, base +| done, size - done, 0x4000, 0, 0);
+                transition {
+                    sent == -4 -> transfer(fd, words, start, count, done),
+                    sent > 0 && sent as u64 <= size - done -> transfer(fd, words, start, count, done + sent as u64),
+                    _ -> false
+                }
+            },
+            _ -> true
+        }
+    }
+}

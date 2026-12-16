@@ -1,0 +1,171 @@
+use host/pages.omg;
+use workspace/workspace.omg;
+// XPRESS buffer mode. Each direction owns a private heap, so retiring a
+// branch releases its entire hidden tail without rehydrating every page.
+public boundary trait Memory {
+    machine heap(
+        options: u32,
+        initial: u64,
+        maximum: u64
+    ) -> u64
+        reaches none;
+    machine allocate(
+        heap: u64,
+        flags: u32,
+        size: u64
+    ) -> u64
+        reaches none;
+    machine release(
+        heap: u64,
+        flags: u32,
+        address: u64
+    ) -> i32
+        reaches none;
+    machine destroy(
+        heap: u64
+    ) -> i32
+        reaches none;
+    machine compressor(
+        algorithm: u32,
+        callbacks: u64,
+        handle: @mutable u64
+    ) -> i32
+        reaches none;
+    machine pack(
+        handle: u64,
+        source: @|workspace|::Session,
+        length: u64,
+        address: u64,
+        capacity: u64,
+        written: @mutable u64
+    ) -> i32
+        reaches none;
+    machine close_writer(
+        handle: u64
+    ) -> i32
+        reaches none;
+    machine decompressor(
+        algorithm: u32,
+        callbacks: u64,
+        handle: @mutable u64
+    ) -> i32
+        reaches none;
+    machine unpack(
+        handle: u64,
+        address: u64,
+        length: u64,
+        destination: @mutable |workspace|::Session,
+        capacity: u64,
+        written: @mutable u64
+    ) -> i32
+        reaches none;
+    machine close_reader(
+        handle: u64
+    ) -> i32
+        reaches none;
+}
+
+public WindowsPages satisfies |pages|::Pages {
+    machine clear(
+        stack: @mutable |pages|::Stack
+    )
+        reaches none
+    {
+        match stack.handle != 0 {
+            true -> {
+                _ = Memory::destroy(stack.handle);
+            },
+            false -> {}
+        };
+        let empty: |pages|::Stack;
+        $stack = empty;
+    }
+    machine push(
+        stack: @mutable |pages|::Stack,
+        w: @mutable |workspace|::Session,
+        dirty: bool
+    ) -> bool
+        reaches none
+    {
+        match stack.handle == 0 {
+            true -> {
+                stack.handle = Memory::heap(0, 0, 0);
+            },
+            false -> {}
+        };
+        mutable handle: u64;
+        transition stack.handle != 0 && Memory::compressor(3, 0, @mutable handle) != 0 {
+            true -> {
+                w.link = stack.top;
+                let length: u64 = size_of::<|workspace|::Session>();
+                mutable capacity: u64;
+                _ = Memory::pack(handle, w, length, 0, 0, @mutable capacity);
+                let address: u64 = match capacity > 0 {
+                    true -> Memory::allocate(stack.handle, 0, capacity),
+                    false -> 0
+                };
+                mutable written: u64;
+                let ok: bool = address != 0 && Memory::pack(handle, w, length, address, capacity, @mutable written) != 0;
+                _ = Memory::close_writer(handle);
+                transition {
+                    ok -> {
+                        stack.top = |workspace|::Page {
+                            address: address,
+                            length: written,
+                            pending: dirty || stack.top.pending
+                        };
+                        true
+                    },
+                    address != 0 -> {
+                        _ = Memory::release(stack.handle, 0, address);
+                        false
+                    },
+                    _ -> (false)
+                }
+            },
+            false -> (false)
+        }
+    }
+    machine pop(
+        stack: @mutable |pages|::Stack,
+        destination: @mutable |workspace|::Session
+    ) -> bool
+        reaches none
+    {
+        let page: |workspace|::Page = stack.top;
+        mutable handle: u64;
+        transition page.address != 0 && Memory::decompressor(3, 0, @mutable handle) != 0 {
+            true -> {
+                let capacity: u64 = size_of::<|workspace|::Session>();
+                mutable written: u64;
+                let ok: bool = Memory::unpack(handle, page.address, page.length, destination, capacity, @mutable written) != 0;
+                _ = Memory::close_reader(handle);
+                transition ok && written == capacity {
+                    true -> {
+                        retire(stack, destination.link);
+                        true
+                    },
+                    false -> (false)
+                }
+            },
+            false -> (false)
+        }
+    }
+    machine drop_top(
+        stack: @mutable |pages|::Stack,
+        previous: |workspace|::Page
+    )
+        reaches none
+    {
+        retire(stack, previous)
+    }
+}
+machine retire(
+    stack: @mutable |pages|::Stack,
+    previous: |workspace|::Page
+)
+    reaches none
+{
+    _ = Memory::release(stack.handle, 0, stack.top.address);
+    stack.top = previous;
+}

@@ -1,0 +1,88 @@
+use {system}/calling.omg as abi;
+use {system}/families/posix/byte_view_calling.omg as views;
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use {omega}/language/core/authority/process_authority.omg as process;
+use {system}/arguments.omg as args;
+use workspace/selection.omg;
+public boundary trait Input: |abi|::Calling<|views|::LinuxX86ByteViewCalling> {
+    machine open(
+        path: @[u8; 4096],
+        flags: i32,
+        mode: i32
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentRead;
+}
+machine standard(
+    p: @mutable |selection|::Path
+) {
+    let name: [u8; 18] = "build/preview.cxe\x00";
+    copy(p, @name, 18);
+    p.valid = true;
+    p.named = false;
+    machine copy(
+        p: @mutable |selection|::Path,
+        name: @[u8; 18],
+        remaining: u64
+    )
+        requires remaining <= 18
+        terminates by remaining
+    {
+        transition remaining > 0 {
+            true -> {
+                p.bytes[remaining - 1] = name[remaining - 1];
+                copy(p, name, remaining - 1)
+            },
+            _ -> {}
+        }
+    }
+}
+machine argument(
+    p: @mutable |selection|::Path,
+    explicit: bool
+)
+    reaches |process|::ProcessArguments
+{
+    transition explicit {
+        true -> {
+            transition |args|::ProcessArgumentReader::read_argument(2, @mutable p.bytes[..]) {
+                |args|::ArgumentRead::End -> standard(p),
+                |args|::ArgumentRead::Ok { length } -> {
+                    p.named = true;
+                    p.valid = length > 0 && length < 4096;
+                    match length < 4096 {
+                        true -> {
+                            p.bytes[length] = 0;
+                        },
+                        _ -> {}
+                    };
+                },
+                _ -> {
+                    p.valid = false;
+                    p.named = true;
+                }
+            }
+        },
+        _ -> standard(p)
+    }
+}
+public LinuxSource satisfies |selection|::Source {
+    machine choose(
+        p: @mutable |selection|::Path,
+        explicit: bool
+    )
+        reaches |process|::ProcessArguments
+    {
+        argument(p, explicit)
+    }
+    machine open(
+        p: @|selection|::Path
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        // O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK.
+        blocks? Input::open(@p.bytes, 0xa0800, 0)
+    }
+}

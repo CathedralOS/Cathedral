@@ -1,0 +1,144 @@
+// Synchronous host UI. No guest events run between the review and decision.
+// A dismissed prompt, lost connection or empty path can never grant consent.
+use host/x11/state.omg as x;
+use host/x11/events.omg;
+use host/x11/present.omg;
+use host/linux/channel.omg;
+use workspace/selection.omg;
+use windows/screen.omg;
+use windows/viewport.omg;
+use apps/ink.omg;
+
+data Prompt {
+    entry: bool;
+    confirm: bool;
+    input: [u8; 4096];
+    length: u64;
+}
+public machine notice(
+    c: @mutable |x|::Connection,
+    text: @[u8],
+    confirm: bool
+) -> bool
+    terminates?
+{
+    mutable p: Prompt;
+    p.confirm = confirm;
+    run(c, @mutable p, text)
+}
+public machine browse(
+    c: @mutable |x|::Connection,
+    path: @mutable |selection|::Path
+) -> |selection|::Outcome
+    terminates?
+{
+    mutable p: Prompt;
+    p.entry = true;
+    transition run(c, @mutable p, "Enter a local path to a Cathedral executable.") && p.length > 0 && p.length < 4096 {
+        true -> {
+            p.input[p.length] = 0;
+            path.bytes = p.input;
+            path.named = true;
+            path.valid = true;
+            |selection|::Outcome::Selected
+        },
+        _ -> |selection|::Outcome::Cancel
+    }
+}
+machine run(
+    c: @mutable |x|::Connection,
+    p: @mutable Prompt,
+    text: @[u8]
+) -> bool
+    terminates?
+{
+    mutable s: |screen|::Screen;
+    s.size = |viewport|::baseline();
+    s.area.width = 800;
+    s.area.height = 600;
+    c.text = 0;
+    let accepted: bool = interact(c, p, text, @mutable s, true);
+    c.text = 0;
+    c.buttons = false;
+    c.repaint = true;
+    accepted
+}
+machine interact(
+    c: @mutable |x|::Connection,
+    p: @mutable Prompt,
+    text: @[u8],
+    s: @mutable |screen|::Screen,
+    dirty: bool
+) -> bool
+    terminates?
+{
+    match dirty && !c.lost {
+        true -> {
+            draw(s, p, text);
+            let frame: |viewport|::Frame = |viewport|::fit(c.width, c.height, |viewport|::baseline());
+            |present|::show(c, s, frame);
+        },
+        _ -> {}
+    };
+    let item: |screen|::Event = |events|::poll(c);
+    let press: bool = item.kind == 256 && c.focus;
+    transition {
+        item.kind == 16 || (press && item.a == 27) -> false,
+        p.confirm && press && (item.a == 78 || item.a == 89) -> item.a == 89 && item.b == 0,
+        !p.confirm && press && item.a == 13 -> p.entry && p.length > 0,
+        p.entry && item.kind == 258 && c.focus && item.a == 8 && p.length > 0 -> {
+            p.length = p.length - 1;
+            interact(c, p, text, s, true)
+        },
+        p.entry && item.kind == 258 && c.focus && item.a >= 32 && item.a < 127 && p.length < 4095 -> {
+            p.input[p.length] = item.a as u8;
+            p.length = p.length + 1;
+            interact(c, p, text, s, true)
+        },
+        _ -> {
+            match item.kind == 0 {
+                true -> |channel|::wait(),
+                _ -> {}
+            };
+            interact(c, p, text, s, item.kind == 15 || item.kind == 5)
+        }
+    }
+}
+machine draw(
+    s: @mutable |screen|::Screen,
+    p: @Prompt,
+    text: @[u8]
+)
+    terminates?
+{
+    |screen|::fill(s, 0, 0, 800, 600, 0x142037);
+    |screen|::fill(s, 64, 182, 672, 236, 0x22334d);
+    |screen|::fill(s, 64, 182, 672, 3, 0x6fdbce);
+    |ink|::text(s, 88, 208, "CATHEDRAL    /    HOST", 0x85eee0);
+    match text.length > 76 {
+        true -> {
+            |ink|::text(s, 88, 250, @text[..76], 0xffffff);
+            |ink|::text(s, 88, 272, @text[76..], 0xffffff);
+        },
+        _ -> |ink|::text(s, 88, 250, text, 0xffffff)
+    };
+    match p.entry && p.length <= 4095 {
+        true -> {
+            |screen|::fill(s, 88, 306, 624, 36, 0x0c1728);
+            let start: u64 = match p.length > 74 {
+                true -> p.length - 74,
+                _ -> 0
+            };
+
+            |ink|::text(s, 100, 316, @p.input[start..p.length], 0xffffff);
+            |ink|::text(s, 100 +| (p.length - start) *| 8, 316, "_", 0x85eee0);
+        },
+        _ -> {}
+    };
+    let hint: @[u8] = match {
+        p.confirm -> "[Y] Confirm      [N] Cancel",
+        p.entry -> "[Enter] Open      [Esc] Cancel",
+        _ -> "[Enter] Dismiss"
+    };
+    |ink|::text(s, 88, 370, hint, 0x85eee0);
+}

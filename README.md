@@ -82,16 +82,16 @@ One technique here shares ground with [Theseus](https://www.theseus-os.com/): a 
 
 ### Run Cathedral
 
-Choose **QEMU** or **Windows** in **Run and Debug** and press **F5**.
+Choose **QEMU** or **CINE** in **Run and Debug** and press **F5**.
 VS Code asks which install to use on each run. **Fresh install** is the
 default and leaves your saved data alone.
 
 | Target | Fresh install | Saved install |
 | --- | --- | --- |
 | QEMU | Boot the full OS on a disposable guest disk. | Keep guest changes in `build/boot-harness-rs/cathedral-storage.raw`. |
-| [Windows](wiki/tools/desktop/overview.md) | Open a temporary native workspace. | Keep users, apps and files in `build/native-workspace.bin`. |
+| [CINE](wiki/tools/desktop/overview.md) | Open a temporary workspace on Windows or Linux x86-64. | Keep users, apps and files in `build/native-workspace.bin`. |
 
-For quick app and UX changes, choose **Windows**. Click **New User**, then **User 1**. The desktop starts idle.
+For quick app and UX changes, choose **CINE**. Click **New User**, then **User 1**. The desktop starts idle.
 Click an icon to open an app. The four-square grid refreshes the local
 catalogue. **F10** opens Notes and **F1** saves. Click the folder or
 press **Ctrl+E** for Files, where Applications lists the app names.
@@ -99,7 +99,7 @@ Click the centered sparkle field or press **Ctrl+Space** for
 [Ask](wiki/tools/desktop/operations.md). Try `open files`, press Enter
 to review, then Enter again to approve. You can
 [move, resize, snap and stack windows](wiki/tools/desktop/overview.md#work-with-several-windows).
-With LLVM installed, Windows F5 stages the same [six desktop executables](wiki/tools/desktop/stock.md)
+With LLVM installed, CINE stages the same [six desktop executables](wiki/tools/desktop/stock.md)
 as a fresh interactive guest disk. Chooser runs the user picker and the
 bar in each Matrix, Background paints the wallpaper, and Notes and Colors
 open from the bar. New profiles get [Files and Folio](wiki/tools/desktop/utilities.md#edit-a-workspace-document).
@@ -111,24 +111,24 @@ the linked tools.
 On QEMU open **Apps** and press **F** for [Files](wiki/architecture/distribution/workspace.md#files-and-named-documents-in-the-installed-matrix).
 Choose **Documents** with **Left**. Press **F2** to create a named document.
 The current Matrix's bar reviews creation, opening in Folio and saving.
-The guest currently offers a single folder. Windows also supports subfolders
+The guest currently offers a single folder. CINE also supports subfolders
 and choosing another editor such as [Jot](wiki/architecture/distribution/apps/notes.md#jot).
 
 On either target, open two apps, click the four-square grid and press
 **T** to tile them. Click inside a pane to type there. Open the grid and
 press **S** to return to a single view. You can also use the two layout
-icons when the grid has room. Saved Windows workspaces remember the arrangement.
+icons when the grid has room. Saved CINE workspaces remember the arrangement.
 
 Click the blue frame with a purple inset to enter **Nested** above the
 parent's bar. Click the same icon on the new bar to go another level deeper.
-Each bar controls its own Matrix. On Windows, Nested opens in a movable,
+Each bar controls its own Matrix. In CINE, Nested opens in a movable,
 resizable window. **Ctrl+F11** toggles maximize. F11 enters a child, F7
 returns to the parent and F8 closes the current subtree. F6 opens the
 inspector. Keep launching Nested to go deeper: the host parks earlier
 windows in memory. Only the first three levels persist across restarts.
-Drag an edge or maximize to give the Matrices more space. The window
+Drag an edge or maximize to give the Matrices more space. On Windows the window
 remembers its size and position. For a [fixed desktop size](wiki/tools/desktop/overview.md#resize-the-desktop)
-append `--size=1920x1080` to the Windows command.
+append `--size=1920x1080` to the CINE command.
 To [install an independent Cathedral app](wiki/tools/desktop/overview.md#install-a-cathedral-app),
 click the grid and then **+** or press **Insert** in the active Matrix,
 then choose a trusted x86-64 [Cathedral executable (`.cxe`)](wiki/tools/packaging/programs.md#build-a-cathedral-executable).
@@ -140,11 +140,11 @@ Try [Folio](wiki/architecture/distribution/apps/folio.md#folio) to write and
 reopen private text files. Its normal build includes the launcher's
 [title and icon](wiki/tools/packaging/programs.md#app-title-and-icon).
 A draft prompts on close. Saving to private storage clears that prompt.
-On Windows you can [open a saved note as a copy](wiki/tools/desktop/utilities.md#open-a-copy)
+In CINE you can [open a saved note as a copy](wiki/tools/desktop/utilities.md#open-a-copy)
 in Folio or ask to `open folio`. Right-click the closed app's icon to
 [review an update](wiki/tools/desktop/overview.md#update-an-installed-cxe).
 
-In the inspector F8 opens a Windows file picker. F7 reloads the selected
+In the inspector F8 opens a file picker on Windows or a path prompt on Linux. F7 reloads the selected
 file or reads `build/preview.cxe` if you haven't chosen one. For older
 builds it tries `.cth` then `.elf` only when the preceding file is missing.
 F5 starts an
@@ -156,7 +156,16 @@ For a full kernel run, [try the app in QEMU](wiki/tools/boot/harness.md#try-an-i
 Use a current Omega compiler and matching library. On Windows the launch
 terminal looks in `build/omega-compiler/release` before PATH and also looks
 for QEMU in `Program Files\qemu`. See the [launch guide](wiki/tools/boot/harness.md#vs-code-launches)
-for prerequisites and disk locations. To open a fresh desktop on Linux:
+for prerequisites and disk locations. For CINE on Linux x86-64, use a local 24-bit X11 or XWayland display.
+The direct build uses the linked apps. Run from the repository root.
+
+```sh
+omega build --target linux_x86_64 --build-dir build/host/desktop tools/desktop/build.omg
+build/host/desktop/omega-program
+```
+
+Append `--saved` for persistence or `--check` for headless checks.
+For a fresh full OS boot on Linux, run the following commands.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg

@@ -1,0 +1,258 @@
+use {omega}/language/core/authority/filesystem_authority.omg as fs;
+use host/files.omg;
+public boundary trait Disk {
+    machine open(
+        path: @[u8; 27],
+        access: u32,
+        sharing: u32,
+        security: u64,
+        disposition: u32,
+        flags: u32,
+        template: u64
+    ) -> i64
+        requires security == 0 && template == 0 && sharing == 0
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation
+        blocks?;
+    machine length(
+        file: i64,
+        size: @mutable i64
+    ) -> i32
+        reaches |fs|::FilesystemMetadataQuery
+        blocks?;
+    machine seek(
+        file: i64,
+        distance: i64,
+        at: @mutable i64,
+        origin: u32
+    ) -> i32
+        requires origin == 0 && distance >= 0 && distance <= 153657344
+        reaches |fs|::FilesystemMetadataQuery
+        blocks?;
+    machine read(
+        file: i64,
+        bytes: @mutable [u8; 20480],
+        count: u32,
+        done: @mutable u32,
+        async_ptr: u64
+    ) -> i32
+        requires count == 20480 && async_ptr == 0
+        reaches |fs|::FilesystemContentRead
+        blocks?;
+    machine write(
+        file: i64,
+        bytes: @[u8; 20480],
+        count: u32,
+        done: @mutable u32,
+        async_ptr: u64
+    ) -> i32
+        requires count == 20480 && async_ptr == 0
+        reaches |fs|::FilesystemContentWrite
+        blocks?;
+    machine read_program(
+        file: i64,
+        bytes: @mutable [u8; 2097152],
+        count: u32,
+        done: @mutable u32,
+        async_ptr: u64
+    ) -> i32
+        requires count <= 2097152 && async_ptr == 0
+        reaches |fs|::FilesystemContentRead
+        blocks?;
+    machine write_program(
+        file: i64,
+        bytes: @[u8; 2097152],
+        count: u32,
+        done: @mutable u32,
+        async_ptr: u64
+    ) -> i32
+        requires count <= 2097152 && async_ptr == 0
+        reaches |fs|::FilesystemContentWrite
+        blocks?;
+    machine read_arena(
+        file: i64,
+        bytes: @mutable [u8; 4194304],
+        count: u32,
+        done: @mutable u32,
+        async_ptr: u64
+    ) -> i32
+        requires count <= 4194304 && async_ptr == 0
+        reaches |fs|::FilesystemContentRead
+        blocks?;
+    machine write_arena(
+        file: i64,
+        bytes: @[u8; 4194304],
+        count: u32,
+        done: @mutable u32,
+        async_ptr: u64
+    ) -> i32
+        requires count <= 4194304 && async_ptr == 0
+        reaches |fs|::FilesystemContentWrite
+        blocks?;
+    machine flush(
+        file: i64
+    ) -> i32
+        reaches |fs|::FilesystemContentWrite
+        blocks?;
+    machine close(
+        file: i64
+    ) -> i32
+        reaches none
+        blocks?;
+}
+
+public WindowsFiles satisfies |files|::Files {
+    machine open_workspace(
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite + |fs|::FilesystemMetadataMutation + |fs|::FilesystemNamespaceMutation + |fs|::FilesystemMetadataQuery
+    { // build\native-workspace.bin. OPEN_ALWAYS with no sharing prevents two
+        // editors from publishing independent histories to the same file.
+        let path: [u8; 27] = [
+            98,
+            117,
+            105,
+            108,
+            100,
+            92,
+            110,
+            97,
+            116,
+            105,
+            118,
+            101,
+            45,
+            119,
+            111,
+            114,
+            107,
+            115,
+            112,
+            97,
+            99,
+            101,
+            46,
+            98,
+            105,
+            110,
+            0
+        ];
+        blocks? Disk::open(@path, 0xc0000000, 0, 0, 4, 0x00200080, 0)
+    }
+    machine length(
+        file: i64
+    ) -> i64
+        blocks?
+        reaches |fs|::FilesystemMetadataQuery
+    {
+        mutable size: i64;
+        transition blocks? Disk::length(file, @mutable size) != 0 {
+            true -> size,
+            _ -> -1
+        }
+    }
+    machine seek(
+        file: i64,
+        offset: i64
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemMetadataQuery
+    {
+        mutable position: i64;
+        transition offset >= 0 && offset <= 153657344 {
+            true -> (blocks? Disk::seek(file, offset, @mutable position, 0)) != 0 && position == offset,
+            _ -> false
+        }
+    }
+    machine flush(
+        file: i64
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        (blocks? Disk::flush(file)) != 0
+    }
+    machine close(
+        file: i64
+    )
+        blocks?
+        reaches none
+    {
+        _ = blocks? Disk::close(file);
+    }
+    machine read(
+        file: i64,
+        buffer: @mutable [u8; 20480]
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        mutable done: u32;
+        (blocks? Disk::read(file, buffer, 20480, @mutable done, 0)) != 0 && done == 20480
+    }
+    machine write(
+        file: i64,
+        buffer: @[u8; 20480]
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        mutable done: u32;
+        (blocks? Disk::write(file, buffer, 20480, @mutable done, 0)) != 0 && done == 20480
+    }
+    machine read_program(
+        file: i64,
+        buffer: @mutable [u8; 2097152],
+        count: u32
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        mutable done: u32;
+        transition count <= 2097152 {
+            true -> (blocks? Disk::read_program(file, buffer, count, @mutable done, 0)) != 0 && done == count,
+            _ -> false
+        }
+    }
+    machine write_program(
+        file: i64,
+        buffer: @[u8; 2097152],
+        count: u32
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        mutable done: u32;
+        transition count <= 2097152 {
+            true -> (blocks? Disk::write_program(file, buffer, count, @mutable done, 0)) != 0 && done == count,
+            _ -> false
+        }
+    }
+    machine read_arena(
+        file: i64,
+        buffer: @mutable [u8; 4194304],
+        count: u32
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentRead
+    {
+        mutable done: u32;
+        transition count <= 4194304 {
+            true -> (blocks? Disk::read_arena(file, buffer, count, @mutable done, 0)) != 0 && done == count,
+            _ -> false
+        }
+    }
+    machine write_arena(
+        file: i64,
+        buffer: @[u8; 4194304],
+        count: u32
+    ) -> bool
+        blocks?
+        reaches |fs|::FilesystemContentWrite
+    {
+        mutable done: u32;
+        transition count <= 4194304 {
+            true -> (blocks? Disk::write_arena(file, buffer, count, @mutable done, 0)) != 0 && done == count,
+            _ -> false
+        }
+    }
+}

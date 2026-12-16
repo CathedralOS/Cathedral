@@ -1,0 +1,145 @@
+use {system}/families/windows/gui_host.omg as gui;
+use {omega}/language/core/authority/filesystem_authority.omg as authority;
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use {omega}/language/core/authority/process_authority.omg as process;
+use {omega}/language/core/process/process_exit.omg;
+use {omega}/language/core/authority/time_authority.omg as time;
+
+// Fixed backing, dynamic top-down BGRX32 bitmap dimensions.
+public boundary trait Display {
+    machine black(
+        device: u64,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        raster: u32
+    ) -> i32
+        reaches |presentation|::SurfacePresentation;
+    machine blit(
+        device: u64,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+        sx: i32,
+        sy: i32,
+        sw: i32,
+        sh: i32,
+        pixels: @[u32; 9601024],
+        info: @[i32; 11],
+        usage: u32,
+        raster: u32
+    ) -> i32
+        reaches |presentation|::SurfacePresentation;
+}
+
+// Filter workspace shortcuts before the dialog procedure handles F10 as
+// a menu request. Keep the same dispatch authority as WindowsGuiHost.
+public boundary trait Messages {
+    machine capture(
+        window: u64
+    ) -> u64
+        reaches |presentation|::WindowManagement;
+    machine captured(
+    ) -> u64
+        reaches |presentation|::WindowEventObservation;
+    machine release(
+    ) -> i32
+        reaches |presentation|::WindowManagement;
+    machine peek_message(
+        message: @mutable |gui|::WindowsMessage,
+        window: u64,
+        minimum: u32,
+        maximum: u32,
+        remove: u32
+    ) -> i32
+        reaches |trust|::ForeignCodeExecution + |presentation|::WindowManagement + |presentation|::SurfacePresentation + |presentation|::WindowEventObservation + |presentation|::WindowEventDispatch + |presentation|::GlobalInputObservation + |time|::ClockObservation + |time|::ExecutionDelay + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery + |authority|::FilesystemMetadataMutation + |authority|::DirectoryEnumeration + |authority|::FilesystemNamespaceMutation + |process|::StandardInput + |process|::StandardOutput + |process_exit|::ProcessExit;
+    machine dispatch_message(
+        message: @|gui|::WindowsMessage
+    ) -> i64
+        reaches |trust|::ForeignCodeExecution + |presentation|::WindowManagement + |presentation|::SurfacePresentation + |presentation|::WindowEventObservation + |presentation|::WindowEventDispatch + |presentation|::GlobalInputObservation + |time|::ClockObservation + |time|::ExecutionDelay + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery + |authority|::FilesystemMetadataMutation + |authority|::DirectoryEnumeration + |authority|::FilesystemNamespaceMutation + |process|::StandardInput + |process|::StandardOutput + |process_exit|::ProcessExit;
+    machine notice(
+        window: u64,
+        message: @[u8; 123],
+        caption: @[u8; 10],
+        flags: u32
+    ) -> i32
+        reaches |presentation|::WindowManagement + |presentation|::WindowEventDispatch
+        blocks?;
+}
+
+// Complete only this window's pending WM_PAINT before restoring the
+// desktop behind a modal prompt. PM_NOREMOVE keeps WM_QUIT in the queue.
+public machine paint_pending(
+    window: u64
+) {
+    mutable m: |gui|::WindowsMessage;
+    let ready: i32 = Messages::peek_message(@mutable m, window, 15, 15, 0);
+    match ready != 0 && |gui|::windows_message_window(@m) == window && |gui|::windows_message_kind(@m) == 15 {
+        true -> {
+            _ = Messages::dispatch_message(@m);
+        },
+        false -> {}
+    }
+}
+
+public machine receive(
+    window: u64,
+    message: @mutable |gui|::WindowsMessage
+) -> bool {
+    let received: i32 = Messages::peek_message(message, 0, 0, 0, 1);
+    transition received != 0 {
+        true -> handle(window, message),
+        false -> (false)
+    }
+    machine handle(
+        window: u64,
+        message: @|gui|::WindowsMessage
+    ) -> bool {
+        let kind: u64 = |gui|::windows_message_kind(message);
+        let key: u64 = |gui|::windows_message_word_parameter(message);
+        let shortcut: bool = key == 121 && kind >= 256 && kind <= 261;
+        transition |gui|::windows_message_window(message) == window && shortcut {
+            true -> (true),
+            false -> {
+                _ = Messages::dispatch_message(message);
+                true
+            }
+        }
+    }
+}
+
+public machine notice(
+    window: u64,
+    text: @[u8],
+    flags: u32
+) -> i32
+    blocks?
+    terminates?
+{
+    mutable message: [u8; 123];
+    copy_text(@mutable message, text, 0);
+    let title: [u8; 10] = [67, 97, 116, 104, 101, 100, 114, 97, 108, 0];
+    transition {
+        _ -> blocks? Messages::notice(window, @message, @title, flags)
+    }
+    machine copy_text(
+        out: @mutable [u8; 123],
+        text: @[u8],
+        i: u64
+    )
+        terminates?
+    {
+        transition i < 122 && i < text.length {
+            true -> {
+                out[i] = text[i];
+                transition {
+                    _ -> copy_text(out, text, i + 1)
+                }
+            },
+            false -> {}
+        }
+    }
+}

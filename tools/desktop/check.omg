@@ -1,6 +1,10 @@
 use apps/chat.omg;
+use apps/sandbox.omg;
+use main.omg as app;
+use {system}/arguments.omg as args;
+use checks/x11_checks.omg;
 // Regression checks drive the same picker, workspace and app adapters as
-// the Win32 event pump. Keep native window dispatch covered separately.
+// the native event pump. Keep native window dispatch covered separately.
 use {system}/console.omg;
 use workspace/workspace.omg;
 use windows/nesting.omg;
@@ -26,7 +30,7 @@ use checks/stock_checks.omg;
 use workspace/resume.omg;
 use windows/screen.omg;
 use windows/viewport.omg;
-use windows/placement.omg;
+use host/windows/placement.omg;
 use programs/services/presentation.omg;
 use programs/services/tasks.omg;
 use files/archive/snapshot.omg;
@@ -66,15 +70,34 @@ use {hosted}/channel.omg;
 use {session}/session.omg;
 use {contracts}/user.omg;
 
+machine linux_start()
+    blocks?
+    crashes? Trap
+    terminates?
+{
+    mutable flag: [u8; 16];
+    let checks: bool = match |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+        |args|::ArgumentRead::Ok { length } -> length == 7 && @flag[..7] == "--check",
+        _ -> false
+    };
+    transition checks {
+        true -> blocks? entry(),
+        _ -> blocks? |app|::entry_start()
+    }
+}
+
 machine entry()
     blocks?
     crashes? Trap
     terminates?
 {
+    verify(|x11_checks|::verify(), "FAIL: Linux X11 event translation");
+    |console|::Console::write_line("PASS: X11 resize, capture, shifted text, repeat, focus and window-manager close");
     blocks? nested_stock();
     scale();
     geometry();
     images();
+    preview_input();
     manifests();
     status_placement();
     routed();
@@ -115,7 +138,7 @@ machine entry()
     };
     match w.library.ready {
         true -> {
-            check(|stock_checks|::exercise(@w.library));
+            verify(|stock_checks|::exercise(@w.library), "FAIL: staged Colors and Notes input, save or relaunch");
             verify(|stock_checks|::magnified(@w.library), "FAIL: scaled stock Notes toolbar or stale click");
             |console|::Console::write_line("PASS: cancelled an obsolete Save during resize, then saved and copied at 2x");
             loss_check(@w.library.images[1]);
@@ -1239,6 +1262,23 @@ machine manifests()
     |console|::Console::write_line("PASS: service scan and stock Matrix import matching with and without storage");
 }
 
+// Previews receive the same one-seat stream identity as the Files
+// utility. Text composition rejects events without a channel or group.
+machine preview_input()
+    crashes? Trap
+{
+    mutable p: |sandbox|::Preview;
+    p.child.state = |runner|::ACTIVE;
+    _ = |sandbox|::deliver(@mutable p, 256, 15, 0);
+    _ = |sandbox|::deliver(@mutable p, 257, 15, 0);
+    _ = |sandbox|::deliver(@mutable p, 513, 0, 0x600054);
+    verify(
+        p.child.view.count == 3 && p.child.view.queue[0].kind == 0x100020002 && p.child.view.queue[0].a == 15 && p.child.view.queue[0].b == 1
+            && p.child.view.queue[1].kind == 0x100020002 && p.child.view.queue[1].b == 0 && p.child.view.queue[2].kind == 0x100020101 && p.child.view.queue[2].a == 2
+            && p.child.view.queue[2].b == 1,
+        "FAIL: host preview keyboard and pointer stream"
+    );
+}
 machine images()
     crashes? Trap
     terminates?
