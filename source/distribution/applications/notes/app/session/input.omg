@@ -1,3 +1,4 @@
+use {text_input}/main.omg as text_input;
 use {omega}/language/core/math/nat.omg;
 // Independent pointer edges. Cancellation and metadata cannot create a click.
 use operations.omg;
@@ -11,6 +12,7 @@ use {protocol}/main.omg as protocol;
 public machine reset_channels(
     s: @mutable |local_state|::State
 ) {
+    |text_input|::clear(@mutable s.text_input);
     s.channels[0] = 0u64;
     s.channels[1] = 0u64;
     s.channels[2] = 0u64;
@@ -29,24 +31,30 @@ public machine input(
 ) -> |operations|::Command {
     transition s.input {
         |operations|::Input::Pointer { channel, group, buttons, x, y } -> pointer(s, channel, group, buttons, x, y),
-        |operations|::Input::Key { group, code, action } -> key(s, group, code, action),
+        |operations|::Input::Key { channel, group, code, action } -> key(s, channel, group, code, action),
+        |operations|::Input::KeysCancelled { channel } -> {
+            |text_input|::cancel(@mutable s.text_input, channel);
+            |session|::after_input(s)
+        },
         |operations|::Input::Cancel { channel, retire } -> cancel(s, channel),
         _ -> |session|::after_input(s)
     }
     machine key(
         s: @mutable |local_state|::State,
+        channel: u64,
         group: u64,
         code: u64,
         action: u64
     ) -> |operations|::Command {
         s.cursor_group = group;
-        |keys|::keys(s, code, action)
+        |keys|::keys(s, channel, code, action)
     }
 }
 machine cancel(
     s: @mutable |local_state|::State,
     channel: u64
 ) -> |operations|::Command {
+    |text_input|::cancel(@mutable s.text_input, channel);
     let slot: u64 = find(s, channel, 0u64);
     transition slot < 4u64 {
         true -> clear(s, slot),
@@ -253,9 +261,13 @@ machine content(
     y: u64
 ) -> |operations|::Command {
     let code: u64 = toolbar(s.width, x, y);
+    match s.closing || code != 0 || (x >= 10 && x < 250 && y >= 20 && y < 68) {
+        true -> |text_input|::clear(@mutable s.text_input),
+        _ -> {}
+    };
     transition {
         s.closing -> dialog(s, x, y),
-        !s.temporary && code != 0 -> |keys|::keys(s, code, |protocol|::PRESS),
+        !s.temporary && code != 0 -> |keys|::keys(s, 0, code, |protocol|::PRESS),
         x >= 10 && x < 250 && y >= 20 && y < 68 -> {
             |lines|::place(s, x -| 10, y -| 20);
             transition {

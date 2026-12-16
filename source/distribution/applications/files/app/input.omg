@@ -1,3 +1,4 @@
+use {text_input}/main.omg as text_input;
 // Hit tests are in the same 30 by 9 grid as page.omg. A pointer must
 // start a fresh press inside the panel. Held keys never confirm a request.
 use model.omg;
@@ -20,6 +21,14 @@ public machine first(
     b.cursor -| (b.cursor % |model|::ROWS)
 }
 
+public machine reset_channels(
+    b: @mutable |model|::State
+) {
+    b.pressed = false;
+    b.channel = 0;
+    b.armed = false;
+    |text_input|::clear(@mutable b.text_input);
+}
 public machine event(
     b: @mutable |model|::State,
     input: |op|::Input,
@@ -33,7 +42,7 @@ public machine event(
     // the next click would be mistaken for a drag from the previous request.
     let ready: bool = !blocked && b.ticket == 0;
     transition input {
-        |op|::Input::Key { group, code, action } -> {
+        |op|::Input::Key { channel, group, code, action } -> {
             let repeat: bool = action == 2 && (code == 1 || code == 2 || code >= 15);
             transition (action == 1 || repeat) && ready {
                 true -> {
@@ -41,7 +50,7 @@ public machine event(
                     b.dirty = true;
                     b.result = 0;
                     transition {
-                        _ -> key(b, code, repeat)
+                        _ -> typed(b, channel, group, code, action, repeat)
                     }
                 },
                 _ -> (0)
@@ -50,13 +59,16 @@ public machine event(
         |op|::Input::Pointer { channel, group, buttons, x, y } -> {
             let down: bool = buttons & 1 != 0;
             let fresh: bool = down && !b.pressed;
+            match fresh {
+                true -> |text_input|::clear(@mutable b.text_input),
+                _ -> {}
+            };
             match fresh || b.channel == channel {
                 true -> {
                     b.channel = channel;
                     b.pressed = down;
                 },
-                false -> {
-                }
+                false -> {}
             };
             let dx: u64 = left(w);
             let dy: u64 = top(h);
@@ -71,14 +83,18 @@ public machine event(
                 _ -> (0)
             }
         },
+        |op|::Input::KeysCancelled { channel } -> {
+            |text_input|::cancel(@mutable b.text_input, channel);
+            0
+        },
         |op|::Input::Cancel { channel, retire } -> {
+            |text_input|::cancel(@mutable b.text_input, channel);
             match channel == b.channel {
                 true -> {
                     b.pressed = false;
                     b.armed = false;
                 },
-                false -> {
-                }
+                false -> {}
             };
             0
         },
@@ -86,6 +102,27 @@ public machine event(
     }
 }
 
+machine typed(
+    b: @mutable |model|::State,
+    channel: u64,
+    group: u64,
+    code: u64,
+    action: u64,
+    repeat: bool
+) -> u64
+    terminates?
+{
+    let update: |text_input|::Update = |text_input|::feed(@mutable b.text_input, channel, group, code, action);
+    transition {
+        code <= 12 || b.list.epoch == 0 || b.form == |api|::DELETE || b.form == |api|::MOVE -> key(b, code, repeat),
+        _ ->
+            match update {
+                |text_input|::Update::Commit { scalar } -> type_key(b, scalar),
+                |text_input|::Update::Unhandled -> key(b, code, repeat),
+                _ -> 0
+            }
+    }
+}
 machine key(
     b: @mutable |model|::State,
     code: u64,
@@ -103,8 +140,7 @@ machine key(
             b.field[i] = 0;
             match b.form == 0 {
                 true -> |model|::filter(b),
-                false -> {
-                }
+                false -> {}
             };
             0
         },
@@ -124,30 +160,24 @@ machine key(
         b.form == 0 && code == 10 -> |model|::begin(b, |api|::RENAME),
         b.form == 0 && code == 11 -> |model|::begin(b, |api|::COPY),
         b.form == 0 && code == 12 -> |model|::begin(b, |api|::MOVE),
-        _ -> type_key(b, code)
+        _ -> (0)
     }
 }
 machine type_key(
     b: @mutable |model|::State,
-    code: u64
+    ch: u64
 ) -> u64
     terminates?
 {
-    let ch: u64 = match {
-        code >= 15 && code <= 40 -> code +| 82,
-        code >= 41 && code <= 50 -> code +| 7,
-        code == 51 -> 32,
-        _ -> 0
-    };
+    let allowed: bool = (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 32;
     let i: u64 = b.used;
-    transition i < 24 && ch != 0 && (ch != 32 || i != 0) {
+    transition i < 24 && allowed && (ch != 32 || i != 0) {
         true -> {
             b.field[i] = ch as u8;
             b.used = i + 1;
             match b.form == 0 {
                 true -> |model|::filter(b),
-                false -> {
-                }
+                false -> {}
             };
             0
         },
@@ -182,8 +212,7 @@ machine back(
         true -> {
             b.folder = |model|::parent(b).parent;
         },
-        false -> {
-        }
+        false -> {}
     };
     |model|::reset(b);
     0

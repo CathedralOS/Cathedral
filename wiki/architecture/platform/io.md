@@ -12,6 +12,32 @@ virtual-channel `Description` hints (`description.omg`, with strict RFC 3629
 UTF-8, control-character, and canonical NUL-padding validation). Imports only
 sibling platform contract metadata helpers.
 
+## Text entry for a focused control
+
+A Matrix supplies control events on local channels. Programs can keep
+binding those events directly. Text editors use the
+[layout](../../../source/platform/libraries/text-input/layout.omg) for
+symbols and a [text context](../../../source/platform/libraries/text-input/main.omg)
+per target for composition. The default Latin mapping and a variant that
+swaps Y and Z cover the current physical alphabet. Changing the layout
+clears pending input.
+
+The stock composition shortcut is **F7** followed by two hexadecimal digits.
+For example, **F7 7 8** commits **x**. A partial sequence reports preedit,
+and a complete sequence produces one printable Latin-1 scalar. Apps decide
+which characters their formats support. [Notes](../../../source/distribution/applications/notes/app/document/document.omg)
+checks its alphabet before editing. [Folio](../../../source/distribution/applications/folio/app/editing.omg)
+checks before changing a selection or adding undo history. [Files](../../../source/distribution/applications/files/app/input.omg)
+keeps its filename rules. [Omega UI](../../../source/distribution/applications/omega-ui/process/keys.omg)
+translates supported commits and editing controls to its widget API.
+
+Each active channel has its own pending sequence and input group. On
+`CANCEL_KEYS`, cancellation or retirement, discard the affected sequence.
+Clear the entire context on a new view epoch or a change of text target.
+The [regressions](../../../source/platform/libraries/text-input/composition_test.omg)
+cover cancellation, interleaved streams, group changes, repeat and layout
+selection.
+
 ## Input Service Decoders, Coordinators, and Standalone Process
 
 [Source](../../../source/platform/services/input/)

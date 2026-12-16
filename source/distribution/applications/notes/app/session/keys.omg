@@ -1,3 +1,4 @@
+use {text_input}/main.omg as text_input;
 use operations.omg;
 use {protocol}/main.omg;
 use state.omg as local_state;
@@ -7,12 +8,20 @@ use session/cursors.omg;
 use storage/storage.omg;
 public machine keys(
     s: @mutable |local_state|::State,
+    channel: u64,
     code: u64,
     action: u64
 ) -> |operations|::Command {
+    let update: |text_input|::Update = match s.closing {
+        true -> {
+            |text_input|::clear(@mutable s.text_input);
+            |text_input|::Update::Unhandled
+        },
+        _ -> |text_input|::feed(@mutable s.text_input, channel, s.cursor_group, code, action)
+    };
     transition code == 12u64 && action == |main|::PRESS {
         true -> cursors(s),
-        _ -> editor(s, code, action)
+        _ -> editor(s, code, action, update)
     }
     machine cursors(
         s: @mutable |local_state|::State
@@ -23,28 +32,35 @@ public machine keys(
     machine editor(
         s: @mutable |local_state|::State,
         code: u64,
-        action: u64
+        action: u64,
+        update: |text_input|::Update
     ) -> |operations|::Command {
         transition !s.closing && action != 0u64 {
-            true -> command(s, code, action),
+            true -> command(s, code, action, update),
             _ -> |session|::after_input(s)
         }
     }
     machine command(
         s: @mutable |local_state|::State,
         code: u64,
-        action: u64
+        action: u64,
+        update: |text_input|::Update
     ) -> |operations|::Command {
         transition code == 6u64 || code == 7u64 || code == 9u64 || code == 10u64 {
             true -> function(s, code, action),
-            _ -> text(s, code)
+            _ -> text(s, code, update)
         }
     }
     machine text(
         s: @mutable |local_state|::State,
-        code: u64
+        code: u64,
+        update: |text_input|::Update
     ) -> |operations|::Command {
-        |document|::edit(s, code);
+        match update {
+            |text_input|::Update::Commit { scalar } -> |document|::edit(s, 0, scalar),
+            |text_input|::Update::Unhandled -> |document|::edit(s, code, 0),
+            _ -> {}
+        };
         |session|::after_input(s)
     }
     machine function(

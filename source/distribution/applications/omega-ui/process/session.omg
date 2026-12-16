@@ -1,3 +1,4 @@
+use {text_input}/main.omg as text_input;
 // Main session loop matching source-rs/distribution/applications/omega-ui/session.rs.
 use {runtime}/kernel.omg;
 use {runtime}/main.omg as runtime_main;
@@ -432,6 +433,7 @@ machine poll_batch(
         terminates?
     {
         context.announced = false;
+        |text_input|::clear(@mutable context.text_input);
         blocks? apply_event(gate, context, index, snapshot, view_words)
     }
     machine apply_event(
@@ -449,6 +451,10 @@ machine poll_batch(
         let event_words: [u64; 8] = |matrix|::poll_event(snapshot);
         let left: u64 = origin_x(view_words[2]);
         let top: u64 = origin_y(view_words[3]);
+        match event_words[2] == |matrix|::CANCEL_KEYS || event_words[2] == |matrix|::CANCEL || event_words[2] == |matrix|::RETIRED {
+            true -> |text_input|::cancel(@mutable context.text_input, event_words[6]),
+            false -> {}
+        };
         let pointer_update: |pointers|::PointerUpdate = |pointers|::update(@mutable context.pointers, event_words);
         let status: u64 = dispatch_input(gate, context, event_words, left, top, pointer_update);
         transition status == 0u64 {
@@ -487,6 +493,10 @@ machine poll_batch(
         reaches none
         terminates?
     {
+        match (pressed & 1u8) != 0u8 {
+            true -> |text_input|::clear(@mutable context.text_input),
+            _ -> {}
+        };
         let px: i32 = rel_coord(raw_x, left);
         let py: i32 = rel_coord(raw_y, top);
         let pointer_status: u64 = |ui|::pointer(
@@ -525,7 +535,7 @@ machine poll_batch(
     {
         transition {
             event_words[2] == |matrix|::CANCEL || event_words[2] == |matrix|::RETIRED -> cancel_pointer(gate, context),
-            event_words[2] == |matrix|::KEY && (event_words[4] == 1u64 || event_words[4] == 2u64) -> apply_key(gate, context, event_words[3]),
+            event_words[2] == |matrix|::KEY && (event_words[4] == 1u64 || event_words[4] == 2u64) -> apply_key(gate, context, event_words),
             _ -> (0u64)
         }
     }
@@ -545,12 +555,12 @@ machine poll_batch(
     machine apply_key(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
-        raw_key: u64
+        event: [u64; 8]
     ) -> u64
         reaches none
         terminates?
     {
-        let mapped: |keys|::KeyEvent = |keys|::translate(raw_key);
+        let mapped: |keys|::KeyEvent = |keys|::translate(@mutable context.text_input, event);
         transition mapped {
             |keys|::KeyEvent::Mapped { key, character } -> run_key(gate, context, key, character),
             |keys|::KeyEvent::Ignored -> (0u64)
