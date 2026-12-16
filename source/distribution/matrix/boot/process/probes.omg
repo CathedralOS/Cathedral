@@ -45,6 +45,8 @@ public data ProbeState [copy] {
     read_scene_committed: bool;
     read_done: bool;
     live_service_triggered: bool;
+    user_stalled: bool;
+    recovery_observed: bool;
 }
 
 public machine none(
@@ -1080,6 +1082,7 @@ public machine observe_live_service(
     input_task: u64,
     display_task: u64,
     session_task: u64,
+    recovering: bool,
     user: u64,
     probe: @ProbeConfig,
     state: @mutable ProbeState
@@ -1088,9 +1091,18 @@ public machine observe_live_service(
     blocks?
     terminates?
 {
-    transition probe.live_service_stage == 0u64 || state.live_service_triggered || user == 0u64 {
-        true -> (0u64),
-        false -> blocks? sample_dirty(gate, clock, session_peer, input_task, display_task, session_task, probe, state)
+    transition {
+        probe.live_service_stage == 0u64 || state.live_service_triggered || user == 0u64 -> (0u64),
+        state.user_stalled && recovering -> {
+            state.recovery_observed = true;
+            0u64
+        },
+        state.user_stalled && !state.recovery_observed -> (0u64),
+        state.user_stalled -> {
+            state.user_stalled = false;
+            blocks? inject(gate, input_task, display_task, session_task, probe, state)
+        },
+        _ -> blocks? sample_dirty(gate, clock, session_peer, input_task, display_task, session_task, probe, state)
     }
 
     machine sample_dirty(
@@ -1119,26 +1131,53 @@ public machine observe_live_service(
         ];
         let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @req);
         transition reply {
-            |control|::PacketResult::Ok { words } -> blocks? maybe_inject(gate, input_task, display_task, session_task, probe, state, @words),
+            |control|::PacketResult::Ok { words } -> {
+                transition {
+                    words[0] != 0u64 || words[1] != 0x9b7028u64 -> (0u64),
+                    probe.live_service_stage == 3u64 && !state.recovery_observed -> blocks? stall_user(gate, clock, session_peer, state),
+                    _ -> blocks? inject(gate, input_task, display_task, session_task, probe, state)
+                }
+            },
             |control|::PacketResult::Failed { code } -> (code)
         }
     }
 
-    machine maybe_inject(
+    // A non-running user subtree cannot respond to any request. Leave
+    // the physical providers and session owner running. Only dismissal
+    // of protected recovery advances the first session-loss test.
+    machine stall_user(
         gate: @|kernel|::Gate,
-        input_task: u64,
-        display_task: u64,
-        session_task: u64,
-        probe: @ProbeConfig,
-        state: @mutable ProbeState,
-        words: @[u64; 8]
+        clock: u64,
+        session_peer: @mutable |conn|::Peer,
+        state: @mutable ProbeState
     ) -> u64
         reaches none
         blocks?
+        terminates?
     {
-        transition words[0] == 0u64 && words[1] == 0x9b7028u64 {
-            true -> blocks? inject(gate, input_task, display_task, session_task, probe, state),
-            false -> (0u64)
+        let req: [u64; 8] = [
+            |matrix|::SLOT_SUSPEND,
+            1u64,
+            1u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @req);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> {
+                match words[0] == 0u64 {
+                    true -> {
+                        state.user_stalled = true;
+                        |diagnostic|::write_line(gate, "Cathedral probe: user subtree suspended before recovery\n");
+                    },
+                    _ -> {}
+                };
+                words[0]
+            },
+            |control|::PacketResult::Failed { code } -> (code)
         }
     }
 
@@ -1166,8 +1205,7 @@ public machine observe_live_service(
                 |diagnostic|::write_line(gate, @msg[..]);
                 |diagnostic|::write_line(gate, "\n");
             },
-            false -> {
-            }
+            false -> {}
         };
         0u64
     }

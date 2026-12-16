@@ -4,6 +4,12 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+Holding either OS key opens [protected recovery](wiki/architecture/distribution/session.md)
+through the enclosing Matrix. Both desktop-lock boots and all five
+desktop-live-recovery boots passed with intact guards. The lab suspended
+the entire user subtree before requesting recovery. Cancelling preserved
+the session, and sign-out required a separate warning and confirmation.
+
 Live [watch delivery](wiki/architecture/platform/storage.md#follow-a-change-watch)
 uses a caller-funded page per registration. The QEMU client checks page charges
 and refunds, reads before polling, rejects missing and oversized rings, and

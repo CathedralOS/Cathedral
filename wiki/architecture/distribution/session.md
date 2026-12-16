@@ -60,6 +60,32 @@ storage and child lifetime. Installed and nested programs enter through the
 The [trace build](../../../source/distribution/desktop/session/trace-storage/build.omg) keeps the session policy while
 measuring storage latency.
 
+## Protected desktop recovery
+
+Hold either physical OS key for 150 ticks (about 1.5 seconds) while the
+desktop is active. **Enter** or the **Return** button restores the current
+desktop. **F2** displays a warning about unsaved work. **F3** on that
+screen signs out, while **Enter** or **Cancel** returns without closing
+the session. A hold alone never stops a program. The gesture cannot unlock
+a locked session.
+
+The [keyboard decoder](../../../source/platform/services/input/keyboard.omg)
+keeps the two OS keys distinct. Neither belongs to the application key mask.
+The [session's physical source](../../../source/distribution/matrix/process/connections/source.omg)
+recognizes the controls before routing input. Its
+[hold timer](../../../source/distribution/matrix/process/connections/seat_keys.omg)
+uses the session clock, ignores repeat events and cancels on release, device
+reset or disconnect. When the deadline passes the session gates slot one
+before reporting the request to the Boot Matrix.
+
+The [seat owner](../../../source/distribution/matrix/boot/process/signin/turn.omg)
+uses the [protected slot](../../../source/distribution/matrix/boot/process/signin/lock.omg)
+and the boot-bundled [recovery program](../../../source/distribution/desktop/recovery/process/recovery.omg).
+Drawing and input stay with the session and its providers. The selected
+user's Matrix has no role in opening, presenting or dismissing the card.
+Only a confirmed sign out from this mode can stop the user subtree.
+A failed card relaunches without carrying over a pending confirmation.
+
 ## Sign-in and launcher recovery
 
 [Source](../../../source/distribution/desktop/recovery/)

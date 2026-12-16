@@ -5,6 +5,7 @@ use signin/realm.omg;
 use signin/lock.omg;
 use {runtime}/kernel.omg;
 use diagnostic.omg;
+use protocol.omg;
 use storage/persistence.omg;
 use lifetime.omg;
 
@@ -67,6 +68,7 @@ machine enter_chosen_user(
     terminates?
 {
     session.login.mode = |picker|::LOGIN_STOPPED;
+    session.recovering = false;
     session.locked = false;
     session.lock_suspended = false;
     let status: u64 = blocks? |handoff|::enter_user(gate, @mutable session.admitted.session_peer, clock);
@@ -119,6 +121,7 @@ machine restart_picker_after_refusal(
     terminates?
 {
     session.user = 0u64;
+    session.recovering = false;
     session.locked = false;
     session.lock_suspended = false;
     let s: u64 = blocks? |picker|::login_start(
@@ -144,6 +147,7 @@ machine user_closed(
     blocks?
     terminates?
 {
+    session.recovering = false;
     session.locked = false;
     session.lock_suspended = false;
     let s: u64 = blocks? |picker|::login_start(
@@ -217,8 +221,8 @@ machine poll_lock_request(
     terminates?
 {
     let mode: u64 = blocks? |lock|::lock_request_poll(gate, @mutable session.admitted.session_peer, clock);
-    transition mode == 1u64 || mode == 2u64 {
-        true -> blocks? enter_lock(gate, clock, session, mode == 2u64),
+    transition mode == 1u64 || mode == 2u64 || mode == |protocol|::SEAT_HOLD {
+        true -> blocks? enter_lock(gate, clock, session, mode),
         false -> (true)
     }
 }
@@ -227,7 +231,7 @@ machine enter_lock(
     gate: @|kernel|::Gate,
     clock: u64,
     session: @mutable |lifetime|::Session,
-    suspend_subtree: bool
+    mode: u64
 ) -> bool
     reaches none
     blocks?
@@ -240,12 +244,13 @@ machine enter_lock(
         @mutable session.login,
         session.admitted.width,
         session.admitted.height,
-        suspend_subtree
+        mode
     );
     transition s == 0u64 {
         true -> {
             session.locked = true;
-            session.lock_suspended = suspend_subtree;
+            session.lock_suspended = mode == 2u64;
+            session.recovering = mode == |protocol|::SEAT_HOLD;
             (true)
         },
         _ -> (false)
@@ -265,8 +270,35 @@ machine poll_unlock(
     transition polled {
         |lock|::LockPollResult::Idle -> (true),
         |lock|::LockPollResult::Unlock { keys } -> blocks? leave_lock(gate, clock, session, keys),
+        |lock|::LockPollResult::SignOut -> blocks? sign_out(gate, clock, session),
         |lock|::LockPollResult::Closed -> blocks? recover_lock_screen(gate, clock, session),
         |lock|::LockPollResult::Fatal { code } -> (false)
+    }
+}
+
+// Only a confirmed action on the protected recovery surface can retire
+// the unresponsive user. Ordinary lock screens have no sign-out action.
+machine sign_out(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    session: @mutable |lifetime|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition session.recovering {
+        true -> {
+            let stopped: u64 = blocks? |picker|::stop_slot(gate, @mutable session.admitted.session_peer, clock, 1u64);
+            transition stopped == 0u64 {
+                true -> {
+                    session.user = 0u64;
+                    blocks? user_closed(gate, clock, session)
+                },
+                _ -> (false)
+            }
+        },
+        _ -> (true)
     }
 }
 
@@ -284,6 +316,7 @@ machine leave_lock(
     let s: u64 = blocks? |lock|::unlock_session(gate, @mutable session.admitted.session_peer, clock, @mutable session.login, suspended, keys_seen);
     transition s == 0u64 {
         true -> {
+            session.recovering = false;
             session.locked = false;
             session.lock_suspended = false;
             (true)
@@ -307,7 +340,8 @@ machine recover_lock_screen(
         clock,
         @mutable session.login,
         session.admitted.width,
-        session.admitted.height
+        session.admitted.height,
+        session.recovering
     );
     s == 0u64
 }
