@@ -4,6 +4,13 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The stock mixer now accepts [scoped playback requests](wiki/architecture/distribution/workspace.md)
+and keeps mixing. Focus Tone and press **E** to toggle its preference.
+Mixer and Matrix tests passed on both backends. The audio lab verified
+withdrawal under nested policy and the reserved OS stream. Desktop audio
+verified the status indicator and all five WAV captures across mute,
+unmute, release, close and reopen.
+
 A shared [text input context](wiki/architecture/platform/io.md#text-entry-for-a-focused-control)
 now handles layout, composition and cancellation for Notes, Jot, Files,
 Folio and Omega UI. The desktop regression switches between Notes panes
