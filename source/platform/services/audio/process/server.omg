@@ -146,13 +146,11 @@ machine close_routes(
                 true -> {
                     _ = |kernel|::Kernel::close(gate, handles[index]);
                 },
-                _ -> {
-                }
+                _ -> {}
             };
             close_routes(gate, handles, index + 1u64)
         },
-        false -> {
-        }
+        false -> {}
     }
 }
 
@@ -1172,8 +1170,7 @@ machine handle_ipc_req(
     transition {
         is_err(rc) -> (rt.routes.desktop),
         rc != 64u64 -> send_err_false(gate, rep_tx, |uabi|::INVALID_ARGUMENT),
-        rt.routes.desktop && is_ctrl && words[0] != |aproto|::AUDIO_POLICY_SET && words[0] != |aproto|::AUDIO_POLICY_REVOKE ->
-            send_err_false(gate, rep_tx, |uabi|::DENIED),
+        rt.routes.desktop && is_ctrl && !|aproto|::is_policy(words[0]) -> send_err_false(gate, rep_tx, |uabi|::DENIED),
         _ -> blocks? dispatch(gate, rt, rep_tx, is_ctrl, @words)
     }
 
@@ -1189,6 +1186,8 @@ machine handle_ipc_req(
     {
         let op: u64 = w[0];
         transition {
+            op == |aproto|::AUDIO_STREAM_EXCLUSIVE -> preference(gate, rt, ep, is_ctrl, w),
+            op == |aproto|::AUDIO_POLICY_WITHDRAW -> withdraw(gate, rt, ep, is_ctrl, w),
             op == |aproto|::AUDIO_STREAM_CONTROL -> do_stream_ctrl(gate, rt, ep, is_ctrl, w),
             op == |aproto|::AUDIO_STREAM_STATUS -> do_stream_status(gate, rt, ep, is_ctrl, w),
             op == |aproto|::AUDIO_STREAM_CLOSE -> blocks? do_stream_close(gate, rt, ep, is_ctrl, w),
@@ -1204,6 +1203,42 @@ machine handle_ipc_req(
         }
     }
 
+    machine preference(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        let rc: u64 = match {
+            is_ctrl -> |uabi|::DENIED,
+            w[3] > 1 || (w[4] | w[5] | w[6] | w[7]) != 0 -> |uabi|::INVALID_ARGUMENT,
+            _ -> |amix|::request_exclusive(@mutable rt.mixer, w[1], w[2], w[3] == 1)
+        };
+        _ = send_words(gate, ep, @[rc, 0, 0, 0, 0, 0, 0, 0]);
+        false
+    }
+    machine withdraw(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        transition {
+            !is_ctrl -> send_err_false(gate, ep, |uabi|::DENIED),
+            w[2] == 0 || (w[1] & ~w[2]) != 0 || (w[3] | w[4] | w[5] | w[6] | w[7]) != 0 -> send_err_false(gate, ep, |uabi|::INVALID_ARGUMENT),
+            _ -> {
+                |amix|::withdraw_exclusive(@mutable rt.mixer, w[1], w[2]);
+                _ = send_words(gate, ep, @[0, 0, 0, 0, 0, 0, 0, 0]);
+                false
+            }
+        }
+    }
     machine do_stream_ctrl(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
@@ -1230,8 +1265,8 @@ machine handle_ipc_req(
     {
         transition |amix|::mixer_status(@rt.mixer, w[1], w[2], is_ctrl) {
             |amix|::StatusOutcome::Err { code } -> send_err_false(gate, ep, code),
-            |amix|::StatusOutcome::Ok { consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted } ->
-                send_stream_status_reply(gate, ep, consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted)
+            |amix|::StatusOutcome::Ok { consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted, requested } ->
+                send_stream_status_reply(gate, ep, consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted, requested)
         }
         machine send_stream_status_reply(
             gate: @|kernel|::Gate,
@@ -1241,7 +1276,8 @@ machine handle_ipc_req(
             malformed_count: u64,
             stream_state: u64,
             effective_gain_q16: u64,
-            effective_muted: u64
+            effective_muted: u64,
+            requested: u64
         ) -> bool
             reaches none
         {
@@ -1253,7 +1289,7 @@ machine handle_ipc_req(
                 effective_gain_q16,
                 effective_muted,
                 malformed_count,
-                0u64
+                requested
             ];
             _ = send_words(gate, reply_endpoint, @reply_words);
             false
@@ -1806,8 +1842,7 @@ public machine run_service(
                 blocks? drop_all_streams(gate, rt, 0u64);
                 |amix|::mixer_init(@mutable rt.mixer);
             },
-            _ -> {
-            }
+            _ -> {}
         };
         close_routes(gate, @handles, 0u64);
         let setup: u64 = match rt.routes.route != 0u64 {

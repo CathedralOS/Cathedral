@@ -955,9 +955,32 @@ public machine run_driver(
         mutable sts: [u64; 8];
         let oks: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STREAM_STATUS, h.sys_sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sts);
         transition !ok1 || rp[0] != 0u64 || !oka || sta[4] != 32768u64 || sta[5] != 0u64 || !okb || stb[4] != 65536u64 || stb[5] != 0u64 || !oks
-                || sts[4] != 65536u64 || sts[5] != 0u64 {
+                || sts[4] != 65536u64 || sts[5] != 0u64 || sta[7] != 1 || stb[7] != 1 || sts[7] != 0 {
             true -> fail_msg(gate, "FAIL: phase2 ancestor attenuation or isolation\n", 30u64),
-            _ -> blocks? p2_mute_and_attacks(gate, h)
+            _ -> blocks? withdraw_nested_preference(gate, h)
+        }
+    }
+
+    machine withdraw_nested_preference(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable reply: [u64; 8];
+        let ok: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_WITHDRAW, 0x11, 0xFF, 0, 0, 0, 0, 0], @mutable reply);
+        mutable a: [u64; 8];
+        mutable b: [u64; 8];
+        let status: [u64; 8] = [|cli|::CLI_STATUS, 0, 0, 0, 0, 0, 0, 0];
+        let oka: bool = blocks? rpc(gate, @h.cli_a, @status, @mutable a);
+        let okb: bool = blocks? rpc(gate, @h.cli_b, @status, @mutable b);
+        transition ok && reply[0] == 0 && oka && a[0] == 0 && a[7] == 0 && a[4] == 32768 && okb && b[0] == 0 && b[7] == 1 {
+            true -> {
+                log_str(gate, "phase2 scoped exclusive request and withdrawal ok\n");
+                blocks? p2_mute_and_attacks(gate, h)
+            },
+            _ -> fail_msg(gate, "FAIL: scoped exclusive withdrawal\n", 32)
         }
     }
 
