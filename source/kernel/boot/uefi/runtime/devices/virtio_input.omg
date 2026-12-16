@@ -507,7 +507,7 @@ machine kick_eventq(
     requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
     reaches |assembly|::PortIo
 {
-    asm { mfence }
+    memory_fence();
     virtio_write16(drv.pci_bus, drv.pci_dev, drv.pci_func, drv.caps.pci_cfg_cap_offset, drv.caps.notify_bar, drv.notify_bar_off, 0u16);
 }
 
@@ -797,9 +797,9 @@ public machine open_tablet(
         let vq_phys: u64 = pool_base + vq_off;
         populate_descs(pool, vq_off, vq_phys, qsize as u64, 0u64);
         write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET, |vinput|::VIRTQ_AVAIL_F_NO_INTERRUPT);
-        asm { sfence }
+        store_fence();
         write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 2u64, qsize);
-        asm { mfence }
+        memory_fence();
 
         let cfg_off: u8 = caps.pci_cfg_cap_offset;
         let cbar: u8 = caps.common_bar;
@@ -982,7 +982,7 @@ public machine poll_tablet(
         reaches |assembly|::PortIo
         terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
     {
-        asm { lfence }
+        load_fence();
         let used_idx: u16 = read_u16_le(@pool[..], vq_off + |vinput|::VQ_USED_OFFSET + 2u64);
         transition used_idx == drv.last_used_idx {
             true -> finish_empty(drv, replenished),
@@ -1007,7 +1007,7 @@ public machine poll_tablet(
         reaches |assembly|::PortIo
         terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
     {
-        asm { lfence }
+        load_fence();
         let qn: u64 = drv.qsize as u64;
         let used_slot: u64 = (drv.last_used_idx as u64) % qn;
         let desc_id: u64 = read_u32_le(@pool[..], vq_off + |vinput|::VQ_USED_OFFSET + 4u64 + used_slot * 8u64) as u64;
@@ -1048,7 +1048,7 @@ public machine poll_tablet(
         // Immediately return descriptor to available ring.
         let avail_slot: u64 = (drv.avail_idx as u64) % qn;
         write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 4u64 + avail_slot * 2u64, desc_id as u16);
-        asm { sfence }
+        store_fence();
         drv.avail_idx = drv.avail_idx +% 1u16;
         write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 2u64, drv.avail_idx);
 
@@ -1115,4 +1115,25 @@ public machine dispatch_virtual_pointer(
         command == |uabi|::VPTR_CMD_CLOSE && param == 0u64 -> close_tablet(drv),
         _ -> (VptrReply::Err { code: |uabi|::INVALID_ARGUMENT })
     }
+}
+
+asm machine memory_fence()
+    reaches none
+{
+    mfence;
+    ret;
+}
+
+asm machine store_fence()
+    reaches none
+{
+    sfence;
+    ret;
+}
+
+asm machine load_fence()
+    reaches none
+{
+    lfence;
+    ret;
 }

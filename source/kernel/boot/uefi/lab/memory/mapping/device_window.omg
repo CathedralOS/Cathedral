@@ -1,3 +1,4 @@
+use {omega}/language/core/hardware/assembly.omg;
 use {boot_storage}/user_pool_storage.omg as upool;
 use lab/memory/mapping/edu_liveness.omg;
 // Verify the translation and effective hardware cache type for a discovered
@@ -94,7 +95,7 @@ machine report_controller(
     crashes? Abort
 {
     mutable active: u64 = 0;
-    asm { read_cr3 active }
+    read_cr3_value(@write active);
     transition root != 0 && root == active && |ranges|::contains (uc_mmio, Q35_IO_APIC) {
         true ->
             match walk(root, Q35_IO_APIC, 39, false) {
@@ -198,7 +199,7 @@ machine report(
     crashes? Abort
 {
     mutable active: u64 = 0;
-    asm { read_cr3 active }
+    read_cr3_value(@write active);
     let root_ok: bool = root != 0 && active == root && base != 0 && (base & 0xfffff) == 0;
     let leaf_check: LeafCheck = match root_ok {
         true -> walk(root, base as u64, 39, false),
@@ -238,15 +239,12 @@ machine verify_hardware_mtrr_uc(
     page: u64,
     pat_index: u64
 ) -> bool {
-    let mtrrcap_msr: u32 = 0xfe;
-    let def_type_msr: u32 = 0x2ff;
-    let pat_msr_selector: u32 = 0x277;
     mutable cap: u64 = 0;
     mutable def_type: u64 = 0;
     mutable pat_msr: u64 = 0;
-    asm { rdmsr cap, mtrrcap_msr }
-    asm { rdmsr def_type, def_type_msr }
-    asm { rdmsr pat_msr, pat_msr_selector }
+    read_msr::<0xfeu32>(@write cap);
+    read_msr::<0x2ffu32>(@write def_type);
+    read_msr::<0x277u32>(@write pat_msr);
     let count: u64 = cap & 255;
     transition count <= MAX_HARDWARE_MTRR_RANGES {
         true -> {
@@ -279,12 +277,10 @@ machine load_mtrr_ranges(
 
 machine read_mtrr_pair<const BaseMsr: u32, const MaskMsr: u32>(
 ) -> |mtrr|::Range {
-    let base_selector: u32 = BaseMsr;
-    let mask_selector: u32 = MaskMsr;
     mutable base: u64 = 0;
     mutable mask: u64 = 0;
-    asm { rdmsr base, base_selector }
-    asm { rdmsr mask, mask_selector }
+    read_msr::<BaseMsr>(@write base);
+    read_msr::<MaskMsr>(@write mask);
     |mtrr|::Range { base: base, mask: mask }
 }
 
@@ -358,4 +354,22 @@ machine leaf(
         },
         false -> LeafCheck::Invalid
     }
+}
+
+asm machine read_cr3_value(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    read_cr3 $value;
+    ret;
+}
+
+asm machine read_msr<const Selector: u32>(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    rdmsr $value, Selector;
+    ret;
 }

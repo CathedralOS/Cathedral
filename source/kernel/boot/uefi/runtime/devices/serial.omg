@@ -4,94 +4,161 @@ use {omega}/language/core/types/never.omg;
 
 // Keep COM1, as in the existing post-handoff lab. Poll each byte so the new
 // timer marker does not rely on the FIFO accepting an entire unchecked burst.
-public machine serial_byte(value: u8) reaches |assembly|::PortIo {
-    transition { _ -> poll(value, 1000000u64) }
-    machine poll(value: u8, remaining: u64) requires remaining > 0 terminates by remaining {
+public machine serial_byte(
+    value: u8
+)
+    reaches |assembly|::PortIo
+{
+    transition {
+        _ -> poll(value, 1000000u64)
+    }
+    machine poll(
+        value: u8,
+        remaining: u64
+    )
+        requires remaining > 0
+        terminates by remaining
+    {
         mutable status: u8 = 0;
-        asm { in status, 1021 }
+        read_line_status(@write status);
         transition (status & 32) != 0 {
             true -> ready(value),
             _ -> retry(value, remaining)
         }
     }
-    machine retry(value: u8, remaining: u64) requires remaining > 0 terminates by remaining {
+    machine retry(
+        value: u8,
+        remaining: u64
+    )
+        requires remaining > 0
+        terminates by remaining
+    {
         transition remaining > 1 {
             true -> poll(value, remaining - 1),
             _ -> done()
         }
     }
-    machine ready(value: u8) { asm { out 1016, value } }
-    machine done() {}
+    machine ready(
+        value: u8
+    ) {
+        write_serial_data(value);
+    }
+    machine done() {
+    }
 }
 
-public machine serial_slice(bytes: @[u8]) reaches |assembly|::PortIo {
+public machine serial_slice(
+    bytes: @[u8]
+)
+    reaches |assembly|::PortIo
+{
     step(bytes, 0u64)
-    machine step(bytes: @[u8], i: u64)
-    requires i <= bytes.length
-    terminates by i -> |nat|::Nat::IncreasingTo(bytes.length) {
+    machine step(
+        bytes: @[u8],
+        i: u64
+    )
+        requires i <= bytes.length
+        terminates by i -> |nat|::Nat::IncreasingTo(bytes.length)
+    {
         transition i < bytes.length {
             true -> emit(bytes, i),
             _ -> done()
         }
     }
-    machine emit(bytes: @[u8], i: u64)
-    requires i < bytes.length
-    terminates by i -> |nat|::Nat::IncreasingTo(bytes.length) {
+    machine emit(
+        bytes: @[u8],
+        i: u64
+    )
+        requires i < bytes.length
+        terminates by i -> |nat|::Nat::IncreasingTo(bytes.length)
+    {
         serial_byte(bytes[i]);
         step(bytes, i + 1u64)
     }
-    machine done() {}
+    machine done() {
+    }
 }
 
-public machine serial_u64(val: u64) reaches |assembly|::PortIo {
+public machine serial_u64(
+    val: u64
+)
+    reaches |assembly|::PortIo
+{
     transition val == 0u64 {
         true -> serial_byte(48u8),
         _ -> collect(val)
     }
-    machine collect(v: u64) {
+    machine collect(
+        v: u64
+    ) {
         mutable digits: [u8; 20];
         let count: u64 = fill(v, @mutable digits, 0u64);
         emit(@digits, count)
     }
-    machine fill(v: u64, digits: @mutable [u8; 20], n: u64) -> u64
-    requires n <= 20u64
-    ensures result <= 20u64
-    terminates by n -> |nat|::Nat::IncreasingTo(20u64) {
+    machine fill(
+        v: u64,
+        digits: @mutable [u8; 20],
+        n: u64
+    ) -> u64
+        requires n <= 20u64
+        ensures result <= 20u64
+        terminates by n -> |nat|::Nat::IncreasingTo(20u64)
+    {
         transition v > 0u64 && n < 20u64 {
             true -> next_digit(v, digits, n),
             _ -> (n)
         }
     }
-    machine next_digit(v: u64, digits: @mutable [u8; 20], n: u64) -> u64
-    requires n < 20u64
-    ensures result <= 20u64
-    terminates by n -> |nat|::Nat::IncreasingTo(20u64) {
+    machine next_digit(
+        v: u64,
+        digits: @mutable [u8; 20],
+        n: u64
+    ) -> u64
+        requires n < 20u64
+        ensures result <= 20u64
+        terminates by n -> |nat|::Nat::IncreasingTo(20u64)
+    {
         digits[n] = (48u64 + (v % 10u64)) as u8;
         fill(v / 10u64, digits, n + 1u64)
     }
-    machine emit(digits: @[u8; 20], remaining: u64)
-    requires remaining <= 20u64
-    terminates by remaining -> |nat|::Nat::Descending {
+    machine emit(
+        digits: @[u8; 20],
+        remaining: u64
+    )
+        requires remaining <= 20u64
+        terminates by remaining -> |nat|::Nat::Descending
+    {
         transition remaining > 0u64 {
             true -> out_one(digits, remaining),
             _ -> done()
         }
     }
-    machine out_one(digits: @[u8; 20], remaining: u64)
-    requires remaining > 0u64 && remaining <= 20u64
-    terminates by remaining -> |nat|::Nat::Descending {
+    machine out_one(
+        digits: @[u8; 20],
+        remaining: u64
+    )
+        requires remaining > 0u64 && remaining <= 20u64
+        terminates by remaining -> |nat|::Nat::Descending
+    {
         serial_byte(digits[remaining - 1u64]);
         emit(digits, remaining - 1u64)
     }
-    machine done() {}
+    machine done() {
+    }
 }
 
-public machine initial_program_starting() reaches |assembly|::PortIo {
+public machine initial_program_starting()
+    reaches |assembly|::PortIo
+{
     let msg: [u8; 53] = "Cathedral kernel: starting supplied initial program\r\n";
     serial_slice(@msg[..]);
 }
 
-public machine initial_program_returned(status: u64) reaches |assembly|::PortIo {
+public machine initial_program_returned(
+    status: u64
+)
+    reaches |assembly|::PortIo
+{
     let prefix: [u8; 51] = "Cathedral kernel: initial program stopped: Returned";
     serial_slice(@prefix[..]);
     serial_byte(40u8);
@@ -101,7 +168,12 @@ public machine initial_program_returned(status: u64) reaches |assembly|::PortIo 
     serial_byte(10u8);
 }
 
-public machine initial_program_faulted(vec: u64, err: u64) reaches |assembly|::PortIo {
+public machine initial_program_faulted(
+    vec: u64,
+    err: u64
+)
+    reaches |assembly|::PortIo
+{
     let prefix: [u8; 49] = "Cathedral kernel: initial program stopped: Fault(";
     serial_slice(@prefix[..]);
     serial_u64(vec);
@@ -112,56 +184,170 @@ public machine initial_program_faulted(vec: u64, err: u64) reaches |assembly|::P
     serial_byte(10u8);
 }
 
-public machine timer_wakes_observed() reaches |assembly|::PortIo {
-    serial_byte(84); serial_byte(105); serial_byte(109); serial_byte(101);
-    serial_byte(114); serial_byte(32); serial_byte(119); serial_byte(97);
-    serial_byte(107); serial_byte(101); serial_byte(115); serial_byte(32);
-    serial_byte(56); serial_byte(13); serial_byte(10);
+public machine timer_wakes_observed()
+    reaches |assembly|::PortIo
+{
+    serial_byte(84);
+    serial_byte(105);
+    serial_byte(109);
+    serial_byte(101);
+    serial_byte(114);
+    serial_byte(32);
+    serial_byte(119);
+    serial_byte(97);
+    serial_byte(107);
+    serial_byte(101);
+    serial_byte(115);
+    serial_byte(32);
+    serial_byte(56);
+    serial_byte(13);
+    serial_byte(10);
 }
-public machine timer_failed() -> |never|::Never reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl terminates? {
-    serial_byte(84); serial_byte(105); serial_byte(109); serial_byte(101);
-    serial_byte(114); serial_byte(32); serial_byte(102); serial_byte(97);
-    serial_byte(105); serial_byte(108); serial_byte(101); serial_byte(100);
-    serial_byte(13); serial_byte(10);
-    transition { _ -> stopped() }
-    machine stopped() -> |never|::Never terminates? {
-        asm { cli; hlt }
-        transition { _ -> stopped() }
+public machine timer_failed(
+) -> |never|::Never
+    reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl
+    terminates?
+{
+    serial_byte(84);
+    serial_byte(105);
+    serial_byte(109);
+    serial_byte(101);
+    serial_byte(114);
+    serial_byte(32);
+    serial_byte(102);
+    serial_byte(97);
+    serial_byte(105);
+    serial_byte(108);
+    serial_byte(101);
+    serial_byte(100);
+    serial_byte(13);
+    serial_byte(10);
+    transition {
+        _ -> stopped()
+    }
+    machine stopped(
+    ) -> |never|::Never
+        terminates?
+    {
+        halt_masked();
+        transition {
+            _ -> stopped()
+        }
     }
 }
 
-public machine ring3_syscall_ok() reaches |assembly|::PortIo {
+public machine ring3_syscall_ok()
+    reaches |assembly|::PortIo
+{
     // "Ring-3 syscall ok\r\n"
-    serial_byte(82); serial_byte(105); serial_byte(110); serial_byte(103);
-    serial_byte(45); serial_byte(51); serial_byte(32); serial_byte(115);
-    serial_byte(121); serial_byte(115); serial_byte(99); serial_byte(97);
-    serial_byte(108); serial_byte(108); serial_byte(32); serial_byte(111);
-    serial_byte(107); serial_byte(13); serial_byte(10);
-}
-
-public machine ring3_fault_ok() reaches |assembly|::PortIo {
-    // "Ring-3 fault ok\r\n"
-    serial_byte(82); serial_byte(105); serial_byte(110); serial_byte(103);
-    serial_byte(45); serial_byte(51); serial_byte(32); serial_byte(102);
-    serial_byte(97); serial_byte(117); serial_byte(108); serial_byte(116);
-    serial_byte(32); serial_byte(111); serial_byte(107); serial_byte(13);
+    serial_byte(82);
+    serial_byte(105);
+    serial_byte(110);
+    serial_byte(103);
+    serial_byte(45);
+    serial_byte(51);
+    serial_byte(32);
+    serial_byte(115);
+    serial_byte(121);
+    serial_byte(115);
+    serial_byte(99);
+    serial_byte(97);
+    serial_byte(108);
+    serial_byte(108);
+    serial_byte(32);
+    serial_byte(111);
+    serial_byte(107);
+    serial_byte(13);
     serial_byte(10);
 }
 
-public machine user_bundle_exit_ok() reaches |assembly|::PortIo {
+public machine ring3_fault_ok()
+    reaches |assembly|::PortIo
+{
+    // "Ring-3 fault ok\r\n"
+    serial_byte(82);
+    serial_byte(105);
+    serial_byte(110);
+    serial_byte(103);
+    serial_byte(45);
+    serial_byte(51);
+    serial_byte(32);
+    serial_byte(102);
+    serial_byte(97);
+    serial_byte(117);
+    serial_byte(108);
+    serial_byte(116);
+    serial_byte(32);
+    serial_byte(111);
+    serial_byte(107);
+    serial_byte(13);
+    serial_byte(10);
+}
+
+public machine user_bundle_exit_ok()
+    reaches |assembly|::PortIo
+{
     let msg: [u8; 41] = "Cathedral kernel: user bundle exited ok\r\n";
     serial_slice(@msg[..]);
 }
 
-public machine ring3_failed() -> |never|::Never reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl terminates? {
+public machine ring3_failed(
+) -> |never|::Never
+    reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl
+    terminates?
+{
     // "Ring-3 failed\r\n"
-    serial_byte(82); serial_byte(105); serial_byte(110); serial_byte(103);
-    serial_byte(45); serial_byte(51); serial_byte(32); serial_byte(102);
-    serial_byte(97); serial_byte(105); serial_byte(108); serial_byte(101);
-    serial_byte(100); serial_byte(13); serial_byte(10);
-    transition { _ -> stopped() }
-    machine stopped() -> |never|::Never terminates? {
-        asm { cli; hlt }
-        transition { _ -> stopped() }
+    serial_byte(82);
+    serial_byte(105);
+    serial_byte(110);
+    serial_byte(103);
+    serial_byte(45);
+    serial_byte(51);
+    serial_byte(32);
+    serial_byte(102);
+    serial_byte(97);
+    serial_byte(105);
+    serial_byte(108);
+    serial_byte(101);
+    serial_byte(100);
+    serial_byte(13);
+    serial_byte(10);
+    transition {
+        _ -> stopped()
     }
+    machine stopped(
+    ) -> |never|::Never
+        terminates?
+    {
+        halt_masked();
+        transition {
+            _ -> stopped()
+        }
+    }
+}
+
+asm machine read_line_status(
+    value: @write u8
+)
+    reaches |assembly|::PortIo
+{
+    in $value, 1021;
+    ret;
+}
+
+asm machine write_serial_data(
+    value: u8
+)
+    reaches |assembly|::PortIo
+{
+    out 1016, value;
+    ret;
+}
+
+asm machine halt_masked()
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
+    cli;
+    hlt;
+    ret;
 }

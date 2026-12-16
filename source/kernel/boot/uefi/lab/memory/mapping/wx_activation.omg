@@ -1255,19 +1255,17 @@ machine switch_cr3_persistent(
     reaches |assembly|::MachineControl
     crashes? Abort
 {
-    asm { cli }
+    disable_interrupts();
     mutable control0: u64 = 0;
     mutable control3: u64 = 0;
     mutable control4: u64 = 0;
     mutable extended_features: u64 = 0;
     mutable page_attributes: u64 = 0;
-    let extended_feature_register: u32 = 3221225600;
-    let page_attribute_register: u32 = 631;
-    asm { read_cr0 control0 }
-    asm { read_cr3 control3 }
-    asm { read_cr4 control4 }
-    asm { rdmsr extended_features, extended_feature_register }
-    asm { rdmsr page_attributes, page_attribute_register }
+    read_cr0_value(@write control0);
+    read_cr3_value(@write control3);
+    read_cr4_value(@write control4);
+    read_msr::<3221225600u32>(@write extended_features);
+    read_msr::<631u32>(@write page_attributes);
     let prof: |profile|::BootstrapPagingProfile = |profile|::BootstrapPagingProfile {
         control0: control0,
         control4: control4,
@@ -1286,9 +1284,9 @@ machine switch_cr3_persistent(
         reaches |assembly|::MachineControl
         crashes? Abort
     {
-        asm { mov cr3, wx_root }
+        install_root(wx_root);
         mutable installed: u64 = 0;
-        asm { mov installed, cr3 }
+        read_cr3_value(@write installed);
         installed == wx_root
     }
 }
@@ -1384,4 +1382,57 @@ machine activate_persistent_wx(
     ) -> WxActivationOutcome {
         WxActivationOutcome::Rejected { pool: pool, rest: rest }
     }
+}
+
+asm machine disable_interrupts()
+    reaches |assembly|::MachineControl
+{
+    cli;
+    ret;
+}
+
+asm machine read_cr0_value(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    read_cr0 $value;
+    ret;
+}
+
+asm machine read_cr3_value(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    read_cr3 $value;
+    ret;
+}
+
+asm machine read_cr4_value(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    read_cr4 $value;
+    ret;
+}
+
+asm machine read_msr<const Selector: u32>(
+    value: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    rdmsr $value, Selector;
+    ret;
+}
+
+asm machine install_root(
+    root: u64
+)
+    requires (root & 4095u64) == 0u64 && root <= 0xF_FFFF_FFFF_F000u64
+    reaches |assembly|::MachineControl
+{
+    write_cr3 root;
+    ret;
 }

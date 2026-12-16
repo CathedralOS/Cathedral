@@ -76,13 +76,7 @@ machine exercise(
     mutable observed: DescriptorBuffer = descriptor_buffer();
     mutable restored: DescriptorBuffer = descriptor_buffer();
     mutable saved_flags: u64 = 0;
-    asm clobbers r10, r15 { pushfq saved_flags }
-    asm { cli }
-    asm clobbers r10 { sgdt @write previous.bytes }
-    asm clobbers r10 { lgdt @desired }
-    asm clobbers r10 { sgdt @write observed.bytes }
-    asm clobbers r10 { lgdt @previous.bytes }
-    asm clobbers r10 { sgdt @write restored.bytes }
+    exercise_table(@desired, @mutable previous, @mutable observed, @mutable restored, @write saved_flags);
 
     // No normal return is possible unless the CPU again names the original
     // table. The borrowed table remains live throughout this closed operation.
@@ -103,7 +97,7 @@ machine exercise(
     {
         let correct: bool = same_descriptor(desired, @observed.bytes) && intact(previous) && intact(observed) && intact(restored) && table.before == 0x13579BDF2468ACE0
             && table.entries[0] == 0 && table.entries[1] == 0x00AF9A000000FFFF && table.entries[2] == 0x00CF92000000FFFF && table.after == 0xFEDCBA9876543210;
-        asm clobbers r10, r15 { popfq saved_flags }
+        restore_flags(saved_flags);
         correct
     }
 
@@ -161,4 +155,32 @@ machine same_descriptor(
 ) -> bool {
     left[0] == right[0] && left[1] == right[1] && left[2] == right[2] && left[3] == right[3] && left[4] == right[4] && left[5] == right[5] && left[6] == right[6]
         && left[7] == right[7] && left[8] == right[8] && left[9] == right[9]
+}
+
+asm machine exercise_table(
+    desired: @[u8; 10],
+    previous: @mutable DescriptorBuffer,
+    observed: @mutable DescriptorBuffer,
+    restored: @mutable DescriptorBuffer,
+    saved_flags: @write u64
+)
+    reaches |assembly|::MachineControl
+{
+    pushfq $saved_flags;
+    cli;
+    sgdt @write previous.bytes;
+    lgdt @desired;
+    sgdt @write observed.bytes;
+    lgdt @previous.bytes;
+    sgdt @write restored.bytes;
+    ret;
+}
+
+asm machine restore_flags(
+    saved_flags: u64
+)
+    reaches |assembly|::MachineControl
+{
+    popfq saved_flags;
+    ret;
 }
