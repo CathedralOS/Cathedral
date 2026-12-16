@@ -4,6 +4,12 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The [preview tools](wiki/tools/boot/harness.md#try-an-independently-built-app)
+use `build/preview.cxe` by default and require a current preview plan.
+Linux replay ignored Colors under the old filename and passed when the
+same file was named `preview.cxe`. The Windows desktop was cross-built
+on Linux. Native Windows interaction remains untested here.
+
 The [desktop installer](wiki/architecture/distribution/installation.md) now
 requires the saved disk's complete stock receipt. Use a fresh disk for
 untracked installations. Matrix and Chooser accept CTHMAT02. A regression
