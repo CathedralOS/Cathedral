@@ -4,6 +4,13 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+A shared [text input context](wiki/architecture/platform/io.md#text-entry-for-a-focused-control)
+now handles layout, composition and cancellation for Notes, Jot, Files,
+Folio and Omega UI. The desktop regression switches between Notes panes
+mid-composition and checks the interrupted and completed edits independently.
+Both desktop boots passed the exact volume check. Omega UI also commits a
+composed character and waits for its launcher pin to retire before reopening.
+
 Holding either OS key opens [protected recovery](wiki/architecture/distribution/session.md)
 through the enclosing Matrix. Both desktop-lock boots and all five
 desktop-live-recovery boots passed with intact guards. The lab suspended
