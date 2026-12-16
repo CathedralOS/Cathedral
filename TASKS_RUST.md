@@ -4,15 +4,20 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
-Interrupt completion and privilege exits now use checked assembly machines.
-The kernel smoke boot passed with Omega 0.1.0-alpha.5 plus the Rust parser
-changes from [#18548](https://github.com/CathedralOS/Omega/pull/18548) and
-the hardware-entry classification change from
-[#18585](https://github.com/CathedralOS/Omega/pull/18585). The stock release
-cannot parse those declarations. The development compiler tested here
-refused callback registration at Psi publication (tag 152) on both the old
-and migrated kernel. The harness self-test, source layout and ABI boundary
-checks passed with the patched release.
+Interrupt completion and privilege exits use checked assembly machines.
+[Omega #18730](https://github.com/CathedralOS/Omega/pull/18730) fixed the
+development compiler’s rejection of the kernel’s registered interrupt
+handlers at Psi publication (tag 152) and native installation. Its release
+build compiled all 325 kernel sources at Cathedral `d01215f6`. QEMU smoke
+passed W^X, eight timer wakes, a Ring-3 syscall and fault containment.
+The harness self-test, timer-root-work canary, source layout and ABI
+boundary checks also passed. Stock Omega 0.1.0-alpha.5 still needs the
+[parser](https://github.com/CathedralOS/Omega/pull/18548) and
+[hardware entry](https://github.com/CathedralOS/Omega/pull/18585) backports.
+
+Reopening the saved kernel with `omega psi inspect --artifact` still fails
+with `scalar field predicate has no readable declared root`. This also
+reproduced with the patched alpha.5 compiler and its kernel artifact.
 
 The [preview tools](wiki/tools/boot/harness.md#try-an-independently-built-app)
 use `build/preview.cxe` by default and require a current preview plan.
