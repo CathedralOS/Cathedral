@@ -4,6 +4,16 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+Interrupt completion and privilege exits now use checked assembly machines.
+The kernel smoke boot passed with Omega 0.1.0-alpha.5 plus the Rust parser
+changes from [#18548](https://github.com/CathedralOS/Omega/pull/18548) and
+the hardware-entry classification change from
+[#18585](https://github.com/CathedralOS/Omega/pull/18585). The stock release
+cannot parse those declarations. The development compiler tested here
+refused callback registration at Psi publication (tag 152) on both the old
+and migrated kernel. The harness self-test, source layout and ABI boundary
+checks passed with the patched release.
+
 The [preview tools](wiki/tools/boot/harness.md#try-an-independently-built-app)
 use `build/preview.cxe` by default and require a current preview plan.
 Linux replay ignored Colors under the old filename and passed when the

@@ -153,7 +153,12 @@ with Interaction and no storage. F9 adds private storage in memory.
 Try a standalone x86-64 Notes or Colors build.
 For a full kernel run, [try the app in QEMU](wiki/tools/boot/harness.md#try-an-independently-built-app).
 
-Use a current Omega compiler and matching library. On Windows the launch
+Use a current Omega compiler and matching library. The kernel requires
+[nested assembly machines and assembly trait implementations](https://github.com/CathedralOS/Omega/pull/18548)
+with [ordinary arguments for privilege transfers](https://github.com/CathedralOS/Omega/pull/18585).
+The stock 0.1.0-alpha.5 release predates both changes.
+
+On Windows the launch
 terminal looks in `build/omega-compiler/release` before PATH and also looks
 for QEMU in `Program Files\qemu`. See the [launch guide](wiki/tools/boot/harness.md#vs-code-launches)
 for prerequisites and disk locations. For CINE on Linux x86-64, use a local 24-bit X11 or XWayland display.

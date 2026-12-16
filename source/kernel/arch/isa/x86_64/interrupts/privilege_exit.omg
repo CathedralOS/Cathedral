@@ -12,95 +12,136 @@ use isa/x86_64/context.omg as ctx;
 public const CANONICAL_LOW_MAX: u64 = 0x00007FFFFFFFFFFFu64;
 public const CANONICAL_HIGH_MIN: u64 = 0xFFFF800000000000u64;
 public const SAFE_TRAP_RFLAGS_FORBIDDEN_MASK: u64 = 0xFFFFFFFFFFDAF128u64;
-public const MSR_IA32_STAR: u32 = 3221225601u32;  // 0xC000_0081
+public const MSR_IA32_STAR: u32 = 3221225601u32; // 0xC000_0081
 public const MSR_IA32_LSTAR: u32 = 3221225602u32; // 0xC000_0082
 
 // Non-local Ring-3 entry via hardware `iretq` using Cathedral's installed
 // 7-entry GDT selectors (`USER_CODE_SELECTOR = 0x2b`, `USER_DATA_SELECTOR = 0x33`)
 // and safe interrupt-enabled flags (`INITIAL_RFLAGS = 0x202`).
-public machine enter_user_iretq(entry: u64, stack: u64)
-requires entry <= CANONICAL_LOW_MAX && stack <= CANONICAL_LOW_MAX
-reaches |assembly|::MachineControl + |assembly|::InterruptControl
-ensures false
+public machine enter_user_iretq(
+    entry: u64,
+    stack: u64
+)
+    requires entry <= CANONICAL_LOW_MAX && stack <= CANONICAL_LOW_MAX
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    ensures false
 {
-    let frame: [u64; 5] = [
-        entry,
-        |bp|::USER_CODE_SELECTOR as u64,
-        |ctx|::INITIAL_RFLAGS,
-        stack,
-        |bp|::USER_DATA_SELECTOR as u64
-    ];
-    asm { iretq @frame }
+    transfer(entry, stack);
+
+    asm machine transfer(
+        entry: u64,
+        stack: u64
+    )
+        requires entry <= CANONICAL_LOW_MAX && stack <= CANONICAL_LOW_MAX
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+        ensures false
+    {
+        iretq entry, (|bp|::USER_CODE_SELECTOR as u64), |ctx|::INITIAL_RFLAGS, stack, (|bp|::USER_DATA_SELECTOR as u64);
+    }
 }
 
 // Non-local Ring-0 entry via hardware `iretq` using Cathedral's kernel selectors
 // (`KERNEL_CODE_SELECTOR = 0x08`, `KERNEL_DATA_SELECTOR = 0x10`) and safe RFLAGS.
-public machine enter_kernel_iretq(entry: u64, stack: u64)
-requires (entry <= CANONICAL_LOW_MAX || entry >= CANONICAL_HIGH_MIN)
-    && (stack <= CANONICAL_LOW_MAX || stack >= CANONICAL_HIGH_MIN)
-reaches |assembly|::MachineControl + |assembly|::InterruptControl
-ensures false
+public machine enter_kernel_iretq(
+    entry: u64,
+    stack: u64
+)
+    requires (entry <= CANONICAL_LOW_MAX || entry >= CANONICAL_HIGH_MIN) && (stack <= CANONICAL_LOW_MAX || stack >= CANONICAL_HIGH_MIN)
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    ensures false
 {
-    let code_sel: u64 = |bp|::KERNEL_CODE_SELECTOR as u64;
-    let rflags_val: u64 = |ctx|::INITIAL_RFLAGS;
-    let stack_sel: u64 = |bp|::KERNEL_DATA_SELECTOR as u64;
-    asm { iretq entry, code_sel, rflags_val, stack, stack_sel }
+    transfer(entry, stack);
+
+    asm machine transfer(
+        entry: u64,
+        stack: u64
+    )
+        requires (entry <= CANONICAL_LOW_MAX || entry >= CANONICAL_HIGH_MIN) && (stack <= CANONICAL_LOW_MAX || stack >= CANONICAL_HIGH_MIN)
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+        ensures false
+    {
+        iretq entry, (|bp|::KERNEL_CODE_SELECTOR as u64), |ctx|::INITIAL_RFLAGS, stack, (|bp|::KERNEL_DATA_SELECTOR as u64);
+    }
 }
 
 // Non-local Ring-3 entry via `sysretq` after programming verified `IA32_STAR`
 // and `IA32_LSTAR` MSR values in the dominating block.
-public machine enter_user_sysretq(star: u64, lstar: u64, user_rip: u64, user_flags: u64)
-requires (star & 0x0000000700000000u64) == 0u64
-    && (star & 0x0000FFF800000000u64) >= 0x0000000800000000u64
-    && (star & 0x0004000000000000u64) == 0u64
-    && (star & 0xFFFF000000000000u64) <= 0xFFEF000000000000u64
-    && lstar >= 1u64
-    && (lstar <= CANONICAL_LOW_MAX || lstar >= CANONICAL_HIGH_MIN)
-    && user_rip <= CANONICAL_LOW_MAX
-    && (user_flags & 2u64) == 2u64
-    && (user_flags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
-reaches |assembly|::MachineControl + |assembly|::InterruptControl
-ensures false
+public machine enter_user_sysretq(
+    star: u64,
+    lstar: u64,
+    user_rip: u64,
+    user_flags: u64
+)
+    requires (star & 0x0000000700000000u64) == 0u64
+        && (star & 0x0000FFF800000000u64) >= 0x0000000800000000u64
+        && (star & 0x0004000000000000u64) == 0u64
+        && (star & 0xFFFF000000000000u64) <= 0xFFEF000000000000u64
+        && lstar >= 1u64
+        && (lstar <= CANONICAL_LOW_MAX || lstar >= CANONICAL_HIGH_MIN)
+        && user_rip <= CANONICAL_LOW_MAX
+        && (user_flags & 2u64) == 2u64
+        && (user_flags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    ensures false
 {
-    let star_msr: u32 = MSR_IA32_STAR;
-    let lstar_msr: u32 = MSR_IA32_LSTAR;
-    asm { wrmsr star_msr, star }
-    asm { wrmsr lstar_msr, lstar }
-    asm { sysretq user_rip, user_flags }
+    transfer(star, lstar, user_rip, user_flags);
+
+    asm machine transfer(
+        star: u64,
+        lstar: u64,
+        user_rip: u64,
+        user_flags: u64
+    )
+        requires (star & 0x0000000700000000u64) == 0u64
+            && (star & 0x0000FFF800000000u64) >= 0x0000000800000000u64
+            && (star & 0x0004000000000000u64) == 0u64
+            && (star & 0xFFFF000000000000u64) <= 0xFFEF000000000000u64
+            && lstar >= 1u64
+            && (lstar <= CANONICAL_LOW_MAX || lstar >= CANONICAL_HIGH_MIN)
+            && user_rip <= CANONICAL_LOW_MAX
+            && (user_flags & 2u64) == 2u64
+            && (user_flags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+        ensures false
+    {
+        wrmsr MSR_IA32_STAR, star;
+        wrmsr MSR_IA32_LSTAR, lstar;
+        sysretq user_rip, user_flags;
+    }
 }
 
 // Validate a prepared Ring-3 `Context` return frame and enter user mode via
 // `iretq`. Refuses non-canonical addresses, non-Ring-3 selectors, or unsafe
 // RFLAGS by returning `false` without executing `iretq`.
-public machine try_enter_user_context_iretq(user: @|ctx|::Context) -> bool
-reaches |assembly|::MachineControl + |assembly|::InterruptControl
+public machine try_enter_user_context_iretq(
+    user: @|ctx|::Context
+) -> bool
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
 {
     let rip: u64 = user.frame.instruction;
     let rsp: u64 = user.frame.stack;
     let cs: u64 = user.frame.code;
     let ss: u64 = user.frame.segment;
     let flags: u64 = user.frame.flags;
-    transition rip <= CANONICAL_LOW_MAX
-        && rsp <= CANONICAL_LOW_MAX
-        && cs == (|bp|::USER_CODE_SELECTOR as u64)
-        && ss == (|bp|::USER_DATA_SELECTOR as u64)
-        && flags == |ctx|::INITIAL_RFLAGS {
+    transition rip <= CANONICAL_LOW_MAX && rsp <= CANONICAL_LOW_MAX && cs == (|bp|::USER_CODE_SELECTOR as u64) && ss == (|bp|::USER_DATA_SELECTOR as u64)
+            && flags == |ctx|::INITIAL_RFLAGS {
         true -> launch(rip, rsp),
         _ -> false
     }
 
-    machine launch(entry: u64, stack: u64) -> bool
-    requires entry <= CANONICAL_LOW_MAX && stack <= CANONICAL_LOW_MAX
-    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    machine launch(
+        entry: u64,
+        stack: u64
+    ) -> bool
+        requires entry <= CANONICAL_LOW_MAX && stack <= CANONICAL_LOW_MAX
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
     {
-        let code_sel: u64 = |bp|::USER_CODE_SELECTOR as u64;
-        let stack_sel: u64 = |bp|::USER_DATA_SELECTOR as u64;
-        let rflags_val: u64 = |ctx|::INITIAL_RFLAGS;
-        asm { iretq entry, code_sel, rflags_val, stack, stack_sel }
+        enter_user_iretq(entry, stack);
+        false
     }
 }
 
-// Full-context Ring-3 entry via `iretq @frame, gprs` restoring all 15 GPRs
+// Full-context Ring-3 entry via `iretq` restoring all 15 GPRs
 // (`[rax, rbx, rcx, rdx, rsi, rdi, rbp, r8..r15]`) and the 5-word hardware frame.
 public machine enter_user_full_context_iretq(
     rip: u64,
@@ -108,24 +149,30 @@ public machine enter_user_full_context_iretq(
     rsp: u64,
     gprs: @[u64; 15]
 )
-requires rip <= CANONICAL_LOW_MAX
-    && rsp <= CANONICAL_LOW_MAX
-    && (rflags & 2u64) == 2u64
-    && (rflags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
-reaches |assembly|::MachineControl + |assembly|::InterruptControl
-ensures false
+    requires rip <= CANONICAL_LOW_MAX && rsp <= CANONICAL_LOW_MAX && (rflags & 2u64) == 2u64 && (rflags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    ensures false
 {
-    let frame: [u64; 5] = [
-        rip,
-        |bp|::USER_CODE_SELECTOR as u64,
-        rflags,
-        rsp,
-        |bp|::USER_DATA_SELECTOR as u64
-    ];
-    asm { iretq @frame, gprs }
+    transfer(rip, rflags, rsp, gprs);
+
+    asm machine transfer(
+        instruction: u64,
+        saved_flags: u64,
+        stack: u64,
+        gprs: @[u64; 15]
+    )
+        requires instruction <= CANONICAL_LOW_MAX
+            && stack <= CANONICAL_LOW_MAX
+            && (saved_flags & 2u64) == 2u64
+            && (saved_flags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+        ensures false
+    {
+        iretq instruction, (|bp|::USER_CODE_SELECTOR as u64), saved_flags, stack, (|bp|::USER_DATA_SELECTOR as u64), gprs;
+    }
 }
 
-// Full-context Ring-0 kernel resume via `iretq @frame, gprs` restoring all 15
+// Full-context Ring-0 kernel resume via `iretq` restoring all 15
 // GPRs (`[rax, rbx, rcx, rdx, rsi, rdi, rbp, r8..r15]`) and the saved Ring-0
 // continuation frame (after `int 48`).
 public machine resume_kernel_full_context_iretq(
@@ -134,19 +181,28 @@ public machine resume_kernel_full_context_iretq(
     rsp: u64,
     gprs: @[u64; 15]
 )
-requires (rip <= CANONICAL_LOW_MAX || rip >= CANONICAL_HIGH_MIN)
-    && (rsp <= CANONICAL_LOW_MAX || rsp >= CANONICAL_HIGH_MIN)
-    && (rflags & 2u64) == 2u64
-    && (rflags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
-reaches |assembly|::MachineControl + |assembly|::InterruptControl
-ensures false
+    requires (rip <= CANONICAL_LOW_MAX || rip >= CANONICAL_HIGH_MIN)
+        && (rsp <= CANONICAL_LOW_MAX || rsp >= CANONICAL_HIGH_MIN)
+        && (rflags & 2u64) == 2u64
+        && (rflags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    ensures false
 {
-    let frame: [u64; 5] = [
-        rip,
-        |bp|::KERNEL_CODE_SELECTOR as u64,
-        rflags,
-        rsp,
-        |bp|::KERNEL_DATA_SELECTOR as u64
-    ];
-    asm { iretq @frame, gprs }
+    transfer(rip, rflags, rsp, gprs);
+
+    asm machine transfer(
+        instruction: u64,
+        saved_flags: u64,
+        stack: u64,
+        gprs: @[u64; 15]
+    )
+        requires (instruction <= CANONICAL_LOW_MAX || instruction >= CANONICAL_HIGH_MIN)
+            && (stack <= CANONICAL_LOW_MAX || stack >= CANONICAL_HIGH_MIN)
+            && (saved_flags & 2u64) == 2u64
+            && (saved_flags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+        ensures false
+    {
+        iretq instruction, (|bp|::KERNEL_CODE_SELECTOR as u64), saved_flags, stack, (|bp|::KERNEL_DATA_SELECTOR as u64), gprs;
+    }
 }
