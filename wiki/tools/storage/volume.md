@@ -59,7 +59,7 @@ volume-cli verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 ## Installation and upgrades
 
 ```text
-volume-cli install <IMAGE> <OFFSET> <BYTES> <MIGRATION_OR_-> <APP_CLOSE> <COUNT> (<PARENT> <FILE>)... [<PATH> <SOURCE> <PREVIOUS_MANIFEST>]...
+volume-cli install <IMAGE> <OFFSET> <BYTES> <desktop|seed> <COUNT> (<PARENT> <FILE>)... [<PATH> <SOURCE> <PREVIOUS_MANIFEST>]...
 volume-cli install @install.args
 volume-cli inspect-hierarchy <IMAGE> <OFFSET> <BYTES>
 volume-cli upgrade-hierarchy <IMAGE> <OFFSET> <BYTES> [<PATH> <SOURCE> <PREVIOUS_MANIFEST>]...
@@ -69,13 +69,14 @@ volume-cli verify-stored-notes <SEED> <GUEST> <OFFSET> <BYTES>
 ```
 
 The [installer](../../../tools/storage/installer/commands.omg) backs up the image,
-prepares a scratch copy,
-[seeds programs](../../../tools/storage/installer/seed.omg), applies
-[label](../../../tools/storage/installer/labels.omg) and
-[hierarchy](../../../tools/storage/installer/hierarchy.omg) upgrades, then
-[compacts and publishes](../../../tools/storage/installer/compact.omg) the result.
-See the [installation guide](../../architecture/distribution/installation.md)
-for migration rules. `REALM_PROGRAM` lists candidates. `STOCK_SELECTED`
+[seeds programs](../../../tools/storage/installer/seed.omg) in a scratch copy
+and [compacts and publishes](../../../tools/storage/installer/compact.omg) the result.
+Choose `seed` for just the parent/file pairs. The `desktop` layout also
+[refreshes stock copies](../../../tools/storage/installer/refresh.omg),
+[prepares the hierarchy](../../../tools/storage/installer/hierarchy.omg)
+and applies the named program triples. See the
+[installation guide](../../architecture/distribution/installation.md)
+for replacement rules. `REALM_PROGRAM` lists candidates. `STOCK_SELECTED`
 identifies the template digest to pass on the next successful update.
 Use it only after a verified install. Diagnostics list private overrides.
 

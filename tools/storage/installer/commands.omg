@@ -14,14 +14,14 @@ use disk/engine.omg as heng;
 use installer/store.omg as hst;
 use installer/compact.omg;
 use installer/hierarchy.omg;
-use installer/labels.omg;
+use installer/refresh.omg;
 use installer/realms.omg;
 use installer/seed.omg;
 
 const MAX_SCRATCH_BYTES: u64 = 67117056u64; // 16384 * 4096 + 8192
 
 // --- Full `install` command ---
-// install IMAGE OFFSET BYTES MIGRATION_OR_- APP_CLOSE COUNT (PARENT FILE)... [PATH SOURCE PREVIOUS_MANIFEST]...
+// install IMAGE OFFSET BYTES desktop|seed COUNT (PARENT FILE)... [PATH SOURCE PREVIOUS_MANIFEST]...
 public machine cmd_install(
     args: @|argv|::ArgList,
     base: u64
@@ -31,9 +31,9 @@ public machine cmd_install(
     terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
 {
-    transition base + 6u64 <= args.count {
+    transition base + 5u64 <= args.count {
         true -> blocks? parse_hdr(args, base),
-        _ -> fail("install IMAGE OFFSET BYTES MIGRATION_OR_- APP_CLOSE COUNT (PARENT FILE)... [PATH SOURCE PREVIOUS_MANIFEST]...")
+        _ -> fail("install IMAGE OFFSET BYTES desktop|seed COUNT (PARENT FILE)... [PATH SOURCE PREVIOUS_MANIFEST]...")
     }
     machine fail(
         msg: @[u8]
@@ -47,7 +47,7 @@ public machine cmd_install(
         args: @|argv|::ArgList,
         base: u64
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 6u64 <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 5u64 <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -62,12 +62,10 @@ public machine cmd_install(
         let l3: u64 = args.lens[base + 3u64];
         let s4: u64 = args.starts[base + 4u64];
         let l4: u64 = args.lens[base + 4u64];
-        let s5: u64 = args.starts[base + 5u64];
-        let l5: u64 = args.lens[base + 5u64];
         transition s0 <= |argv|::ARG_BUF_CAP && l0 <= |argv|::ARG_BUF_CAP && s0 + l0 <= |argv|::ARG_BUF_CAP && s1 <= |argv|::ARG_BUF_CAP && l1 <= |argv|::ARG_BUF_CAP
                 && s1 + l1 <= |argv|::ARG_BUF_CAP && s2 <= |argv|::ARG_BUF_CAP && l2 <= |argv|::ARG_BUF_CAP && s2 + l2 <= |argv|::ARG_BUF_CAP
                 && s3 <= |argv|::ARG_BUF_CAP && l3 <= |argv|::ARG_BUF_CAP && s3 + l3 <= |argv|::ARG_BUF_CAP && s4 <= |argv|::ARG_BUF_CAP && l4 <= |argv|::ARG_BUF_CAP
-                && s4 + l4 <= |argv|::ARG_BUF_CAP && s5 <= |argv|::ARG_BUF_CAP && l5 <= |argv|::ARG_BUF_CAP && s5 + l5 <= |argv|::ARG_BUF_CAP {
+                && s4 + l4 <= |argv|::ARG_BUF_CAP {
             true ->
                 blocks? validate_args(
                     args,
@@ -76,8 +74,7 @@ public machine cmd_install(
                     @args.buf[s1..s1 + l1],
                     @args.buf[s2..s2 + l2],
                     @args.buf[s3..s3 + l3],
-                    @args.buf[s4..s4 + l4],
-                    @args.buf[s5..s5 + l5]
+                    @args.buf[s4..s4 + l4]
                 ),
             _ -> fail("install: invalid arg slice")
         }
@@ -88,11 +85,10 @@ public machine cmd_install(
         image_path: @[u8],
         off_s: @[u8],
         bytes_s: @[u8],
-        mig_path: @[u8],
-        close_s: @[u8],
+        layout: @[u8],
         cnt_s: @[u8]
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 6u64 <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 5u64 <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -100,10 +96,10 @@ public machine cmd_install(
         let p_off: |io|::ParseU64Outcome = |io|::parse_u64(off_s);
         let p_bytes: |io|::ParseU64Outcome = |io|::parse_u64(bytes_s);
         let p_cnt: |io|::ParseU64Outcome = |io|::parse_u64(cnt_s);
-        let is_t: bool = |io|::bytes_eq(close_s, "true");
-        let is_f: bool = |io|::bytes_eq(close_s, "false");
+        let is_desktop: bool = |io|::bytes_eq(layout, "desktop");
+        let is_seed: bool = |io|::bytes_eq(layout, "seed");
         transition p_off {
-            |io|::ParseU64Outcome::Ok { value as offset } -> blocks? val2(args, base, image_path, offset, p_bytes, p_cnt, mig_path, is_t, is_f),
+            |io|::ParseU64Outcome::Ok { value as offset } -> blocks? val2(args, base, image_path, offset, p_bytes, p_cnt, is_desktop, is_seed),
             _ -> fail("install: invalid offset")
         }
     }
@@ -114,17 +110,16 @@ public machine cmd_install(
         offset: u64,
         p_bytes: |io|::ParseU64Outcome,
         p_cnt: |io|::ParseU64Outcome,
-        mig_path: @[u8],
-        is_t: bool,
-        is_f: bool
+        is_desktop: bool,
+        is_seed: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 6u64 <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 5u64 <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         transition p_bytes {
-            |io|::ParseU64Outcome::Ok { value as bytes } -> blocks? val3(args, base, image_path, offset, bytes, p_cnt, mig_path, is_t, is_f),
+            |io|::ParseU64Outcome::Ok { value as bytes } -> blocks? val3(args, base, image_path, offset, bytes, p_cnt, is_desktop, is_seed),
             _ -> fail("install: invalid bytes")
         }
     }
@@ -135,17 +130,16 @@ public machine cmd_install(
         offset: u64,
         bytes: u64,
         p_cnt: |io|::ParseU64Outcome,
-        mig_path: @[u8],
-        is_t: bool,
-        is_f: bool
+        is_desktop: bool,
+        is_seed: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 6u64 <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 5u64 <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         transition p_cnt {
-            |io|::ParseU64Outcome::Ok { value as count } -> blocks? val4(args, base, image_path, offset, bytes, count, mig_path, is_t, is_f),
+            |io|::ParseU64Outcome::Ok { value as count } -> blocks? val4(args, base, image_path, offset, bytes, count, is_desktop, is_seed),
             _ -> fail("install: invalid program count")
         }
     }
@@ -156,11 +150,10 @@ public machine cmd_install(
         offset: u64,
         bytes: u64,
         count: u64,
-        mig_path: @[u8],
-        is_t: bool,
-        is_f: bool
+        is_desktop: bool,
+        is_seed: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 6u64 <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && base + 5u64 <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -170,60 +163,29 @@ public machine cmd_install(
             |vol_hdr|::GeometryOutcome::Ok -> true,
             _ -> false
         };
-        let has_mig: bool = !|io|::bytes_eq(mig_path, "-");
-        transition (is_t || is_f) && g_ok && count <= 64u64 && base + 6u64 + count * 2u64 <= args.count {
-            true -> blocks? check_mig_rule(args, base, image_path, offset, bytes, count, mig_path, has_mig, is_t),
+        transition (is_desktop || is_seed) && g_ok && count <= 64u64 && base + 5u64 + count * 2u64 <= args.count {
+            true -> blocks? check_layout(args, base, image_path, offset, bytes, count, is_desktop),
             _ -> fail("install: invalid arguments or geometry")
         }
     }
-    machine check_mig_rule(
+    machine check_layout(
         args: @|argv|::ArgList,
         base: u64,
         image_path: @[u8],
         offset: u64,
         bytes: u64,
         count: u64,
-        mig_path: @[u8],
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
-        let end: u64 = base + 6u64 + count * 2u64;
-        transition !has_mig && end != args.count {
-            true -> fail("named additions require the stock migration"),
-            _ -> blocks? load_legacy_and_open(args, base, image_path, offset, bytes, count, end, mig_path, has_mig, app_close)
-        }
-    }
-    machine load_legacy_and_open(
-        args: @|argv|::ArgList,
-        base: u64,
-        image_path: @[u8],
-        offset: u64,
-        bytes: u64,
-        count: u64,
-        end: u64,
-        mig_path: @[u8],
-        has_mig: bool,
-        app_close: bool
-    ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
-        blocks?
-        terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
-    {
-        mutable legacy: |labels|::LegacyList;
-        legacy.count = 0u64;
-        let leg_ok: bool = match has_mig {
-            true -> blocks? |labels|::parse_legacy_file(mig_path, @mutable legacy),
-            false -> true
-        };
-        transition leg_ok {
-            true -> blocks? open_and_backup(args, base, image_path, offset, bytes, count, end, @legacy, has_mig, app_close),
-            _ -> fail("install: invalid legacy migration file")
+        let end: u64 = base + 5u64 + count * 2u64;
+        transition !desktop && end != args.count {
+            true -> fail("named additions require the desktop layout"),
+            _ -> blocks? open_and_backup(args, base, image_path, offset, bytes, count, end, desktop)
         }
     }
     machine open_and_backup(
@@ -234,18 +196,16 @@ public machine cmd_install(
         bytes: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         let oa: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
         transition oa {
-            |fs|::OpenResult::Ok { file } -> blocks? stat_and_bak(file, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+            |fs|::OpenResult::Ok { file } -> blocks? stat_and_bak(file, args, base, image_path, offset, bytes, count, end, desktop),
             _ -> fail("install: cannot open image")
         }
     }
@@ -269,11 +229,9 @@ public machine cmd_install(
         bytes: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -281,8 +239,7 @@ public machine cmd_install(
         let fl: |io|::FileLenOutcome = blocks? |io|::file_len(f);
         let hr: |hvol|::HeaderReadOutcome = blocks? |hvol|::read_headers(f, offset, bytes);
         transition fl {
-            |io|::FileLenOutcome::Ok { len as orig_len } ->
-                blocks? check_hdr(f, orig_len, hr, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+            |io|::FileLenOutcome::Ok { len as orig_len } -> blocks? check_hdr(f, orig_len, hr, args, base, image_path, offset, bytes, count, end, desktop),
             _ -> blocks? close_fail(f, "install: cannot stat image")
         }
     }
@@ -297,18 +254,15 @@ public machine cmd_install(
         bytes: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         transition hr {
-            |hvol|::HeaderReadOutcome::Ok { header } ->
-                blocks? do_bak(f, orig_len, @header, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+            |hvol|::HeaderReadOutcome::Ok { header } -> blocks? do_bak(f, orig_len, @header, args, base, image_path, offset, bytes, count, end, desktop),
             _ -> blocks? close_fail(f, "install: invalid volume header")
         }
     }
@@ -323,18 +277,16 @@ public machine cmd_install(
         bytes: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         let ready: bool = hdr.ready && hdr.length > 0u64 && offset <= orig_len && bytes <= orig_len - offset;
         transition ready {
-            true -> blocks? hash_bak(f, orig_len, hdr, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+            true -> blocks? hash_bak(f, orig_len, hdr, args, base, image_path, offset, bytes, count, end, desktop),
             _ -> blocks? close_fail(f, "install: incomplete volume")
         }
     }
@@ -349,11 +301,9 @@ public machine cmd_install(
         bytes: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -361,7 +311,7 @@ public machine cmd_install(
         let h: |io|::HashOutcome = blocks? |io|::hash_file_blake3(f, orig_len);
         transition h {
             |io|::HashOutcome::Ok { digest, total_len } ->
-                blocks? mk_paths(f, orig_len, hdr, @digest, args, base, image_path, offset, bytes, count, end, legacy, has_mig, app_close),
+                blocks? mk_paths(f, orig_len, hdr, @digest, args, base, image_path, offset, bytes, count, end, desktop),
             _ -> blocks? close_fail(f, "install: failed hashing image")
         }
     }
@@ -377,11 +327,9 @@ public machine cmd_install(
         bytes: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -390,40 +338,18 @@ public machine cmd_install(
         mutable scr: |io|::PathBuf;
         mutable stg: |io|::PathBuf;
         mutable gc_p: |io|::PathBuf;
-        mutable lbl_p: |io|::PathBuf;
         let ok1: bool = |compact|::make_compact_backup_path(image_path, digest, @mutable bak);
         let ok2: bool = |io|::make_sibling_path(image_path, ".scratch.tmp", @mutable scr);
         let ok3: bool = |io|::make_sibling_path(image_path, ".stage.tmp", @mutable stg);
         let ok4: bool = |io|::make_sibling_path(image_path, ".gc.tmp", @mutable gc_p);
-        let ok5: bool = |io|::make_sibling_path(image_path, ".lbl.tmp", @mutable lbl_p);
-        let bak_ok: bool = match ok1 && ok2 && ok3 && ok4 && ok5 && bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP
-                && gc_p.len <= |io|::PATH_CAP && lbl_p.len <= |io|::PATH_CAP {
+        let bak_ok: bool = match ok1 && ok2 && ok3 && ok4 && bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP
+                && gc_p.len <= |io|::PATH_CAP {
             true -> blocks? |compact|::create_or_verify_backup(f, orig_len, digest, @bak.bytes[0..bak.len]),
             false -> false
         };
         _ = blocks? |fs|::Filesystem::close(f);
-        transition bak_ok && bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP
-                && lbl_p.len <= |io|::PATH_CAP {
-            true ->
-                blocks? run_scratch(
-                    orig_len,
-                    hdr,
-                    @bak,
-                    @scr,
-                    @stg,
-                    @gc_p,
-                    @lbl_p,
-                    args,
-                    base,
-                    image_path,
-                    offset,
-                    bytes,
-                    count,
-                    end,
-                    legacy,
-                    has_mig,
-                    app_close
-                ),
+        transition bak_ok && bak.len <= |io|::PATH_CAP && scr.len <= |io|::PATH_CAP && stg.len <= |io|::PATH_CAP && gc_p.len <= |io|::PATH_CAP {
+            true -> blocks? run_scratch(orig_len, hdr, @bak, @scr, @stg, @gc_p, args, base, image_path, offset, bytes, count, end, desktop),
             _ -> fail("install: backup failed or existing backup differs")
         }
     }
@@ -434,7 +360,6 @@ public machine cmd_install(
         scr: @|io|::PathBuf,
         stg: @|io|::PathBuf,
         gc_p: @|io|::PathBuf,
-        lbl_p: @|io|::PathBuf,
         args: @|argv|::ArgList,
         base: u64,
         image_path: @[u8],
@@ -442,20 +367,17 @@ public machine cmd_install(
         bytes: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
         requires args.count <= |argv|::MAX_ARGS
             && base <= |argv|::MAX_ARGS
             && count <= 64u64
-            && base + 6u64 + count * 2u64 == end
+            && base + 5u64 + count * 2u64 == end
             && end <= args.count
             && bak.len <= |io|::PATH_CAP
             && scr.len <= |io|::PATH_CAP
             && stg.len <= |io|::PATH_CAP
             && gc_p.len <= |io|::PATH_CAP
-            && lbl_p.len <= |io|::PATH_CAP
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -482,32 +404,12 @@ public machine cmd_install(
         );
         let ok: bool = match copied {
             |compact|::CopyCountOutcome::Ok { count as initial_cnt } ->
-                blocks? edit_and_publish(
-                    orig_len,
-                    hdr,
-                    bak,
-                    scr,
-                    stg,
-                    gc_p,
-                    lbl_p,
-                    scr_bytes,
-                    args,
-                    base,
-                    image_path,
-                    offset,
-                    bytes,
-                    count,
-                    end,
-                    legacy,
-                    has_mig,
-                    app_close
-                ),
+                blocks? edit_and_publish(orig_len, hdr, bak, scr, stg, gc_p, scr_bytes, args, base, image_path, offset, bytes, count, end, desktop),
             |compact|::CopyCountOutcome::Err -> fail("install: failed creating scratch volume")
         };
         _ = blocks? |io|::remove_path(@scr.bytes[0..scr.len]);
         _ = blocks? |io|::remove_path(@stg.bytes[0..stg.len]);
         _ = blocks? |io|::remove_path(@gc_p.bytes[0..gc_p.len]);
-        _ = blocks? |io|::remove_path(@lbl_p.bytes[0..lbl_p.len]);
         ok
     }
     machine edit_and_publish(
@@ -517,7 +419,6 @@ public machine cmd_install(
         scr: @|io|::PathBuf,
         stg: @|io|::PathBuf,
         gc_p: @|io|::PathBuf,
-        lbl_p: @|io|::PathBuf,
         scr_bytes: u64,
         args: @|argv|::ArgList,
         base: u64,
@@ -526,37 +427,22 @@ public machine cmd_install(
         bytes: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
         requires args.count <= |argv|::MAX_ARGS
             && base <= |argv|::MAX_ARGS
             && count <= 64u64
-            && base + 6u64 + count * 2u64 == end
+            && base + 5u64 + count * 2u64 == end
             && end <= args.count
             && bak.len <= |io|::PATH_CAP
             && scr.len <= |io|::PATH_CAP
             && stg.len <= |io|::PATH_CAP
             && gc_p.len <= |io|::PATH_CAP
-            && lbl_p.len <= |io|::PATH_CAP
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
-        let edited: bool = blocks? edit_scratch(
-            @scr.bytes[0..scr.len],
-            scr_bytes,
-            @gc_p.bytes[0..gc_p.len],
-            @lbl_p.bytes[0..lbl_p.len],
-            args,
-            base,
-            count,
-            end,
-            legacy,
-            has_mig,
-            app_close
-        );
+        let edited: bool = blocks? edit_scratch(@scr.bytes[0..scr.len], scr_bytes, @gc_p.bytes[0..gc_p.len], args, base, count, end, desktop);
         transition edited {
             true -> blocks? compact_and_publish(orig_len, hdr, bak, scr, stg, scr_bytes, image_path, offset, bytes),
             _ -> (false)
@@ -566,23 +452,20 @@ public machine cmd_install(
         scr_path: @[u8],
         scr_bytes: u64,
         gc_path: @[u8],
-        lbl_path: @[u8],
         args: @|argv|::ArgList,
         base: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
         let oa: |fs|::OpenResult = blocks? |io|::open_rw(scr_path);
         transition oa {
-            |fs|::OpenResult::Ok { file } -> blocks? run_edits(file, scr_bytes, gc_path, lbl_path, args, base, count, end, legacy, has_mig, app_close),
+            |fs|::OpenResult::Ok { file } -> blocks? run_edits(file, scr_bytes, gc_path, args, base, count, end, desktop),
             _ -> fail("install: cannot reopen scratch volume")
         }
     }
@@ -590,21 +473,18 @@ public machine cmd_install(
         sf: |fs|::File,
         scr_bytes: u64,
         gc_path: @[u8],
-        lbl_path: @[u8],
         args: @|argv|::ArgList,
         base: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
-        let ok: bool = blocks? do_tx(sf, scr_bytes, gc_path, lbl_path, args, base, count, end, legacy, has_mig, app_close);
+        let ok: bool = blocks? do_tx(sf, scr_bytes, gc_path, args, base, count, end, desktop);
         _ = blocks? |fs|::Filesystem::sync_data(sf);
         _ = blocks? |fs|::Filesystem::close(sf);
         ok
@@ -613,16 +493,13 @@ public machine cmd_install(
         sf: |fs|::File,
         scr_bytes: u64,
         gc_path: @[u8],
-        lbl_path: @[u8],
         args: @|argv|::ArgList,
         base: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -634,23 +511,20 @@ public machine cmd_install(
             _ -> false
         };
         transition ok_v {
-            true -> blocks? open_e(@mutable vol, gc_path, lbl_path, args, base, count, end, legacy, has_mig, app_close),
+            true -> blocks? open_e(@mutable vol, gc_path, args, base, count, end, desktop),
             _ -> fail("install: scratch volume open failed")
         }
     }
     machine open_e(
         vol: @mutable |hvol|::HostVolume,
         gc_path: @[u8],
-        lbl_path: @[u8],
         args: @|argv|::ArgList,
         base: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
@@ -669,7 +543,7 @@ public machine cmd_install(
             _ -> false
         };
         transition ok1 && ok2 {
-            true -> blocks? apply_steps(@mutable eng, vol, gc_path, lbl_path, args, base, count, end, legacy, has_mig, app_close),
+            true -> blocks? apply_steps(@mutable eng, vol, gc_path, args, base, count, end, desktop),
             _ -> fail("install: scratch engine open failed")
         }
     }
@@ -677,48 +551,41 @@ public machine cmd_install(
         eng: @mutable |heng|::Engine,
         vol: @mutable |hvol|::HostVolume,
         gc_path: @[u8],
-        lbl_path: @[u8],
         args: @|argv|::ArgList,
         base: u64,
         count: u64,
         end: u64,
-        legacy: @|labels|::LegacyList,
-        has_mig: bool,
-        app_close: bool
+        desktop: bool
     ) -> bool
-        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 6u64 + count * 2u64 == end && end <= args.count
+        requires args.count <= |argv|::MAX_ARGS && base <= |argv|::MAX_ARGS && count <= 64u64 && base + 5u64 + count * 2u64 == end && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
-        let pstart: u64 = base + 6u64;
+        let pstart: u64 = base + 5u64;
         let s_ok: bool = blocks? |seed|::do_seed(eng, vol, args, pstart, count);
-        let m_ok: bool = match s_ok && has_mig {
-            true -> blocks? do_migrations(eng, vol, gc_path, lbl_path, args, end, legacy, app_close),
+        let installed: bool = match s_ok && desktop {
+            true -> blocks? install_desktop(eng, vol, gc_path, args, end),
             false -> s_ok
         };
-        transition m_ok {
+        transition installed {
             true -> blocks? commit_scr(eng, vol),
             _ -> (false)
         }
     }
-    machine do_migrations(
+    machine install_desktop(
         eng: @mutable |heng|::Engine,
         vol: @mutable |hvol|::HostVolume,
         gc_path: @[u8],
-        lbl_path: @[u8],
         args: @|argv|::ArgList,
-        end: u64,
-        legacy: @|labels|::LegacyList,
-        app_close: bool
+        end: u64
     ) -> bool
         requires args.count <= |argv|::MAX_ARGS && end <= args.count
         blocks?
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation
     {
-        let l_ok: bool = blocks? |labels|::do_labels_stage(eng, vol, legacy, app_close, lbl_path);
-        let h_ok: bool = match l_ok {
+        let h_ok: bool = match blocks? |refresh|::refresh_copies(eng, vol) {
             true -> blocks? |hierarchy|::do_hierarchy_plan(eng, vol),
             false -> false
         };
