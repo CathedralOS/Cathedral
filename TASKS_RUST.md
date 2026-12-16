@@ -4,6 +4,21 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+The [preview tools](wiki/tools/boot/harness.md#try-an-independently-built-app)
+use `build/preview.cxe` by default and require a current preview plan.
+Linux replay ignored Colors under the old filename and passed when the
+same file was named `preview.cxe`. The Windows desktop was cross-built
+on Linux. Native Windows interaction remains untested here.
+
+The [desktop installer](wiki/architecture/distribution/installation.md) now
+requires the saved disk's complete stock receipt. Use a fresh disk for
+untracked installations. Matrix and Chooser accept CTHMAT02. A regression
+disk with User 1 at object 91 exposed an object scan capped at 64 entries.
+Refreshing by user and name updated Notes at object 93, preserved a private
+replacement and left all heads stable on repeat. The native policy test
+checks version refusal without rewriting geometry. The two-boot
+`desktop-omega-ui` workload also exercises the bootstrap Colors slot.
+
 The [session owner](wiki/architecture/distribution/session.md#live-update-notices)
 now distinguishes a failed submission, a sent notice and a matching
 application decision. Stock Notes defers until natural exit. All five
@@ -47,7 +62,10 @@ Linux suite. The [providers](tools/desktop/host/) cover the window, program
 selection, workspace file operations and private page stacks. Windows
 keeps its placement file and compression. Linux delegates outer placement
 to the window manager and stores uncompressed pages in anonymous memory
-files. The Linux path prompt accepts printable ASCII.
+files. The Linux path prompt accepts printable ASCII. Direct input to
+Files and isolated previews carries the same channel and focus group as
+input routed to a workspace window. The stock checks use that contract
+when they deliver keyboard input directly to an app.
 
 With Omega 0.1.0-alpha.5 the Linux default build passed 52 linked checks,
 76 with all six staged apps, and `--check-nesting` in both configurations.

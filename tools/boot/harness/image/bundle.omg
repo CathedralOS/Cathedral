@@ -62,9 +62,7 @@ data EntryPlan {
     realms: [RealmItem; MAX_REALM];
     unique_count: u64;
     unique_dirs: [DirStr; 48];
-    has_mig: bool;
-    mig_path: DirStr;
-    app_close: bool;
+    stock_desktop: bool;
     has_disk: bool;
 }
 
@@ -547,38 +545,18 @@ machine parse_entry_line(
         }
     }
 
-    // meta: <label_migration_or_->\t<app_close_0_or_1>\t<has_disk_0_or_1>
+    // meta: <stock_desktop_0_or_1>\t<has_disk_0_or_1>
     machine parse_meta(
         rest: @[u8],
         plan: @mutable EntryPlan
     ) -> bool
         reaches none
     {
-        let t1: u64 = |u|::find_byte(rest, 0, 9);
-        transition t1 > 0 && t1 < rest.length && rest.length - t1 > 1 {
+        transition rest.length == 3 && rest[1] == 9 && (rest[0] == 48 || rest[0] == 49) && (rest[2] == 48 || rest[2] == 49) {
             true -> {
-                let t2: u64 = |u|::find_byte(rest, t1 + 1, 9);
-                transition t2 > t1 + 1 && t2 < rest.length && rest.length - t2 > 1 {
-                    true -> {
-                        let mig_s: @[u8] = @rest[0..t1];
-                        let ac_s: @[u8] = @rest[(t1 + 1)..t2];
-                        let dk_s: @[u8] = @rest[(t2 + 1)..rest.length];
-                        plan.app_close = |u|::bytes_eq(ac_s, "1");
-                        plan.has_disk = |u|::bytes_eq(dk_s, "1");
-                        match |u|::bytes_eq(mig_s, "-") {
-                            true -> {
-                                plan.has_mig = false;
-                                plan.mig_path.len = 0;
-                                true
-                            },
-                            false -> {
-                                plan.has_mig = true;
-                                set_dir(@mutable plan.mig_path, mig_s)
-                            }
-                        }
-                    },
-                    false -> false
-                }
+                plan.stock_desktop = rest[0] == 49;
+                plan.has_disk = rest[2] == 49;
+                true
             },
             false -> false
         }
@@ -599,8 +577,7 @@ machine parse_entries_tsv(
     plan.prog_count = 0;
     plan.realm_count = 0;
     plan.unique_count = 0;
-    plan.has_mig = false;
-    plan.app_close = false;
+    plan.stock_desktop = false;
     plan.has_disk = false;
     walk(raw, 0, raw.length, ov, plan) && plan.has_init
 
@@ -1232,33 +1209,18 @@ machine stage_preview(
     reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardError
 {
     mutable src: |u|::PathBuf;
-    let primary: bool = |u|::p_join(repo, "build/preview.cxe", @mutable src);
-    let older: bool = primary && (blocks? |u|::missing_file(|u|::pslice(@src)));
-    let selected: bool = primary && (!older || |u|::p_join(repo, "build/preview.cth", @mutable src));
-    let ready: bool = match selected && (!older || !(blocks? |u|::missing_file(|u|::pslice(@src)))) {
-        true ->
-            (blocks? |u|::is_regular_file(|u|::pslice(@src))) && |u|::p_join(
-                out_dir,
-                match tp.reuse {
-                    true -> "programs/preview-refresh.cxe",
-                    false -> "programs/preview.cxe"
-                },
-                dest
-            ) && (blocks? stage_native(repo, |u|::pslice(@src), |u|::pslice(dest), tp)),
-        false ->
-            selected && |u|::p_join(repo, "build/preview.elf", @mutable src) && (blocks? |u|::is_regular_file(|u|::pslice(@src))) && |u|::p_join(
-                out_dir,
-                match tp.reuse {
-                    true -> "programs/preview-refresh.elf",
-                    false -> "programs/preview.elf"
-                },
-                dest
-            ) && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(dest), "PREVIEW", tp))
-    };
+    let ready: bool = |u|::p_join(repo, "build/preview.cxe", @mutable src) && (blocks? |u|::is_regular_file(|u|::pslice(@src))) && |u|::p_join(
+        out_dir,
+        match tp.reuse {
+            true -> "programs/preview-refresh.cxe",
+            false -> "programs/preview.cxe"
+        },
+        dest
+    ) && (blocks? stage_native(repo, |u|::pslice(@src), |u|::pslice(dest), tp));
     transition ready {
         true -> true,
         false -> {
-            |stderr|::ErrorConsole::write_line("Preview needs a valid build/preview.cxe (older .cth and .elf files also supported)");
+            |stderr|::ErrorConsole::write_line("Preview needs a valid build/preview.cxe");
             false
         }
     }
@@ -1303,8 +1265,6 @@ machine append_preview(
 // A full build owns the plan, EFI files and numbered desktop programs.
 // Rebuild the installer arguments from relative entries so the template
 // can move between directories. Never reuse an old absolute disk path.
-// A pre-CXE preview template contains numbered ELFs. Remember the
-// staging policy explicitly, independent of stale files in programs/.
 machine preview_plan(
     raw: @[u8],
     plan: @mutable EntryPlan
@@ -1317,7 +1277,7 @@ machine preview_plan(
             plan.cxe = true;
             ok
         },
-        false -> parse_entries_tsv(raw, 0, plan)
+        false -> false
     }
 }
 public machine refresh_preview(
@@ -1372,20 +1332,14 @@ public machine refresh_preview(
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         mutable key: |hash|::Hasher = |hash|::init();
-        |hash|::update_field(@mutable key, "Cathedral preview disk 1");
+        |hash|::update_field(@mutable key, "Cathedral preview disk 2");
         |hash|::update_field(@mutable key, raw);
         mutable stamp: |u|::PathBuf;
-        mutable labels: |u|::PathBuf;
         let measured: bool = |u|::p_join(out_dir, "preview-refresh.inputs", @mutable stamp) && |u|::p_join(
             out_dir,
             "preview-refresh.raw",
             @mutable res.disk_path
-        ) && (blocks? |preview_disk|::add(@mutable key, |u|::pslice(@tp.replacement))) && (!plan.has_mig || (|u|::p_join3(
-            repo,
-            "source",
-            dslice(@plan.mig_path),
-            @mutable labels
-        ) && (blocks? |preview_disk|::add(@mutable key, |u|::pslice(@labels))))) && (blocks? programs(out_dir, plan, @mutable key, 0));
+        ) && (blocks? |preview_disk|::add(@mutable key, |u|::pslice(@tp.replacement))) && (blocks? programs(out_dir, plan, @mutable key, 0));
         let inputs: [u8; 32] = |hash|::finalize(@key);
         transition {
             !measured -> (false),
@@ -1724,7 +1678,6 @@ machine stage_disk_volume(
     }
 
     machine build_install_args(
-        repo: @[u8],
         out_dir: @[u8],
         disk_p: @[u8],
         plan: @EntryPlan,
@@ -1734,19 +1687,13 @@ machine stage_disk_volume(
         reaches none
     {
         dst.len = 0;
-        mutable mig_full: |u|::PathBuf;
-        let ok_m: bool = match plan.has_mig {
-            true -> |u|::p_join3(repo, "source", dslice(@plan.mig_path), @mutable mig_full),
-            false -> |u|::p_set(@mutable mig_full, "-")
-        };
         let np: u64 = |u|::clamp_u64(plan.prog_count, MAX_PROG);
         let nr: u64 = |u|::clamp_u64(plan.realm_count, MAX_REALM);
-        let ok_hdr: bool = ok_m && |u|::o_append(dst, disk_p) && |u|::o_append(dst, "\n4096\n33554432\n") && |u|::o_append(dst, |u|::pslice(@mig_full))
-            && |u|::o_append(dst, "\n") && |u|::o_append(
+        let ok_hdr: bool = |u|::o_append(dst, disk_p) && |u|::o_append(dst, "\n4096\n33554432\n") && |u|::o_append(
             dst,
-            match plan.app_close {
-                true -> "true\n",
-                false -> "false\n"
+            match plan.stock_desktop {
+                true -> "desktop\n",
+                false -> "seed\n"
             }
         ) && |u|::o_append_u64(dst, np) && |u|::o_append(dst, "\n");
         ok_hdr && add_progs(out_dir, plan, dst, 0, np) && add_realms(out_dir, plan, dst, 0, nr, true, prior)
@@ -1846,7 +1793,6 @@ machine stage_disk_volume(
         mutable at_arg: |u|::PathBuf;
         mutable receipt: |stock_receipt|::Receipt;
         let ok_w: bool = (blocks? |stock_receipt|::load(disk_p, reuse_disk, @mutable receipt)) && build_install_args(
-            repo,
             out_dir,
             disk_p,
             plan,
@@ -2305,21 +2251,18 @@ public machine self_test(
     reaches none
 {
     mutable plan: EntryPlan;
-    let sample: @[u8] = "init\tdistribution/desktop/lab/desktop/native-desktop\nlaunch\t0\tplatform/services/display/native\nlaunch\t1\tplatform/services/storage/native\nexec\t0\tdistribution/matrix/native\nprog\t0\t0\t1\t-\t-\nprog\t1\t1\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tApps\tdir\t@folder\t-\nrealm\t1\tApps/Notes\tpkg\tdistribution/applications/notes/native\tNOTES\nmeta\tdistribution/migrations/readable-labels.txt\t1\t1\n";
+    let sample: @[u8] = "init\tdistribution/desktop/lab/desktop/native-desktop\nlaunch\t0\tplatform/services/display/native\nlaunch\t1\tplatform/services/storage/native\nexec\t0\tdistribution/matrix/native\nprog\t0\t0\t1\t-\t-\nprog\t1\t1\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tApps\tdir\t@folder\t-\nrealm\t1\tApps/Notes\tpkg\tdistribution/applications/notes/native\tNOTES\nmeta\t1\t1\n";
     let ok1: bool = component_path("distribution/applications/colors/native", 0, 0) && !component_path("a/../b", 0, 0) && !component_path("/root", 0, 0)
         && !component_path("a//b", 0, 0) && parse_entries_tsv(sample, 1, @mutable plan) && plan.has_init && |u|::bytes_eq(
         dslice(@plan.init_dir),
         "distribution/desktop/lab/desktop/native-desktop-probes"
     ) && plan.launch_count == 2 && |u|::bytes_eq(dslice(@plan.launch_dirs[1]), "platform/services/storage/native-probes") && plan.exec_count == 1
         && plan.prog_count == 2 && plan.progs[0].is_folder && !plan.progs[1].is_folder && plan.progs[1].parent == 1 && plan.realm_count == 2 && !plan.realms[0].is_pkg
-        && plan.realms[1].is_pkg && plan.unique_count == 5 && plan.has_mig && plan.app_close && plan.has_disk && files_fixture(@mutable plan)
-        && plan.realm_count == 3 && plan.prog_count == 2 && plan.unique_count == 5 && plan.realms[2].is_pkg && |u|::bytes_eq(
-        dslice(@plan.realms[2].path),
-        "Applications/Scratch"
-    );
+        && plan.realms[1].is_pkg && plan.unique_count == 5 && plan.stock_desktop && plan.has_disk && files_fixture(@mutable plan) && plan.realm_count == 3
+        && plan.prog_count == 2 && plan.unique_count == 5 && plan.realms[2].is_pkg && |u|::bytes_eq(dslice(@plan.realms[2].path), "Applications/Scratch");
     mutable item: |u|::PathBuf;
     let ok_preview: bool = preview_plan(
-        "CXE\t1\ninit\tdistribution/matrix/boot/native\nprog\t0\t0\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tColors\tpkg\tdistribution/applications/colors/native\tCOLORS\nrealm\t1\tNested\tpkg\tdistribution/matrix/native\tNESTED\nmeta\t-\t0\t1\n",
+        "CXE\t1\ninit\tdistribution/matrix/boot/native\nprog\t0\t0\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tColors\tpkg\tdistribution/applications/colors/native\tCOLORS\nrealm\t1\tNested\tpkg\tdistribution/matrix/native\tNESTED\nmeta\t0\t1\n",
         @mutable plan
     ) && item_path("/out", @plan, false, 0, @mutable item) && |u|::bytes_eq(|u|::pslice(@item), "/out/programs/prog-0.cxe") && item_path(
         "/out",
@@ -2330,17 +2273,14 @@ public machine self_test(
     ) && |u|::bytes_eq(|u|::pslice(@item), "/out/programs/realm-0.cxe") && item_path("/out", @plan, true, 1, @mutable item) && |u|::bytes_eq(
         |u|::pslice(@item),
         "/out/programs/realm-1.elf"
-    ) && preview_plan(sample, @mutable plan) && item_path("/out", @plan, false, 1, @mutable item) && |u|::bytes_eq(
-        |u|::pslice(@item),
-        "/out/programs/prog-1.elf"
-    );
+    ) && !preview_plan(sample, @mutable plan);
     let ok_ui: bool = parse_entries_tsv(
-        "init\tdistribution/matrix/boot/native\nrealm\t0\tOmega UI\tpkg\tdistribution/applications/omega-ui/native\tOMEGA UI\nmeta\t-\t0\t1\n",
+        "init\tdistribution/matrix/boot/native\nrealm\t0\tOmega UI\tpkg\tdistribution/applications/omega-ui/native\tOMEGA UI\nmeta\t0\t1\n",
         2,
         @mutable plan
     ) && |u|::bytes_eq(dslice(@plan.realms[0].val), "distribution/applications/omega-ui/native-trace");
     let ok_storage: bool = parse_entries_tsv(
-        "init\tdistribution/matrix/boot/native\nlaunch\t0\tplatform/services/storage/native\nrealm\t0\tMatrix\tpkg\tdistribution/matrix/native\tMATRIX\nmeta\t-\t0\t1\n",
+        "init\tdistribution/matrix/boot/native\nlaunch\t0\tplatform/services/storage/native\nrealm\t0\tMatrix\tpkg\tdistribution/matrix/native\tMATRIX\nmeta\t0\t1\n",
         3,
         @mutable plan
     ) && |u|::bytes_eq(dslice(@plan.launch_dirs[0]), "platform/services/storage/native-trace") && |u|::bytes_eq(

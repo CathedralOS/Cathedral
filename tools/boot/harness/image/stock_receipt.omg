@@ -19,12 +19,41 @@ public machine load(
 ) -> bool
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
     receipt.prior.len = 0;
     let ready: bool = |u|::p_set(@mutable receipt.path, disk) && |u|::p_append(@mutable receipt.path, ".stock");
     let path: @[u8] = |u|::pslice(@receipt.path);
-    ready && (!reuse || !(blocks? |u|::is_regular_file(path)) || ((blocks? |u|::read_file_out(path, @mutable receipt.prior)) && receipt.prior.len < |u|::OUT_CAP))
+    transition {
+        !ready -> (false),
+        !reuse -> (true),
+        (blocks? |u|::is_regular_file(path)) && (blocks? |u|::read_file_out(path, @mutable receipt.prior)) && receipt.prior.len < |u|::OUT_CAP && complete(|u|::oslice(@receipt.prior)) ->
+            (true),
+        _ -> fail("Saved desktop needs its matching .stock receipt. Restore the pair or move the saved disk aside for a fresh install.")
+    }
+}
+
+// The installer ends a successful report with the cold verification result.
+// A partially written report must not supply previous manifests.
+machine complete(
+    log: @[u8]
+) -> bool {
+    transition log.length > 0 && log[log.length - 1] == 10 {
+        true -> last_line(log, log.length - 1),
+        false -> false
+    }
+    machine last_line(
+        log: @[u8],
+        i: u64
+    ) -> bool
+        requires i <= log.length
+        terminates by i
+    {
+        transition {
+            i > 0 && log[i - 1] != 10 -> last_line(log, i - 1),
+            _ -> |u|::starts_with(@log[i..log.length], "VERIFIED: ")
+        }
+    }
 }
 
 public machine previous(
@@ -92,6 +121,7 @@ public machine install<'a>(
     transition {
         rc != 0 -> fail("Installation failed. Previous stock receipt retained."),
         report.len >= |u|::OUT_CAP -> fail("Disk published but installer report too large to save."),
+        !complete(|u|::oslice(@report)) -> fail("Disk published without a complete verification report. Previous receipt retained."),
         _ -> {
             |console|::Console::write(|u|::oslice(@report));
             |u|::info("Activation on next launch. Offline install, no live notification targets.");
@@ -104,6 +134,7 @@ public machine self_test(
 ) -> bool {
     mutable dst: |u|::OutBuf;
     let sample: @[u8] = "REALM_PROGRAM Apps/Note 1111111111111111111111111111111111111111111111111111111111111111\nSTOCK_SELECTED Apps/My Notes 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nSTOCK_SELECTED Other 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    previous(sample, "Apps/Note", @mutable dst) && previous(sample, "Apps/My Notes", @mutable dst) && previous(sample, "Other", @mutable dst)
+    !complete("") && !complete(sample) && !complete("VERIFIED: 123") && !complete("VERIFIED: 123\npartial\n") && complete("SEEDED 0\nVERIFIED: 123 prepared records\n")
+        && previous(sample, "Apps/Note", @mutable dst) && previous(sample, "Apps/My Notes", @mutable dst) && previous(sample, "Other", @mutable dst)
         && |u|::bytes_eq(|u|::oslice(@dst), "-\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n-\n")
 }
