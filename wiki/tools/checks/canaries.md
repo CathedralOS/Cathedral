@@ -15,8 +15,7 @@ name below links to the build plan the harness selects.
 
 `--canary-check` asks the compiler to check the project. For provider changes, use
 `kernel-arch` or `hardware-facts` to check the entire owning package. Use `--canary-run` for
-the root, timer wake and UEFI calling policy assertions. The packed page-table
-fixture is registered but [blocked at compile time](#packed-page-table-fields).
+root, timer wake, UEFI calling policy and [packed page-table](#packed-page-table-fields) assertions.
 A successful compile alone cannot establish port traffic, firmware
 behavior or interrupt delivery.
 
@@ -33,7 +32,7 @@ behavior or interrupt delivery.
 | [`uefi-calling-policy-canary`](../../../tools/checks/uefi/calling-policy/build.omg) | Indirect arguments, stack copies, receiver and dispatch policy | Check or run |
 | [`owned-machine-handoff-contract-canary`](../../../source/kernel/boot/uefi/build.omg) | The selected UEFI provider and the actual startup transaction | Check |
 | [`x86-exception-vectors-canary`](../../../tools/checks/x86/exception-vectors/build.omg) | Exception assignments and delivery shape before timer startup | Check |
-| [`x86-page-table-layout-canary`](../../../tools/checks/x86/page-table-layout/build.omg) | The canonical entry schema and its field projections | [Blocked](#packed-page-table-fields) |
+| [`x86-page-table-layout-canary`](../../../tools/checks/x86/page-table-layout/build.omg) | The canonical entry schema and its field projections | Check and run |
 
 ## Memory and firmware
 
@@ -85,10 +84,14 @@ This harness verifies Cathedral's bootstrap page-table policy for the 4-level, 4
 
 The [projection fixture](../../../tools/checks/x86/page-table-layout/main.omg)
 reads and writes all fourteen fields through the production layout.
-Omega alpha.5 and the development compiler reject the layout at field key
-10 before the executable can run. The compiler reports that the fragment
-source ranges do not cover the declared representation. Keep this check
-separate from the two checks below. Neither exercises packed field access.
+The [packed schema](../../../source/platform/drivers/facts/paging/x86_page_table_layout.omg)
+uses one-bit flags and unsigned fields of 3, 40, 7 and 4 bits. The fixture
+sets every bit and then changes selected fields, checking that adjacent
+fields retain their values. The ordinary codec keeps byte-sized flags.
+
+```sh
+"$h" --canary-run "$PWD" "$OMEGA_BIN" linux_x86_64 x86-page-table-layout-canary "${OMEGA_LIB:--}"
+```
 
 The [schema audit](../../../tools/checks/x86/page-table-layout/check-schema/build.omg)
 covers the fourteen fields, all 64 requested bit positions and the eight-byte

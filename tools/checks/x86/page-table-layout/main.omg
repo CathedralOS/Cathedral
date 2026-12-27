@@ -2,12 +2,9 @@
 use {facts}/paging/x86_page_table_layout.omg;
 use {omega}/language/core/memory/layout.omg;
 
-use {facts}/paging/x86_page_table_entry.omg;
-
 machine main()
-    crashes? Trap
-{
-    mutable word: |layout|::LayoutStorage<|x86_page_table_entry|::X86PageTableEntry, |x86_page_table_layout|::X86PageTableEntryPolicy<|x86_page_table_entry|::X86PageTableEntry>>;
+    crashes? Trap {
+    mutable word: |layout|::LayoutStorage<|x86_page_table_layout|::PackedEntry, |x86_page_table_layout|::X86PageTableEntryPolicy>;
     word.present = true;
     word.writable = true;
     word.user = true;
@@ -22,17 +19,36 @@ machine main()
     word.software_high = 127;
     word.protection_key = 15;
     word.no_execute = true;
-    transition word.present == true && word.writable == true && word.user == true && word.write_through == true && word.cache_disable == true
-            && word.accessed == true && word.dirty == true && word.page_size_or_pat == true && word.global == true && word.software_low == 7 && word.frame_number == 0xFF_FFFF_FFFF
-            && word.software_high == 127 && word.protection_key == 15 && word.no_execute == true {
-        true -> done(),
+    transition word.present && word.writable && word.user && word.write_through && word.cache_disable && word.accessed && word.dirty && word.page_size_or_pat
+            && word.global && word.software_low as u64 == 7 && word.frame_number as u64 == 0xFF_FFFF_FFFF && word.software_high as u64 == 127
+            && word.protection_key as u64 == 15 && word.no_execute {
+        true -> {
+            // Rewrite only selected fields. Check the untouched neighbors and
+            // both ends of the physical frame number after the stores.
+            word.writable = false;
+            word.page_size_or_pat = false;
+            word.software_low = 2;
+            word.frame_number = 0x80_0000_0001;
+            word.protection_key = 5;
+            mixed(@word)
+        },
         false -> wrong()
     }
-    machine done() {
+}
+
+machine mixed(
+    word: @|layout|::LayoutStorage<|x86_page_table_layout|::PackedEntry, |x86_page_table_layout|::X86PageTableEntryPolicy>
+)
+    crashes? Trap {
+    transition word.present && !word.writable && word.user && word.write_through && word.cache_disable && word.accessed && word.dirty && !word.page_size_or_pat
+            && word.global && word.software_low as u64 == 2 && word.frame_number as u64 == 0x80_0000_0001 && word.software_high as u64 == 127
+            && word.protection_key as u64 == 5 && word.no_execute {
+        true -> {},
+        false -> wrong()
     }
-    machine wrong()
-        crashes Trap
-    {
-        crash Trap;
-    }
+}
+
+machine wrong()
+    crashes Trap {
+    crash Trap;
 }
