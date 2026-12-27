@@ -4,21 +4,22 @@
 use {omega}/language/core/math/nat.omg;
 use {boot_geometry}/geometry.omg;
 use {memory_map}/firmware_root.omg;
+use {memory_map}/audit.omg;
 
 machine require(
-    value: bool
+    value: bool8
 )
-    crashes? Trap
-{
+    crashes? Trap {
     transition value {
         true -> done(),
         false -> wrong()
     }
+
     machine done() {
     }
+
     machine wrong()
-        crashes Trap
-    {
+        crashes Trap {
         crash Trap;
     }
 }
@@ -28,11 +29,11 @@ machine word(
     offset: u64,
     value: u64
 )
-    requires offset <= 65528
-{
+    requires offset <= 65528 {
     transition {
         _ -> copy(bytes, offset, value, 0)
     }
+
     machine copy(
         bytes: @mutable [u8; 65536],
         offset: u64,
@@ -40,13 +41,13 @@ machine word(
         next: u64
     )
         requires offset <= 65528 && next <= 8
-        terminates by next -> |nat|::Nat::IncreasingTo(8)
-    {
+        terminates by next -> |nat|::Nat::IncreasingTo(8) {
         transition next < 8 {
             true -> write(bytes, offset, value, next),
             _ -> done()
         }
     }
+
     machine write(
         bytes: @mutable [u8; 65536],
         offset: u64,
@@ -54,13 +55,13 @@ machine word(
         next: u64
     )
         requires offset <= 65528 && next < 8
-        terminates by next -> |nat|::Nat::IncreasingTo(8)
-    {
+        terminates by next -> |nat|::Nat::IncreasingTo(8) {
         bytes[offset + next] = ((value >>(next * 8)) & 255) as u8;
         transition {
             _ -> copy(bytes, offset, value, next + 1)
         }
     }
+
     machine done() {
     }
 }
@@ -74,17 +75,15 @@ machine scan(
     descriptor_size: u64,
     root: u64,
     excluded: @|geometry|::BootGeometry
-) -> bool
-    requires address::Bound == 0x1_0000_0000_0000_0000
-{
+) -> bool8
+    requires address::Bound == 0x1_0000_0000_0000_0000 {
     |firmware_root|::contains (bytes, map_size, descriptor_size, root, excluded)
 }
 
 machine main()
-    crashes? Trap
-    requires address::Bound == 0x1_0000_0000_0000_0000
-{
+    crashes? Trap {
     mutable bytes: [u8; 65536];
+    check_selection(@mutable bytes);
     let excluded: |geometry|::BootGeometry = |geometry|::BootGeometry {
         image_base: 1048576,
         image_length: 65536,
@@ -144,4 +143,43 @@ machine main()
     require(!|firmware_root|::contains (@bytes, 96, 48, 4198400, @excluded));
     word(@mutable bytes, 56, 4194304);
     require(|firmware_root|::contains (@bytes, 96, 48, 4198400, @excluded));
+}
+
+// The exact walk used before both ExitBootServices attempts. Check that the
+// retained suffix is excluded only after the whole installed image is safe.
+machine check_selection(
+    bytes: @mutable [u8; 65536]
+)
+    requires address::Bound == 0x1_0000_0000_0000_0000
+    crashes? Trap {
+    word(bytes, 0, 7);
+    word(bytes, 8, 8388608);
+    word(bytes, 24, 24);
+    word(bytes, 48, 7);
+    word(bytes, 56, 4194304);
+    word(bytes, 72, 32);
+    require(selected(bytes, 96, 48));
+    require(!selected(bytes, 95, 48));
+    require(!selected(bytes, 96, 0));
+    word(bytes, 8, 4198400);
+    require(!selected(bytes, 96, 48));
+    word(bytes, 8, 8388608);
+    word(bytes, 56, 1081344);
+    require(!selected(bytes, 96, 48));
+}
+
+machine selected(
+    bytes: @[u8; 65536],
+    size: u64,
+    stride: u64
+) -> bool8
+    requires address::Bound == 0x1_0000_0000_0000_0000
+    crashes? Trap {
+    transition |audit|::select_and_audit_map(bytes, 1048576 as address, 65536, 1081344, size, stride) {
+        |audit|::MapAuditResult::Ready { best_pages, best_index, geometry } -> {
+            require(best_index == 1 && best_pages == 32 && geometry.image_length == 32768 && geometry.storage_base == 4194304 && geometry.storage_length == 131072);
+            true
+        },
+        |audit|::MapAuditResult::Rejected -> false
+    }
 }

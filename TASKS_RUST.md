@@ -4,6 +4,17 @@ The [wiki](wiki/README.md) separates accepted contracts, current implementation
 guides and historical records. Follow relative links for active code. Earlier
 verification entries link retired evidence to its last available Git revision.
 
+## Current Omega migration
+
+The [boot root canaries](wiki/tools/checks/canaries.md) exercise the replacement
+for the retired core extent grant. On Omega `f4935e5f837`, the combined UEFI
+provider check, hosted geometry and map checks, Linux native and interpreted
+root tests, five expected compiler rejections, harness self-test and source
+layout passed. The UEFI provider package is isolated from the old kernel
+consumers. Integration and a new QEMU boot are still outstanding.
+
+## Earlier verification
+
 Interrupt completion and privilege exits use checked assembly machines.
 [Omega #18730](https://github.com/CathedralOS/Omega/pull/18730) fixed the
 development compiler’s rejection of the kernel’s registered interrupt

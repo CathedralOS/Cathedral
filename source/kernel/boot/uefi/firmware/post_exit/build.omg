@@ -1,0 +1,62 @@
+use {omega}/language/core/process/external_binding.omg as native;
+use {omega}/language/core/process/program_image.omg;
+use {omega}/language/core/types/reflect.omg;
+use {omega}/language/core/memory/layout.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
+use {loaded_image}/mapping.omg;
+use {loaded_image}/discovery.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
+use {boot_geometry}/roots.omg;
+use admission.omg;
+use {omega}/build/dependency.omg;
+
+machine build<'selection>(
+    builder: @mutable BuildPlan
+) {
+    builder.product = BuildProduct::Package { name: "cathedral_exit_admission" };
+    _ = Build::dependency(builder, |dependency|::from_source(Source::Bundled { name: "system" }));
+    mutable geometry: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../policy/geometry" });
+    |dependency|::with_alias(@mutable geometry, "boot_geometry");
+    let services: [BoundaryServiceReference; 1] = [Build::service::<|roots|::RootSource<|admission|::Evidence>>(builder)];
+    _ = |dependency|::add(builder, geometry, @services[..]);
+    mutable map: DependencyDescription = |dependency|::from_source(Source::Path { location: "../memory_map" });
+    |dependency|::with_alias(@mutable map, "memory_map");
+    _ = Build::dependency(builder, map);
+    mutable loaded: DependencyDescription = |dependency|::from_source(Source::Path { location: "../loaded_image" });
+    |dependency|::with_alias(@mutable loaded, "loaded_image");
+    let discovery_services: [BoundaryServiceReference; 2] = [
+        Build::service::<|boot|::UefiBootServices>(builder),
+        Build::service::<|program_image|::ProgramImage>(builder)
+    ];
+    _ = |dependency|::add(builder, loaded, @discovery_services[..]);
+    Build::accept_boundary::<|mapping|::TableMapping<|discovery|::Firmware>>(builder);
+    Build::select_provider::<|backing|::VirtualMapping<|discovery|::Table, |discovery|::Firmware, |region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, |discovery|::Request, |discovery|::Ticket, u64>, |mapping|::TableMapping<|discovery|::Firmware>>(
+        builder,
+        uefi_x86_64
+    );
+    Build::accept_boundary::<|admission|::FirmwareRoots>(builder);
+    Build::select_provider::<|roots|::RootSource<|admission|::Evidence>, |admission|::FirmwareRoots>(builder, uefi_x86_64);
+    Build::accept_boundary::<|roots|::ImageMapping>(builder);
+    Build::select_provider::<|backing|::VirtualMapping<|roots|::ImageRole, |roots|::FirmwarePhysical, |region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, |roots|::ImageRequest, |roots|::Ticket, u64>, |roots|::ImageMapping>(
+        builder,
+        uefi_x86_64
+    );
+    Build::accept_boundary::<|roots|::StorageAcquisition>(builder);
+    Build::select_provider::<|backing|::BackingAcquisition<|roots|::StorageRole, |region|::ActiveVirtual, |roots|::StorageHost, |roots|::StorageRequest, |roots|::Ticket, u64>, |roots|::StorageAcquisition>(
+        builder,
+        uefi_x86_64
+    );
+    Build::select_provider::<|layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>, |table_views|::EfiFirmwareTableProfileSupply>(
+        builder,
+        uefi_x86_64
+    );
+    let handle_protocol: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|discovery|::UefiHandleProtocol::handle_protocol::this),
+        field: |reflect|::field(|tables|::EfiBootServicesFields::handle_protocol)
+    };
+    Build::bind_native::<|discovery|::UefiHandleProtocol::handle_protocol>(builder, uefi_x86_64, handle_protocol);
+    Build::select_provider::<|program_image|::ProgramImage, |program_image|::ProgramImageNativeProvider>(builder, uefi_x86_64);
+}

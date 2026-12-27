@@ -1,0 +1,145 @@
+use roots.omg;
+use {omega}/language/core/memory/backing.omg;
+// A single live word occupies exactly eight bytes. The remaining capacity
+// stays vacant throughout. Return the whole region after moving the word out.
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/resident.omg;
+
+public data Observation [copy] {
+    initial: u64;
+    updated: u64;
+    extracted: u64;
+}
+
+public data Result<base: address, length: u64> [linear] {
+    region [erased]: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant;
+    observation: Observation;
+}
+
+public machine exercise<base: address, length: u64>(
+    addr: address,
+    amount: u64,
+    storage: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant
+) -> Result<base, length>
+    requires addr == base, amount == length, amount > 8, embed(base) % 8 == 0
+    reaches none {
+    let empty: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant = reunite::<base, length>(
+        addr,
+        amount,
+        move storage,
+        0
+    );
+    let interior: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant = reunite::<base, length>(
+        addr,
+        amount,
+        move empty,
+        amount / 2
+    );
+    let full: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant = reunite::<base, length>(
+        addr,
+        amount,
+        move interior,
+        amount
+    );
+    let right_base: address = addr + 8u64;
+    let remaining: u64 = amount - 8;
+    let parts: |region|::VacantRegionParts<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, 8u64, right_base, remaining> = |region|::split_vacant::<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length, 8u64, right_base, remaining>(move full);
+    let { left, right } = move parts;
+    mutable cell: |resident|::Resident<|region|::ActiveVirtual, |region|::ReadWrite, u64, base> in |resident|::Resident::Live<|resident|::Movable> = |resident|::initialize::<|region|::UnknownFill, u64, base, 8u64>(
+        addr,
+        move left,
+        17u64
+    );
+    let before: u64 = read::<base>(addr, @cell);
+    write::<base>(addr, @mutable cell);
+    let after: u64 = read::<base>(addr, @cell);
+    let moved: |resident|::MovedOut<|region|::ActiveVirtual, u64, base, 8u64> = |resident|::move_out::<u64, base, 8u64>(addr, move cell);
+    let { value, vacated } = move moved;
+    let merged: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant = |region|::merge_vacant::<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, 8u64, right_base, remaining, base, length>(
+        move vacated,
+        move right
+    );
+    Result {
+        region: merged,
+        observation: Observation { initial: before, updated: after, extracted: value }
+    }
+}
+
+machine read<base: address>(
+    addr: address,
+    cell: @|resident|::Resident<|region|::ActiveVirtual, |region|::ReadWrite, u64, base> in |resident|::Resident::Live<|resident|::Movable>
+) -> u64
+    requires addr == base
+    reaches none {
+    let view: @u64 = |resident|::borrow_resident::<|region|::ReadWrite, |resident|::Movable, u64, base>(addr, cell);
+    $view
+}
+
+machine write<base: address>(
+    addr: address,
+    cell: @mutable |resident|::Resident<|region|::ActiveVirtual, |region|::ReadWrite, u64, base> in |resident|::Resident::Live<|resident|::Movable>
+)
+    requires addr == base
+    reaches none {
+    let view: @mutable u64 = |resident|::borrow_resident_mut::<u64, base>(addr, cell);
+    $view = 29;
+}
+
+// Exercise an arbitrary cut, including both empty halves, without rebuilding
+// a grant. For an empty suffix Omega keeps the original representable base.
+public machine reunite<base: address, length: u64>(
+    addr: address,
+    amount: u64,
+    storage: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant,
+    cut: u64
+) -> |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant
+    requires addr == base, amount == length, cut <= amount
+    reaches none {
+    transition cut < amount {
+        true -> join::<base,
+        length>(move storage, cut, addr + cut, amount - cut), false -> join::<base,
+        length>(move storage, amount, addr, 0)
+    }
+}
+
+machine join<base: address, length: u64>(
+    storage: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant,
+    cut: u64,
+    tail: address,
+    remaining: u64
+) -> |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant
+    requires embed(cut) + embed(remaining) == embed(length), (remaining == 0 && tail == base) || (remaining > 0 && embed(tail) == embed(base) + embed(cut))
+    reaches none {
+    let parts: |region|::VacantRegionParts<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, cut, tail, remaining> = |region|::split_vacant::<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length, cut, tail, remaining>(move storage);
+    let { left, right } = move parts;
+    |region|::merge_vacant::<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, cut, tail, remaining, base, length>(
+        move left,
+        move right
+    )
+}
+
+public data Check [linear] {
+    storage: |roots|::Storage;
+    verified: bool8;
+}
+
+public machine check(
+    storage: |roots|::Storage
+) -> Check
+    reaches none {
+    let { base, length, region as r, ticket } = move storage;
+    transition length > 8 && (base as u64) % 8 == 0 {
+        true -> {
+            let tested: Result<base, length> = exercise::<base, length>(base, length, move r);
+            let { region as restored, observation } = move tested;
+            Check {
+                storage: |backing|::AcquiredRegion { base: base, length: length, region: restored, ticket: ticket },
+                verified: observation.initial == 17 && observation.updated == 29 && observation.extracted == 29
+            }
+        },
+        false -> Check {
+                storage: |backing|::AcquiredRegion { base: base, length: length, region: r, ticket: ticket },
+                verified: false
+            }
+    }
+}

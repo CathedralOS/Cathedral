@@ -1,0 +1,101 @@
+use {loaded_image}/report.omg;
+// Only successful firmware exit can supply the linear finalized map.
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {system}/firmware/platforms/uefi/x86_64/handoff_session.omg as handoff;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {boot_geometry}/geometry.omg;
+use {boot_geometry}/roots.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
+use {memory_map}/audit.omg;
+
+// A consumed snapshot authorizes exactly one pair. The erased seal cannot
+// be moved to a different interval or reused with another evidence record.
+public data Seal<ib: u64, il: u64, sb: u64, sl: u64> [linear, erased] {}
+public domain<ib: u64, il: u64, sb: u64, sl: u64> Seal<ib, il, sb, sl>::Verified access |layout|::IssuedBy<|reflect|::callable(verify)>;
+
+public data Evidence [linear] {
+    ib: u64;
+    il: u64;
+    sb: u64;
+    sl: u64;
+    seal [erased]: Seal<ib, il, sb, sl> in Seal::Verified;
+}
+
+public machine verify(
+    exited: @|session|::BootServicesExited in |handoff|::Exited,
+    snapshot: |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Finalized,
+    image: @|report|::Image in |report|::Image::Reported,
+    bytes: @[u8; 65536]
+) -> Evidence
+    requires address::Bound == 0x1_0000_0000_0000_0000
+    reaches none
+    crashes? Trap {
+    let valid: bool8 = image.ok && image.handle == exited.image_handle && address_of(bytes) == snapshot.buffer_base && snapshot.buffer_capacity <= 65536;
+    let size: u64 = snapshot.map_size;
+    let stride: u64 = snapshot.descriptor_size;
+    |handoff|::retire_finalized_memory_map_snapshot(snapshot);
+    transition valid {
+        false -> {
+            crash Trap;
+        },
+        true ->
+            match |audit|::select_and_audit_map(bytes, image.image_base as address, image.image_size, image.retained_start, size, stride) {
+                |audit|::MapAuditResult::Rejected -> {
+                    crash Trap;
+                },
+                |audit|::MapAuditResult::Ready { best_pages as _, best_index as _, geometry } -> {
+                    let ib: u64 = geometry.image_base;
+                    let il: u64 = geometry.image_length;
+                    let sb: u64 = geometry.storage_base;
+                    let sl: u64 = geometry.storage_length;
+                    let seal: Seal<ib, il, sb, sl> = Seal {};
+                    Evidence {
+                        ib: ib,
+                        il: il,
+                        sb: sb,
+                        sl: sl,
+                        seal: seal as + Seal::Verified
+                    }
+                }
+            }
+    }
+}
+
+public FirmwareRoots satisfies |roots|::RootSource<Evidence> {
+    machine confirm(
+        evidence: Evidence
+    ) -> |geometry|::SeparatedBootGeometry
+        reaches none
+        crashes? Trap {
+        let { ib, il, sb, sl, seal } = move evidence;
+        let raw: Seal<ib, il, sb, sl> = seal as - Seal::Verified;
+        let {} = raw;
+        transition |geometry|::check(|geometry|::BootGeometry { image_base: ib, image_length: il, storage_base: sb, storage_length: sl }) {
+            |geometry|::BootGeometryCheck::Ready { geometry } -> geometry,
+            |geometry|::BootGeometryCheck::Rejected -> {
+                crash Trap;
+            }
+        }
+    }
+}
+
+// Keep the final snapshot and map borrow together until the last check.
+// No coordinates supplied by the caller participate in issuance.
+public machine establish(
+    exited: @|session|::BootServicesExited in |handoff|::Exited,
+    snapshot: |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Finalized,
+    image: @|report|::Image in |report|::Image::Reported,
+    bytes: @[u8; 65536]
+) -> |roots|::Pair
+    requires address::Bound == 0x1_0000_0000_0000_0000
+    reaches |roots|::RootSource<Evidence>
+    invokes |backing|::VirtualMapping<|roots|::ImageRole, |roots|::FirmwarePhysical, |region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, |roots|::ImageRequest, |roots|::Ticket, u64>
+    invokes |backing|::BackingAcquisition<|roots|::StorageRole, |region|::ActiveVirtual, |roots|::StorageHost, |roots|::StorageRequest, |roots|::Ticket, u64>
+    crashes? Trap
+    crashes? Abort {
+    let evidence: Evidence = verify(exited, move snapshot, image, bytes);
+    let requests: |roots|::Requests = |roots|::requests::<Evidence>(move evidence);
+    |roots|::establish(move requests)
+}

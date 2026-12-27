@@ -1,0 +1,198 @@
+// The selected handoff issues one permit of each kind. Each permit is linear,
+// erased, and indexed by the exact coordinates asserted by the firmware adapter.
+use geometry.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public data ImagePermit<base: address, length: u64> [linear, erased] {}
+public data StoragePermit<base: address, length: u64> [linear, erased] {}
+
+public domain<base: address, length: u64> ImagePermit<base, length>::Installed access |layout|::IssuedBy<|reflect|::callable(requests)>;
+public domain<base: address, length: u64> StoragePermit<base, length>::Selected access |layout|::IssuedBy<|reflect|::callable(requests)>;
+
+public data ImageRequest [linear] {
+    base: address;
+    length: u64;
+    permit [erased]: ImagePermit<base, length> in ImagePermit::Installed;
+}
+
+public data StorageRequest [linear] {
+    base: address;
+    length: u64;
+    permit [erased]: StoragePermit<base, length> in StoragePermit::Selected;
+}
+
+public data Requests [linear] {
+    image: ImageRequest;
+    storage: StorageRequest;
+}
+
+public boundary trait RootSource<Evidence> {
+    machine confirm(
+        evidence: Evidence
+    ) -> |geometry|::SeparatedBootGeometry
+        reaches none
+        crashes? Trap;
+}
+
+public data FirmwarePhysical {}
+public data ImageRole {}
+public data StorageRole {}
+public data StorageHost {}
+public data Ticket [copy] {}
+
+// The firmware image is already mapped and occupied. No vacant witness is
+// issued, even transiently. Only the prefix preceding the retained stack travels.
+public ImageMapping satisfies |backing|::VirtualMapping<ImageRole, FirmwarePhysical, |region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, ImageRequest, Ticket, u64> {
+    machine activate(
+        request: ImageRequest
+    ) -> |backing|::MappingOutcome<|region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, Ticket, u64>
+        reaches none
+        crashes? Trap
+        crashes? Abort {
+        let { base, length, permit } = move request;
+        let token: ImagePermit<base, length> = permit as - ImagePermit::Installed;
+        let {} = token;
+        transition length > 0 && (base as u64) <= 0xFFFF_FFFF_FFFF_FFFFu64 - length {
+            true -> {
+                let r: |region|::Region<|region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, base, length> = |region|::Region {};
+                |backing|::MappingOutcome::Mapped {
+                    mapping: |backing|::MappedRegion {
+                        base: base,
+                        length: length,
+                        region: r as + |region|::Region::Backed,
+                        ticket: Ticket {}
+                    }
+                }
+            },
+            false -> |backing|::MappingOutcome::Failed { reason: 1 }
+        }
+    }
+}
+
+// Only the selected conventional RAM becomes vacant. Its bytes are unspecified.
+public StorageAcquisition satisfies |backing|::BackingAcquisition<StorageRole, |region|::ActiveVirtual, StorageHost, StorageRequest, Ticket, u64> {
+    machine acquire(
+        host: @mutable StorageHost,
+        request: StorageRequest
+    ) -> |backing|::BackingOutcome<|region|::ActiveVirtual, Ticket, u64>
+        reaches none {
+        let _host: @mutable StorageHost = host;
+        let { base, length, permit } = move request;
+        let token: StoragePermit<base, length> = permit as - StoragePermit::Selected;
+        let {} = token;
+        transition length > 0 && (base as u64) <= 0xFFFF_FFFF_FFFF_FFFFu64 - length {
+            true -> {
+                let r: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> = |region|::Region {};
+                |backing|::BackingOutcome::Acquired {
+                    mapping: |backing|::AcquiredRegion {
+                        base: base,
+                        length: length,
+                        region: r as + |region|::Region::Backed + |region|::Region::Vacant,
+                        ticket: Ticket {}
+                    }
+                }
+            },
+            false -> |backing|::BackingOutcome::Failed { reason: 1 }
+        }
+    }
+}
+
+public machine requests<Evidence>(
+    evidence: Evidence
+) -> Requests
+    requires address::Bound == 0x1_0000_0000_0000_0000
+    reaches RootSource<Evidence>
+    crashes? Trap {
+    let geometry: |geometry|::SeparatedBootGeometry = RootSource::<Evidence>::confirm(move evidence);
+    let image_base: address = geometry.image_base as address;
+    let image_length: u64 = geometry.image_length;
+    let storage_base: address = geometry.storage_base as address;
+    let storage_length: u64 = geometry.storage_length;
+    let image: ImagePermit<image_base, image_length> = ImagePermit {};
+    let storage: StoragePermit<storage_base, storage_length> = StoragePermit {};
+    Requests {
+        image: ImageRequest {
+            base: image_base,
+            length: image_length,
+            permit: image as + ImagePermit::Installed
+        },
+        storage: StorageRequest {
+            base: storage_base,
+            length: storage_length,
+            permit: storage as + StoragePermit::Selected
+        }
+    }
+}
+
+// The returned pair remains linear all the way to kernel entry. A provider
+// mismatch cannot be recovered by reissuing either permit.
+public data Image = |backing|::MappedRegion<|region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, Ticket>;
+public data Storage = |backing|::AcquiredRegion<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, Ticket>;
+public data Pair [linear] {
+    image: Image;
+    storage: Storage;
+}
+
+public machine establish(
+    request: Requests
+) -> Pair
+    reaches none
+    invokes |backing|::VirtualMapping<ImageRole, FirmwarePhysical, |region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, ImageRequest, Ticket, u64>
+    invokes |backing|::BackingAcquisition<StorageRole, |region|::ActiveVirtual, StorageHost, StorageRequest, Ticket, u64>
+    crashes? Trap
+    crashes? Abort {
+    let { image, storage } = move request;
+    transition |backing|::VirtualMapping::<ImageRole, FirmwarePhysical, |region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, ImageRequest, Ticket, u64>::activate(move image) {
+        |backing|::MappingOutcome::Mapped { mapping } -> acquire_storage(move mapping, move storage),
+        |backing|::MappingOutcome::Failed { reason as _ } -> {
+            crash Trap;
+        }
+    }
+
+    machine acquire_storage(
+        image: Image,
+        request: StorageRequest
+    ) -> Pair
+        crashes? Trap {
+        mutable host: StorageHost = StorageHost {};
+        transition |backing|::BackingAcquisition::<StorageRole, |region|::ActiveVirtual, StorageHost, StorageRequest, Ticket, u64>::acquire(
+                @mutable host,
+                move request
+            ) {
+            |backing|::BackingOutcome::Acquired { mapping } -> Pair { image: move image, storage: move mapping },
+            |backing|::BackingOutcome::AcquiredZeroed { mapping } -> {
+                crash Trap;
+            },
+            |backing|::BackingOutcome::Failed { reason as _ } -> {
+                crash Trap;
+            }
+        }
+    }
+}
+
+// The first page belongs to the memory initialization check. Splitting
+// conserves both backed and vacant intervals without a second acquisition.
+public data Parts [linear] {
+    taken: Storage;
+    rest: Storage;
+}
+
+public machine reserve_page(
+    storage: Storage
+) -> Parts
+    requires storage.length > 4096
+    reaches none
+    crashes? Trap {
+    let { base, length, region as r, ticket } = move storage;
+    let tail: address = base + 4096u64;
+    let remaining: u64 = length - 4096;
+    let parts: |region|::VacantRegionParts<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, 4096u64, tail, remaining> = |region|::split_vacant::<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length, 4096u64, tail, remaining>(move r);
+    let { left, right } = move parts;
+    Parts {
+        taken: |backing|::AcquiredRegion { base: base, length: 4096, region: left, ticket: ticket },
+        rest: |backing|::AcquiredRegion { base: tail, length: remaining, region: right, ticket: ticket }
+    }
+}

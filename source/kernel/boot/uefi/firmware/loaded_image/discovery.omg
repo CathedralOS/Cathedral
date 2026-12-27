@@ -1,0 +1,175 @@
+// HandleProtocol on the active image supplies one table address. This is a
+// borrowed, occupied protocol table. Only the firmware read profile can view it.
+use report.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/types/reflect.omg;
+use {omega}/language/core/process/program_image.omg;
+use {system}/calling/calling.omg as abi;
+use {system}/calling/platforms/uefi/x86_64/calling.omg as uefi_calling;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
+
+// --- UEFI GUID for EFI_LOADED_IMAGE_PROTOCOL -------------------------------
+
+public data EfiGuid [copy] {
+    data1: u32;
+    data2: u16;
+    data3: u16;
+    data4: [u8; 8];
+}
+
+public domain EfiGuid::LoadedImageGuid requires self.data1 == 0x5b1b31a1 && self.data2 == 0x9562 && self.data3 == 0x11d2 && self.data4[0] == 0x8e
+    && self.data4[1] == 0x3f && self.data4[2] == 0 && self.data4[3] == 0xa0 && self.data4[4] == 0xc9 && self.data4[5] == 0x69 && self.data4[6] == 0x72
+    && self.data4[7] == 0x3b;
+
+public const LOADED_IMAGE_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x5b1b31a1,
+    data2: 0x9562,
+    data3: 0x11d2,
+    data4: [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]
+};
+
+public boundary trait UefiHandleProtocol: |abi|::Calling<|uefi_calling|::UefiBootServicesCalling> {
+    machine handle_protocol(
+        this: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        handle: u64,
+        protocol: @EfiGuid,
+        interface_out: @mutable u64
+    ) -> u64
+        requires protocol in EfiGuid::LoadedImageGuid
+        reaches |boot|::UefiBootServices stack 4096 bytes;
+}
+
+machine readonly_field<'text>(
+    field: |reflect|::FieldInfo<'text>
+) -> |layout|::AccessFieldEntry<'text>
+    reaches none {
+    |layout|::AccessFieldEntry {
+        field: field,
+        access: |layout|::FieldAccess::Stable {
+            read: true,
+            take: false,
+            write: false,
+            swap: false,
+            exposure: |layout|::Exposure::Exported
+        }
+    }
+}
+
+public EfiLoadedImageTableAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::revision));
+        plan.fields[1] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::parent_handle));
+        plan.fields[2] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::system_table));
+        plan.fields[3] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::device_handle));
+        plan.fields[4] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::file_path));
+        plan.fields[5] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::reserved));
+        plan.fields[6] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::load_options_size));
+        plan.fields[7] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::load_options));
+        plan.fields[8] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::image_base));
+        plan.fields[9] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::image_size));
+        plan.fields[10] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::image_code_type));
+        plan.fields[11] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::image_data_type));
+        plan.fields[12] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::unload));
+        plan.field_count = 13;
+        plan
+    }
+}
+
+public domain |tables|::EfiLoadedImage::EfiLoadedImageFirmwareTable access EfiLoadedImageTableAccess;
+
+public data Interface<base: address> [linear, erased] {}
+public domain<base: address> Interface<base>::Located access |layout|::IssuedBy<|reflect|::callable(query)>;
+public data Request [linear] {
+    base: address;
+    permit [erased]: Interface<base> in Interface::Located;
+}
+public data Table {}
+public data Firmware {}
+public data Ticket [copy] {}
+
+machine failed(
+    status: u64
+) -> |report|::Image {
+    |report|::Image {
+        ok: false,
+        status: status,
+        handle: 0,
+        image_base: 0,
+        image_size: 0,
+        retained_start: 0,
+        device_handle: 0
+    }
+}
+
+public machine query<'s, 'b>(
+    session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
+) -> |report|::Image
+    reaches |boot|::UefiBootServices + |program_image|::ProgramImage
+    invokes UefiHandleProtocol
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    invokes |program_image|::ProgramImage
+    invokes |backing|::VirtualMapping<Table, Firmware, |region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, Request, Ticket, u64>
+    crashes? Trap
+    crashes? Abort {
+    mutable ptr: u64 = 0;
+    let status: u64 = UefiHandleProtocol::handle_protocol(bs, session.image_handle, @LOADED_IMAGE_PROTOCOL_GUID, @mutable ptr);
+    transition status == |boot|::EFI_SUCCESS && ptr != 0 {
+        false -> failed(status),
+        true -> {
+            let base: address = ptr as address;
+            let token: Interface<base> = Interface {};
+            let request: Request = Request { base: base, permit: token as + Interface::Located };
+            match |backing|::VirtualMapping::<Table, Firmware, |region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, Request, Ticket, u64>::activate(move request) {
+                |backing|::MappingOutcome::Failed { reason } -> failed(reason),
+                |backing|::MappingOutcome::Mapped { mapping } -> {
+                    let { base as start, length, region as proof, ticket as _ } = move mapping;
+                    let storage: |backing|::BackedRange = |backing|::BackedRange { base: start, length: length, region: proof };
+                    let image: |report|::Image = inspect(@storage, session.image_handle);
+                    let { base as origin, length as size, region as r } = move storage;
+                    let raw: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, origin, size> = r as - |region|::Region::Backed;
+                    let {} = raw;
+                    image
+                }
+            }
+        }
+    }
+
+    machine read(
+        view: @|tables|::EfiLoadedImageTable in EfiLoadedImageFirmwareTable,
+        handle: u64
+    ) -> |report|::Image {
+        let base: u64 = view.image_base;
+        let size: u64 = view.image_size;
+        let device: u64 = view.device_handle;
+        |report|::Image {
+            ok: true,
+            status: |boot|::EFI_SUCCESS,
+            handle: handle,
+            image_base: base,
+            image_size: size,
+            retained_start: |program_image|::ProgramImage::retained_suffix_start() as u64,
+            device_handle: device
+        }
+    }
+
+    machine inspect(
+        storage: @|backing|::BackedRange,
+        handle: u64
+    ) -> |report|::Image {
+        transition |access|::view_backing::<|tables|::EfiLoadedImageTable in EfiLoadedImageFirmwareTable, |table_views|::EfiFirmwareTableRole>(storage) {
+            |layout|::AccessOutcome::Ready { view } -> read(view, handle),
+            |layout|::AccessOutcome::Rejected { returned as _, reason as _ } -> failed(|boot|::EFI_INVALID_PARAMETER)
+        }
+    }
+}
