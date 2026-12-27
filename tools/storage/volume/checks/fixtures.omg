@@ -9,10 +9,10 @@ use arguments.omg as argv;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/authority/filesystem_authority.omg as authority;
 use {omega}/language/core/authority/process_authority.omg as process_auth;
-use {system}/console.omg;
-use {system}/filesystem.omg as fs;
-use {system}/filesystem_host.omg as paths;
-use {system}/stderr.omg;
+use {system}/console/console.omg;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/filesystem/filesystem_host.omg as paths;
+use {system}/console/stderr.omg;
 use {vol}/header.omg as vol_hdr;
 use {db_fmt}/records.omg as db_rec;
 use {storage_c}/metadata.omg as meta;
@@ -67,7 +67,7 @@ machine open_ro_path(
 // causes ERROR_LOCK_VIOLATION on positioned I/O).
 machine lock_file(
     file: |fs|::File
-) -> bool
+) -> bool8
     blocks?
     reaches |authority|::FilesystemContentWrite
 {
@@ -76,7 +76,7 @@ machine lock_file(
 
 machine unlock_and_close(
     file: |fs|::File,
-    locked: bool
+    locked: bool8
 )
     blocks?
     reaches |authority|::FilesystemContentWrite
@@ -87,7 +87,7 @@ machine unlock_and_close(
 machine has_prefix(
     s: @[u8],
     pre: @[u8]
-) -> bool
+) -> bool8
     reaches none
     terminates?
 {
@@ -259,11 +259,11 @@ public machine cmd_failure_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery
     {
-        let locked: bool = blocks? lock_file(file);
+        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool = match locked {
+        let opened: bool8 = match locked {
             true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
             _ -> false
         };
@@ -271,7 +271,7 @@ public machine cmd_failure_fixture(
             true -> blocks? resolve_target(@eng, @mutable vol, target),
             _ -> |db|::OptU64 { found: false, value: 0u64 }
         };
-        let ok: bool = match obj.found {
+        let ok: bool8 = match obj.found {
             true -> blocks? replace_obj(@mutable eng, @mutable vol, obj.value, f_src, content_len),
             _ -> false
         };
@@ -288,13 +288,13 @@ public machine cmd_failure_fixture(
         id: u64,
         f_src: |fs|::File,
         content_len: u64
-    ) -> bool
+    ) -> bool8
         requires content_len <= |db_rec|::MAX_BYTES
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     {
-        let beg: bool = match |cow|::engine_begin_write(eng) {
+        let beg: bool8 = match |cow|::engine_begin_write(eng) {
             |cow|::TxOutcome::Ok -> true,
             _ -> false
         };
@@ -327,14 +327,14 @@ public machine cmd_failure_fixture(
             _ -> 10u64
         };
         mutable md: [u8; 32];
-        let c_ok: bool = match old_h.ok && old_h.revision < 0xffffffffffffffffu64 {
+        let c_ok: bool8 = match old_h.ok && old_h.revision < 0xffffffffffffffffu64 {
             true -> blocks? |db|::put_content_file(eng, vol, ROOT0, f_src, content_len, @mutable charged, @mutable md),
             _ -> false
         };
         let new_rev: u64 = old_h.revision +% 1u64;
         mutable new_h: [u8; 56];
         |db|::encode_head(new_rev, @md, content_len, old_h.parent, @mutable new_h);
-        let h_ok: bool = match c_ok {
+        let h_ok: bool8 = match c_ok {
             true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @new_h[..], @mutable charged),
             _ -> false
         };
@@ -343,11 +343,11 @@ public machine cmd_failure_fixture(
         ekey[1] = |db_rec|::KIND_EVENT;
         |db|::put_u64_be(@mutable ekey[..], 2u64, id);
         |db|::put_u64_be(@mutable ekey[..], 10u64, new_rev);
-        let e_ok: bool = match h_ok {
+        let e_ok: bool8 = match h_ok {
             true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @new_h[..], @mutable charged),
             _ -> false
         };
-        let q_ok: bool = match e_ok && charged <= |db_rec|::ROOT_QUOTA {
+        let q_ok: bool8 = match e_ok && charged <= |db_rec|::ROOT_QUOTA {
             true -> blocks? |db|::put_u64_le_key(eng, vol, @qkey[..], charged),
             _ -> false
         };
@@ -366,7 +366,7 @@ public machine cmd_failure_fixture(
     machine abort_false(
         eng: @mutable |cow|::Engine,
         vol: @mutable |fvol|::HostVolume
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         _ = |cow|::engine_abort(eng, vol);
@@ -402,8 +402,8 @@ public machine cmd_startup_path_fixture(
     terminates?
     reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
 {
-    let is_login: bool = |cli|::slice_eq(target, "login");
-    let is_users: bool = |cli|::slice_eq(target, "users");
+    let is_login: bool8 = |cli|::slice_eq(target, "login");
+    let is_users: bool8 = |cli|::slice_eq(target, "users");
     transition |bytes|::no_nul(path) && (is_login || is_users) {
         true -> blocks? do_open(path, offset, region_bytes, target, is_login),
         _ -> fail_fix("startup-path-fixture: root path must be login or users")
@@ -414,7 +414,7 @@ public machine cmd_startup_path_fixture(
         offset: u64,
         region_bytes: u64,
         target: @[u8],
-        is_login: bool
+        is_login: bool8
     ) -> i32
         requires |bytes|::no_nul(path)
         blocks?
@@ -433,17 +433,17 @@ public machine cmd_startup_path_fixture(
         offset: u64,
         region_bytes: u64,
         target: @[u8],
-        is_login: bool
+        is_login: bool8
     ) -> i32
         blocks?
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery
     {
-        let locked: bool = blocks? lock_file(file);
+        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool = match locked {
+        let opened: bool8 = match locked {
             true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
             _ -> false
         };
@@ -451,7 +451,7 @@ public machine cmd_startup_path_fixture(
             true -> "Login",
             _ -> "Users"
         };
-        let ok: bool = match opened {
+        let ok: bool8 = match opened {
             true -> blocks? do_rename(@mutable eng, @mutable vol, old_name),
             _ -> false
         };
@@ -466,12 +466,12 @@ public machine cmd_startup_path_fixture(
         eng: @mutable |cow|::Engine,
         vol: @mutable |fvol|::HostVolume,
         old_name: @[u8]
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     {
-        let beg: bool = match |cow|::engine_begin_write(eng) {
+        let beg: bool8 = match |cow|::engine_begin_write(eng) {
             |cow|::TxOutcome::Ok -> true,
             _ -> false
         };
@@ -483,7 +483,7 @@ public machine cmd_startup_path_fixture(
             true -> blocks? |db|::lookup_named(eng, vol, ROOT0, 0u64, "Unavailable"),
             _ -> |db|::OptU64 { found: true, value: 0u64 }
         };
-        let ok: bool = match id_opt.found && !col_opt.found {
+        let ok: bool8 = match id_opt.found && !col_opt.found {
             true -> blocks? apply_rename(eng, vol, old_name, id_opt.value),
             _ -> false
         };
@@ -502,7 +502,7 @@ public machine cmd_startup_path_fixture(
     machine abort_f(
         eng: @mutable |cow|::Engine,
         vol: @mutable |fvol|::HostVolume
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         _ = |cow|::engine_abort(eng, vol);
@@ -514,7 +514,7 @@ public machine cmd_startup_path_fixture(
         vol: @mutable |fvol|::HostVolume,
         old_name: @[u8],
         id: u64
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -526,7 +526,7 @@ public machine cmd_startup_path_fixture(
         |db|::put_u64_be(@mutable tkey[..], 10u64, id);
         mutable traw: [u8; 64];
         let tg: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @tkey[..], @mutable traw[..]);
-        let has_t: bool = match tg {
+        let has_t: bool8 = match tg {
             |cow|::GetOutcome::Found { len } -> (len == 64u64),
             _ -> false
         };
@@ -543,7 +543,7 @@ public machine cmd_startup_path_fixture(
         id: u64,
         tkey: @[u8; 18],
         traw: @[u8; 64]
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -565,7 +565,7 @@ public machine cmd_startup_path_fixture(
         m_old: |meta|::Metadata,
         old_f: |meta|::FieldOutcome,
         new_f: |meta|::FieldOutcome
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -584,7 +584,7 @@ public machine cmd_startup_path_fixture(
         m_old: |meta|::Metadata,
         ofv: @[u8; 32],
         new_f: |meta|::FieldOutcome
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -603,7 +603,7 @@ public machine cmd_startup_path_fixture(
         m_old: |meta|::Metadata,
         ofv: @[u8; 32],
         nfv: [u8; 32]
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -613,7 +613,7 @@ public machine cmd_startup_path_fixture(
         d_old[1] = |db_rec|::KIND_NAME;
         |db|::put_u64_be(@mutable d_old[..], 2u64, 0u64);
         |db|::copy32_into(@mutable d_old[..], 10u64, ofv);
-        let rm_ok: bool = match blocks? |cow|::engine_remove(eng, vol, @d_old[..]) {
+        let rm_ok: bool8 = match blocks? |cow|::engine_remove(eng, vol, @d_old[..]) {
             |cow|::RemoveOutcome::Removed -> true,
             _ -> false
         };
@@ -624,7 +624,7 @@ public machine cmd_startup_path_fixture(
         |db|::copy32_into(@mutable d_new[..], 10u64, @nfv);
         mutable id_be: [u8; 8];
         |db|::put_u64_be(@mutable id_be[..], 0u64, id);
-        let p1: bool = match rm_ok {
+        let p1: bool8 = match rm_ok {
             true ->
                 (
                     match blocks? |cow|::engine_put(eng, vol, @d_new[..], @id_be[..]) {
@@ -704,11 +704,11 @@ public machine cmd_capacity_fixture(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery
     {
-        let locked: bool = blocks? lock_file(file);
+        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool = match locked {
+        let opened: bool8 = match locked {
             true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
             _ -> false
         };
@@ -725,7 +725,7 @@ public machine cmd_capacity_fixture(
             true -> blocks? |gc|::collect_root(@mutable eng, @mutable vol, ROOT0),
             _ -> |db|::OptU64 { found: false, value: 0u64 }
         };
-        let draft_refused: bool = match gc1.found && gc1.value == 0u64 {
+        let draft_refused: bool8 = match gc1.found && gc1.value == 0u64 {
             true -> blocks? check_draft_refused(@mutable eng, @mutable vol),
             _ -> false
         };
@@ -748,7 +748,7 @@ public machine cmd_capacity_fixture(
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     {
-        let beg: bool = match |cow|::engine_begin_write(eng) {
+        let beg: bool8 = match |cow|::engine_begin_write(eng) {
             |cow|::TxOutcome::Ok -> true,
             _ -> false
         };
@@ -771,7 +771,7 @@ public machine cmd_capacity_fixture(
             _ -> 1u64
         };
         mutable md: [u8; 32];
-        let c_ok: bool = match beg {
+        let c_ok: bool8 = match beg {
             true -> blocks? |db|::put_content_xorshift(eng, vol, ROOT0, size, rng, @mutable charged, @mutable md),
             _ -> false
         };
@@ -781,7 +781,7 @@ public machine cmd_capacity_fixture(
         hkey[0] = ROOT0;
         hkey[1] = |db_rec|::KIND_HEAD;
         |db|::put_u64_be(@mutable hkey[..], 2u64, id);
-        let h_ok: bool = match c_ok {
+        let h_ok: bool8 = match c_ok {
             true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @head_b[..], @mutable charged),
             _ -> false
         };
@@ -790,7 +790,7 @@ public machine cmd_capacity_fixture(
         ekey[1] = |db_rec|::KIND_EVENT;
         |db|::put_u64_be(@mutable ekey[..], 2u64, id);
         |db|::put_u64_be(@mutable ekey[..], 10u64, 1u64);
-        let e_ok: bool = match h_ok {
+        let e_ok: bool8 = match h_ok {
             true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @head_b[..], @mutable charged),
             _ -> false
         };
@@ -800,7 +800,7 @@ public machine cmd_capacity_fixture(
         |db|::put_u64_be(@mutable tkey[..], 2u64, 0u64);
         |db|::put_u64_be(@mutable tkey[..], 10u64, id);
         let empty: [u8; 0];
-        let t_ok: bool = match e_ok {
+        let t_ok: bool8 = match e_ok {
             true -> blocks? |db|::retain_kv(eng, vol, @tkey[..], @empty[..], @mutable charged),
             _ -> false
         };
@@ -839,8 +839,8 @@ public machine cmd_capacity_fixture(
     {
         let nkey: [u8; 2] = [ROOT0, |db_rec|::KIND_NEXT_ID];
         let qkey: [u8; 2] = [ROOT0, |db_rec|::KIND_QUOTA];
-        let n_ok: bool = blocks? |db|::put_u64_le_key(eng, vol, @nkey[..], next_id);
-        let q_ok: bool = match n_ok {
+        let n_ok: bool8 = blocks? |db|::put_u64_le_key(eng, vol, @nkey[..], next_id);
+        let q_ok: bool8 = match n_ok {
             true -> blocks? |db|::put_u64_le_key(eng, vol, @qkey[..], final_q),
             _ -> false
         };
@@ -880,7 +880,7 @@ public machine cmd_capacity_fixture(
     machine check_draft_refused(
         eng: @mutable |cow|::Engine,
         vol: @mutable |fvol|::HostVolume
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -917,8 +917,8 @@ public machine cmd_configure_fixture(
     terminates?
     reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
 {
-    let is_missing: bool = |cli|::slice_eq(mode, "missing");
-    let is_renamed: bool = |cli|::slice_eq(mode, "renamed");
+    let is_missing: bool8 = |cli|::slice_eq(mode, "missing");
+    let is_renamed: bool8 = |cli|::slice_eq(mode, "renamed");
     transition |bytes|::no_nul(path) && (is_missing || is_renamed) {
         true -> blocks? do_open(path, offset, region_bytes, is_missing),
         _ -> fail_fix("configure-fixture: mode must be missing or renamed")
@@ -928,7 +928,7 @@ public machine cmd_configure_fixture(
         path: @[u8],
         offset: u64,
         region_bytes: u64,
-        missing: bool
+        missing: bool8
     ) -> i32
         requires |bytes|::no_nul(path)
         blocks?
@@ -946,21 +946,21 @@ public machine cmd_configure_fixture(
         file: |fs|::File,
         offset: u64,
         region_bytes: u64,
-        missing: bool
+        missing: bool8
     ) -> i32
         blocks?
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataQuery
     {
-        let locked: bool = blocks? lock_file(file);
+        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool = match locked {
+        let opened: bool8 = match locked {
             true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
             _ -> false
         };
-        let ok: bool = match opened {
+        let ok: bool8 = match opened {
             true -> blocks? apply_cfg(@mutable eng, @mutable vol, missing),
             _ -> false
         };
@@ -974,13 +974,13 @@ public machine cmd_configure_fixture(
     machine apply_cfg(
         eng: @mutable |cow|::Engine,
         vol: @mutable |fvol|::HostVolume,
-        missing: bool
-    ) -> bool
+        missing: bool8
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     {
-        let beg: bool = match |cow|::engine_begin_write(eng) {
+        let beg: bool8 = match |cow|::engine_begin_write(eng) {
             |cow|::TxOutcome::Ok -> true,
             _ -> false
         };
@@ -1000,7 +1000,7 @@ public machine cmd_configure_fixture(
             true -> blocks? |db|::lookup_named(eng, vol, ROOT0, user.value, "Matrix"),
             _ -> |db|::OptU64 { found: false, value: 0u64 }
         };
-        let ok: bool = match config.found {
+        let ok: bool8 = match config.found {
             true -> blocks? mutate_user(eng, vol, user.value, launcher.value, config.value, missing),
             _ -> false
         };
@@ -1019,7 +1019,7 @@ public machine cmd_configure_fixture(
     machine abort_f(
         eng: @mutable |cow|::Engine,
         vol: @mutable |fvol|::HostVolume
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         _ = |cow|::engine_abort(eng, vol);
@@ -1032,14 +1032,14 @@ public machine cmd_configure_fixture(
         user: u64,
         launcher: u64,
         config: u64,
-        missing: bool
-    ) -> bool
+        missing: bool8
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
     {
         // 1. Rename launcher Desktop -> Workspace
-        let ren_ok: bool = blocks? rename_launcher(eng, vol, user, launcher);
+        let ren_ok: bool8 = blocks? rename_launcher(eng, vol, user, launcher);
         // 2. Update Matrix config object with "./Workspace" or "Missing"
         let qkey: [u8; 2] = [ROOT0, |db_rec|::KIND_QUOTA];
         let qopt: |db|::OptU64 = match ren_ok {
@@ -1050,12 +1050,12 @@ public machine cmd_configure_fixture(
             true -> qopt.value,
             _ -> 10u64
         };
-        let cfg_ok: bool = match ren_ok {
+        let cfg_ok: bool8 = match ren_ok {
             true -> blocks? update_matrix_cfg(eng, vol, user, config, missing, @mutable charged),
             _ -> false
         };
         // 3. Add Fake.exe text document under user
-        let doc_ok: bool = match cfg_ok {
+        let doc_ok: bool8 = match cfg_ok {
             true -> blocks? add_fake_exe(eng, vol, user, @mutable charged),
             _ -> false
         };
@@ -1075,7 +1075,7 @@ public machine cmd_configure_fixture(
         vol: @mutable |fvol|::HostVolume,
         user: u64,
         launcher: u64
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -1087,7 +1087,7 @@ public machine cmd_configure_fixture(
         |db|::put_u64_be(@mutable tkey[..], 10u64, launcher);
         mutable traw: [u8; 64];
         let tg: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @tkey[..], @mutable traw[..]);
-        let has_t: bool = match tg {
+        let has_t: bool8 = match tg {
             |cow|::GetOutcome::Found { len } -> (len == 64u64),
             _ -> false
         };
@@ -1104,7 +1104,7 @@ public machine cmd_configure_fixture(
         launcher: u64,
         tkey: @[u8; 18],
         traw: @[u8; 64]
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -1122,7 +1122,7 @@ public machine cmd_configure_fixture(
         launcher: u64,
         tkey: @[u8; 18],
         m_old: |meta|::Metadata
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -1141,7 +1141,7 @@ public machine cmd_configure_fixture(
         tkey: @[u8; 18],
         m_old: |meta|::Metadata,
         ws_f: [u8; 32]
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -1151,7 +1151,7 @@ public machine cmd_configure_fixture(
         d_old[1] = |db_rec|::KIND_NAME;
         |db|::put_u64_be(@mutable d_old[..], 2u64, user);
         |db|::copy32_into(@mutable d_old[..], 10u64, @m_old.name);
-        let rm_ok: bool = match blocks? |cow|::engine_remove(eng, vol, @d_old[..]) {
+        let rm_ok: bool8 = match blocks? |cow|::engine_remove(eng, vol, @d_old[..]) {
             |cow|::RemoveOutcome::Removed -> true,
             _ -> false
         };
@@ -1162,7 +1162,7 @@ public machine cmd_configure_fixture(
         |db|::copy32_into(@mutable d_new[..], 10u64, @ws_f);
         mutable id_be: [u8; 8];
         |db|::put_u64_be(@mutable id_be[..], 0u64, launcher);
-        let p1: bool = match rm_ok {
+        let p1: bool8 = match rm_ok {
             true ->
                 (
                     match blocks? |cow|::engine_put(eng, vol, @d_new[..], @id_be[..]) {
@@ -1192,9 +1192,9 @@ public machine cmd_configure_fixture(
         vol: @mutable |fvol|::HostVolume,
         user: u64,
         config: u64,
-        missing: bool,
+        missing: bool8,
         charged: @mutable u64
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -1220,16 +1220,16 @@ public machine cmd_configure_fixture(
             true -> "Missing",
             _ -> "./Workspace"
         };
-        let enc_ok: bool = |db|::encode_matrix_config(lname, @mutable cfg_bytes);
+        let enc_ok: bool8 = |db|::encode_matrix_config(lname, @mutable cfg_bytes);
         mutable md: [u8; 32];
-        let c_ok: bool = match old_h.ok && enc_ok {
+        let c_ok: bool8 = match old_h.ok && enc_ok {
             true -> blocks? |db|::put_inline_content(eng, vol, ROOT0, @cfg_bytes[..], charged, @mutable md),
             _ -> false
         };
         let rev: u64 = old_h.revision +% 1u64;
         mutable new_h: [u8; 56];
         |db|::encode_head(rev, @md, |db|::MATRIX_CONFIG_SIZE, user, @mutable new_h);
-        let h_ok: bool = match c_ok {
+        let h_ok: bool8 = match c_ok {
             true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @new_h[..], charged),
             _ -> false
         };
@@ -1249,7 +1249,7 @@ public machine cmd_configure_fixture(
         vol: @mutable |fvol|::HostVolume,
         user: u64,
         charged: @mutable u64
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
@@ -1262,7 +1262,7 @@ public machine cmd_configure_fixture(
         };
         let doc: @[u8] = "This is a document, not a program.";
         mutable md: [u8; 32];
-        let c_ok: bool = match nopt.found {
+        let c_ok: bool8 = match nopt.found {
             true -> blocks? |db|::put_inline_content(eng, vol, ROOT0, doc, charged, @mutable md),
             _ -> false
         };
@@ -1272,7 +1272,7 @@ public machine cmd_configure_fixture(
         hkey[0] = ROOT0;
         hkey[1] = |db_rec|::KIND_HEAD;
         |db|::put_u64_be(@mutable hkey[..], 2u64, id);
-        let h_ok: bool = match c_ok {
+        let h_ok: bool8 = match c_ok {
             true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @head_b[..], charged),
             _ -> false
         };
@@ -1281,7 +1281,7 @@ public machine cmd_configure_fixture(
         ekey[1] = |db_rec|::KIND_EVENT;
         |db|::put_u64_be(@mutable ekey[..], 2u64, id);
         |db|::put_u64_be(@mutable ekey[..], 10u64, 1u64);
-        let e_ok: bool = match h_ok {
+        let e_ok: bool8 = match h_ok {
             true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @head_b[..], charged),
             _ -> false
         };
@@ -1291,11 +1291,11 @@ public machine cmd_configure_fixture(
         |db|::put_u64_be(@mutable tkey[..], 2u64, user);
         |db|::put_u64_be(@mutable tkey[..], 10u64, id);
         let empty: [u8; 0];
-        let t_ok: bool = match e_ok {
+        let t_ok: bool8 = match e_ok {
             true -> blocks? |db|::retain_kv(eng, vol, @tkey[..], @empty[..], charged),
             _ -> false
         };
-        let d_ok: bool = match t_ok {
+        let d_ok: bool8 = match t_ok {
             true -> blocks? |db|::describe_object(eng, vol, ROOT0, id, "Fake.exe", "text/plain", charged),
             _ -> false
         };
@@ -1310,7 +1310,7 @@ public machine cmd_configure_fixture(
 // 5. seed <IMAGE> <OFFSET> <BYTES> <PARENT0> <FILE0> ...
 // ---------------------------------------------------------------------------
 data SeedCounts [copy] {
-    ok: bool;
+    ok: bool8;
     installed: u64;
     updated: u64;
     next_id: u64;
@@ -1398,15 +1398,15 @@ public machine cmd_seed(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
-        let locked: bool = blocks? lock_file(file);
+        let locked: bool8 = blocks? lock_file(file);
         mutable hdr: |vol_hdr|::Header;
         mutable vol: |fvol|::HostVolume;
         mutable eng: |cow|::Engine;
-        let opened: bool = match locked {
+        let opened: bool8 = match locked {
             true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
             _ -> false
         };
-        let beg: bool = match opened {
+        let beg: bool8 = match opened {
             true ->
                 (
                     match |cow|::engine_begin_write(@mutable eng) {
@@ -1447,15 +1447,15 @@ public machine cmd_seed(
             true -> res.charged,
             _ -> (res.charged +% 10u64)
         };
-        let w_n: bool = match res.ok {
+        let w_n: bool8 = match res.ok {
             true -> blocks? |db|::put_u64_le_key(@mutable eng, @mutable vol, @nkey[..], res.next_id),
             _ -> false
         };
-        let w_q: bool = match w_n {
+        let w_q: bool8 = match w_n {
             true -> blocks? |db|::put_u64_le_key(@mutable eng, @mutable vol, @qkey[..], final_charged),
             _ -> false
         };
-        let committed: bool = match w_q {
+        let committed: bool8 = match w_q {
             true ->
                 (
                     match blocks? |cow|::engine_commit(@mutable eng, @mutable vol) {
@@ -1475,11 +1475,11 @@ public machine cmd_seed(
     machine abort_seed(
         eng: @mutable |cow|::Engine,
         vol: @mutable |fvol|::HostVolume,
-        beg: bool
-    ) -> bool
+        beg: bool8
+    ) -> bool8
         reaches none
     {
-        let _: bool = match beg {
+        let _: bool8 = match beg {
             true -> do_ab(eng, vol),
             _ -> false
         };
@@ -1487,7 +1487,7 @@ public machine cmd_seed(
         machine do_ab(
             eng: @mutable |cow|::Engine,
             vol: @mutable |fvol|::HostVolume
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             _ = |cow|::engine_abort(eng, vol);
@@ -1697,14 +1697,14 @@ public machine cmd_seed(
     {
         mutable charged: u64 = st.charged;
         mutable md: [u8; 32];
-        let ok_num: bool = st.next_id == obj_id;
-        let c_ok: bool = match ok_num {
+        let ok_num: bool8 = st.next_id == obj_id;
+        let c_ok: bool8 = match ok_num {
             true -> blocks? |db|::put_content_file(eng, vol, ROOT0, f_prog, plen, @mutable charged, @mutable md),
             _ -> false
         };
         mutable head_b: [u8; 56];
         |db|::encode_head(1u64, @md, plen, parent, @mutable head_b);
-        let h_ok: bool = match c_ok {
+        let h_ok: bool8 = match c_ok {
             true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @head_b[..], @mutable charged),
             _ -> false
         };
@@ -1713,7 +1713,7 @@ public machine cmd_seed(
         ekey[1] = |db_rec|::KIND_EVENT;
         |db|::put_u64_be(@mutable ekey[..], 2u64, obj_id);
         |db|::put_u64_be(@mutable ekey[..], 10u64, 1u64);
-        let e_ok: bool = match h_ok {
+        let e_ok: bool8 = match h_ok {
             true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @head_b[..], @mutable charged),
             _ -> false
         };
@@ -1723,7 +1723,7 @@ public machine cmd_seed(
         |db|::put_u64_be(@mutable tkey[..], 2u64, parent);
         |db|::put_u64_be(@mutable tkey[..], 10u64, obj_id);
         let empty: [u8; 0];
-        let t_ok: bool = match e_ok {
+        let t_ok: bool8 = match e_ok {
             true -> blocks? |db|::retain_kv(eng, vol, @tkey[..], @empty[..], @mutable charged),
             _ -> false
         };
@@ -1760,16 +1760,16 @@ public machine cmd_seed(
         mutable charged: u64 = st.charged;
         mutable md: [u8; 32];
         // Compute manifest & store content (deduplicated if unchanged!)
-        let parent_ok: bool = cur.ok && cur.parent == parent;
-        let is_prog: bool = match parent_ok {
+        let parent_ok: bool8 = cur.ok && cur.parent == parent;
+        let is_prog: bool8 = match parent_ok {
             true -> blocks? |db|::is_program(eng, vol, ROOT0, @cur.manifest),
             _ -> false
         };
-        let c_ok: bool = match parent_ok {
+        let c_ok: bool8 = match parent_ok {
             true -> blocks? |db|::put_content_file(eng, vol, ROOT0, f_prog, plen, @mutable charged, @mutable md),
             _ -> false
         };
-        let same: bool = c_ok && |db|::bytes_eq(@cur.manifest[..], @md[..]);
+        let same: bool8 = c_ok && |db|::bytes_eq(@cur.manifest[..], @md[..]);
         transition {
             !c_ok -> SeedCounts {
                     ok: false,
@@ -1815,13 +1815,13 @@ public machine cmd_seed(
         mutable charged: u64 = init_charged;
         mutable head_b: [u8; 56];
         |db|::encode_head(new_rev, md, plen, parent, @mutable head_b);
-        let h_ok: bool = blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @head_b[..], @mutable charged);
+        let h_ok: bool8 = blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @head_b[..], @mutable charged);
         mutable ekey: [u8; 18];
         ekey[0] = ROOT0;
         ekey[1] = |db_rec|::KIND_EVENT;
         |db|::put_u64_be(@mutable ekey[..], 2u64, obj_id);
         |db|::put_u64_be(@mutable ekey[..], 10u64, new_rev);
-        let e_ok: bool = match h_ok {
+        let e_ok: bool8 = match h_ok {
             true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @head_b[..], @mutable charged),
             _ -> false
         };

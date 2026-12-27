@@ -4,7 +4,7 @@
 // and serves 4096-byte CoW engine pages at `base_offset + 8192`.
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/math/nat.omg;
-use {system}/filesystem.omg as fs;
+use {system}/filesystem/filesystem.omg as fs;
 use {vol}/header.omg as vol_hdr;
 use {eng}/page.omg as eng_page;
 use {eng}/superblock.omg as eng_sb;
@@ -17,11 +17,11 @@ public data HostVolume {
     volume_id: [u8; 16];
     header_gen: u64;
     header_length: u64;
-    header_ready: bool;
+    header_ready: bool8;
     engine_pages: u64;
     fault: u64;
-    last_verified: bool;
-    write_through: bool;
+    last_verified: bool8;
+    write_through: bool8;
     dirty_mask: u64;
     branch_mask: u64;
     tags: [u64; 16];
@@ -78,8 +78,8 @@ public machine read_headers(
     {
         mutable h0: [u8; 4096];
         mutable h1: [u8; 4096];
-        let ok0: bool = blocks? |io|::read_exact_at(file, @mutable h0[..], 4096u64, base_offset);
-        let ok1: bool = blocks? |io|::read_exact_at(file, @mutable h1[..], 4096u64, base_offset + 4096u64);
+        let ok0: bool8 = blocks? |io|::read_exact_at(file, @mutable h0[..], 4096u64, base_offset);
+        let ok1: bool8 = blocks? |io|::read_exact_at(file, @mutable h1[..], 4096u64, base_offset + 4096u64);
         transition ok0 && ok1 {
             true -> select_hdr(@h0, @h1, region_bytes),
             _ -> (HeaderReadOutcome::Err)
@@ -158,7 +158,7 @@ public machine publish_headers(
     file: |fs|::File,
     base_offset: u64,
     header: @|vol_hdr|::Header
-) -> bool
+) -> bool8
     requires header.region_bytes >= |vol_hdr|::DATA_START
     blocks?
     terminates?
@@ -172,7 +172,7 @@ public machine publish_headers(
         file: |fs|::File,
         base_offset: u64,
         header: @|vol_hdr|::Header
-    ) -> bool
+    ) -> bool8
         requires base_offset <= 0x3fffffffffffffffu64 && header.region_bytes >= |vol_hdr|::DATA_START
         blocks?
         terminates?
@@ -180,8 +180,8 @@ public machine publish_headers(
     {
         mutable blk: [u8; 4096];
         |vol_hdr|::encode(header, @mutable blk);
-        let ok0: bool = blocks? |io|::write_exact_at(file, @blk[..], base_offset);
-        let ok1: bool = blocks? |io|::write_exact_at(file, @blk[..], base_offset + 4096u64);
+        let ok0: bool8 = blocks? |io|::write_exact_at(file, @blk[..], base_offset);
+        let ok1: bool8 = blocks? |io|::write_exact_at(file, @blk[..], base_offset + 4096u64);
         ok0 && ok1
     }
 }
@@ -411,8 +411,8 @@ public machine vol_format_cow(
         mutable sbuf: [u8; 4096];
         |eng_sb|::superblock_encode(@sb, @mutable sbuf);
         let data_off: u64 = base_offset + |vol_hdr|::DATA_START;
-        let ok0: bool = blocks? |io|::write_exact_at(file, @sbuf[..], data_off);
-        let ok1: bool = blocks? |io|::write_exact_at(file, @sbuf[..], data_off + 4096u64);
+        let ok0: bool8 = blocks? |io|::write_exact_at(file, @sbuf[..], data_off);
+        let ok1: bool8 = blocks? |io|::write_exact_at(file, @sbuf[..], data_off + 4096u64);
         let hdr: |vol_hdr|::Header = |vol_hdr|::Header {
             id: $id,
             generation: generation,
@@ -420,7 +420,7 @@ public machine vol_format_cow(
             length: cap,
             ready: true
         };
-        let okh: bool = blocks? publish_headers(file, base_offset, @hdr);
+        let okh: bool8 = blocks? publish_headers(file, base_offset, @hdr);
         transition ok0 && ok1 && okh {
             true -> set_state(file, base_offset, region_bytes, hdr, pages, vol),
             _ -> (VolumeOpenOutcome::Err)
@@ -452,7 +452,7 @@ public machine vol_format_cow(
 machine mask_set(
     mask: u64,
     bit: u64,
-    on: bool
+    on: bool8
 ) -> u64
     reaches none
 {
@@ -467,7 +467,7 @@ machine put_slot_page(
     page_index: u64,
     slot: u64,
     src: @[u8; 4096],
-    dirty: bool
+    dirty: bool8
 ) -> u64
     requires page_index <= 16383u64 && slot < 16u64
     reaches none
@@ -545,7 +545,7 @@ machine flush_dirty_slot(
     {
         |eng_page|::seal_data_page(@mutable vol.pages[slot]);
         let off: u64 = page_file_offset(vol, page_index);
-        let ok: bool = blocks? |io|::write_exact_at(vol.file, @vol.pages[slot][..], off);
+        let ok: bool8 = blocks? |io|::write_exact_at(vol.file, @vol.pages[slot][..], off);
         transition ok {
             true -> finish_clean(vol, bit),
             _ -> record_fault(vol)
@@ -574,7 +574,7 @@ machine pick_way(
     vol: @HostVolume,
     s0: u64,
     page_index: u64,
-    for_write: bool
+    for_write: bool8
 ) -> u64
     requires s0 < 15u64 && page_index >= 2u64 && page_index <= 16383u64
     ensures result <= 16u64
@@ -584,10 +584,10 @@ machine pick_way(
     let m0: u64 = 1u64 << s0;
     let m1: u64 = 1u64 << s1;
     let want: u64 = page_index + 1u64;
-    let d0: bool = (vol.dirty_mask & m0) != 0u64;
-    let d1: bool = (vol.dirty_mask & m1) != 0u64;
-    let b0: bool = (vol.branch_mask & m0) != 0u64;
-    let b1: bool = (vol.branch_mask & m1) != 0u64;
+    let d0: bool8 = (vol.dirty_mask & m0) != 0u64;
+    let d1: bool8 = (vol.dirty_mask & m1) != 0u64;
+    let b0: bool8 = (vol.branch_mask & m0) != 0u64;
+    let b1: bool8 = (vol.branch_mask & m1) != 0u64;
     transition {
         for_write && vol.tags[s0] == want -> (s0),
         for_write && vol.tags[s1] == want -> (s1),
@@ -673,7 +673,7 @@ public machine vol_read_page(
         reaches |fs_auth|::FilesystemContentRead
     {
         let off: u64 = page_file_offset(vol, page_index);
-        let ok: bool = blocks? |io|::read_exact_at(vol.file, @mutable out[..], 4096u64, off);
+        let ok: bool8 = blocks? |io|::read_exact_at(vol.file, @mutable out[..], 4096u64, off);
         transition ok {
             true -> maybe_cache(vol, page_index, s0, out),
             _ -> record_read_fault(vol, out)
@@ -699,7 +699,7 @@ public machine vol_read_page(
         reaches none
     {
         let kind: u64 = |eng_page|::get_u64_le(src, 0u64);
-        let is_tree: bool = kind == |eng_page|::KIND_LEAF || kind == |eng_page|::KIND_BRANCH;
+        let is_tree: bool8 = kind == |eng_page|::KIND_LEAF || kind == |eng_page|::KIND_BRANCH;
         transition page_index >= 2u64 && is_tree && |eng_page|::verify_data_page(src) {
             true -> on_verified(vol, page_index, s0, src),
             _ -> (0u64)
@@ -810,7 +810,7 @@ public machine vol_write_page(
         reaches |fs_auth|::FilesystemContentWrite
     {
         let off: u64 = page_file_offset(vol, page_index);
-        let ok: bool = blocks? |io|::write_exact_at(vol.file, @src[..], off);
+        let ok: bool8 = blocks? |io|::write_exact_at(vol.file, @src[..], off);
         let s1: u64 = s0 + 1u64;
         let want: u64 = page_index + 1u64;
         transition {
