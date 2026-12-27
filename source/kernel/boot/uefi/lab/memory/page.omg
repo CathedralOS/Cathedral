@@ -5,7 +5,7 @@ use {boot_storage}/page_storage.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/memory/access.omg;
-use lab/memory/mapping/firmware/root.omg;
+use {firmware_observation}/root.omg;
 use memory/profile.omg;
 
 // Boot owns this first page and all skipped bytes until a later kernel owner
@@ -21,7 +21,7 @@ data PageReservation {
     padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
     page: PreparedPage;
     tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
-    verified: bool;
+    verified: bool8;
 }
 
 data BootPage {
@@ -42,7 +42,7 @@ machine prepare(
     let padding_length: u64 = (4096 - residue) % 4096;
     let prefix: |extent|::VacantExtentParts = |extent|::split_vacant_extent(storage, padding_length);
     let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(prefix.rest, 4096);
-    let geometry: bool = |address_geometry|::offset_of(parts.taken.base) % 4096 == 0 && parts.taken.length == 4096;
+    let geometry: bool8 = |address_geometry|::offset_of(parts.taken.base) % 4096 == 0 && parts.taken.length == 4096;
     mutable words: [u64; 512];
     words[0] = 17;
     words[511] = 73;
@@ -64,19 +64,19 @@ machine prepare(
         padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>,
         tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        geometry: bool
+        geometry: bool8
     ) -> PageReservation {
         mutable retained: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> = storage;
-        let indexed: bool = overwrite(|access|::view_resident_mut::<|page_access|::KernelPagePlacement, |page_storage|::KernelPage, |page_access|::KernelPageView>(@mutable retained));
+        let indexed: bool8 = overwrite(|access|::view_resident_mut::<|page_access|::KernelPagePlacement, |page_storage|::KernelPage, |page_access|::KernelPageView>(@mutable retained));
         // Exercise the same conservative External read path needed for the
         // active firmware root while its bytes still have a known test value.
         // This borrows the existing grant; ownership stays with `retained`.
         let snapshot: |root|::FirmwareRootSnapshot = |root|::snapshot::<|profile|::BootMemory>((@retained) as @|extent|::Extent in |extent|::Extent::Granted);
-        let copied: bool = check_snapshot(snapshot);
+        let copied: bool8 = check_snapshot(snapshot);
         // Both supply roles coexist over this exact known backing. A stronger
         // neighboring RAM profile must not satisfy a request made through the
         // read-only External role. No memory access follows the rejected view.
-        let isolated: bool = reject_unstable_supply((@retained) as @|extent|::Extent in |extent|::Extent::Granted);
+        let isolated: bool8 = reject_unstable_supply((@retained) as @|extent|::Extent in |extent|::Extent::Granted);
         transition |layout|::AccessLifecycle::<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>::move_out(retained) {
             |layout|::AccessExtraction::Moved { storage as vacant, value } -> clear(padding, vacant, tail, geometry && indexed && copied && isolated, value)
         }
@@ -86,10 +86,10 @@ machine prepare(
         padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        geometry: bool,
+        geometry: bool8,
         observed: |page_storage|::KernelPage
     ) -> PageReservation {
-        let valid: bool = geometry && check_image(@observed);
+        let valid: bool8 = geometry && check_image(@observed);
         let words: [u64; 512];
         transition |layout|::AccessLifecycle::<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>::initialize(
                 storage,
@@ -110,7 +110,7 @@ machine prepare(
         padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>,
         tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        valid: bool
+        valid: bool8
     ) -> PageReservation {
         transition |layout|::AccessLifecycle::<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>::move_out(storage) {
             |layout|::AccessExtraction::Moved { storage as vacant, value } -> retain(padding, vacant, tail, valid, value)
@@ -121,10 +121,10 @@ machine prepare(
         padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        valid: bool,
+        valid: bool8,
         value: |page_storage|::KernelPage
     ) -> PageReservation {
-        let cleared: bool = check_zero(@value, 0);
+        let cleared: bool8 = check_zero(@value, 0);
         // Reinstall the exact zero image just read back. Ready retains the
         // complete resident page; extraction never drops the original extent.
         transition |layout|::AccessLifecycle::<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>::initialize(storage, value) {
@@ -148,16 +148,17 @@ machine prepare(
 
 machine reject_unstable_supply(
     storage: @|extent|::Extent in |extent|::Extent::Granted
-) -> bool
+) -> bool8
     reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
 {
     transition |access|::view_extent::<|page_access|::KernelPageView, |root|::FirmwareMemory>(storage) {
         |layout|::AccessOutcome::Ready { view } -> false,
         |layout|::AccessOutcome::Rejected { returned, reason } -> rejected(reason)
     }
+
     machine rejected(
         reason: |layout|::AccessInitializationFailure
-    ) -> bool {
+    ) -> bool8 {
         transition reason {
             |layout|::AccessInitializationFailure::IncompatibleSupply -> true,
             _ -> false
@@ -167,14 +168,15 @@ machine reject_unstable_supply(
 
 machine check_snapshot(
     snapshot: |root|::FirmwareRootSnapshot
-) -> bool {
+) -> bool8 {
     transition snapshot {
         |root|::FirmwareRootSnapshot::Ready { entries } -> check(entries),
         |root|::FirmwareRootSnapshot::Unavailable -> false
     }
+
     machine check(
         entries: [u64; 512]
-    ) -> bool {
+    ) -> bool8 {
         let page: |page_storage|::KernelPage = |page_storage|::KernelPage { words: entries };
         check_image(@page)
     }
@@ -182,15 +184,16 @@ machine check_snapshot(
 
 machine check_image(
     page: @|page_storage|::KernelPage
-) -> bool {
+) -> bool8 {
     transition page.words[0] == 29 && page.words[511] == 97 {
         true -> interior(page, 1),
         _ -> false
     }
+
     machine interior(
         page: @|page_storage|::KernelPage,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index <= 511
         terminates by index -> |nat|::Nat::IncreasingTo(511u64)
     {
@@ -199,10 +202,11 @@ machine check_image(
             _ -> true
         }
     }
+
     machine advance(
         page: @|page_storage|::KernelPage,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index < 511
         terminates by index -> |nat|::Nat::IncreasingTo(511u64)
     {
@@ -217,7 +221,7 @@ machine check_image(
 // after changing the last, then let whole extraction independently observe both.
 machine overwrite(
     view: @mutable |page_access|::KernelPageView
-) -> bool {
+) -> bool8 {
     let first: u64 = view.words[0];
     let last: u64 = view.words[511];
     write_word(view, 0, 29);
@@ -240,17 +244,18 @@ machine write_word(
 machine check_zero(
     page: @|page_storage|::KernelPage,
     index: u64
-) -> bool
+) -> bool8
     requires index <= 512
 {
     transition index < 512 {
         true -> inspect(page, index),
         _ -> true
     }
+
     machine inspect(
         page: @|page_storage|::KernelPage,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index < 512
         terminates by index -> |nat|::Nat::IncreasingTo(512u64)
     {
@@ -259,10 +264,11 @@ machine check_zero(
             _ -> false
         }
     }
+
     machine next(
         page: @|page_storage|::KernelPage,
         index: u64
-    ) -> bool
+    ) -> bool8
         requires index <= 512
         terminates by index -> |nat|::Nat::IncreasingTo(512u64)
     {

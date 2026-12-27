@@ -32,30 +32,4 @@ standard.
 
 ## Open questions
 
-### Who owns post-exit reads of the installed kernel image?
-
-The [live image check](source/kernel/boot/uefi/lab/memory/image_policy.omg)
-reads the relocated PE header after exit to check section permissions. The
-[image root](wiki/spec/resources/root_extent.md) is occupied and read-only.
-The [page test](source/kernel/boot/uefi/lab/memory/page.omg) also exercises
-the firmware observation policy while keeping a typed resident live.
-
-[Omega's memory contract](https://github.com/CathedralOS/Omega/blob/f4935e5f837/wiki/spec/resources/memory.md)
-preserves access rights. Its [table view contract](https://github.com/CathedralOS/Omega/blob/f4935e5f837/wiki/spec/build/foreign_storage.md#freestanding-table-views)
-pairs admitted backing with a Build-selected profile. The current
-[BackedRange](https://github.com/CathedralOS/Omega/blob/f4935e5f837/source/library/core/memory/backing.omg)
-requires a read-write region. Neither a read-only image nor a live resident
-can supply that witness. Creating a second overlapping claim or widening
-access would violate the contract.
-
-**Recommendation.** Keep the read in Omega's checked view path. Add shared
-observation over borrowed read-only backing and compatible live residents,
-with the existing Build-selected profile and domain checks. Bind the loan
-to the owner, check bounds and alignment, and deny mutable projections.
-This keeps the trust boundary unchanged and needs Omega work.
-
-A Cathedral-specific alternative would admit a dedicated native reader
-through Build. It would take only the borrowed image or resident and
-return copied values. This adds a trusted implementation responsible for
-read width, range, lifetime and the external access rules. Should Cathedral
-admit that extra boundary or keep those checks in Omega?
+None.

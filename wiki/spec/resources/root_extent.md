@@ -7,8 +7,8 @@ identity mapping during handoff. Neither root installs page tables.
 
 | Root | Omega carrier | Rights and limits |
 | --- | --- | --- |
-| Installed kernel image | `MappedRegion<ActiveVirtual, ReadOnly, UnknownFill, Ticket>` | Backed, occupied image prefix. No vacant witness. The private stack and context suffix stays with the loader. |
-| Initial storage | `AcquiredRegion<ActiveVirtual, ReadWrite, UnknownFill, Ticket>` | Backed, vacant conventional RAM. The initial bytes are unspecified. Each value needs initialization before use. |
+| Installed kernel image | `BackedRange<Access::ReadOnly>` | Backed, occupied image prefix. No vacant witness. The private stack and context suffix stays with the loader. |
+| Initial storage | `AcquiredRegion<ActiveVirtual, Access::ReadWrite, UnknownFill, Ticket>` | Backed, vacant conventional RAM. The initial bytes are unspecified. Each value needs initialization before use. |
 
 ## Establishment
 
@@ -44,12 +44,25 @@ two mappings and a separate typed boot inventory. Serial output must preserve
 both mappings even if the UART stalls. The inventory describes the machine
 and carries no memory authority.
 
+Establishment moves the image mapping’s single backed witness into the
+range and discards the empty mapping ticket. The PE header reader borrows
+this range under the Build-selected firmware profile. It must reject a
+short or misaligned range before reading. The access mode is a constant
+from Omega’s closed `Access` declaration. It cannot create a mapping,
+issue vacancy or authorize a write.
+
 The first page comes from `split_vacant`. The
 [word check](../../../source/kernel/boot/policy/geometry/word.omg) exercises
 empty, interior and full cuts, initializes one word, borrows it, moves it
 out and merges the vacant bytes with their tail. Every split and merge must
 conserve both backed and vacant intervals. A numeric address, length, map
 key or copied ticket cannot replace a consumed witness.
+
+The [page check](../../../source/kernel/boot/policy/allocation/page.omg)
+ends its exclusive loan after writing and borrows the live resident again
+for a shared read. Only after that loan ends can extraction restore
+vacancy. This sequence keeps the typed resident separate from the
+[firmware observation policy](../../../source/kernel/boot/policy/observation/root.omg).
 
 See the [canaries](../../tools/checks/canaries.md) for the hosted and
 UEFI checks and the [handoff log](../../../TASKS_RUST.md) for integration status.
