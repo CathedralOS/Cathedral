@@ -19,7 +19,7 @@ for the retired core extent grant. On Omega `f4935e5f837`, the combined UEFI
 provider check, hosted geometry and map checks, Linux native and interpreted
 root tests, five expected compiler rejections, harness self-test and source
 layout passed. The UEFI provider package is isolated from the old kernel
-consumers. Integration and a new QEMU boot are still outstanding.
+consumers. The full kernel boot remains outstanding.
 
 The Linux host harness passed its 25 registered self-tests and desktop launch
 check after migrating the tool dependencies. The ABI boundary and source layout
