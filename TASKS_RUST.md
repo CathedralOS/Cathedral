@@ -27,6 +27,12 @@ exercise indexed mutation, extraction, clearing, reinstallation, and complete
 reassembly of the original storage. Firmware snapshots and boot integration
 remain separate from this resident test.
 
+Kernel architecture, hardware facts, exception vectors and legacy timer
+ownership passed compiler checks. Missing and duplicate acknowledgements
+failed as expected. Timer wake and UEFI calling policy passed native Linux
+tests. The hosted page-entry codec round trips passed in the interpreter.
+These checks do not exercise firmware or deliver a hardware interrupt.
+
 ## Earlier verification
 
 Interrupt completion and privilege exits use checked assembly machines.
