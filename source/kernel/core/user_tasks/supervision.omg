@@ -84,40 +84,69 @@ public data PollAdmissionOutcome [copy] {
     case Err(code: u64);
 }
 
-machine empty_receipt() -> Receipt reaches none {
+machine empty_receipt(
+) -> Receipt
+    reaches none {
     Receipt {
         active: false,
         name: 0u64,
         cancelled: false,
         has_result: false,
-        result: AdmissionResult::Ok { ticket: 0u64 },
+        result: AdmissionResult::Ok { ticket: 0u64 }
     }
 }
 
-machine child_is_empty(st: ChildState) -> bool8 reaches none {
-    transition st { ChildState::Empty -> (true), _ -> (false) }
+machine child_is_empty(
+    st: ChildState
+) -> bool8
+    reaches none {
+    transition st {
+        ChildState::Empty -> (true),
+        _ -> (false)
+    }
 }
 
-machine child_is_live(st: ChildState) -> bool8 reaches none {
-    transition st { ChildState::Live { ticket } -> (true), _ -> (false) }
+machine child_is_live(
+    st: ChildState
+) -> bool8
+    reaches none {
+    transition st {
+        ChildState::Live { ticket } -> (true),
+        _ -> (false)
+    }
 }
 
-machine child_is_starting(st: ChildState) -> bool8 reaches none {
-    transition st { ChildState::Starting { argument } -> (true), _ -> (false) }
+machine child_is_starting(
+    st: ChildState
+) -> bool8
+    reaches none {
+    transition st {
+        ChildState::Starting { argument } -> (true),
+        _ -> (false)
+    }
 }
 
-public machine supervisor_new(names: [u64; 2], owner: u64, peer: u64, child: u64) -> SupervisorOutcome reaches none {
-    let bad: bool8 = names[0] == 0u64 || names[0] > MAX_NAME
-        || names[1] == 0u64 || names[1] > MAX_NAME
-        || (owner == peer && names[0] == names[1])
-        || child >= MAX_TASKS
-        || owner >= child
-        || peer >= child;
+public machine supervisor_new(
+    names: [u64; 2],
+    owner: u64,
+    peer: u64,
+    child: u64
+) -> SupervisorOutcome
+    reaches none {
+    let bad: bool8 = names[0] == 0u64 || names[0] > MAX_NAME || names[1] == 0u64 || names[1] > MAX_NAME || (owner == peer && names[0] == names[1])
+        || child >= MAX_TASKS || owner >= child || peer >= child;
     transition bad {
         true -> (SupervisorOutcome::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> make(names, owner, peer, child)
     }
-    machine make(names: [u64; 2], owner: u64, peer: u64, child: u64) -> SupervisorOutcome reaches none {
+
+    machine make(
+        names: [u64; 2],
+        owner: u64,
+        peer: u64,
+        child: u64
+    ) -> SupervisorOutcome
+        reaches none {
         let sponsors: [SponsorPair; 31];
         SupervisorOutcome::Ok {
             sup: Supervisor {
@@ -131,15 +160,17 @@ public machine supervisor_new(names: [u64; 2], owner: u64, peer: u64, child: u64
                 peer_alive: true,
                 cancellation: false,
                 admission: empty_receipt(),
-                sponsors: sponsors,
+                sponsors: sponsors
             }
         }
     }
 }
 
-public machine supervisor_vacant(child: u64) -> Supervisor
-requires child >= 1u64 && child < MAX_TASKS
-reaches none {
+public machine supervisor_vacant(
+    child: u64
+) -> Supervisor
+    requires child >= 1u64 && child < MAX_TASKS
+    reaches none {
     let sponsors: [SponsorPair; 31];
     Supervisor {
         owner: 0u64,
@@ -152,41 +183,68 @@ reaches none {
         peer_alive: false,
         cancellation: false,
         admission: empty_receipt(),
-        sponsors: sponsors,
+        sponsors: sponsors
     }
 }
 
-public machine supervisor_launch(s: @Supervisor, caller: u64) -> SupHandleOutcome reaches none {
+public machine supervisor_launch(
+    s: @Supervisor,
+    caller: u64
+) -> SupHandleOutcome
+    reaches none {
     transition caller != s.owner || !s.owner_alive {
         true -> (SupHandleOutcome::Err { code: |user|::DENIED }),
         _ -> (SupHandleOutcome::Ok { name: s.names[0] })
     }
 }
 
-public machine supervisor_port(s: @Supervisor, caller: u64) -> SupHandleOutcome reaches none {
+public machine supervisor_port(
+    s: @Supervisor,
+    caller: u64
+) -> SupHandleOutcome
+    reaches none {
     transition caller != s.peer || !s.peer_alive {
         true -> (SupHandleOutcome::Err { code: |user|::DENIED }),
         _ -> (SupHandleOutcome::Ok { name: s.names[1] })
     }
 }
 
-public machine supervisor_pending(s: @Supervisor) -> PendingOutcome reaches none {
+public machine supervisor_pending(
+    s: @Supervisor
+) -> PendingOutcome
+    reaches none {
     transition s.state {
         ChildState::Starting { argument } -> (PendingOutcome::Some { argument: argument }),
         _ -> (PendingOutcome::None)
     }
 }
 
-public machine supervisor_idle(s: @Supervisor) -> bool8 reaches none {
+public machine supervisor_idle(
+    s: @Supervisor
+) -> bool8
+    reaches none {
     child_is_empty(s.state) && !s.admission.active
 }
 
-public machine supervisor_request(s: @mutable Supervisor, caller: u64, grant: u64, argument: u64) -> SupStatus reaches none {
+public machine supervisor_request(
+    s: @mutable Supervisor,
+    caller: u64,
+    grant: u64,
+    argument: u64
+) -> SupStatus
+    reaches none {
     transition supervisor_launch(s, caller) {
         SupHandleOutcome::Err { code } -> (SupStatus::Err { code: code }),
         SupHandleOutcome::Ok { name } -> check(s, name, grant, argument)
     }
-    machine check(s: @mutable Supervisor, expected: u64, grant: u64, argument: u64) -> SupStatus reaches none {
+
+    machine check(
+        s: @mutable Supervisor,
+        expected: u64,
+        grant: u64,
+        argument: u64
+    ) -> SupStatus
+        reaches none {
         transition {
             expected != grant -> (SupStatus::Err { code: |user|::BAD_HANDLE }),
             !s.peer_alive -> (SupStatus::Err { code: |user|::PEER_CLOSED }),
@@ -194,13 +252,21 @@ public machine supervisor_request(s: @mutable Supervisor, caller: u64, grant: u6
             _ -> commit(s, argument)
         }
     }
-    machine commit(s: @mutable Supervisor, argument: u64) -> SupStatus reaches none {
+
+    machine commit(
+        s: @mutable Supervisor,
+        argument: u64
+    ) -> SupStatus
+        reaches none {
         s.state = ChildState::Starting { argument: argument };
         SupStatus::Ok
     }
 }
 
-public machine supervisor_admission_ready(s: @Supervisor) -> SupStatus reaches none {
+public machine supervisor_admission_ready(
+    s: @Supervisor
+) -> SupStatus
+    reaches none {
     transition {
         !s.owner_alive -> (SupStatus::Err { code: |user|::DENIED }),
         !s.peer_alive -> (SupStatus::Err { code: |user|::PEER_CLOSED }),
@@ -210,65 +276,114 @@ public machine supervisor_admission_ready(s: @Supervisor) -> SupStatus reaches n
     }
 }
 
-public machine supervisor_started(s: @mutable Supervisor, ticket: u64) -> SupHandleOutcome reaches none {
+public machine supervisor_started(
+    s: @mutable Supervisor,
+    ticket: u64
+) -> SupHandleOutcome
+    reaches none {
     transition supervisor_admission_ready(s) {
         SupStatus::Err { code } -> (SupHandleOutcome::Err { code: code }),
         SupStatus::Ok -> check_ticket(s, ticket)
     }
-    machine check_ticket(s: @mutable Supervisor, ticket: u64) -> SupHandleOutcome reaches none {
+
+    machine check_ticket(
+        s: @mutable Supervisor,
+        ticket: u64
+    ) -> SupHandleOutcome
+        reaches none {
         transition ticket == 0u64 || ticket > MAX_NAME {
             true -> (SupHandleOutcome::Err { code: |user|::INVALID_ARGUMENT }),
             _ -> commit(s, ticket)
         }
     }
-    machine commit(s: @mutable Supervisor, ticket: u64) -> SupHandleOutcome reaches none {
+
+    machine commit(
+        s: @mutable Supervisor,
+        ticket: u64
+    ) -> SupHandleOutcome
+        reaches none {
         s.state = ChildState::Live { ticket: ticket };
         s.connected = false;
         SupHandleOutcome::Ok { name: ticket }
     }
 }
 
-public machine supervisor_failed(s: @mutable Supervisor) -> bool8 reaches none {
+public machine supervisor_failed(
+    s: @mutable Supervisor
+) -> bool8
+    reaches none {
     transition child_is_starting(s.state) {
         true -> clear(s),
         _ -> (false)
     }
-    machine clear(s: @mutable Supervisor) -> bool8 reaches none {
+
+    machine clear(
+        s: @mutable Supervisor
+    ) -> bool8
+        reaches none {
         s.state = ChildState::Empty;
         true
     }
 }
 
-public machine supervisor_consume(s: @mutable Supervisor) -> bool8 reaches none {
+public machine supervisor_consume(
+    s: @mutable Supervisor
+) -> bool8
+    reaches none {
     transition s.state {
         ChildState::Reaped { ticket, outcome } -> clear(s),
         _ -> (false)
     }
-    machine clear(s: @mutable Supervisor) -> bool8 reaches none {
+
+    machine clear(
+        s: @mutable Supervisor
+    ) -> bool8
+        reaches none {
         s.state = ChildState::Empty;
         true
     }
 }
 
-public machine supervisor_wait(s: @Supervisor, caller: u64, req_ticket: u64) -> WaitExitOutcome reaches none {
+public machine supervisor_wait(
+    s: @Supervisor,
+    caller: u64,
+    req_ticket: u64
+) -> WaitExitOutcome
+    reaches none {
     transition caller != s.owner || !s.owner_alive {
         true -> (WaitExitOutcome::Err { code: |user|::DENIED }),
         _ -> check_state(s.state, req_ticket)
     }
-    machine check_state(st: ChildState, req_ticket: u64) -> WaitExitOutcome reaches none {
+
+    machine check_state(
+        st: ChildState,
+        req_ticket: u64
+    ) -> WaitExitOutcome
+        reaches none {
         transition st {
             ChildState::Live { ticket } -> cmp_live(ticket, req_ticket),
             ChildState::Reaped { ticket, outcome } -> cmp_reaped(ticket, outcome, req_ticket),
             _ -> (WaitExitOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine cmp_live(cur: u64, req_ticket: u64) -> WaitExitOutcome reaches none {
+
+    machine cmp_live(
+        cur: u64,
+        req_ticket: u64
+    ) -> WaitExitOutcome
+        reaches none {
         transition cur == req_ticket {
             true -> (WaitExitOutcome::Live),
             _ -> (WaitExitOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine cmp_reaped(cur: u64, outcome: [u8; 40], req_ticket: u64) -> WaitExitOutcome reaches none {
+
+    machine cmp_reaped(
+        cur: u64,
+        outcome: [u8; 40],
+        req_ticket: u64
+    ) -> WaitExitOutcome
+        reaches none {
         transition cur == req_ticket {
             true -> (WaitExitOutcome::Reaped { outcome: outcome }),
             _ -> (WaitExitOutcome::Err { code: |user|::BAD_HANDLE })
@@ -276,24 +391,45 @@ public machine supervisor_wait(s: @Supervisor, caller: u64, req_ticket: u64) -> 
     }
 }
 
-public machine supervisor_reaped(s: @mutable Supervisor, outcome: [u8; 40]) -> bool8 reaches none {
+public machine supervisor_reaped(
+    s: @mutable Supervisor,
+    outcome: [u8; 40]
+) -> bool8
+    reaches none {
     transition s.state {
         ChildState::Live { ticket } -> commit(s, ticket, outcome),
         _ -> (false)
     }
-    machine commit(s: @mutable Supervisor, ticket: u64, outcome: [u8; 40]) -> bool8 reaches none {
+
+    machine commit(
+        s: @mutable Supervisor,
+        ticket: u64,
+        outcome: [u8; 40]
+    ) -> bool8
+        reaches none {
         s.state = ChildState::Reaped { ticket: ticket, outcome: outcome };
         s.cancellation = false;
         true
     }
 }
 
-public machine supervisor_connect(s: @mutable Supervisor, caller: u64, port: u64) -> SupStatus reaches none {
+public machine supervisor_connect(
+    s: @mutable Supervisor,
+    caller: u64,
+    port: u64
+) -> SupStatus
+    reaches none {
     transition supervisor_port(s, caller) {
         SupHandleOutcome::Err { code } -> (SupStatus::Err { code: code }),
         SupHandleOutcome::Ok { name } -> check(s, name, port)
     }
-    machine check(s: @mutable Supervisor, expected: u64, port: u64) -> SupStatus reaches none {
+
+    machine check(
+        s: @mutable Supervisor,
+        expected: u64,
+        port: u64
+    ) -> SupStatus
+        reaches none {
         transition {
             expected != port -> (SupStatus::Err { code: |user|::BAD_HANDLE }),
             !child_is_live(s.state) -> (SupStatus::Err { code: |user|::PEER_CLOSED }),
@@ -301,34 +437,60 @@ public machine supervisor_connect(s: @mutable Supervisor, caller: u64, port: u64
             _ -> commit(s)
         }
     }
-    machine commit(s: @mutable Supervisor) -> SupStatus reaches none {
+
+    machine commit(
+        s: @mutable Supervisor
+    ) -> SupStatus
+        reaches none {
         s.connected = true;
         SupStatus::Ok
     }
 }
 
-public machine supervisor_close(s: @mutable Supervisor, task: u64) reaches none {
+public machine supervisor_close(
+    s: @mutable Supervisor,
+    task: u64
+)
+    reaches none {
     clear_sponsor(s, task);
     maybe_close_owner(s, task);
     maybe_close_peer(s, task);
-    machine clear_sponsor(s: @mutable Supervisor, task: u64) reaches none {
+
+    machine clear_sponsor(
+        s: @mutable Supervisor,
+        task: u64
+    )
+        reaches none {
         transition task < MAX_TASKS {
             true -> zero_sp(s, task),
             _ -> done()
         }
     }
-    machine zero_sp(s: @mutable Supervisor, task: u64)
-    requires task < MAX_TASKS
-    reaches none {
+
+    machine zero_sp(
+        s: @mutable Supervisor,
+        task: u64
+    )
+        requires task < MAX_TASKS
+        reaches none {
         s.sponsors[task] = SponsorPair { launch: 0u64, port: 0u64 };
     }
-    machine maybe_close_owner(s: @mutable Supervisor, task: u64) reaches none {
+
+    machine maybe_close_owner(
+        s: @mutable Supervisor,
+        task: u64
+    )
+        reaches none {
         transition task == s.owner {
             true -> close_o(s),
             _ -> done()
         }
     }
-    machine close_o(s: @mutable Supervisor) reaches none {
+
+    machine close_o(
+        s: @mutable Supervisor
+    )
+        reaches none {
         s.owner_alive = false;
         s.admission = empty_receipt();
         transition child_is_starting(s.state) {
@@ -336,32 +498,60 @@ public machine supervisor_close(s: @mutable Supervisor, task: u64) reaches none 
             _ -> done()
         }
     }
-    machine clear_starting(s: @mutable Supervisor) reaches none {
+
+    machine clear_starting(
+        s: @mutable Supervisor
+    )
+        reaches none {
         s.state = ChildState::Empty;
     }
-    machine maybe_close_peer(s: @mutable Supervisor, task: u64) reaches none {
+
+    machine maybe_close_peer(
+        s: @mutable Supervisor,
+        task: u64
+    )
+        reaches none {
         transition task == s.peer {
             true -> close_p(s),
             _ -> done()
         }
     }
-    machine close_p(s: @mutable Supervisor) reaches none {
+
+    machine close_p(
+        s: @mutable Supervisor
+    )
+        reaches none {
         s.peer_alive = false;
     }
-    machine done() reaches none {}
+
+    machine done()
+        reaches none {
+    }
 }
 
-public machine supervisor_cancel_child(s: @Supervisor) -> bool8 reaches none {
+public machine supervisor_cancel_child(
+    s: @Supervisor
+) -> bool8
+    reaches none {
     (!s.owner_alive || s.cancellation) && child_is_live(s.state)
 }
 
-public machine supervisor_request_cancel(s: @mutable Supervisor, caller: u64, ticket: u64) -> CancelOutcome reaches none {
+public machine supervisor_request_cancel(
+    s: @mutable Supervisor,
+    caller: u64,
+    ticket: u64
+) -> CancelOutcome
+    reaches none {
     transition supervisor_wait(s, caller, ticket) {
         WaitExitOutcome::Err { code } -> (CancelOutcome::Err { code: code }),
         WaitExitOutcome::Reaped { outcome } -> (CancelOutcome::Ok { cancelled: false }),
         WaitExitOutcome::Live -> commit(s)
     }
-    machine commit(s: @mutable Supervisor) -> CancelOutcome reaches none {
+
+    machine commit(
+        s: @mutable Supervisor
+    ) -> CancelOutcome
+        reaches none {
         s.cancellation = true;
         CancelOutcome::Ok { cancelled: true }
     }
@@ -375,39 +565,67 @@ public machine supervisor_request_async(
     grant: u64,
     argument: u64,
     receipt: u64
-) -> SupStatus reaches none {
+) -> SupStatus
+    reaches none {
     transition receipt == 0u64 || receipt > MAX_NAME {
         true -> (SupStatus::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> do_req(s, caller, grant, argument, receipt)
     }
-    machine do_req(s: @mutable Supervisor, caller: u64, grant: u64, argument: u64, receipt: u64) -> SupStatus reaches none {
+
+    machine do_req(
+        s: @mutable Supervisor,
+        caller: u64,
+        grant: u64,
+        argument: u64,
+        receipt: u64
+    ) -> SupStatus
+        reaches none {
         transition supervisor_request(s, caller, grant, argument) {
             SupStatus::Err { code } -> (SupStatus::Err { code: code }),
             SupStatus::Ok -> install(s, receipt)
         }
     }
-    machine install(s: @mutable Supervisor, receipt: u64) -> SupStatus reaches none {
+
+    machine install(
+        s: @mutable Supervisor,
+        receipt: u64
+    ) -> SupStatus
+        reaches none {
         s.admission = Receipt {
             active: true,
             name: receipt,
             cancelled: false,
             has_result: false,
-            result: AdmissionResult::Ok { ticket: 0u64 },
+            result: AdmissionResult::Ok { ticket: 0u64 }
         };
         SupStatus::Ok
     }
 }
 
-public machine supervisor_has_receipt(s: @Supervisor, caller: u64, name: u64) -> bool8 reaches none {
+public machine supervisor_has_receipt(
+    s: @Supervisor,
+    caller: u64,
+    name: u64
+) -> bool8
+    reaches none {
     s.owner_alive && caller == s.owner && s.admission.active && s.admission.name == name
 }
 
-public machine supervisor_retain_admission(s: @mutable Supervisor, result: AdmissionResult) -> bool8 reaches none {
+public machine supervisor_retain_admission(
+    s: @mutable Supervisor,
+    result: AdmissionResult
+) -> bool8
+    reaches none {
     transition s.admission.active && !s.admission.has_result {
         true -> store(s, result),
         _ -> (false)
     }
-    machine store(s: @mutable Supervisor, result: AdmissionResult) -> bool8 reaches none {
+
+    machine store(
+        s: @mutable Supervisor,
+        result: AdmissionResult
+    ) -> bool8
+        reaches none {
         s.admission.has_result = true;
         s.admission.result = result;
         true
@@ -419,29 +637,47 @@ public machine supervisor_poll_admission(
     caller: u64,
     name: u64,
     cancel: bool8
-) -> PollAdmissionOutcome reaches none {
+) -> PollAdmissionOutcome
+    reaches none {
     transition !supervisor_has_receipt(s, caller, name) {
         true -> (PollAdmissionOutcome::Err { code: |user|::BAD_HANDLE }),
         _ -> check_res(s, cancel)
     }
-    machine check_res(s: @mutable Supervisor, cancel: bool8) -> PollAdmissionOutcome reaches none {
+
+    machine check_res(
+        s: @mutable Supervisor,
+        cancel: bool8
+    ) -> PollAdmissionOutcome
+        reaches none {
         transition s.admission.has_result {
             true -> (PollAdmissionOutcome::Ready { result: s.admission.result }),
             _ -> set_cancel(s, cancel)
         }
     }
-    machine set_cancel(s: @mutable Supervisor, cancel: bool8) -> PollAdmissionOutcome reaches none {
+
+    machine set_cancel(
+        s: @mutable Supervisor,
+        cancel: bool8
+    ) -> PollAdmissionOutcome
+        reaches none {
         s.admission.cancelled = s.admission.cancelled || cancel;
         PollAdmissionOutcome::Pending
     }
 }
 
-public machine supervisor_consume_admission(s: @mutable Supervisor) -> bool8 reaches none {
+public machine supervisor_consume_admission(
+    s: @mutable Supervisor
+) -> bool8
+    reaches none {
     transition s.admission.active && s.admission.has_result {
         true -> clear(s),
         _ -> (false)
     }
-    machine clear(s: @mutable Supervisor) -> bool8 reaches none {
+
+    machine clear(
+        s: @mutable Supervisor
+    ) -> bool8
+        reaches none {
         s.admission = empty_receipt();
         true
     }
@@ -449,12 +685,26 @@ public machine supervisor_consume_admission(s: @mutable Supervisor) -> bool8 rea
 
 // Launch delegation and reclamation (`delegation.rs`).
 
-public machine supervisor_can_lend(s: @Supervisor, caller: u64, ticket: u64, recipient: u64) -> SupStatus reaches none {
+public machine supervisor_can_lend(
+    s: @Supervisor,
+    caller: u64,
+    ticket: u64,
+    recipient: u64
+) -> SupStatus
+    reaches none {
     transition supervisor_launch(s, caller) {
         SupHandleOutcome::Err { code } -> (SupStatus::Err { code: code }),
         SupHandleOutcome::Ok { name } -> validate(s, caller, name, ticket, recipient)
     }
-    machine validate(s: @Supervisor, caller: u64, expected: u64, ticket: u64, recipient: u64) -> SupStatus reaches none {
+
+    machine validate(
+        s: @Supervisor,
+        caller: u64,
+        expected: u64,
+        ticket: u64,
+        recipient: u64
+    ) -> SupStatus
+        reaches none {
         transition {
             expected != ticket -> (SupStatus::Err { code: |user|::BAD_HANDLE }),
             s.peer != caller || !s.peer_alive || recipient <= caller || recipient >= s.child -> (SupStatus::Err { code: |user|::DENIED }),
@@ -469,22 +719,38 @@ public machine supervisor_lend(
     recipient: u64,
     names: [u64; 2],
     returned: [u64; 2]
-) -> bool8 reaches none {
+) -> bool8
+    reaches none {
     let cur_owner: u64 = s.owner;
     let cur_launch: u64 = s.names[0];
     transition supervisor_can_lend(s, cur_owner, cur_launch, recipient) {
         SupStatus::Ok -> check_owner(s, cur_owner, recipient, names, returned),
         _ -> (false)
     }
-    machine check_owner(s: @mutable Supervisor, cur_owner: u64, recipient: u64, names: [u64; 2], returned: [u64; 2]) -> bool8 reaches none {
+
+    machine check_owner(
+        s: @mutable Supervisor,
+        cur_owner: u64,
+        recipient: u64,
+        names: [u64; 2],
+        returned: [u64; 2]
+    ) -> bool8
+        reaches none {
         transition cur_owner < MAX_TASKS {
             true -> commit(s, cur_owner, recipient, names, returned),
             _ -> (false)
         }
     }
-    machine commit(s: @mutable Supervisor, cur_owner: u64, recipient: u64, names: [u64; 2], returned: [u64; 2]) -> bool8
-    requires cur_owner < MAX_TASKS
-    reaches none {
+
+    machine commit(
+        s: @mutable Supervisor,
+        cur_owner: u64,
+        recipient: u64,
+        names: [u64; 2],
+        returned: [u64; 2]
+    ) -> bool8
+        requires cur_owner < MAX_TASKS
+        reaches none {
         s.sponsors[cur_owner] = SponsorPair { launch: returned[0], port: returned[1] };
         s.owner = recipient;
         s.peer = recipient;
@@ -494,34 +760,53 @@ public machine supervisor_lend(
     }
 }
 
-public machine supervisor_reclaim(s: @mutable Supervisor) reaches none {
+public machine supervisor_reclaim(
+    s: @mutable Supervisor
+)
+    reaches none {
     let cur_owner: u64 = s.owner;
     transition {
         !s.owner_alive && !child_is_live(s.state) && !child_is_starting(s.state) && cur_owner > 0u64 && cur_owner <= MAX_TASKS -> search(s, 0u64, cur_owner),
         _ -> done()
     }
-    machine search(s: @mutable Supervisor, k: u64, lim: u64)
-    requires k <= lim && lim <= MAX_TASKS
-    reaches none
-    terminates by k -> |nat|::Nat::IncreasingTo(lim) {
+
+    machine search(
+        s: @mutable Supervisor,
+        k: u64,
+        lim: u64
+    )
+        requires k <= lim && lim <= MAX_TASKS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(lim) {
         transition k < lim {
             true -> check_sponsor(s, k, lim, (lim - 1u64) - k),
             _ -> done()
         }
     }
-    machine check_sponsor(s: @mutable Supervisor, k: u64, lim: u64, cand: u64)
-    requires k < lim && lim <= MAX_TASKS && cand < MAX_TASKS
-    reaches none
-    terminates by k -> |nat|::Nat::IncreasingTo(lim) {
+
+    machine check_sponsor(
+        s: @mutable Supervisor,
+        k: u64,
+        lim: u64,
+        cand: u64
+    )
+        requires k < lim && lim <= MAX_TASKS && cand < MAX_TASKS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(lim) {
         let sp: SponsorPair = s.sponsors[cand];
         transition sp.launch != 0u64 || sp.port != 0u64 {
             true -> restore(s, cand, sp),
             _ -> search(s, k + 1u64, lim)
         }
     }
-    machine restore(s: @mutable Supervisor, owner: u64, sp: SponsorPair)
-    requires owner < MAX_TASKS
-    reaches none {
+
+    machine restore(
+        s: @mutable Supervisor,
+        owner: u64,
+        sp: SponsorPair
+    )
+        requires owner < MAX_TASKS
+        reaches none {
         s.sponsors[owner] = SponsorPair { launch: 0u64, port: 0u64 };
         s.names = [sp.launch, sp.port];
         s.owner = owner;
@@ -532,5 +817,8 @@ public machine supervisor_reclaim(s: @mutable Supervisor) reaches none {
         s.cancellation = false;
         s.state = ChildState::Empty;
     }
-    machine done() reaches none {}
+
+    machine done()
+        reaches none {
+    }
 }
