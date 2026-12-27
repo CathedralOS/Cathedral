@@ -1,3 +1,9 @@
+use {loaded_image}/report.omg;
+use {loaded_image}/discovery.omg;
+use {post_exit}/admission.omg;
+use {boot_geometry}/roots.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
 use {boot_runtime}/devices/mmio_word.omg;
 use {gcd}/map.omg as gcd_map;
 use {boot_storage}/pci_interrupt.omg;
@@ -5,14 +11,11 @@ use {boot_runtime}/devices/edu/edu_discovery.omg;
 use {boot_acpi}/q35_tables.omg;
 use {omega}/language/core/collections/byte_observation.omg as table_bytes;
 // UEFI memory-map transaction, ExitBootServices linear session transition,
-// post-exit RAM grant chain (`EfiPostExitRam`), COM1 ownership report, and
+// post-exit root admission, COM1 ownership report, and
 // direct typed continuation into `|kernel_memory|::start`.
 
 use {boot_geometry}/address_geometry.omg;
-use {boot_geometry}/geometry.omg;
-use {boot_storage}/handoff_storage.omg;
-use {core_memory}/extent.omg;
-use {uefi_memory}/memory_map.omg;
+use {memory_map}/audit.omg;
 use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/hardware/code_segment.omg;
 use {omega}/language/core/hardware/data_segment.omg;
@@ -21,11 +24,11 @@ use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/process/program_image.omg;
 use {omega}/language/core/hardware/static_interrupt.omg;
 use {omega}/language/core/hardware/task_register.omg;
-use {system}/targets/uefi_x86_64/handoff_session.omg as handoff;
-use {system}/targets/uefi_x86_64/session.omg;
-use {system}/targets/uefi_x86_64/tables.omg;
-use {system}/targets/uefi_x86_64/table_views.omg;
-use {system}/targets/uefi_x86_64/handoff.omg as boot;
+use {system}/firmware/platforms/uefi/x86_64/handoff_session.omg as handoff;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
 use {arch}/isa/x86_64/interrupts/segments.omg;
 use {arch}/isa/x86_64/interrupts/selectors.omg;
 use {arch}/isa/x86_64/interrupts/task_state.omg;
@@ -44,22 +47,14 @@ use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/firmware/root.omg;
 use memory/access/page_access.omg;
 use memory/access/region_access.omg;
-use memory/access/word_access.omg;
 use memory/profile.omg as boot_profile;
 use {boot_storage}/page_storage.omg;
 use {boot_storage}/region_storage.omg;
 use {boot_storage}/user_pool_storage.omg as upool;
-use {boot_storage}/word_storage.omg;
-
-// Conservative upper bound on page count so multiplying by 4096 cannot overflow.
-// Passing this check only validates the number; it does not prove the pages are
-// RAM or owned. The end check below also requires the one-past-end address to
-// fit in u64, intentionally rejecting ranges that end right at 2^64.
-const MAX_BOOTSTRAP_PAGE_COUNT: u64 = 0xF_FFFF_FFFF_FFFF;
 
 // Per-burst work budget for a stuck or absent 16550. This bounds status reads,
 // not elapsed time; exhaustion abandons the optional report and retains the
-// granted roots through kernel entry without writing into a busy transmitter.
+// linear roots through kernel entry without writing into a busy transmitter.
 const MAX_UART_STATUS_POLLS: u64 = 1000000;
 
 // Leading u64 aligns `bytes` to 8 bytes under Omega's record layout. UEFI
@@ -69,19 +64,13 @@ public data UefiMemoryMapStorage {
     bytes: [u8; 65536];
 }
 
-// Bundles the two granted boot extents together with the linear post-exit
+// Bundles the two linear boot mappings together with the linear post-exit
 // session receipts while printing the serial report and entering the kernel.
 data KernelRoots [linear] {
-    image: |core_extent|::Extent in |core_extent|::Extent::Granted;
-    initial_storage: |core_extent|::Extent in |core_extent|::Extent::Granted;
+    image: |roots|::Image;
+    initial_storage: |roots|::Storage;
     exited: |session|::BootServicesExited in |handoff|::Exited;
     runtime: |session|::EfiRuntimeServicesSession in |handoff|::PhysicalMode;
-}
-
-// Non-linear numeric result of walking and auditing one acquired memory map.
-data MapAuditResult {
-    case Ready(best_pages: u64, best_index: u64, geometry: |geometry|::SeparatedBootGeometry);
-    case Rejected;
 }
 
 // Result of the Boot Services phase returned out of the `bs_extent` borrow
@@ -91,9 +80,7 @@ public data BootPhaseResult [linear] {
         exited: |session|::BootServicesExited in |handoff|::Exited,
         snapshot: |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Finalized,
         runtime: |session|::EfiRuntimeServicesSession in |handoff|::PhysicalMode,
-        best_pages: u64,
-        best_index: u64,
-        geometry: |geometry|::SeparatedBootGeometry
+        loaded: |report|::Image in |report|::Image::Reported
     );
     case EarlyReturn(session: |session|::EfiBootSession in |session|::EfiBootSession::Active, status: u64);
     case ActivePark(session: |session|::EfiBootSession in |session|::EfiBootSession::Active);
@@ -107,8 +94,7 @@ machine acquire_map_with_expansion<'p>(
     alloc_session: @'p |session|::EfiBootSession in |handoff|::MemoryAllocation,
     bs: @'p |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
 ) -> |handoff|::MemoryMapAcquireOutcome
-    reaches |boot|::UefiBootServices
-{
+    reaches |boot|::UefiBootServices {
     let buffer_base: address = address_of(@context.map_buf.bytes);
     let first: |handoff|::MemoryMapAcquireOutcome = |handoff|::acquire_memory_map(alloc_session, bs, buffer_base, 16384u64);
     transition first {
@@ -130,687 +116,6 @@ machine acquire_map_with_expansion<'p>(
     }
 }
 
-// Walk the acquired memory map bytes by runtime `desc_size`, select the largest
-// eligible `EFI_CONVENTIONAL_MEMORY` span, audit every descriptor in the same
-// transaction for valid geometry and disjointness, and verify joint separation
-// against the full mapped image before trimming its retained suffix.
-machine select_and_audit_map(
-    map_bytes: @[u8; 65536],
-    image_base: address,
-    image_size: u64,
-    image_retained_start: u64,
-    map_size: u64,
-    desc_size: u64
-) -> MapAuditResult
-    requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches none
-    crashes? Trap
-    crashes? Abort
-    terminates?
-{
-    transition desc_size >= 40 && desc_size <= 65536 && desc_size % 8 == 0 && map_size >= desc_size && map_size <= 65536 && map_size % desc_size == 0 {
-        true -> walk(map_bytes, image_base, image_size, image_retained_start, map_size, desc_size, 0, 0, 0, 0, 0, 0),
-        _ -> MapAuditResult::Rejected
-    }
-
-    machine walk(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        offset: u64,
-        index: u64,
-        best_start: u64,
-        best_pages: u64,
-        best_offset: u64,
-        best_index: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536 && offset <= 65496 && index <= 1638
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(map_bytes, offset);
-        let d: @|memory_map|::EfiMemoryDescriptor = @decoded;
-        let is_free: bool = d.kind == |memory_map|::EFI_CONVENTIONAL_MEMORY && (d.attribute & |memory_map|::efi_memory_runtime().bits) == 0 && (d.attribute & |memory_map|::efi_memory_hot_pluggable().bits) == 0
-            && (d.attribute & |memory_map|::efi_memory_sp().bits) == 0;
-        transition is_free && d.number_of_pages > best_pages {
-            true ->
-                step(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    offset,
-                    index,
-                    d.physical_start,
-                    d.number_of_pages,
-                    offset,
-                    index
-                ),
-            _ ->
-                step(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    offset,
-                    index,
-                    best_start,
-                    best_pages,
-                    best_offset,
-                    best_index
-                )
-        }
-    }
-
-    machine step(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        offset: u64,
-        index: u64,
-        best_start: u64,
-        best_pages: u64,
-        best_offset: u64,
-        best_index: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536 && offset <= 65496 && index <= 1638
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        transition offset + desc_size + desc_size <= map_size && offset + desc_size <= 65496 && index < 1638 {
-            true ->
-                walk(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    offset + desc_size,
-                    index + 1,
-                    best_start,
-                    best_pages,
-                    best_offset,
-                    best_index
-                ),
-            _ ->
-                validate_candidate(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    best_offset,
-                    best_index
-                )
-        }
-    }
-
-    machine validate_candidate(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        best_offset: u64,
-        best_index: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        transition best_pages > 0 && best_pages <= MAX_BOOTSTRAP_PAGE_COUNT && best_start % |extent|::PAGE_SIZE == 0 {
-            true ->
-                validate_candidate_end(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    best_offset,
-                    best_index
-                ),
-            _ -> MapAuditResult::Rejected
-        }
-    }
-
-    machine validate_candidate_end(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        best_offset: u64,
-        best_index: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536 && 1 <= best_pages && best_pages <= 0xF_FFFF_FFFF_FFFF
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        let length: u64 = best_pages * |extent|::PAGE_SIZE;
-        let max_address: u64 = 0xFFFF_FFFF_FFFF_FFFF;
-        transition length >= |handoff_storage|::BOOT_HANDOFF_BYTES && best_start <= max_address - length {
-            true ->
-                prepare_audit(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_offset,
-                    best_index
-                ),
-            _ -> MapAuditResult::Rejected
-        }
-    }
-
-    machine prepare_audit(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_offset: u64,
-        best_index: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536 && best_start <= 0xFFFF_FFFF_FFFF_FFFF - length
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        let best_end: u64 = best_start + length;
-        transition {
-            _ ->
-                audit_descriptor(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    0
-                )
-        }
-    }
-
-    machine audit_descriptor(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_end: u64,
-        best_offset: u64,
-        best_index: u64,
-        audit_offset: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536 && audit_offset <= 65496
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(map_bytes, audit_offset);
-        let d: @|memory_map|::EfiMemoryDescriptor = @decoded;
-        transition {
-            _ ->
-                audit_geometry(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset,
-                    d.kind,
-                    d.attribute,
-                    d.physical_start,
-                    d.virtual_start,
-                    d.number_of_pages
-                )
-        }
-    }
-
-    machine audit_geometry(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_end: u64,
-        best_offset: u64,
-        best_index: u64,
-        audit_offset: u64,
-        other_kind: u32,
-        other_attribute: u64,
-        other_start: u64,
-        other_virtual_start: u64,
-        other_pages: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536 && audit_offset <= 65496
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        transition (other_kind < |memory_map|::EFI_MAX_MEMORY_TYPE || other_kind >= |memory_map|::EFI_OEM_MEMORY_TYPE_MIN) && (other_attribute & |memory_map|::efi_memory_reserved_mask().bits) == 0
-                && (other_attribute & |memory_map|::efi_memory_isa_mask().bits) <= (other_attribute & |memory_map|::efi_memory_isa_valid().bits)
-                && other_pages > 0 && other_pages <= MAX_BOOTSTRAP_PAGE_COUNT && other_start % |extent|::PAGE_SIZE == 0 && other_virtual_start % |extent|::PAGE_SIZE == 0 {
-            true ->
-                audit_geometry_end(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset,
-                    other_start,
-                    other_virtual_start,
-                    other_pages
-                ),
-            _ -> MapAuditResult::Rejected
-        }
-    }
-
-    machine audit_geometry_end(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_end: u64,
-        best_offset: u64,
-        best_index: u64,
-        audit_offset: u64,
-        other_start: u64,
-        other_virtual_start: u64,
-        other_pages: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000
-            && map_size <= 65536
-            && desc_size <= 65536
-            && audit_offset <= 65496
-            && 1 <= other_pages
-            && other_pages <= 0xF_FFFF_FFFF_FFFF
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        let other_length: u64 = other_pages * |extent|::PAGE_SIZE;
-        let last_offset: u64 = other_length - 1;
-        let max_address: u64 = 0xFFFF_FFFF_FFFF_FFFF;
-        transition other_start <= max_address - last_offset && other_virtual_start <= max_address - last_offset {
-            true ->
-                audit_overlap(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset,
-                    other_start,
-                    last_offset
-                ),
-            _ -> MapAuditResult::Rejected
-        }
-    }
-
-    machine audit_overlap(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_end: u64,
-        best_offset: u64,
-        best_index: u64,
-        audit_offset: u64,
-        other_start: u64,
-        last_offset: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000
-            && map_size <= 65536
-            && desc_size <= 65536
-            && audit_offset <= 65496
-            && other_start <= 0xFFFF_FFFF_FFFF_FFFF - last_offset
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        transition audit_offset == best_offset {
-            true ->
-                audit_step(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset
-                ),
-            _ ->
-                audit_classify(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset,
-                    other_start,
-                    last_offset
-                )
-        }
-    }
-
-    machine audit_classify(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_end: u64,
-        best_offset: u64,
-        best_index: u64,
-        audit_offset: u64,
-        other_start: u64,
-        last_offset: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000
-            && map_size <= 65536
-            && desc_size <= 65536
-            && audit_offset <= 65496
-            && other_start <= 0xFFFF_FFFF_FFFF_FFFF - last_offset
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        let other_last: u64 = other_start + last_offset;
-        transition other_start < best_start {
-            true ->
-                audit_left(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset,
-                    other_last
-                ),
-            _ ->
-                audit_right(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset,
-                    other_start
-                )
-        }
-    }
-
-    machine audit_left(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_end: u64,
-        best_offset: u64,
-        best_index: u64,
-        audit_offset: u64,
-        other_last: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536 && audit_offset <= 65496
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        transition other_last < best_start {
-            true ->
-                audit_step(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset
-                ),
-            _ -> MapAuditResult::Rejected
-        }
-    }
-
-    machine audit_right(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_end: u64,
-        best_offset: u64,
-        best_index: u64,
-        audit_offset: u64,
-        other_start: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536 && audit_offset <= 65496
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        transition other_start >= best_end {
-            true ->
-                audit_step(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset
-                ),
-            _ -> MapAuditResult::Rejected
-        }
-    }
-
-    machine audit_step(
-        map_bytes: @[u8; 65536],
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        map_size: u64,
-        desc_size: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_end: u64,
-        best_offset: u64,
-        best_index: u64,
-        audit_offset: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536 && desc_size <= 65536 && audit_offset <= 65496
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        transition audit_offset + desc_size + desc_size <= map_size && audit_offset + desc_size <= 65496 {
-            true ->
-                audit_descriptor(
-                    map_bytes,
-                    image_base,
-                    image_size,
-                    image_retained_start,
-                    map_size,
-                    desc_size,
-                    best_start,
-                    best_pages,
-                    length,
-                    best_end,
-                    best_offset,
-                    best_index,
-                    audit_offset + desc_size
-                ),
-            _ -> prepare_entry(image_base, image_size, image_retained_start, best_start, best_pages, length, best_index)
-        }
-    }
-
-    machine prepare_entry(
-        image_base: address,
-        image_size: u64,
-        image_retained_start: u64,
-        best_start: u64,
-        best_pages: u64,
-        length: u64,
-        best_index: u64
-    ) -> MapAuditResult
-        requires address::Bound == 0x1_0000_0000_0000_0000
-        crashes? Trap
-        crashes? Abort
-        terminates?
-    {
-        let candidate: |geometry|::BootGeometry = |geometry|::BootGeometry {
-            image_base: |address_geometry|::offset_of(image_base),
-            image_length: image_size,
-            storage_base: best_start,
-            storage_length: length
-        };
-        let checked: |geometry|::BootGeometryCheck = |geometry|::exclude_image_suffix(candidate, image_retained_start);
-        transition checked {
-            |geometry|::BootGeometryCheck::Ready { geometry } -> MapAuditResult::Ready {
-                    best_pages: best_pages,
-                    best_index: best_index,
-                    geometry: geometry
-                },
-            |geometry|::BootGeometryCheck::Rejected -> MapAuditResult::Rejected
-        }
-    }
-}
-
 // Run the Boot Services phase inside a scoped borrow of `bs_extent`:
 // discover LoadedImage geometry, acquire and audit the memory map, and
 // complete `ExitBootServices` (with at most one `ExitRetry` on stale key).
@@ -823,8 +128,9 @@ machine execute_boot_services(
     requires address::Bound == 0x1_0000_0000_0000_0000 && system_table.boot_services != 0u64
     reaches |boot|::UefiBootServices + |program_image|::ProgramImage + |core_extent|::ExtentRootProvider + |assembly|::PortIo
     invokes |core_extent|::ExtentRootProvider
-    invokes |services|::UefiHandleProtocol
-    invokes |services|::EfiLoadedImageExtents
+    invokes |discovery|::UefiHandleProtocol
+    invokes |program_image|::ProgramImage
+    invokes |backing|::VirtualMapping<|discovery|::Table, |discovery|::Firmware, |region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, |discovery|::Request, |discovery|::Ticket, u64>
     invokes |esp_bundle|::UefiHandleFileSystemProtocol
     invokes |esp_bundle|::UefiBootServicesPages
     invokes |esp_bundle|::EfiFileSystemExtents
@@ -835,12 +141,10 @@ machine execute_boot_services(
     invokes |gcd_map|::GetMap
     invokes |gop|::UefiLocateProtocol
     invokes |gop|::UefiGraphicsOutput
-    invokes |program_image|::ProgramImage
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     crashes? Trap
     crashes? Abort
-    terminates?
-{
+    terminates? {
     transition |table_views|::view_boot_services_table(bs_extent) {
         |layout|::AccessOutcome::Ready { view } -> discover_and_exit(context, session, system_table, view),
         |layout|::AccessOutcome::Rejected { returned, reason } -> BootPhaseResult::ActivePark { session: session }
@@ -855,12 +159,11 @@ machine execute_boot_services(
         requires address::Bound == 0x1_0000_0000_0000_0000 && system_table.boot_services != 0u64
         crashes? Trap
         crashes? Abort
-        terminates?
-    {
-        let loaded: |services|::LoadedImageGeometry = |services|::discover_loaded_image(@session, bs);
+        terminates? {
+        let loaded: |report|::Image in |report|::Image::Reported = |report|::reported_image(@session, bs);
         context.image_base = |address_geometry|::address_at(loaded.image_base);
         context.image_size = loaded.image_size;
-        context.image_retained_start = |address_geometry|::offset_of(|program_image|::ProgramImage::retained_suffix_start());
+        context.image_retained_start = loaded.retained_start;
         context.framebuffer = |gop|::discover_framebuffer(@session, system_table, bs);
         context.uc_mmio = |gcd_map|::capture(@session, system_table, bs);
         // Read the unique endpoint's coordinates before any BAR is sized.
@@ -875,7 +178,7 @@ machine execute_boot_services(
         };
         context.bundle = |esp_bundle|::discover_esp_bundle(@session, bs, loaded.device_handle);
         transition loaded.ok {
-            true -> attempt_active_exit(context, session, bs),
+            true -> attempt_active_exit(loaded, context, session, bs),
             _ -> early_return_loaded_image(session, loaded.status)
         }
     }
@@ -891,6 +194,7 @@ machine execute_boot_services(
     }
 
     machine attempt_active_exit(
+        loaded: |report|::Image in |report|::Image::Reported,
         context: @mutable |firmware|::Main,
         session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
         bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
@@ -898,17 +202,17 @@ machine execute_boot_services(
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
-        terminates?
-    {
+        terminates? {
         let acquired: |handoff|::MemoryMapAcquireOutcome = acquire_map_with_expansion(context, |handoff|::active_memory_allocation(@session), bs);
         transition acquired {
-            |handoff|::MemoryMapAcquireOutcome::Ready { snapshot } -> audit_and_exit_active(context, session, bs, snapshot),
+            |handoff|::MemoryMapAcquireOutcome::Ready { snapshot } -> audit_and_exit_active(loaded, context, session, bs, snapshot),
             |handoff|::MemoryMapAcquireOutcome::BufferTooSmall { required_size } -> BootPhaseResult::ActivePark { session: session },
             |handoff|::MemoryMapAcquireOutcome::Failed { status } -> BootPhaseResult::ActivePark { session: session }
         }
     }
 
     machine audit_and_exit_active(
+        loaded: |report|::Image in |report|::Image::Reported,
         context: @mutable |firmware|::Main,
         session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
         bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
@@ -917,11 +221,10 @@ machine execute_boot_services(
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
-        terminates?
-    {
+        terminates? {
         context.final_map_size = snapshot.map_size;
         context.final_descriptor_size = snapshot.descriptor_size;
-        let audited: MapAuditResult = select_and_audit_map(
+        let audited: |audit|::MapAuditResult = |audit|::select_and_audit_map(
             @context.map_buf.bytes,
             context.image_base,
             context.image_size,
@@ -930,8 +233,8 @@ machine execute_boot_services(
             snapshot.descriptor_size
         );
         transition audited {
-            MapAuditResult::Ready { best_pages, best_index, geometry } -> run_exit_active(context, session, bs, snapshot, best_pages, best_index, geometry),
-            MapAuditResult::Rejected -> retire_and_park_active(session, snapshot)
+            |audit|::MapAuditResult::Ready { best_pages as _, best_index as _, geometry as _ } -> run_exit_active(loaded, context, session, bs, snapshot),
+            |audit|::MapAuditResult::Rejected -> retire_and_park_active(session, snapshot)
         }
     }
 
@@ -944,19 +247,16 @@ machine execute_boot_services(
     }
 
     machine run_exit_active(
+        loaded: |report|::Image in |report|::Image::Reported,
         context: @mutable |firmware|::Main,
         session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
         bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
-        snapshot: |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Acquired,
-        best_pages: u64,
-        best_index: u64,
-        geometry: |geometry|::SeparatedBootGeometry
+        snapshot: |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Acquired
     ) -> BootPhaseResult
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
-        terminates?
-    {
+        terminates? {
         let outcome: |handoff|::ExitBootServicesOutcome = |handoff|::exit_boot_services(session, bs, snapshot);
         transition outcome {
             |handoff|::ExitBootServicesOutcome::Exited { exited, snapshot as finalized, runtime } ->
@@ -964,17 +264,16 @@ machine execute_boot_services(
                     exited: exited,
                     snapshot: finalized,
                     runtime: runtime,
-                    best_pages: best_pages,
-                    best_index: best_index,
-                    geometry: geometry
+                    loaded: loaded
                 },
-            |handoff|::ExitBootServicesOutcome::Retry { session as retry_session, status } -> check_stale_retry(context, retry_session, bs, status)
+            |handoff|::ExitBootServicesOutcome::Retry { session as retry_session, status } -> check_stale_retry(loaded, context, retry_session, bs, status)
         }
     }
 
     // Only exact `EFI_INVALID_PARAMETER` permits one `ExitRetry` refresh/exit
     // pass (UEFI 2.11 §7.4). Returning to firmware is statically disallowed.
     machine check_stale_retry(
+        loaded: |report|::Image in |report|::Image::Reported,
         context: @mutable |firmware|::Main,
         retry_session: |session|::EfiBootSession in |handoff|::ExitRetry,
         bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
@@ -983,15 +282,15 @@ machine execute_boot_services(
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
-        terminates?
-    {
+        terminates? {
         transition status == |boot|::EFI_INVALID_PARAMETER {
-            true -> attempt_retry_exit(context, retry_session, bs),
+            true -> attempt_retry_exit(loaded, context, retry_session, bs),
             _ -> BootPhaseResult::RetryPark { session: retry_session }
         }
     }
 
     machine attempt_retry_exit(
+        loaded: |report|::Image in |report|::Image::Reported,
         context: @mutable |firmware|::Main,
         retry_session: |session|::EfiBootSession in |handoff|::ExitRetry,
         bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
@@ -999,17 +298,17 @@ machine execute_boot_services(
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
-        terminates?
-    {
+        terminates? {
         let acquired: |handoff|::MemoryMapAcquireOutcome = acquire_map_with_expansion(context, |handoff|::retry_memory_allocation(@retry_session), bs);
         transition acquired {
-            |handoff|::MemoryMapAcquireOutcome::Ready { snapshot } -> audit_and_exit_retry(context, retry_session, bs, snapshot),
+            |handoff|::MemoryMapAcquireOutcome::Ready { snapshot } -> audit_and_exit_retry(loaded, context, retry_session, bs, snapshot),
             |handoff|::MemoryMapAcquireOutcome::BufferTooSmall { required_size } -> BootPhaseResult::RetryPark { session: retry_session },
             |handoff|::MemoryMapAcquireOutcome::Failed { status } -> BootPhaseResult::RetryPark { session: retry_session }
         }
     }
 
     machine audit_and_exit_retry(
+        loaded: |report|::Image in |report|::Image::Reported,
         context: @mutable |firmware|::Main,
         retry_session: |session|::EfiBootSession in |handoff|::ExitRetry,
         bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
@@ -1018,11 +317,10 @@ machine execute_boot_services(
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
-        terminates?
-    {
+        terminates? {
         context.final_map_size = snapshot.map_size;
         context.final_descriptor_size = snapshot.descriptor_size;
-        let audited: MapAuditResult = select_and_audit_map(
+        let audited: |audit|::MapAuditResult = |audit|::select_and_audit_map(
             @context.map_buf.bytes,
             context.image_base,
             context.image_size,
@@ -1031,8 +329,8 @@ machine execute_boot_services(
             snapshot.descriptor_size
         );
         transition audited {
-            MapAuditResult::Ready { best_pages, best_index, geometry } -> run_exit_retry(retry_session, bs, snapshot, best_pages, best_index, geometry),
-            MapAuditResult::Rejected -> retire_and_park_retry(retry_session, snapshot)
+            |audit|::MapAuditResult::Ready { best_pages as _, best_index as _, geometry as _ } -> run_exit_retry(loaded, retry_session, bs, snapshot),
+            |audit|::MapAuditResult::Rejected -> retire_and_park_retry(retry_session, snapshot)
         }
     }
 
@@ -1045,18 +343,15 @@ machine execute_boot_services(
     }
 
     machine run_exit_retry(
+        loaded: |report|::Image in |report|::Image::Reported,
         retry_session: |session|::EfiBootSession in |handoff|::ExitRetry,
         bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
-        snapshot: |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Acquired,
-        best_pages: u64,
-        best_index: u64,
-        geometry: |geometry|::SeparatedBootGeometry
+        snapshot: |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Acquired
     ) -> BootPhaseResult
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
-        terminates?
-    {
+        terminates? {
         let outcome: |handoff|::ExitBootServicesOutcome = |handoff|::retry_exit_boot_services(retry_session, bs, snapshot);
         transition outcome {
             |handoff|::ExitBootServicesOutcome::Exited { exited, snapshot as finalized, runtime } ->
@@ -1064,16 +359,14 @@ machine execute_boot_services(
                     exited: exited,
                     snapshot: finalized,
                     runtime: runtime,
-                    best_pages: best_pages,
-                    best_index: best_index,
-                    geometry: geometry
+                    loaded: loaded
                 },
             |handoff|::ExitBootServicesOutcome::Retry { session as exhausted, status } -> BootPhaseResult::RetryPark { session: exhausted }
         }
     }
 }
 
-// --- Post-exit RAM grant, COM1 ownership report, and direct kernel entry ---
+// --- Post-exit root admission, COM1 ownership report, and direct kernel entry ---
 
 machine continue_after_exit(
     context: @mutable |firmware|::Main,
@@ -1081,18 +374,16 @@ machine continue_after_exit(
     exited: |session|::BootServicesExited in |handoff|::Exited,
     snapshot: |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Finalized,
     runtime: |session|::EfiRuntimeServicesSession in |handoff|::PhysicalMode,
-    best_pages: u64,
-    best_index: u64,
-    geometry: |geometry|::SeparatedBootGeometry
+    loaded: |report|::Image in |report|::Image::Reported
 ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
     requires address::Bound == 0x1_0000_0000_0000_0000 && system_table.runtime_services != 0u64
-    reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |core_extent|::ExtentRootProvider + |core_extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::ResourceProfileSupply<|upool|::UserRamMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |
+    reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |core_extent|::ExtentRootProvider + |roots|::RootSource<|admission|::Evidence> + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::ResourceProfileSupply<|upool|::UserRamMemory> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |
     selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
-    invokes |handoff|::EfiPostExitRamProvider
+    invokes |backing|::VirtualMapping<|roots|::ImageRole, |roots|::FirmwarePhysical, |region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, |roots|::ImageRequest, |roots|::Ticket, u64>
+    invokes |backing|::BackingAcquisition<|roots|::StorageRole, |region|::ActiveVirtual, |roots|::StorageHost, |roots|::StorageRequest, |roots|::Ticket, u64>
     invokes |handoff|::EfiPostExitRuntimeExtents
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     invokes |core_extent|::ExtentRootProvider
-    invokes |core_extent|::VacantContentTransfer
     invokes |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
     invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
     invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
@@ -1100,7 +391,6 @@ machine continue_after_exit(
     invokes |layout|::ResourceProfileSupply<|mmio_word|::WriteRole>
     invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
-    invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
     invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
     invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
     invokes |activation|::BootVirtualReservation
@@ -1118,12 +408,11 @@ machine continue_after_exit(
     crashes? Trap
     crashes? Abort
     terminates?
-    ensures false
-{
-    let rt_ok: bool = |services|::verify_post_exit_runtime_services(@runtime, system_table);
-    let count: u64 = |handoff|::memory_map_descriptor_count(@snapshot);
-    transition rt_ok && best_index < count {
-        true -> claim_and_publish(context, exited, snapshot, runtime, best_pages, best_index, geometry),
+    ensures false {
+    let rt_ok: bool8 = |services|::verify_post_exit_runtime_services(@runtime, system_table);
+    let same_image: bool8 = context.image_base == (loaded.image_base as address) && context.image_size == loaded.image_size && context.image_retained_start == loaded.retained_start;
+    transition rt_ok && same_image && context.final_map_size == snapshot.map_size && context.final_descriptor_size == snapshot.descriptor_size {
+        true -> claim_and_enter(context, exited, snapshot, runtime, loaded),
         _ -> abort_with_snapshot(exited, snapshot, runtime)
     }
 
@@ -1135,115 +424,36 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         |handoff|::retire_finalized_memory_map_snapshot(snapshot);
         transition {
             _ -> halt_exited(exited, runtime)
         }
     }
 
-    machine claim_and_publish(
+    machine claim_and_enter(
         context: @mutable |firmware|::Main,
         exited: |session|::BootServicesExited in |handoff|::Exited,
         snapshot: |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Finalized,
         runtime: |session|::EfiRuntimeServicesSession in |handoff|::PhysicalMode,
-        best_pages: u64,
-        best_index: u64,
-        geometry: |geometry|::SeparatedBootGeometry
-    ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
-        requires address::Bound == 0x1_0000_0000_0000_0000 && best_index < snapshot.map_size / snapshot.descriptor_size
-        crashes? Trap
-        crashes? Abort
-        terminates?
-        ensures false
-    {
-        let ram: |core_extent|::Extent in |core_extent|::Extent::Granted & |handoff|::EfiPostExitRam = |handoff|::claim_post_exit_ram_extent(
-            @exited,
-            @snapshot,
-            best_index
-        );
-        |handoff|::retire_finalized_memory_map_snapshot(snapshot);
-        let expected_base: address = |address_geometry|::address_at(geometry.storage_base);
-        transition ram.base == expected_base && ram.length == geometry.storage_length {
-            true -> publish_roots(context, exited, runtime, ram, best_pages, geometry),
-            _ -> release_and_halt(exited, runtime, ram)
-        }
-    }
-
-    machine release_and_halt(
-        exited: |session|::BootServicesExited in |handoff|::Exited,
-        runtime: |session|::EfiRuntimeServicesSession in |handoff|::PhysicalMode,
-        ram: |core_extent|::Extent in |core_extent|::Extent::Granted & |handoff|::EfiPostExitRam
-    ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
-        crashes? Trap
-        crashes? Abort
-        terminates?
-        ensures false
-    {
-        |handoff|::EfiPostExitRamProvider::release_ram_extent(ram);
-        transition {
-            _ -> halt_exited(exited, runtime)
-        }
-    }
-
-    machine publish_roots(
-        context: @mutable |firmware|::Main,
-        exited: |session|::BootServicesExited in |handoff|::Exited,
-        runtime: |session|::EfiRuntimeServicesSession in |handoff|::PhysicalMode,
-        ram: |core_extent|::Extent in |core_extent|::Extent::Granted & |handoff|::EfiPostExitRam,
-        best_pages: u64,
-        geometry: |geometry|::SeparatedBootGeometry
+        loaded: |report|::Image in |report|::Image::Reported
     ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
-        let image_geometry: |core_extent|::Extent = |core_extent|::Extent {
-            base: |address_geometry|::address_at(geometry.image_base),
-            length: geometry.image_length
+        ensures false {
+        let pair: |roots|::Pair = |admission|::establish(@exited, move snapshot, @loaded, @context.map_buf.bytes);
+        let pages: u64 = pair.storage.length / 4096;
+        let { image, storage } = move pair;
+        let bundle: KernelRoots = KernelRoots {
+            image: move image,
+            initial_storage: move storage,
+            exited: move exited,
+            runtime: move runtime
         };
-        let image: |core_extent|::Extent in |core_extent|::Extent::Granted = |core_extent|::ExtentRootProvider::grant(image_geometry) as + |core_extent|::Extent::Granted;
-        mutable storage: |core_extent|::Extent in |core_extent|::Extent::Granted = ram as = |core_extent|::Extent::Granted - |handoff|::EfiPostExitRam;
-        let published: bool = |boot_handoff|::publish(
-            @mutable storage,
-            @context.map_buf.bytes,
-            context.final_map_size,
-            context.final_descriptor_size,
-            |address_geometry|::offset_of(context.image_base),
-            context.image_size,
-            context.image_retained_start,
-            @context.framebuffer,
-            @context.bundle,
-            @context.uc_mmio,
-            context.pci_source,
-            @context.definition
-        );
-        let roots: KernelRoots = KernelRoots {
-            image: image,
-            initial_storage: storage,
-            exited: exited,
-            runtime: runtime
-        };
-        transition published {
-            true -> serial_init(roots, best_pages),
-            _ -> retain_roots(roots)
-        }
-    }
-
-    machine retain_roots(
-        roots: KernelRoots
-    ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
-        crashes? Trap
-        crashes? Abort
-        terminates?
-        ensures false
-    {
-        halt_processor();
         transition {
-            _ -> retain_roots(roots)
+            _ -> serial_init(context, bundle, pages)
         }
     }
 
@@ -1254,8 +464,7 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         halt_processor();
         transition {
             _ -> halt_exited(exited, runtime)
@@ -1269,6 +478,7 @@ machine continue_after_exit(
     // +1 IER (1017), +2 FCR (1018), +3 LCR (1019), +4 MCR (1020),
     // +5 LSR (1021). 115200 8N1, FIFOs enabled (16-byte) + cleared.
     machine serial_init(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         best_pages: u64
     ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
@@ -1276,15 +486,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         initialize_uart();
         transition {
-            _ -> to_mib(roots, best_pages, 0)
+            _ -> to_mib(context, roots, best_pages, 0)
         }
     }
 
     machine to_mib(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         pages: u64,
         mib: u64
@@ -1293,15 +503,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition pages >= 256 && mib < 100000 {
-            true -> to_mib(roots, pages - 256, mib + 1),
-            _ -> owned_wait(roots, mib, MAX_UART_STATUS_POLLS)
+            true -> to_mib(context, roots, pages - 256, mib + 1),
+            _ -> owned_wait(context, roots, mib, MAX_UART_STATUS_POLLS)
         }
     }
 
     machine owned_wait(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         mib: u64,
         remaining_polls: u64
@@ -1310,16 +520,17 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         mutable lsr: u8 = 0;
         read_line_status(@write lsr);
         transition (lsr & 32) == 0 {
-            true -> owned_wait_busy(roots, mib, remaining_polls),
-            _ -> owned_send(roots, mib)
+            true -> owned_wait_busy(context, roots, mib, remaining_polls),
+            _ -> owned_send(context, roots, mib)
         }
     }
+
     machine owned_wait_busy(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         mib: u64,
         remaining_polls: u64
@@ -1328,14 +539,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition remaining_polls > 1 {
-            true -> owned_wait(roots, mib, remaining_polls - 1),
-            _ -> enter_kernel(roots)
+            true -> owned_wait(context, roots, mib, remaining_polls - 1),
+            _ -> enter_kernel(context, roots)
         }
     }
+
     machine owned_send(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         mib: u64
     ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
@@ -1343,15 +555,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         write_owned_prefix();
         transition {
-            _ -> digits_wait(roots, mib, MAX_UART_STATUS_POLLS)
+            _ -> digits_wait(context, roots, mib, MAX_UART_STATUS_POLLS)
         }
     }
 
     machine digits_wait(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         mib: u64,
         remaining_polls: u64
@@ -1360,16 +572,17 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         mutable lsr: u8 = 0;
         read_line_status(@write lsr);
         transition (lsr & 32) == 0 {
-            true -> digits_wait_busy(roots, mib, remaining_polls),
-            _ -> report_size(roots, mib)
+            true -> digits_wait_busy(context, roots, mib, remaining_polls),
+            _ -> report_size(context, roots, mib)
         }
     }
+
     machine digits_wait_busy(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         mib: u64,
         remaining_polls: u64
@@ -1378,15 +591,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition remaining_polls > 1 {
-            true -> digits_wait(roots, mib, remaining_polls - 1),
-            _ -> enter_kernel(roots)
+            true -> digits_wait(context, roots, mib, remaining_polls - 1),
+            _ -> enter_kernel(context, roots)
         }
     }
 
     machine report_size(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         mib: u64
     ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
@@ -1394,30 +607,30 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition mib <= 99999 {
-            true -> ten_thousands(roots, mib, 0),
-            _ -> oversized_mib(roots)
+            true -> ten_thousands(context, roots, mib, 0),
+            _ -> oversized_mib(context, roots)
         }
     }
 
     machine oversized_mib(
+        context: @|firmware|::Main,
         roots: KernelRoots
     ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         write_oversized_value();
         transition {
-            _ -> tail_send(roots)
+            _ -> tail_send(context, roots)
         }
     }
 
     machine ten_thousands(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64
@@ -1426,14 +639,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition rest >= 10000 && count < 9 {
-            true -> ten_thousands(roots, rest - 10000, count + 1),
-            _ -> ten_thousands_emit(roots, rest, count)
+            true -> ten_thousands(context, roots, rest - 10000, count + 1),
+            _ -> ten_thousands_emit(context, roots, rest, count)
         }
     }
+
     machine ten_thousands_emit(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64
@@ -1442,14 +656,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition rest <= 9999 {
-            true -> ten_thousands_checked(roots, rest, count),
-            _ -> oversized_mib(roots)
+            true -> ten_thousands_checked(context, roots, rest, count),
+            _ -> oversized_mib(context, roots)
         }
     }
+
     machine ten_thousands_checked(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64
@@ -1458,14 +673,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition count == 0 {
-            true -> thousands(roots, rest, 0, 0),
-            _ -> ten_thousands_digit(roots, rest, 48 + count)
+            true -> thousands(context, roots, rest, 0, 0),
+            _ -> ten_thousands_digit(context, roots, rest, 48 + count)
         }
     }
+
     machine ten_thousands_digit(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         digit: u64
@@ -1474,16 +690,16 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         let byte: u8 = digit as u8;
         write_digit(byte);
         transition {
-            _ -> thousands(roots, rest, 0, 1)
+            _ -> thousands(context, roots, rest, 0, 1)
         }
     }
 
     machine thousands(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64,
@@ -1493,14 +709,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition rest >= 1000 && count < 9 {
-            true -> thousands(roots, rest - 1000, count + 1, printed),
-            _ -> thousands_emit(roots, rest, count, printed)
+            true -> thousands(context, roots, rest - 1000, count + 1, printed),
+            _ -> thousands_emit(context, roots, rest, count, printed)
         }
     }
+
     machine thousands_emit(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64,
@@ -1510,14 +727,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition rest <= 999 {
-            true -> thousands_checked(roots, rest, count, printed),
-            _ -> oversized_mib(roots)
+            true -> thousands_checked(context, roots, rest, count, printed),
+            _ -> oversized_mib(context, roots)
         }
     }
+
     machine thousands_checked(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64,
@@ -1527,14 +745,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition count == 0 && printed == 0 {
-            true -> hundreds(roots, rest, 0, 0),
-            _ -> thousands_digit(roots, rest, 48 + count)
+            true -> hundreds(context, roots, rest, 0, 0),
+            _ -> thousands_digit(context, roots, rest, 48 + count)
         }
     }
+
     machine thousands_digit(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         digit: u64
@@ -1543,16 +762,16 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         let byte: u8 = digit as u8;
         write_digit(byte);
         transition {
-            _ -> hundreds(roots, rest, 0, 1)
+            _ -> hundreds(context, roots, rest, 0, 1)
         }
     }
 
     machine hundreds(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64,
@@ -1562,14 +781,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition rest >= 100 && count < 9 {
-            true -> hundreds(roots, rest - 100, count + 1, printed),
-            _ -> hundreds_emit(roots, rest, count, printed)
+            true -> hundreds(context, roots, rest - 100, count + 1, printed),
+            _ -> hundreds_emit(context, roots, rest, count, printed)
         }
     }
+
     machine hundreds_emit(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64,
@@ -1579,14 +799,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition rest <= 99 {
-            true -> hundreds_checked(roots, rest, count, printed),
-            _ -> oversized_mib(roots)
+            true -> hundreds_checked(context, roots, rest, count, printed),
+            _ -> oversized_mib(context, roots)
         }
     }
+
     machine hundreds_checked(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64,
@@ -1596,14 +817,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition count == 0 && printed == 0 {
-            true -> tens(roots, rest, 0, 0),
-            _ -> hundreds_digit(roots, rest, 48 + count)
+            true -> tens(context, roots, rest, 0, 0),
+            _ -> hundreds_digit(context, roots, rest, 48 + count)
         }
     }
+
     machine hundreds_digit(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         digit: u64
@@ -1612,16 +834,16 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         let byte: u8 = digit as u8;
         write_digit(byte);
         transition {
-            _ -> tens(roots, rest, 0, 1)
+            _ -> tens(context, roots, rest, 0, 1)
         }
     }
 
     machine tens(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64,
@@ -1631,14 +853,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition rest >= 10 && count < 9 {
-            true -> tens(roots, rest - 10, count + 1, printed),
-            _ -> tens_emit(roots, rest, count, printed)
+            true -> tens(context, roots, rest - 10, count + 1, printed),
+            _ -> tens_emit(context, roots, rest, count, printed)
         }
     }
+
     machine tens_emit(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64,
@@ -1648,14 +871,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition rest <= 9 {
-            true -> tens_checked(roots, rest, count, printed),
-            _ -> oversized_mib(roots)
+            true -> tens_checked(context, roots, rest, count, printed),
+            _ -> oversized_mib(context, roots)
         }
     }
+
     machine tens_checked(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         count: u64,
@@ -1665,14 +889,15 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         transition count == 0 && printed == 0 {
-            true -> ones_digit(roots, 48 + rest),
-            _ -> tens_digit(roots, rest, 48 + count)
+            true -> ones_digit(context, roots, 48 + rest),
+            _ -> tens_digit(context, roots, rest, 48 + count)
         }
     }
+
     machine tens_digit(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         rest: u64,
         digit: u64
@@ -1681,16 +906,16 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         let byte: u8 = digit as u8;
         write_digit(byte);
         transition {
-            _ -> ones_digit(roots, 48 + rest)
+            _ -> ones_digit(context, roots, 48 + rest)
         }
     }
 
     machine ones_digit(
+        context: @|firmware|::Main,
         roots: KernelRoots,
         digit: u64
     ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
@@ -1698,27 +923,26 @@ machine continue_after_exit(
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         let byte: u8 = digit as u8;
         write_digit(byte);
         transition {
-            _ -> tail_send(roots)
+            _ -> tail_send(context, roots)
         }
     }
 
     machine tail_send(
+        context: @|firmware|::Main,
         roots: KernelRoots
     ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
+        ensures false {
         write_mib_suffix();
         transition {
-            _ -> enter_kernel(roots)
+            _ -> enter_kernel(context, roots)
         }
     }
 
@@ -1726,16 +950,29 @@ machine continue_after_exit(
     // admitted image and initial-storage roots straight into `|kernel_memory|::start`
     // while retaining the linear post-exit session tokens across the call.
     machine enter_kernel(
+        context: @|firmware|::Main,
         roots: KernelRoots
     ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
         terminates?
-        ensures false
-    {
-        let { image, initial_storage, exited, runtime } = roots;
-        |kernel_memory|::start(image, initial_storage);
+        ensures false {
+        let { image, initial_storage, exited, runtime } = move roots;
+        let information: |boot_handoff|::BootInformation = |boot_handoff|::BootInformation {
+            map_size: context.final_map_size,
+            descriptor_size: context.final_descriptor_size,
+            image_base: |address_geometry|::offset_of(context.image_base),
+            image_size: context.image_size,
+            retained_start: context.image_retained_start,
+            framebuffer: context.framebuffer,
+            bundle: context.bundle,
+            bytes: context.map_buf.bytes,
+            uc_mmio: context.uc_mmio,
+            pci_source: context.pci_source,
+            definition: context.definition
+        };
+        |kernel_memory|::start(move image, move initial_storage, move information);
         transition {
             _ -> halt_exited(exited, runtime)
         }
@@ -1743,8 +980,7 @@ machine continue_after_exit(
 }
 
 asm machine initialize_uart()
-    reaches |assembly|::PortIo
-{
+    reaches |assembly|::PortIo {
     out 1019, 128; // LCR: DLAB on — divisor latch reachable
     out 1016, 1; // divisor low  = 1 -> 115200 baud
     out 1017, 0; // divisor high = 0
@@ -1755,8 +991,7 @@ asm machine initialize_uart()
 }
 
 asm machine write_owned_prefix()
-    reaches |assembly|::PortIo
-{
+    reaches |assembly|::PortIo {
     out 1016, 79; // 'O'
     out 1016, 119; // 'w'
     out 1016, 110; // 'n'
@@ -1767,8 +1002,7 @@ asm machine write_owned_prefix()
 }
 
 asm machine write_oversized_value()
-    reaches |assembly|::PortIo
-{
+    reaches |assembly|::PortIo {
     out 1016, 57; // '9'
     out 1016, 57; // '9'
     out 1016, 57; // '9'
@@ -1779,8 +1013,7 @@ asm machine write_oversized_value()
 }
 
 asm machine write_mib_suffix()
-    reaches |assembly|::PortIo
-{
+    reaches |assembly|::PortIo {
     out 1016, 32; // ' '
     out 1016, 77; // 'M'
     out 1016, 105; // 'i'
@@ -1791,8 +1024,7 @@ asm machine write_mib_suffix()
 }
 
 asm machine halt_processor()
-    reaches |assembly|::MachineControl
-{
+    reaches |assembly|::MachineControl {
     hlt;
     ret;
 }
@@ -1800,8 +1032,7 @@ asm machine halt_processor()
 asm machine read_line_status(
     value: @write u8
 )
-    reaches |assembly|::PortIo
-{
+    reaches |assembly|::PortIo {
     in $value, 1021;
     ret;
 }
@@ -1809,8 +1040,7 @@ asm machine read_line_status(
 asm machine write_digit(
     value: u8
 )
-    reaches |assembly|::PortIo
-{
+    reaches |assembly|::PortIo {
     out 1016, value;
     ret;
 }

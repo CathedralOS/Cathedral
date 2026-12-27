@@ -6,6 +6,14 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+**Draft UEFI integration.** The entry now selects the loaded-image and
+post-exit providers. The full handoff check still fails at the retired
+`memory/extent.omg` import in `source/kernel/boot/uefi/main.omg`. Port the
+remaining firmware and paging consumers before attempting a boot. Keep the
+image read-only and occupied. Omega’s current `view_backing` expects a
+read-write `BackedRange`, so it cannot consume this image directly. A live
+page also cannot provide a second backing witness for an external view.
+
 The [boot root canaries](wiki/tools/checks/canaries.md) exercise the replacement
 for the retired core extent grant. On Omega `f4935e5f837`, the combined UEFI
 provider check, hosted geometry and map checks, Linux native and interpreted
