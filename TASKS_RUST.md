@@ -33,6 +33,11 @@ failed as expected. Timer wake and UEFI calling policy passed native Linux
 tests. The hosted page-entry codec round trips passed in the interpreter.
 These checks do not exercise firmware or deliver a hardware interrupt.
 
+The [packed page-table fixture](wiki/tools/checks/canaries.md#packed-page-table-fields)
+passed in the interpreter and native Linux x86-64 on Omega `f4935e5f837`. The
+audit checks the ordinary and packed schemas and every bit of the layout.
+The logical codec interface is unchanged.
+
 ## Earlier verification
 
 Interrupt completion and privilege exits use checked assembly machines.
@@ -203,8 +208,8 @@ The refactored dispatcher passed QEMU smoke and both matrix-desktop-test
 boots. The split installer produced the same disk bytes as its predecessor
 on the two-program desktop fixture. The [timer wake and page-entry codec](wiki/tools/checks/canaries.md)
 now allow normal return on success. Both passed in Psi and native code.
-The packed projection fixture remains blocked on layout field key 10 with
-alpha.5 and the development compiler. The independent schema audit passed.
+At that revision the packed fixture failed on layout field key 10. The
+exact-width schema in the current migration resolves this failure.
 
 [Boot dispatch](tools/boot/harness/boot.omg) now routes to individual
 [workloads](tools/boot/harness/workloads/). Follow [profile planning](tools/boot/image/budgets/main.omg)
