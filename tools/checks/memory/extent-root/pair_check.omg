@@ -1,0 +1,89 @@
+// Real stack backing exercises both exact exhaustion and a nonempty tail.
+use {boot_allocation}/pair.omg;
+use {alloc}/extent.omg;
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/resident.omg;
+
+PairScope satisfies |resident|::StackRegionScope<24u64, u64, bool8> {
+    machine run<base: address>(
+        runtime_base: address,
+        reg: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, 24u64> in |region|::Region::Backed & |region|::Region::Vacant,
+        context: u64
+    ) -> |resident|::StackRegionReturn<base, 24u64, bool8>
+        requires runtime_base == base, embed(base) % 8 == 0
+        reaches none {
+        test::<base, 24u64>(runtime_base, 24, move reg, context)
+    }
+}
+
+ExactScope satisfies |resident|::StackRegionScope<16u64, u64, bool8> {
+    machine run<base: address>(
+        runtime_base: address,
+        reg: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, 16u64> in |region|::Region::Backed & |region|::Region::Vacant,
+        context: u64
+    ) -> |resident|::StackRegionReturn<base, 16u64, bool8>
+        requires runtime_base == base, embed(base) % 8 == 0
+        reaches none {
+        test::<base, 16u64>(runtime_base, 16, move reg, context)
+    }
+}
+
+machine test<base: address, length: u64>(
+    runtime_base: address,
+    amount: u64,
+    reg: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> in |region|::Region::Backed & |region|::Region::Vacant,
+    context: u64
+) -> |resident|::StackRegionReturn<base, length, bool8>
+    requires runtime_base == base, amount == length, amount >= 16
+    reaches none {
+    let storage: |extent|::Extent = |extent|::from_region::<base, length>(runtime_base, amount, move reg);
+    let result: |pair|::Words = |pair|::exercise(move storage);
+    let { first, second, pool, verified } = move result;
+    let { tail, remaining as _, base as _, capacity as _ } = move pool;
+    let ok: bool8 = verified && tail.length == context;
+    let prefix: |extent|::Extent = |extent|::merge_extents(move first, move second);
+    let whole: |extent|::Extent = |extent|::merge_extents(move prefix, move tail);
+    let { base as start, length as size, region as returned } = move whole;
+    |resident|::StackRegionReturn { region: move returned, output: ok }
+}
+
+machine check()
+    crashes? Trap {
+    mutable exact: [u64; 2];
+    let full: bool8 = |resident|::with_stack_region::<2, 16, u64, bool8, ExactScope>(@mutable exact, 0u64);
+    mutable spare: [u64; 3] = [0, 0, 31337];
+    let residual: bool8 = |resident|::with_stack_region::<3, 24, u64, bool8, PairScope>(@mutable spare, 8u64);
+    mutable unaligned: [u64; 3] = [11, 22, 33];
+    let refused: bool8 = |resident|::with_stack_region::<3, 24, u64, bool8, MisalignedScope>(@mutable unaligned, 7u64);
+    transition refused && unaligned[0] == 11 && unaligned[1] == 22 && unaligned[2] == 33 && full && residual && spare[2] == 31337 {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+// Force both proposed words off alignment. The allocator must return their
+// vacant backing without opening residents or altering even one byte.
+MisalignedScope satisfies |resident|::StackRegionScope<24, u64, bool8> {
+    machine run<base: address>(
+        runtime_base: address,
+        reg: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, 24u64> in |region|::Region::Backed & |region|::Region::Vacant,
+        context: u64
+    ) -> |resident|::StackRegionReturn<base, 24u64, bool8>
+        requires runtime_base == base, embed(base) % 8 == 0
+        reaches none {
+        let storage: |extent|::Extent = |extent|::from_region::<base, 24u64>(runtime_base, 24, move reg);
+        let parts: |extent|::VacantExtentParts = |extent|::split_extent(move storage, 1);
+        let { taken, rest } = move parts;
+        let result: |pair|::Words = |pair|::exercise(move rest);
+        let { first, second, pool, verified } = move result;
+        let { tail, remaining as _, base as _, capacity as _ } = move pool;
+        let ok: bool8 = !verified && tail.length == context;
+        let prefix: |extent|::Extent = |extent|::merge_extents(move first, move second);
+        let body: |extent|::Extent = |extent|::merge_extents(move prefix, move tail);
+        let whole: |extent|::Extent = |extent|::merge_extents(move taken, move body);
+        let { base as start, length as size, region as returned } = move whole;
+        |resident|::StackRegionReturn { region: move returned, output: ok }
+    }
+}
