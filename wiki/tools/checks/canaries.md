@@ -25,7 +25,7 @@ behavior or interrupt delivery.
 | [`kernel-arch`](../../../source/kernel/arch/build.omg) | PIC, PIT, APIC, interrupt and paging providers | Check |
 | [`hardware-facts`](../../../source/platform/drivers/facts/build.omg) | Hardware data and layout policies | Check |
 | [`uart-16550-facts-canary`](../../../tools/checks/devices/uart-16550-facts/build.omg) | COM1, register offsets, DLAB aliases and control bits | Check |
-| [`extent-root-canary`](../../../tools/checks/memory/extent-root/build.omg) | Image and storage permits, five expected compiler rejections, page split and real stack-backed resident word | Check and run |
+| [`extent-root-canary`](../../../tools/checks/memory/extent-root/build.omg) | Image and storage permits, five expected compiler rejections, page split and real stack-backed residents and allocator exhaustion | Check and run |
 | [`uefi-root-canary`](../../../source/kernel/boot/uefi/firmware/post_exit/build.omg) | UEFI discovery and both root providers selected together | Check |
 | [`legacy-timer-root-canary`](../../../tools/checks/timers/legacy-timer-root/build.omg) | Transfer of the pending acknowledgement to the interrupt entry | Check |
 | [`local-apic-register-map-canary`](../../../tools/checks/timers/local-apic-register-map/build.omg) | Nine pairs of xAPIC offsets and x2APIC MSR identifiers | Check |

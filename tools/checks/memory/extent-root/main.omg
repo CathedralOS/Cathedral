@@ -1,3 +1,8 @@
+use {boot_allocation}/storage.omg;
+use {boot_allocation}/pair.omg;
+use {alloc}/bump/bump.omg;
+use {alloc}/extent.omg;
+use pair_check.omg;
 use {boot_geometry}/word.omg;
 use {omega}/language/core/memory/resident.omg;
 // Synthetic firmware evidence for this product only. Never dereference these addresses.
@@ -33,6 +38,7 @@ machine main()
     crashes? Trap
     crashes? Abort {
     check_resident();
+    |pair_check|::check();
     let handoff: |roots|::Requests = |roots|::requests::<Fixture>(Fixture { });
     let pair: |roots|::Pair = |roots|::establish(move handoff);
     let { image, storage } = move pair;
@@ -70,12 +76,36 @@ machine check_storage(
     expected: address
 )
     crashes? Trap {
-    let { base, length, region as r, ticket as _ } = move mapping;
+    let whole: |extent|::Extent = |storage|::take(move mapping);
+    let pool: |bump|::Bump = |bump|::open(move whole);
+    transition pool.remaining == 4096 {
+        true -> exhausted(move pool, expected),
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+machine exhausted(
+    pool: |bump|::Bump,
+    expected: address
+)
+    requires pool.remaining == 4096
+    crashes? Trap {
+    let result: |pair|::Probe = |pair|::test_exhaustion(move pool, 4097);
+    let { tail, probe, preserved } = move result;
+    let { base, length, region as r } = move tail;
     let raw: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> = r as - |region|::Region::Backed - |region|::Region::Vacant;
     let {} = raw;
-    transition base == expected && length == 4096 {
-        true -> {},
-        false -> {
+    transition probe {
+        |bump|::Attempt::Exhausted ->
+            match preserved && base == expected && length == 4096 {
+                true -> {},
+                false -> {
+                    crash Trap;
+                }
+            },
+        |bump|::Attempt::Allocated { allocation as _ } -> {
             crash Trap;
         }
     }

@@ -1,0 +1,150 @@
+// Two simultaneously live words and an intentionally exhausted allocation.
+// The outcome retains every child, even on an unexpected successful probe.
+use {alloc}/bump/bump.omg;
+use {alloc}/extent.omg;
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/resident.omg;
+
+public data KernelMemoryPair [linear] {
+    first: |extent|::Extent;
+    second: |extent|::Extent;
+    tail: |extent|::Extent;
+    probe: |bump|::Attempt;
+    verified: bool8;
+}
+
+machine exhausted(
+    attempt: @|bump|::Attempt
+) -> bool8 {
+    transition attempt {
+        |bump|::Attempt::Exhausted -> true,
+        _ -> false
+    }
+}
+
+public machine exercise_pair(
+    storage: |extent|::Extent
+) -> KernelMemoryPair
+    requires storage.length >= 16
+    reaches none {
+    let available: u64 = storage.length;
+    let tested: Words = exercise(move storage);
+    let { first, second, pool, verified } = move tested;
+    let checked: Probe = test_exhaustion(move pool, available);
+    let { tail, probe, preserved } = move checked;
+    KernelMemoryPair {
+        first: move first,
+        second: move second,
+        tail: move tail,
+        probe: move probe,
+        verified: verified && preserved
+    }
+}
+
+public data Probe [linear] {
+    tail: |extent|::Extent;
+    probe: |bump|::Attempt;
+    preserved: bool8;
+}
+
+public machine test_exhaustion(
+    strategy: |bump|::Bump,
+    available: u64
+) -> Probe
+    requires available > strategy.remaining
+    reaches none {
+    mutable pool: |bump|::Bump = move strategy;
+    let before: address = pool.tail.base;
+    let remaining: u64 = pool.remaining;
+    let probe: |bump|::Attempt = |bump|::try_allocate(@mutable pool, available);
+    let preserved: bool8 = exhausted(@probe) && pool.tail.base == before && pool.remaining == remaining && pool.tail.length == remaining;
+    let { tail, remaining as _, base as _, capacity as _ } = move pool;
+    Probe { tail: move tail, probe: move probe, preserved: preserved }
+}
+
+public data Words [linear] {
+    first: |extent|::Extent;
+    second: |extent|::Extent;
+    pool: |bump|::Bump;
+    verified: bool8;
+}
+
+public machine exercise(
+    storage: |extent|::Extent
+) -> Words
+    requires storage.length >= 16
+    ensures result.first.base == storage.base, result.first.length == 8, result.second.length == 8, embed(result.second.base) == embed(storage.base) + 8, result.pool.tail.length == storage.length - 16, result.pool.tail.length == 0
+        || embed(result.pool.tail.base) == embed(storage.base) + 16
+    reaches none {
+    let available: u64 = storage.length;
+    mutable pool: |bump|::Bump = |bump|::open(move storage);
+    let first: |extent|::Extent = |bump|::allocate(@mutable pool, 8, available);
+    let second: |extent|::Extent = |bump|::allocate(@mutable pool, 8, available - 8);
+    transition (first.base as u64) % 8 == 0 && (second.base as u64) % 8 == 0 {
+        true -> observe(move first, move second, move pool),
+        false -> Words {
+                first: move first,
+                second: move second,
+                pool: move pool,
+                verified: false
+            }
+    }
+}
+
+machine observe(
+    first: |extent|::Extent,
+    second: |extent|::Extent,
+    pool: |bump|::Bump
+) -> Words
+    ensures result.first.base == first.base, result.second.base == second.base, result.first.length == first.length, result.second.length == second.length, result.pool.tail.base == pool.tail.base, result.pool.tail.length == pool.tail.length
+    requires first.length == 8, second.length == 8, embed(first.base) % 8 == 0, embed(second.base) % 8 == 0
+    reaches none {
+    let { base as a, length as a_len, region as ar } = move first;
+    let { base as b, length as b_len, region as br } = move second;
+    mutable x: |resident|::Resident<|region|::ActiveVirtual, |region|::ReadWrite, u64, a> in |resident|::Resident::Live<|resident|::Movable> = |resident|::initialize::<|region|::UnknownFill, u64, a, a_len>(
+        a,
+        move ar,
+        17u64
+    );
+    mutable y: |resident|::Resident<|region|::ActiveVirtual, |region|::ReadWrite, u64, b> in |resident|::Resident::Live<|resident|::Movable> = |resident|::initialize::<|region|::UnknownFill, u64, b, b_len>(
+        b,
+        move br,
+        41u64
+    );
+    let old_x: u64 = replace::<a>(a, @mutable x, 29);
+    let old_y: u64 = replace::<b>(b, @mutable y, 73);
+    let after_y: u64 = read::<a>(a, @x);
+    let moved_x: |resident|::MovedOut<|region|::ActiveVirtual, u64, a, a_len> = |resident|::move_out::<u64, a, a_len>(a, move x);
+    let moved_y: |resident|::MovedOut<|region|::ActiveVirtual, u64, b, b_len> = |resident|::move_out::<u64, b, b_len>(b, move y);
+    let { value as vx, vacated as ax } = move moved_x;
+    let { value as vy, vacated as by } = move moved_y;
+    Words {
+        first: |extent|::from_region::<a, a_len>(a, a_len, move ax),
+        second: |extent|::from_region::<b, b_len>(b, b_len, move by),
+        pool: move pool,
+        verified: old_x == 17 && old_y == 41 && after_y == 29 && vx == 29 && vy == 73
+    }
+}
+
+machine replace<base: address>(
+    addr: address,
+    cell: @mutable |resident|::Resident<|region|::ActiveVirtual, |region|::ReadWrite, u64, base> in |resident|::Resident::Live<|resident|::Movable>,
+    next: u64
+) -> u64
+    requires addr == base
+    reaches none {
+    let view: @mutable u64 = |resident|::borrow_resident_mut::<u64, base>(addr, cell);
+    let previous: u64 = $view;
+    $view = next;
+    previous
+}
+
+machine read<base: address>(
+    addr: address,
+    cell: @|resident|::Resident<|region|::ActiveVirtual, |region|::ReadWrite, u64, base> in |resident|::Resident::Live<|resident|::Movable>
+) -> u64
+    requires addr == base
+    reaches none {
+    let view: @u64 = |resident|::borrow_resident::<|region|::ReadWrite, |resident|::Movable, u64, base>(addr, cell);
+    $view
+}

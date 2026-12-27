@@ -17,6 +17,10 @@ The Linux host harness passed its 25 registered self-tests and desktop launch
 check after migrating the tool dependencies. The ABI boundary and source layout
 checks passed on the same branch with Omega `f4935e5f837`.
 
+The paired-allocation check uses Omega’s bundled allocator and live resident
+borrows. It checks exact capacity, an untouched tail, unaligned rejection and
+exhaustion. The kernel still needs to adopt the new policy in its entry path.
+
 ## Earlier verification
 
 Interrupt completion and privilege exits use checked assembly machines.
