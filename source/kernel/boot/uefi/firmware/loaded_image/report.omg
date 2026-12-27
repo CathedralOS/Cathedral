@@ -1,0 +1,49 @@
+use discovery.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
+// Discovery supplies the installed image and the compiler-owned stack boundary.
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {omega}/language/core/process/program_image.omg;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
+
+public data Image [copy] {
+    ok: bool8;
+    status: u64;
+    handle: u64;
+    image_base: u64;
+    image_size: u64;
+    retained_start: u64;
+    device_handle: u64;
+}
+
+public ImageAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [|reflect|::callable(reported_image)] });
+        |access|::allow_writers(@mutable plan, schema, []);
+        plan
+    }
+}
+
+public domain Image::Reported access ImageAccess;
+
+public machine reported_image<'s, 'b>(
+    session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
+) -> Image in Image::Reported
+    reaches |boot|::UefiBootServices + |program_image|::ProgramImage
+    invokes |discovery|::UefiHandleProtocol
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    invokes |program_image|::ProgramImage
+    invokes |backing|::VirtualMapping<|discovery|::Table, |discovery|::Firmware, |region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, |discovery|::Request, |discovery|::Ticket, u64>
+    crashes? Trap
+    crashes? Abort {
+    |discovery|::query(session, bs) as + Image::Reported
+}

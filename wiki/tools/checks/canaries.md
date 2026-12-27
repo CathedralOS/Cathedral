@@ -8,12 +8,14 @@ name below links to the build plan the harness selects.
 
 ```sh
 "$h" --canary-check "$PWD" "$OMEGA_BIN" extent-root-canary "${OMEGA_LIB:--}"
+"$h" --canary-run "$PWD" "$OMEGA_BIN" linux_x86_64 extent-root-canary "${OMEGA_LIB:--}"
+"$h" --canary-check "$PWD" "$OMEGA_BIN" uefi-root-canary "${OMEGA_LIB:--}"
 "$h" --canary-run "$PWD" "$OMEGA_BIN" linux_x86_64 timer-root-work-canary "${OMEGA_LIB:--}"
 ```
 
 `--canary-check` asks the compiler to check the project. For provider changes, use
 `kernel-arch` or `hardware-facts` to check the entire owning package. Use `--canary-run` for
-the timer wake and UEFI calling policy assertions. The packed page-table
+the root, timer wake and UEFI calling policy assertions. The packed page-table
 fixture is registered but [blocked at compile time](#packed-page-table-fields).
 A successful compile alone cannot establish port traffic, firmware
 behavior or interrupt delivery.
@@ -23,7 +25,8 @@ behavior or interrupt delivery.
 | [`kernel-arch`](../../../source/kernel/arch/build.omg) | PIC, PIT, APIC, interrupt and paging providers | Check |
 | [`hardware-facts`](../../../source/platform/drivers/facts/build.omg) | Hardware data and layout policies | Check |
 | [`uart-16550-facts-canary`](../../../tools/checks/devices/uart-16550-facts/build.omg) | COM1, register offsets, DLAB aliases and control bits | Check |
-| [`extent-root-canary`](../../../tools/checks/memory/extent-root/build.omg) | Admission of one linear memory grant through the extent provider | Check |
+| [`extent-root-canary`](../../../tools/checks/memory/extent-root/build.omg) | Image and storage permits, five expected compiler rejections, page split and real stack-backed resident word | Check and run |
+| [`uefi-root-canary`](../../../source/kernel/boot/uefi/firmware/post_exit/build.omg) | UEFI discovery and both root providers selected together | Check |
 | [`legacy-timer-root-canary`](../../../tools/checks/timers/legacy-timer-root/build.omg) | Transfer of the pending acknowledgement to the interrupt entry | Check |
 | [`local-apic-register-map-canary`](../../../tools/checks/timers/local-apic-register-map/build.omg) | Nine pairs of xAPIC offsets and x2APIC MSR identifiers | Check |
 | [`timer-root-work-canary`](../../../tools/checks/timers/timer-root-work/build.omg) | Publish, coalesce, take once and publish again | Check or run |
