@@ -1,0 +1,67 @@
+use {boot_allocation}/page.omg;
+use {alloc}/extent.omg;
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/resident.omg;
+
+PageScope satisfies |resident|::StackRegionScope<8208u64, u64, bool8> {
+    machine run<base: address>(
+        runtime_base: address,
+        reg: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, 8208u64> in |region|::Region::Backed & |region|::Region::Vacant,
+        context: u64
+    ) -> |resident|::StackRegionReturn<base, 8208u64, bool8>
+        requires runtime_base == base, embed(base) % 8 == 0
+        reaches none {
+        let whole_buffer: |extent|::Extent = |extent|::from_region::<base, 8208u64>(runtime_base, 8208, move reg);
+        let bounds: |extent|::VacantExtentParts = |extent|::split_extent(move whole_buffer, 8);
+        let { taken as sentinel, rest as storage } = move bounds;
+        let reservation: |page|::Reservation = |page|::reserve(move storage);
+        let { padding, page as target, tail } = move reservation;
+        let checked: Checked = exercise(move target);
+        let { storage as recovered, verified } = move checked;
+        let prefix: |extent|::Extent = |extent|::merge_extents(move padding, move recovered);
+        let body: |extent|::Extent = |extent|::merge_extents(move prefix, move tail);
+        let whole: |extent|::Extent = |extent|::merge_extents(move sentinel, move body);
+        let { base as start, length as size, region as returned } = move whole;
+        |resident|::StackRegionReturn { region: move returned, output: verified }
+    }
+}
+
+machine check()
+    crashes? Trap {
+    mutable buffer: [u64; 1026];
+    buffer[0] = 99;
+    buffer[1025] = 101;
+    let ok: bool8 = |resident|::with_stack_region::<1026, 8208, u64, bool8, PageScope>(@mutable buffer, 0u64);
+    transition ok && buffer[0] == 99 && buffer[1025] == 101 && |page|::padding_for(0xFFFF_FFFF_FFFF_FFFF) == 1 && |page|::padding_for(4096) == 0
+            && |page|::padding_for(4097) == 4095 && |page|::padding_for(8191) == 1 {
+        true -> {},
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+data Checked [linear] {
+    storage: |extent|::Extent;
+    verified: bool8;
+}
+
+machine exercise(
+    storage: |extent|::Extent
+) -> Checked
+    ensures result.storage.base == storage.base, result.storage.length == storage.length
+    reaches none {
+    transition storage.length == 4096 && (storage.base as u64) % 4096 == 0 {
+        true -> {
+            let prepared: |page|::Prepared = |page|::prepare(move storage);
+            let { live, verified } = move prepared;
+            let checked: |page|::Extracted = |page|::extract(move live);
+            let { value, storage as vacant } = move checked;
+            Checked {
+                storage: move vacant,
+                verified: verified && value.words[0] == 0 && value.words[511] == 0
+            }
+        },
+        false -> Checked { storage: move storage, verified: false }
+    }
+}

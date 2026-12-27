@@ -21,6 +21,12 @@ The paired-allocation check uses Omega’s bundled allocator and live resident
 borrows. It checks exact capacity, an untouched tail, unaligned rejection and
 exhaustion. The kernel still needs to adopt the new policy in its entry path.
 
+The [aligned page policy](source/kernel/boot/policy/allocation/page.omg) passed
+interpreted and native Linux checks on the same compiler. Stack-backed tests
+exercise indexed mutation, extraction, clearing, reinstallation, and complete
+reassembly of the original storage. Firmware snapshots and boot integration
+remain separate from this resident test.
+
 ## Earlier verification
 
 Interrupt completion and privilege exits use checked assembly machines.
