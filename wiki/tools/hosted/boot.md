@@ -17,8 +17,12 @@ against the small firmware-return fixture:
 
 ```sh
 "$OMEGA_BIN" build --target linux_x86_64 --build-dir build/host/boot-harness-cli tools/hosted/boot/harness-cli/build.omg
-./build/host/boot-harness-cli/omega-program --run "$(pwd)" "$OMEGA_BIN" arrival 30000 build/boot-harness/arrival qemu-system-x86_64 -
+./build/host/boot-harness-cli/omega-program --run "$(pwd)" "$OMEGA_BIN" arrival 30000 build/boot-harness/arrival "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}"
 ```
+
+Set `OVMF` to the firmware image when it lives outside the standard search
+paths. Set `OMEGA_LIBRARY_ROOT` to the matching library directory for a
+development compiler.
 
 This builds a fresh EFI application bound directly to `uefi_x86_64::PhysicalEntry`.
 The entry point receives `EfiBootSession in Active` and `@EfiSystemTable in FirmwareArrival`,

@@ -46,6 +46,13 @@ passed in the interpreter and native Linux x86-64 on Omega `f4935e5f837`. The
 audit checks the ordinary and packed schemas and every bit of the layout.
 The logical codec interface is unchanged.
 
+The eight hosted boot policies passed in Psi and native Linux x86-64,
+including size and alignment checks for nine storage types. The
+[firmware entry fixture](wiki/tools/hosted/boot.md#firmware-physical-entry)
+returned the expected `EFI_NOT_READY` under QEMU/OVMF with Omega
+`f4935e5f837`. This checks the pre-exit return path only. The full kernel
+smoke test is still pending.
+
 ## Earlier verification
 
 Interrupt completion and privilege exits use checked assembly machines.
