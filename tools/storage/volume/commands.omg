@@ -12,10 +12,10 @@ use volume/checks/verify.omg;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {omega}/language/core/authority/filesystem_authority.omg as authority;
 use {omega}/language/core/authority/process_authority.omg as process_auth;
-use {system}/console.omg;
-use {system}/filesystem.omg as fs;
-use {system}/filesystem_host.omg as paths;
-use {system}/stderr.omg;
+use {system}/console/console.omg;
+use {system}/filesystem/filesystem.omg as fs;
+use {system}/filesystem/filesystem_host.omg as paths;
+use {system}/console/stderr.omg;
 use {vol}/header.omg as vol_hdr;
 use {eng}/superblock.omg;
 use {db_fmt}/records.omg as db_rec;
@@ -36,7 +36,7 @@ machine fail(
 }
 
 data HeaderLoadResult [copy] {
-    ok: bool;
+    ok: bool8;
     header: |vol_hdr|::Header;
 }
 
@@ -105,8 +105,8 @@ machine load_region_header(
         terminates?
         reaches |authority|::FilesystemContentRead
     {
-        let ok0: bool = blocks? |io|::read_page_at(file, offset, h0);
-        let ok1: bool = blocks? |io|::read_page_at(file, offset + 4096u64, h1);
+        let ok0: bool8 = blocks? |io|::read_page_at(file, offset, h0);
+        let ok1: bool8 = blocks? |io|::read_page_at(file, offset + 4096u64, h1);
         transition ok0 && ok1 {
             true -> select_hdr(region_bytes, empty_hdr, h0, h1),
             _ -> HeaderLoadResult { ok: false, header: empty_hdr }
@@ -148,7 +148,7 @@ machine load_cow_superblock(
     data_offset: u64,
     header: @|vol_hdr|::Header,
     out_sb: @mutable |superblock|::Superblock
-) -> bool
+) -> bool8
     requires header.region_bytes >= |vol_hdr|::DATA_START
     blocks?
     terminates?
@@ -167,7 +167,7 @@ machine load_cow_superblock(
         vid: @[u8; 16],
         pages: u64,
         out_sb: @mutable |superblock|::Superblock
-    ) -> bool
+    ) -> bool8
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && data_offset <= MAX_I64_AS_U64 - 8192u64
         blocks?
         terminates?
@@ -175,9 +175,9 @@ machine load_cow_superblock(
     {
         mutable s0: [u8; 4096];
         mutable s1: [u8; 4096];
-        let ok0: bool = blocks? |io|::read_page_at(file, data_offset, @mutable s0);
-        let ok1: bool = blocks? |io|::read_page_at(file, data_offset + 4096u64, @mutable s1);
-        let selected: bool = match ok0 && ok1 {
+        let ok0: bool8 = blocks? |io|::read_page_at(file, data_offset, @mutable s0);
+        let ok1: bool8 = blocks? |io|::read_page_at(file, data_offset + 4096u64, @mutable s1);
+        let selected: bool8 = match ok0 && ok1 {
             true -> (|superblock|::superblock_select_into(@s0, @s1, vid, pages, out_sb) == 0u64),
             _ -> false
         };
@@ -343,7 +343,7 @@ machine cmd_format_cow(
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation
     {
-        let has_guards: bool = layout >= 1u8;
+        let has_guards: bool8 = layout >= 1u8;
         let file_bytes: u64 = match layout {
             0u8 -> total_bytes,
             1u8 -> total_bytes + 8192u64,
@@ -354,11 +354,11 @@ machine cmd_format_cow(
             false -> 0u64
         };
         let sized: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(file, file_bytes as i64);
-        let ok_size: bool = match sized {
+        let ok_size: bool8 = match sized {
             |fs|::UnitResult::Ok -> true,
             _ -> false
         };
-        let ok_lead: bool = match ok_size {
+        let ok_lead: bool8 = match ok_size {
             true ->
                 match has_guards {
                     true -> blocks? write_guard(file, 0u64, 90u8),
@@ -371,15 +371,15 @@ machine cmd_format_cow(
         |superblock|::superblock_encode(@sb, @mutable sb_page);
         let sb_off0: u64 = vol_off + |vol_hdr|::DATA_START;
         let sb_off1: u64 = sb_off0 + 4096u64;
-        let w_sb0: bool = match ok_lead {
+        let w_sb0: bool8 = match ok_lead {
             true -> blocks? |io|::write_page_at(file, sb_off0, @sb_page),
             _ -> false
         };
-        let w_sb1: bool = match w_sb0 {
+        let w_sb1: bool8 = match w_sb0 {
             true -> blocks? |io|::write_page_at(file, sb_off1, @sb_page),
             _ -> false
         };
-        let s1: bool = match w_sb1 {
+        let s1: bool8 = match w_sb1 {
             true ->
                 match blocks? |fs|::Filesystem::sync_data(file) {
                     |fs|::UnitResult::Ok -> true,
@@ -396,15 +396,15 @@ machine cmd_format_cow(
         };
         mutable hdr_page: [u8; 4096];
         |vol_hdr|::encode(@hdr, @mutable hdr_page);
-        let w_h0: bool = match s1 {
+        let w_h0: bool8 = match s1 {
             true -> blocks? |io|::write_page_at(file, vol_off, @hdr_page),
             _ -> false
         };
-        let w_h1: bool = match w_h0 {
+        let w_h1: bool8 = match w_h0 {
             true -> blocks? |io|::write_page_at(file, vol_off + 4096u64, @hdr_page),
             _ -> false
         };
-        let ok_tail: bool = match w_h1 {
+        let ok_tail: bool8 = match w_h1 {
             true ->
                 match has_guards {
                     true -> blocks? write_guard(file, 4096u64 + total_bytes, 165u8),
@@ -412,7 +412,7 @@ machine cmd_format_cow(
                 },
             _ -> false
         };
-        let ok_lab: bool = match ok_tail {
+        let ok_lab: bool8 = match ok_tail {
             true ->
                 match layout == 2u8 {
                     true -> blocks? write_lab_tail(file, total_bytes, @sb_page),
@@ -420,7 +420,7 @@ machine cmd_format_cow(
                 },
             _ -> false
         };
-        let s2: bool = match ok_lab {
+        let s2: bool8 = match ok_lab {
             true ->
                 match blocks? |fs|::Filesystem::sync_data(file) {
                     |fs|::UnitResult::Ok -> true,
@@ -429,7 +429,7 @@ machine cmd_format_cow(
             _ -> false
         };
         let closed: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
-        let ok_close: bool = match closed {
+        let ok_close: bool8 = match closed {
             |fs|::UnitResult::Ok -> true,
             _ -> false
         };
@@ -443,7 +443,7 @@ machine cmd_format_cow(
         file: |fs|::File,
         total_bytes: u64,
         sb_page: @[u8; 4096]
-    ) -> bool
+    ) -> bool8
         requires total_bytes <= MAX_I64_AS_U64 - 16384u64
         blocks?
         terminates?
@@ -451,7 +451,7 @@ machine cmd_format_cow(
     {
         mutable scratch: [u8; 4096];
         |lab|::build_lab_scratch_page(sb_page, @mutable scratch);
-        let ok_s: bool = blocks? |io|::write_page_at(file, 8192u64 + total_bytes, @scratch);
+        let ok_s: bool8 = blocks? |io|::write_page_at(file, 8192u64 + total_bytes, @scratch);
         match ok_s {
             true -> blocks? write_guard(file, 12288u64 + total_bytes, 105u8),
             false -> false
@@ -462,7 +462,7 @@ machine cmd_format_cow(
         file: |fs|::File,
         offset: u64,
         fill: u8
-    ) -> bool
+    ) -> bool8
         blocks?
         terminates?
         reaches |authority|::FilesystemContentWrite
@@ -519,7 +519,7 @@ machine cmd_inspect_or_open(
     path: @[u8],
     off_arg: @[u8],
     bytes_arg: @[u8],
-    verify_tree: bool
+    verify_tree: bool8
 ) -> i32
     blocks?
     terminates?
@@ -536,7 +536,7 @@ machine cmd_inspect_or_open(
         path: @[u8],
         offset: u64,
         region_bytes: u64,
-        verify_tree: bool
+        verify_tree: bool8
     ) -> i32
         requires |bytes|::no_nul(path)
         blocks?
@@ -554,19 +554,19 @@ machine cmd_inspect_or_open(
         file: |fs|::File,
         offset: u64,
         region_bytes: u64,
-        verify_tree: bool
+        verify_tree: bool8
     ) -> i32
         blocks?
         terminates?
         reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation
     {
         let sz: |io|::SizeResult = blocks? |io|::file_size(file);
-        let in_bounds: bool = sz.ok && region_bytes <= sz.size && offset <= sz.size - region_bytes;
+        let in_bounds: bool8 = sz.ok && region_bytes <= sz.size && offset <= sz.size - region_bytes;
         let hr: HeaderLoadResult = match in_bounds {
             true -> blocks? load_region_header(file, offset, region_bytes),
             _ -> empty_hdr_err()
         };
-        let tree_ok: bool = match hr.ok && hr.header.region_bytes >= |vol_hdr|::DATA_START {
+        let tree_ok: bool8 = match hr.ok && hr.header.region_bytes >= |vol_hdr|::DATA_START {
             true ->
                 match verify_tree {
                     true -> blocks? verify_cow_tree(file, offset, @hr.header),
@@ -602,7 +602,7 @@ machine cmd_inspect_or_open(
         file: |fs|::File,
         offset: u64,
         header: @|vol_hdr|::Header
-    ) -> bool
+    ) -> bool8
         requires header.region_bytes >= |vol_hdr|::DATA_START
         blocks?
         terminates?
@@ -618,15 +618,15 @@ machine cmd_inspect_or_open(
         file: |fs|::File,
         data_offset: u64,
         header: @|vol_hdr|::Header
-    ) -> bool
+    ) -> bool8
         requires header.region_bytes >= |vol_hdr|::DATA_START
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead
     {
         mutable sb: |superblock|::Superblock;
-        let sb_ok: bool = blocks? load_cow_superblock(file, data_offset, header, @mutable sb);
-        let ok: bool = match sb_ok && sb.page_count <= |superblock|::MAX_PAGES {
+        let sb_ok: bool8 = blocks? load_cow_superblock(file, data_offset, header, @mutable sb);
+        let ok: bool8 = match sb_ok && sb.page_count <= |superblock|::MAX_PAGES {
             true -> blocks? |tree|::verify_all_records(file, data_offset, @sb),
             _ -> false
         };
@@ -720,12 +720,12 @@ machine cmd_verify_unchanged(
     {
         let sa: |io|::SizeResult = blocks? |io|::file_size(file_a);
         let sb: |io|::SizeResult = blocks? |io|::file_size(file_b);
-        let geom_ok: bool = sa.ok && sb.ok && sa.size == sb.size && region_bytes <= sa.size && offset <= sa.size - region_bytes && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START;
-        let guards_ok: bool = match geom_ok {
+        let geom_ok: bool8 = sa.ok && sb.ok && sa.size == sb.size && region_bytes <= sa.size && offset <= sa.size - region_bytes && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START;
+        let guards_ok: bool8 = match geom_ok {
             true -> blocks? check_guards(file_a, file_b, offset, region_bytes, sa.size),
             _ -> false
         };
-        let logical_ok: bool = match guards_ok && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START {
+        let logical_ok: bool8 = match guards_ok && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START {
             true -> blocks? check_logical(file_a, file_b, offset, region_bytes),
             _ -> false
         };
@@ -747,16 +747,16 @@ machine cmd_verify_unchanged(
         offset: u64,
         region_bytes: u64,
         total: u64
-    ) -> bool
+    ) -> bool8
         requires region_bytes <= total && offset <= total - region_bytes
         blocks?
         terminates?
         reaches |authority|::FilesystemContentRead
     {
-        let head_ok: bool = blocks? |io|::ranges_equal(file_a, file_b, 0u64, offset);
+        let head_ok: bool8 = blocks? |io|::ranges_equal(file_a, file_b, 0u64, offset);
         let tail_start: u64 = offset + region_bytes;
         let tail_len: u64 = total - tail_start;
-        let tail_ok: bool = match head_ok {
+        let tail_ok: bool8 = match head_ok {
             true -> blocks? |io|::ranges_equal(file_a, file_b, tail_start, tail_len),
             _ -> false
         };
@@ -768,7 +768,7 @@ machine cmd_verify_unchanged(
         file_b: |fs|::File,
         offset: u64,
         region_bytes: u64
-    ) -> bool
+    ) -> bool8
         requires offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
         blocks?
         terminates?
@@ -776,12 +776,12 @@ machine cmd_verify_unchanged(
     {
         let ha: HeaderLoadResult = blocks? load_region_header(file_a, offset, region_bytes);
         let hb: HeaderLoadResult = blocks? load_region_header(file_b, offset, region_bytes);
-        let hdr_same: bool = ha.ok && hb.ok && ha.header.region_bytes >= |vol_hdr|::DATA_START && hb.header.region_bytes >= |vol_hdr|::DATA_START
+        let hdr_same: bool8 = ha.ok && hb.ok && ha.header.region_bytes >= |vol_hdr|::DATA_START && hb.header.region_bytes >= |vol_hdr|::DATA_START
             && ha.header.region_bytes == hb.header.region_bytes && ha.header.ready == hb.header.ready && |superblock|::bytes16_equal(
             @ha.header.id,
             @hb.header.id
         );
-        let ok: bool = match hdr_same && ha.header.region_bytes >= |vol_hdr|::DATA_START && hb.header.region_bytes >= |vol_hdr|::DATA_START {
+        let ok: bool8 = match hdr_same && ha.header.region_bytes >= |vol_hdr|::DATA_START && hb.header.region_bytes >= |vol_hdr|::DATA_START {
             true -> blocks? check_trees(file_a, file_b, offset + |vol_hdr|::DATA_START, @ha.header, @hb.header),
             _ -> false
         };
@@ -794,7 +794,7 @@ machine cmd_verify_unchanged(
         data_offset: u64,
         ha: @|vol_hdr|::Header,
         hb: @|vol_hdr|::Header
-    ) -> bool
+    ) -> bool8
         requires ha.region_bytes >= |vol_hdr|::DATA_START && hb.region_bytes >= |vol_hdr|::DATA_START
         blocks?
         terminates?
@@ -802,9 +802,9 @@ machine cmd_verify_unchanged(
     {
         mutable sba: |superblock|::Superblock;
         mutable sbb: |superblock|::Superblock;
-        let oa: bool = blocks? load_cow_superblock(file_a, data_offset, ha, @mutable sba);
-        let ob: bool = blocks? load_cow_superblock(file_b, data_offset, hb, @mutable sbb);
-        let ok: bool = match oa && ob && sba.page_count <= |superblock|::MAX_PAGES && sbb.page_count <= |superblock|::MAX_PAGES {
+        let oa: bool8 = blocks? load_cow_superblock(file_a, data_offset, ha, @mutable sba);
+        let ob: bool8 = blocks? load_cow_superblock(file_b, data_offset, hb, @mutable sbb);
+        let ok: bool8 = match oa && ob && sba.page_count <= |superblock|::MAX_PAGES && sbb.page_count <= |superblock|::MAX_PAGES {
             true -> blocks? |tree|::compare_all_records(file_a, file_b, data_offset, @sba, @sbb),
             _ -> false
         };
@@ -835,7 +835,7 @@ machine run_self_test(
     let id_one: |cli|::ParseIdResult = |cli|::parse_volume_id_hex("1");
     let id_zero: |cli|::ParseIdResult = |cli|::parse_volume_id_hex("0");
     let id_bad: |cli|::ParseIdResult = |cli|::parse_volume_id_hex("zz");
-    let parse_ok: bool = d_ok.ok && d_ok.value == 33554432u64 && !d_bad.ok && id_one.ok && id_one.id[15] == 1u8 && id_one.id[0] == 0u8 && !id_zero.ok
+    let parse_ok: bool8 = d_ok.ok && d_ok.value == 33554432u64 && !d_bad.ok && id_one.ok && id_one.id[15] == 1u8 && id_one.id[0] == 0u8 && !id_zero.ok
         && !id_bad.ok;
 
     // 2. Volume header encode/decode/select + corrupted checksum refusal.
@@ -850,12 +850,12 @@ machine run_self_test(
     };
     mutable hpage: [u8; 4096];
     |vol_hdr|::encode(@hdr, @mutable hpage);
-    let hdr_pos: bool = match |vol_hdr|::decode(@hpage) {
+    let hdr_pos: bool8 = match |vol_hdr|::decode(@hpage) {
         |vol_hdr|::DecodeOutcome::Valid { header } -> (header.generation == 1u64 && header.ready && header.region_bytes == total_bytes),
         _ -> false
     };
     hpage[10] = hpage[10] ^ 1u8;
-    let hdr_neg: bool = match |vol_hdr|::decode(@hpage) {
+    let hdr_neg: bool8 = match |vol_hdr|::decode(@hpage) {
         |vol_hdr|::DecodeOutcome::Valid { header } -> false,
         _ -> true
     };
@@ -868,11 +868,11 @@ machine run_self_test(
     |superblock|::superblock_encode(@sb, @mutable sp0);
     |superblock|::superblock_encode(@sb, @mutable sp1);
     mutable picked: |superblock|::Superblock;
-    let sb_pos: bool = |superblock|::superblock_select_into(@sp0, @sp1, @id_one.id, pages, @mutable picked) == 0u64 && picked.generation == 1u64
+    let sb_pos: bool8 = |superblock|::superblock_select_into(@sp0, @sp1, @id_one.id, pages, @mutable picked) == 0u64 && picked.generation == 1u64
         && picked.page_count == pages && picked.record_count == 0u64;
     sp0[0] = sp0[0] ^ 1u8;
     sp1[0] = sp1[0] ^ 1u8;
-    let sb_neg: bool = |superblock|::superblock_select_into(@sp0, @sp1, @id_one.id, pages, @mutable picked) != 0u64;
+    let sb_neg: bool8 = |superblock|::superblock_select_into(@sp0, @sp1, @id_one.id, pages, @mutable picked) != 0u64;
 
     transition |stream_hash|::check() && parse_ok && hdr_pos && hdr_neg && sb_pos && sb_neg && batch_codec_self_test() && deletion_codec_self_test()
             && watch_codec_self_test() && |lab|::lab_self_test() {
@@ -881,7 +881,7 @@ machine run_self_test(
     }
 
     machine batch_codec_self_test(
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         // 4a. Batch descriptor round-trip (2 preconds, 2 mutations).
@@ -907,31 +907,31 @@ machine run_self_test(
         };
         mutable buf: [u8; 560];
         let enc_len: u64 = |batch_wire|::encode_descriptor(@desc, @mutable buf[..]);
-        let pos_desc: bool = enc_len == 144u64 && match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
+        let pos_desc: bool8 = enc_len == 144u64 && match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
             |batch_wire|::DescriptorOutcome::Valid { descriptor } ->
                 (descriptor.request_id == 42u64 && descriptor.precond_count == 2u64 && descriptor.mutation_count == 2u64 && descriptor.preconds[1u64].expected_revision == 5u64
                     && descriptor.mutations[1u64].target == 2u64),
             _ -> false
         };
         // Negative twins: mismatched req_id, nonzero flags, duplicate target, oversize precond count.
-        let neg_req: bool = match |batch_wire|::decode_descriptor(@buf[0..144], 43u64, 160u64) {
+        let neg_req: bool8 = match |batch_wire|::decode_descriptor(@buf[0..144], 43u64, 160u64) {
             |batch_wire|::DescriptorOutcome::Invalid -> true,
             _ -> false
         };
         buf[16] = 1u8;
-        let neg_flags: bool = match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
+        let neg_flags: bool8 = match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
             |batch_wire|::DescriptorOutcome::Invalid -> true,
             _ -> false
         };
         buf[16] = 0u8;
         desc.mutations[1u64].target = 1u64;
         let ig_dup: u64 = |batch_wire|::encode_descriptor(@desc, @mutable buf[..]);
-        let neg_dup: bool = match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
+        let neg_dup: bool8 = match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
             |batch_wire|::DescriptorOutcome::Invalid -> true,
             _ -> false
         };
         buf[24] = 17u8;
-        let neg_big: bool = match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
+        let neg_big: bool8 = match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
             |batch_wire|::DescriptorOutcome::TooLarge -> true,
             _ -> false
         };
@@ -947,23 +947,23 @@ machine run_self_test(
         rec.results[0u64] = |db_rec|::BatchResultEntry { object: 1u64, revision: 2u64 };
         rec.results[1u64] = |db_rec|::BatchResultEntry { object: 2u64, revision: 3u64 };
         let obytes: [u8; 192] = |db_rec|::encode_batch_outcome(@rec);
-        let pos_out: bool = match |db_rec|::decode_batch_outcome(@obytes[..]) {
+        let pos_out: bool8 = match |db_rec|::decode_batch_outcome(@obytes[..]) {
             |db_rec|::BatchOutcomeDecode::Valid { record } ->
                 (record.seq == 7u64 && record.mutation_count == 2u64 && record.digest[0u64] == 0xabu8 && record.digest[31u64] == 0xcdu8 && record.scope0 == 4u64
                     && record.results[1u64].revision == 3u64),
             _ -> false
         };
-        let neg_out_trunc: bool = match |db_rec|::decode_batch_outcome(@obytes[0..191]) {
+        let neg_out_trunc: bool8 = match |db_rec|::decode_batch_outcome(@obytes[0..191]) {
             |db_rec|::BatchOutcomeDecode::Err { error } -> true,
             _ -> false
         };
         let ring: |db_rec|::BatchRingEntry = |db_rec|::BatchRingEntry { scope0: 4u64, scope1: 9u64, request_id: 101u64 };
         let rbytes: [u8; 24] = |db_rec|::encode_batch_ring(@ring);
-        let pos_ring: bool = match |db_rec|::decode_batch_ring(@rbytes[..]) {
+        let pos_ring: bool8 = match |db_rec|::decode_batch_ring(@rbytes[..]) {
             |db_rec|::BatchRingDecode::Valid { entry } -> (entry.scope0 == 4u64 && entry.scope1 == 9u64 && entry.request_id == 101u64),
             _ -> false
         };
-        let neg_ring: bool = match |db_rec|::decode_batch_ring(@rbytes[0..23]) {
+        let neg_ring: bool8 = match |db_rec|::decode_batch_ring(@rbytes[0..23]) {
             |db_rec|::BatchRingDecode::Err { error } -> true,
             _ -> false
         };
@@ -971,12 +971,12 @@ machine run_self_test(
     }
 
     machine deletion_codec_self_test(
-    ) -> bool
+    ) -> bool8
         reaches none
         terminates?
     {
         // 5a. Deletion policy & guarantee contract checks (positive + negative twins).
-        let pol_ok: bool = |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_ORDINARY) && |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_NO_HISTORY)
+        let pol_ok: bool8 = |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_ORDINARY) && |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_NO_HISTORY)
             && |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_CRYPTOGRAPHIC) && !|del_wire|::is_known_policy(3u64) && |del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_ORDINARY)
             && |del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_NO_HISTORY) && |del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_CRYPTOGRAPHIC)
             && !|del_wire|::is_supported_policy(3u64) && |del_wire|::guarantees_for_policy(|del_wire|::DELETE_POLICY_ORDINARY) == |del_wire|::ORDINARY_GUARANTEES
@@ -996,20 +996,20 @@ machine run_self_test(
             scope1: 0u64
         };
         let dbytes: [u8; 72] = |db_rec|::encode_delete_outcome(@drec);
-        let pos_del_out: bool = match |db_rec|::decode_delete_outcome(@dbytes[..]) {
+        let pos_del_out: bool8 = match |db_rec|::decode_delete_outcome(@dbytes[..]) {
             |db_rec|::DeleteOutcomeDecode::Valid { record } ->
                 (record.seq == 11u64 && record.object == 6u64 && record.revision == 3u64 && record.policy == |del_wire|::DELETE_POLICY_NO_HISTORY
                     && record.events_removed == 3u64 && record.audit_seq == 2u64 && record.guarantees == |del_wire|::NO_HISTORY_GUARANTEES && record.scope0 == 3u64
                     && record.scope1 == 0u64),
             _ -> false
         };
-        let neg_del_trunc: bool = match |db_rec|::decode_delete_outcome(@dbytes[0..71]) {
+        let neg_del_trunc: bool8 = match |db_rec|::decode_delete_outcome(@dbytes[0..71]) {
             |db_rec|::DeleteOutcomeDecode::Err { error } -> true,
             _ -> false
         };
         mutable dbytes_bad: [u8; 72] = dbytes;
         dbytes_bad[24] = 9u8; // invalid policy
-        let neg_del_pol: bool = match |db_rec|::decode_delete_outcome(@dbytes_bad[..]) {
+        let neg_del_pol: bool8 = match |db_rec|::decode_delete_outcome(@dbytes_bad[..]) {
             |db_rec|::DeleteOutcomeDecode::Err { error } -> true,
             _ -> false
         };
@@ -1025,19 +1025,19 @@ machine run_self_test(
             scope1: 0u64
         };
         let abytes: [u8; 56] = |db_rec|::encode_delete_audit(@arec);
-        let pos_aud: bool = match |db_rec|::decode_delete_audit(@abytes[..]) {
+        let pos_aud: bool8 = match |db_rec|::decode_delete_audit(@abytes[..]) {
             |db_rec|::DeleteAuditDecode::Valid { record } ->
                 (record.audit_seq == 2u64 && record.object == 6u64 && record.deleted_revision == 3u64 && record.policy == |del_wire|::DELETE_POLICY_NO_HISTORY
                     && record.events_removed == 3u64 && record.scope0 == 0u64),
             _ -> false
         };
-        let neg_aud_trunc: bool = match |db_rec|::decode_delete_audit(@abytes[0..55]) {
+        let neg_aud_trunc: bool8 = match |db_rec|::decode_delete_audit(@abytes[0..55]) {
             |db_rec|::DeleteAuditDecode::Err { error } -> true,
             _ -> false
         };
         mutable abytes_bad: [u8; 56] = abytes;
         abytes_bad[0] = 0u8; // audit_seq == 0 invalid
-        let neg_aud_zero: bool = match |db_rec|::decode_delete_audit(@abytes_bad[..]) {
+        let neg_aud_zero: bool8 = match |db_rec|::decode_delete_audit(@abytes_bad[..]) {
             |db_rec|::DeleteAuditDecode::Err { error } -> true,
             _ -> false
         };
@@ -1051,7 +1051,7 @@ machine run_self_test(
         let rkk: [u8; 10] = |db_rec|::ref_key_key(0u8, 8u64);
         let ksk: [u8; 2] = |db_rec|::key_seq_key(0u8);
         let swk: [u8; 2] = |db_rec|::scrub_water_key();
-        let keys_ok: bool = dk[1] == |db_rec|::KIND_DELETE_OUTCOME && rk[1] == |db_rec|::KIND_DELETE_RING && rk[2] == 7u8 && sk[1] == |db_rec|::KIND_DELETE_SEQ
+        let keys_ok: bool8 = dk[1] == |db_rec|::KIND_DELETE_OUTCOME && rk[1] == |db_rec|::KIND_DELETE_RING && rk[2] == 7u8 && sk[1] == |db_rec|::KIND_DELETE_SEQ
             && ak[1] == |db_rec|::KIND_DELETE_AUDIT && ak[2] == 1u8 && ask[1] == |db_rec|::KIND_DELETE_AUDIT_SEQ && rkk[1] == |db_rec|::KIND_REF_KEY
             && ksk[1] == |db_rec|::KIND_KEY_SEQ && swk[1] == |db_rec|::KIND_SCRUB_WATER;
 
@@ -1078,23 +1078,23 @@ machine run_self_test(
         let kr1: |db_crypto|::RefKeyRecord = |db_crypto|::make_ref_key_record(@vid, 0u8, 8u64, 1u64, 42u64);
         let kr2: |db_crypto|::RefKeyRecord = |db_crypto|::make_ref_key_record(@vid, 0u8, 9u64, 2u64, 42u64);
         let kbytes: [u8; 80] = |db_rec|::encode_ref_key(@kr1);
-        let pos_ref_key: bool = match |db_rec|::decode_ref_key(@kbytes[..], 0u8, 8u64) {
+        let pos_ref_key: bool8 = match |db_rec|::decode_ref_key(@kbytes[..], 0u8, 8u64) {
             |db_rec|::RefKeyDecode::Valid { record } ->
                 (record.version == |db_crypto|::REF_KEY_VERSION && record.flags == |db_crypto|::REF_KEY_FLAG_ACTIVE && record.key_gen == 1u64
                     && record.key[0] == k1[0] && record.key[31] == k1[31]),
             _ -> false
         };
-        let neg_ref_wrong_obj: bool = match |db_rec|::decode_ref_key(@kbytes[..], 0u8, 9u64) {
+        let neg_ref_wrong_obj: bool8 = match |db_rec|::decode_ref_key(@kbytes[..], 0u8, 9u64) {
             |db_rec|::RefKeyDecode::Err { error } -> true,
             _ -> false
         };
-        let neg_ref_trunc: bool = match |db_rec|::decode_ref_key(@kbytes[0..79], 0u8, 8u64) {
+        let neg_ref_trunc: bool8 = match |db_rec|::decode_ref_key(@kbytes[0..79], 0u8, 8u64) {
             |db_rec|::RefKeyDecode::Err { error } -> true,
             _ -> false
         };
         mutable kbytes_bad: [u8; 80] = kbytes;
         kbytes_bad[79] = kbytes_bad[79] ^ 1u8;
-        let neg_ref_chk: bool = match |db_rec|::decode_ref_key(@kbytes_bad[..], 0u8, 8u64) {
+        let neg_ref_chk: bool8 = match |db_rec|::decode_ref_key(@kbytes_bad[..], 0u8, 8u64) {
             |db_rec|::RefKeyDecode::Err { error } -> true,
             _ -> false
         };
@@ -1103,19 +1103,19 @@ machine run_self_test(
         let ctx1: |db_crypto|::RefKeyCtx = |db_crypto|::key_ctx_for(@kr1, 0u8, 8u64, 3u64);
         let ctx2: |db_crypto|::RefKeyCtx = |db_crypto|::key_ctx_for(@kr2, 0u8, 9u64, 1u64);
         |db_crypto|::crypt_range(@ctx1.key, @ctx1.nonce, 37u64, @mutable buf[..]);
-        let changed: bool = !|cli|::slice_eq(@buf[..], @plain[..]);
+        let changed: bool8 = !|cli|::slice_eq(@buf[..], @plain[..]);
         mutable wrong_dec: [u8; 40] = buf;
         |db_crypto|::crypt_range(@ctx2.key, @ctx2.nonce, 37u64, @mutable wrong_dec[..]);
-        let wrong_key_diff: bool = !|cli|::slice_eq(@wrong_dec[..], @plain[..]);
+        let wrong_key_diff: bool8 = !|cli|::slice_eq(@wrong_dec[..], @plain[..]);
         |db_crypto|::crypt_range(@ctx1.key, @ctx1.nonce, 37u64, @mutable buf[..]);
-        let roundtrip_ok: bool = |cli|::slice_eq(@buf[..], @plain[..]);
+        let roundtrip_ok: bool8 = |cli|::slice_eq(@buf[..], @plain[..]);
 
         pol_ok && pos_del_out && neg_del_trunc && neg_del_pol && pos_aud && neg_aud_trunc && neg_aud_zero && keys_ok && pos_ref_key && neg_ref_wrong_obj
             && neg_ref_trunc && neg_ref_chk && changed && wrong_key_diff && roundtrip_ok
     }
 
     machine watch_codec_self_test(
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         // 6a. WatchEvent wire codec (positive + negative twins).
@@ -1130,19 +1130,19 @@ machine run_self_test(
             aux: 0u64
         };
         let wev_bytes: [u8; 64] = |watch_wire|::encode_watch_event(@wev);
-        let pos_wev: bool = match |watch_wire|::decode_watch_event(@wev_bytes[..]) {
+        let pos_wev: bool8 = match |watch_wire|::decode_watch_event(@wev_bytes[..]) {
             |watch_wire|::WatchEventDecode::Valid { event } ->
                 (event.event_id == 7u64 && event.commit_group == 3u64 && |watch_wire|::event_kind(event.kind_flags) == |watch_wire|::EV_MOVED
                     && event.subject == 12u64 && event.revision == 4u64 && event.old_parent == 2u64 && event.new_parent == 5u64),
             _ -> false
         };
-        let neg_wev_trunc: bool = match |watch_wire|::decode_watch_event(@wev_bytes[0..63]) {
+        let neg_wev_trunc: bool8 = match |watch_wire|::decode_watch_event(@wev_bytes[0..63]) {
             |watch_wire|::WatchEventDecode::Invalid -> true,
             _ -> false
         };
         mutable wev_bad: [u8; 64] = wev_bytes;
         wev_bad[16] = 9u8; // unknown kind (> EV_KIND_LAST)
-        let neg_wev_kind: bool = match |watch_wire|::decode_watch_event(@wev_bad[..]) {
+        let neg_wev_kind: bool8 = match |watch_wire|::decode_watch_event(@wev_bad[..]) {
             |watch_wire|::WatchEventDecode::Invalid -> true,
             _ -> false
         };
@@ -1159,7 +1159,7 @@ machine run_self_test(
             overflow_at_seq: 9u64
         };
         let whdr_bytes: [u8; 64] = |watch_wire|::encode_watch_header(@whdr);
-        let pos_whdr: bool = match |watch_wire|::decode_watch_header(@whdr_bytes[..]) {
+        let pos_whdr: bool8 = match |watch_wire|::decode_watch_header(@whdr_bytes[..]) {
             |watch_wire|::WatchHeaderDecode::Valid { header } ->
                 (header.magic == |watch_wire|::WATCH_BATCH_MAGIC && header.watch_id == 42u64 && header.producer_seq == 10u64 && header.consumer_head == 2u64
                     && header.acked_seq == 1u64 && header.record_count == 5u64 && header.overflow_at_seq == 9u64),
@@ -1167,13 +1167,13 @@ machine run_self_test(
         };
         mutable whdr_bad: [u8; 64] = whdr_bytes;
         whdr_bad[0] = whdr_bad[0] ^ 1u8;
-        let neg_whdr_magic: bool = match |watch_wire|::decode_watch_header(@whdr_bad[..]) {
+        let neg_whdr_magic: bool8 = match |watch_wire|::decode_watch_header(@whdr_bad[..]) {
             |watch_wire|::WatchHeaderDecode::Invalid -> true,
             _ -> false
         };
         mutable whdr_big: [u8; 64] = whdr_bytes;
         whdr_big[48] = 63u8; // > MAX_POLL_RECORDS (62)
-        let neg_whdr_cnt: bool = match |watch_wire|::decode_watch_header(@whdr_big[..]) {
+        let neg_whdr_cnt: bool8 = match |watch_wire|::decode_watch_header(@whdr_big[..]) {
             |watch_wire|::WatchHeaderDecode::Invalid -> true,
             _ -> false
         };
@@ -1193,7 +1193,7 @@ machine run_self_test(
             overflow_at_seq: 0u64
         };
         let sbytes: [u8; 88] = |db_rec|::encode_watch_sub(@srec);
-        let pos_sub: bool = match |db_rec|::decode_watch_sub(@sbytes[..]) {
+        let pos_sub: bool8 = match |db_rec|::decode_watch_sub(@sbytes[..]) {
             |db_rec|::WatchSubDecode::Valid { record } ->
                 (record.sub_id == 42u64 && record.target == 1u64 && record.next_seq == 5u64 && record.acked_seq == 3u64 && record.min_retained_seq == 4u64
                     && record.max_retained == 32u64),
@@ -1201,7 +1201,7 @@ machine run_self_test(
         };
         mutable sbytes_bad: [u8; 88] = sbytes;
         sbytes_bad[48] = 9u8; // acked_seq (9) > next_seq (5) -> corrupt
-        let neg_sub_ack: bool = match |db_rec|::decode_watch_sub(@sbytes_bad[..]) {
+        let neg_sub_ack: bool8 = match |db_rec|::decode_watch_sub(@sbytes_bad[..]) {
             |db_rec|::WatchSubDecode::Err { error } -> true,
             _ -> false
         };
@@ -1218,11 +1218,11 @@ machine run_self_test(
             aux: 0u64
         };
         let ebytes: [u8; 64] = |db_rec|::encode_watch_event_rec(@erec);
-        let pos_evr: bool = match |db_rec|::decode_watch_event_rec(@ebytes[..]) {
+        let pos_evr: bool8 = match |db_rec|::decode_watch_event_rec(@ebytes[..]) {
             |db_rec|::WatchEventRecDecode::Valid { record } -> (record.event_id == 1u64 && record.subject == 4u64 && record.new_parent == 1u64),
             _ -> false
         };
-        let neg_evr_trunc: bool = match |db_rec|::decode_watch_event_rec(@ebytes[0..63]) {
+        let neg_evr_trunc: bool8 = match |db_rec|::decode_watch_event_rec(@ebytes[0..63]) {
             |db_rec|::WatchEventRecDecode::Err { error } -> true,
             _ -> false
         };
@@ -1238,14 +1238,14 @@ machine run_self_test(
             reserved1: 0u64
         };
         let pbytes: [u8; 56] = |db_rec|::encode_audit_policy(@prec);
-        let pos_pol: bool = match |db_rec|::decode_audit_policy(@pbytes[..]) {
+        let pos_pol: bool8 = match |db_rec|::decode_audit_policy(@pbytes[..]) {
             |db_rec|::AuditPolicyDecode::Valid { record } ->
                 (record.version == 2u64 && record.flags == 7u64 && record.max_retained == 16u64 && record.min_keep_events == 4u64),
             _ -> false
         };
         mutable pbytes_bad: [u8; 56] = pbytes;
         pbytes_bad[32] = 20u8; // min_keep_events (20) > max_retained (16) -> corrupt
-        let neg_pol_keep: bool = match |db_rec|::decode_audit_policy(@pbytes_bad[..]) {
+        let neg_pol_keep: bool8 = match |db_rec|::decode_audit_policy(@pbytes_bad[..]) {
             |db_rec|::AuditPolicyDecode::Err { error } -> true,
             _ -> false
         };
@@ -1254,7 +1254,7 @@ machine run_self_test(
         let wk: [u8; 10] = |db_rec|::watch_sub_key(0u8, 42u64);
         let ek: [u8; 18] = |db_rec|::watch_event_key(0u8, 42u64, 7u64);
         let pk: [u8; 2] = |db_rec|::audit_policy_key(0u8);
-        let wkeys_ok: bool = wk[1] == |db_rec|::KIND_WATCH_SUB && ek[1] == |db_rec|::KIND_WATCH_EVENT && pk[1] == |db_rec|::KIND_AUDIT_POLICY
+        let wkeys_ok: bool8 = wk[1] == |db_rec|::KIND_WATCH_SUB && ek[1] == |db_rec|::KIND_WATCH_EVENT && pk[1] == |db_rec|::KIND_AUDIT_POLICY
             && |db_rec|::KIND_WATCH_SUB != |db_rec|::KIND_PIN && |db_rec|::KIND_AUDIT_POLICY != |db_rec|::KIND_PIN;
 
         pos_wev && neg_wev_trunc && neg_wev_kind && pos_whdr && neg_whdr_magic && neg_whdr_cnt && pos_sub && neg_sub_ack && pos_evr && neg_evr_trunc
@@ -1502,7 +1502,7 @@ public machine run(
         off_s: @[u8],
         bytes_s: @[u8],
         arg: @[u8],
-        is_cfg: bool
+        is_cfg: bool8
     ) -> i32
         blocks?
         terminates?
@@ -1519,7 +1519,7 @@ public machine run(
             off: u64,
             nbytes: u64,
             arg: @[u8],
-            is_cfg: bool
+            is_cfg: bool8
         ) -> i32
             blocks?
             terminates?
