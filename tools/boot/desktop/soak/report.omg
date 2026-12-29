@@ -120,12 +120,12 @@ machine skip_ws(
     ensures result >= pos && result <= s.length
     reaches none
     terminates? {
-    transition pos < s.length {
-        true ->
-            match is_ws(s[pos]) {
-                true -> skip_ws(s, pos + 1),
-                false -> pos
-            },
+    let nested_ok: bool8 = match pos < s.length {
+        true -> is_ws(s[pos]),
+        false -> false
+    };
+    transition (pos < s.length) && nested_ok {
+        true -> skip_ws(s, pos + 1),
         false -> pos
     }
 }
@@ -518,13 +518,10 @@ machine parse_centiseconds(
         requires orig <= p && p <= s.length && w <= 100000000000000
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 46 {
-                    true -> frac(s, orig, w * 100, p + 1, 0, 0),
-                    false -> |an|::NumRes { ok: true, value: w * 100, next: p }
-                },
-            false -> |an|::NumRes { ok: true, value: w * 100, next: p }
+        transition {
+            (p < s.length) && (s[p] == 46) -> frac(s, orig, w * 100, p + 1, 0, 0),
+            p < s.length -> |an|::NumRes { ok: true, value: w * 100, next: p },
+            _ -> |an|::NumRes { ok: true, value: w * 100, next: p }
         }
     }
 
@@ -683,7 +680,8 @@ machine read_json_file(
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     terminates? {
     out.len = 0;
-    transition |byte_obs|::no_nul(path) {
+    let cond: bool8 = |byte_obs|::no_nul(path);
+    transition cond {
         true -> blocks? open_it(path, out),
         false -> 2
     }
@@ -779,12 +777,18 @@ machine read_json_file(
         mutable extra: [u8; 1];
         let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read($file, @mutable extra[0..1], 1);
         transition rd {
-            |fs|::IoResult::Ok { count } ->
-                match count == 0 {
-                    true -> done_ok(out, JSON_CAP),
-                    false -> 2
-                },
+            |fs|::IoResult::Ok { count } -> check_count(out, count),
             |fs|::IoResult::Error { .. } -> 2
+        }
+    }
+
+    machine check_count(
+        out: @mutable JsonBuf,
+        count: u64
+    ) -> u8 {
+        transition count == 0 {
+            true -> done_ok(out, JSON_CAP),
+            false -> 2
         }
     }
 
@@ -849,13 +853,20 @@ machine parse_resume_json(
     out.cycles = 0;
     out.tok_len = 0;
     let p: u64 = skip_ws(s, 0);
-    transition p < s.length {
-        true ->
-            match s[p] == 123 {
-                true -> walk_top(s, skip_ws(s, p + 1), out),
-                false -> done()
-            },
+    transition p < s.length && s[p] == 123 {
+        true -> start_top(s, p, out),
         false -> done()
+    }
+
+    machine start_top(
+        s: @[u8],
+        p: u64,
+        out: @mutable ResumeInfo
+    )
+        requires p < s.length
+        terminates? {
+        let next_p: u64 = skip_ws(s, p + 1);
+        walk_top(s, next_p, out)
     }
 
     machine walk_top(
@@ -865,13 +876,10 @@ machine parse_resume_json(
     )
         requires p <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 125 {
-                    true -> done(),
-                    false -> pair(s, p, out)
-                },
-            false -> done()
+        transition {
+            (p < s.length) && (s[p] == 125) -> done(),
+            p < s.length -> pair(s, p, out),
+            _ -> done()
         }
     }
 
@@ -899,8 +907,9 @@ machine parse_resume_json(
     )
         requires ks <= ke && ke <= s.length && cpos < s.length
         terminates? {
+        let ws_next: u64 = skip_ws(s, cpos + 1);
         transition s[cpos] == 58 {
-            true -> dispatch_key(s, ks, ke, skip_ws(s, cpos + 1), out),
+            true -> dispatch_key(s, ks, ke, ws_next, out),
             false -> done()
         }
     }
@@ -914,7 +923,8 @@ machine parse_resume_json(
     )
         requires ks <= ke && ke <= s.length && vpos <= s.length
         terminates? {
-        transition |an|::slices_eq(@s[ks..ke], "cycles") {
+        let cond: bool8 = |an|::slices_eq(@s[ks..ke], "cycles");
+        transition cond {
             true -> scan_cycles_arr(s, vpos, out),
             false -> skip_and_next(s, vpos, out)
         }
@@ -955,13 +965,11 @@ machine parse_resume_json(
     )
         requires vpos <= s.length
         terminates? {
-        transition vpos < s.length {
-            true ->
-                match s[vpos] == 91 {
-                    true -> arr_start(s, skip_ws(s, vpos + 1), out),
-                    false -> done()
-                },
-            false -> done()
+        let ws_next: u64 = match vpos < s.length { true -> skip_ws(s, vpos + 1), false -> s.length };
+        transition {
+            (vpos < s.length) && (s[vpos] == 91) -> arr_start(s, ws_next, out),
+            vpos < s.length -> done(),
+            _ -> done()
         }
     }
 
@@ -972,13 +980,10 @@ machine parse_resume_json(
     )
         requires p <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 93 {
-                    true -> finish_ok(out),
-                    false -> elem(s, p, out)
-                },
-            false -> done()
+        transition {
+            (p < s.length) && (s[p] == 93) -> finish_ok(out),
+            p < s.length -> elem(s, p, out),
+            _ -> done()
         }
     }
 
@@ -1005,13 +1010,10 @@ machine parse_resume_json(
         requires nxt < s.length
         terminates? {
         out.cycles = |an|::sat_add_u64(out.cycles, 1);
-        transition s[nxt] == 44 {
-            true -> elem(s, nxt + 1, out),
-            false ->
-                match s[nxt] == 93 {
-                    true -> finish_ok(out),
-                    false -> done()
-                }
+        transition {
+            s[nxt] == 44 -> elem(s, nxt + 1, out),
+            s[nxt] == 93 -> finish_ok(out),
+            _ -> done()
         }
     }
 
@@ -1024,13 +1026,11 @@ machine parse_resume_json(
         ensures result.next >= pos && result.next <= s.length
         terminates? {
         let p: u64 = skip_ws(s, pos);
-        transition p < s.length {
-            true ->
-                match s[p] == 123 {
-                    true -> c_start(s, pos, skip_ws(s, p + 1), out),
-                    false -> PosRes { ok: false, next: pos }
-                },
-            false -> PosRes { ok: false, next: pos }
+        let ws_next: u64 = match p < s.length { true -> skip_ws(s, p + 1), false -> s.length };
+        transition {
+            (p < s.length) && (s[p] == 123) -> c_start(s, pos, ws_next, out),
+            p < s.length -> PosRes { ok: false, next: pos },
+            _ -> PosRes { ok: false, next: pos }
         }
     }
 
@@ -1043,13 +1043,10 @@ machine parse_resume_json(
         requires orig <= p && p <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 125 {
-                    true -> PosRes { ok: true, next: p + 1 },
-                    false -> c_pair(s, orig, p, out)
-                },
-            false -> PosRes { ok: false, next: orig }
+        transition {
+            (p < s.length) && (s[p] == 125) -> PosRes { ok: true, next: p + 1 },
+            p < s.length -> c_pair(s, orig, p, out),
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 
@@ -1081,8 +1078,9 @@ machine parse_resume_json(
         requires orig <= cpos && ks <= ke && ke <= s.length && cpos < s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
+        let ws_next: u64 = skip_ws(s, cpos + 1);
         transition s[cpos] == 58 {
-            true -> c_val(s, orig, ks, ke, skip_ws(s, cpos + 1), out),
+            true -> c_val(s, orig, ks, ke, ws_next, out),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -1098,7 +1096,8 @@ machine parse_resume_json(
         requires orig <= vpos && ks <= ke && ke <= s.length && vpos <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition |an|::slices_eq(@s[ks..ke], "token") {
+        let cond: bool8 = |an|::slices_eq(@s[ks..ke], "token");
+        transition cond {
             true -> c_tok(s, orig, vpos, out),
             false -> c_skip(s, orig, vpos, out)
         }
@@ -1145,8 +1144,9 @@ machine parse_resume_json(
         ensures result.next >= orig && result.next <= s.length
         terminates? {
         let vr: PosRes = skip_json_value(s, vpos, 0);
+        let ws_next: u64 = skip_ws(s, vr.next);
         transition vr.ok {
-            true -> c_after(s, orig, skip_ws(s, vr.next), out),
+            true -> c_after(s, orig, ws_next, out),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -1160,17 +1160,11 @@ machine parse_resume_json(
         requires orig <= nxt && nxt <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition nxt < s.length {
-            true ->
-                match s[nxt] == 44 {
-                    true -> c_pair(s, orig, nxt + 1, out),
-                    false ->
-                        match s[nxt] == 125 {
-                            true -> PosRes { ok: true, next: nxt + 1 },
-                            false -> PosRes { ok: false, next: orig }
-                        }
-                },
-            false -> PosRes { ok: false, next: orig }
+        transition {
+            (nxt < s.length) && (s[nxt] == 44) -> c_pair(s, orig, nxt + 1, out),
+            (nxt < s.length) && (s[nxt] == 125) -> PosRes { ok: true, next: nxt + 1 },
+            nxt < s.length -> PosRes { ok: false, next: orig },
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 
@@ -1413,13 +1407,11 @@ machine parse_kv_map_to_text(
         requires orig <= p && p <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 123 {
-                    true -> start(s, orig, skip_ws(s, p + 1), dst, py_dict, false),
-                    false -> PosRes { ok: false, next: orig }
-                },
-            false -> PosRes { ok: false, next: orig }
+        let ws_next: u64 = match p < s.length { true -> skip_ws(s, p + 1), false -> s.length };
+        transition {
+            (p < s.length) && (s[p] == 123) -> start(s, orig, ws_next, dst, py_dict, false),
+            p < s.length -> PosRes { ok: false, next: orig },
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 
@@ -1434,13 +1426,10 @@ machine parse_kv_map_to_text(
         requires orig <= p && p <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 125 {
-                    true -> finish_close(dst, py_dict, any, p + 1),
-                    false -> pair(s, orig, p, dst, py_dict, any)
-                },
-            false -> PosRes { ok: false, next: orig }
+        transition {
+            (p < s.length) && (s[p] == 125) -> finish_close(dst, py_dict, any, p + 1),
+            p < s.length -> pair(s, orig, p, dst, py_dict, any),
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 
@@ -1500,8 +1489,9 @@ machine parse_kv_map_to_text(
         requires orig <= cpos && ks <= ke && ke <= s.length && cpos < s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
+        let ws_next: u64 = skip_ws(s, cpos + 1);
         transition s[cpos] == 58 {
-            true -> read_val(s, orig, ks, ke, skip_ws(s, cpos + 1), dst, py_dict, any),
+            true -> read_val(s, orig, ks, ke, ws_next, dst, py_dict, any),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -1643,17 +1633,11 @@ machine parse_kv_map_to_text(
         requires orig <= nxt && nxt <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition nxt < s.length {
-            true ->
-                match s[nxt] == 44 {
-                    true -> pair(s, orig, nxt + 1, dst, py_dict, true),
-                    false ->
-                        match s[nxt] == 125 {
-                            true -> finish_close(dst, py_dict, true, nxt + 1),
-                            false -> PosRes { ok: false, next: orig }
-                        }
-                },
-            false -> PosRes { ok: false, next: orig }
+        transition {
+            (nxt < s.length) && (s[nxt] == 44) -> pair(s, orig, nxt + 1, dst, py_dict, true),
+            (nxt < s.length) && (s[nxt] == 125) -> finish_close(dst, py_dict, true, nxt + 1),
+            nxt < s.length -> PosRes { ok: false, next: orig },
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 }
@@ -1683,13 +1667,11 @@ machine parse_account_obj(
         requires orig <= p && p <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 123 {
-                    true -> start(s, orig, skip_ws(s, p + 1), c),
-                    false -> PosRes { ok: false, next: orig }
-                },
-            false -> PosRes { ok: false, next: orig }
+        let ws_next: u64 = match p < s.length { true -> skip_ws(s, p + 1), false -> s.length };
+        transition {
+            (p < s.length) && (s[p] == 123) -> start(s, orig, ws_next, c),
+            p < s.length -> PosRes { ok: false, next: orig },
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 
@@ -1702,13 +1684,10 @@ machine parse_account_obj(
         requires orig <= p && p <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 125 {
-                    true -> PosRes { ok: true, next: p + 1 },
-                    false -> pair(s, orig, p, c)
-                },
-            false -> PosRes { ok: false, next: orig }
+        transition {
+            (p < s.length) && (s[p] == 125) -> PosRes { ok: true, next: p + 1 },
+            p < s.length -> pair(s, orig, p, c),
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 
@@ -1740,8 +1719,9 @@ machine parse_account_obj(
         requires orig <= cpos && ks <= ke && ke <= s.length && cpos < s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
+        let ws_next: u64 = skip_ws(s, cpos + 1);
         transition s[cpos] == 58 {
-            true -> val(s, orig, ks, ke, skip_ws(s, cpos + 1), c),
+            true -> val(s, orig, ks, ke, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -1750,22 +1730,14 @@ machine parse_account_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "private_pages") {
-            true -> 1,
-            false ->
-                match |an|::slices_eq(kn, "reader_pages") {
-                    true -> 2,
-                    false ->
-                        match |an|::slices_eq(kn, "frames") {
-                            true -> 3,
-                            false ->
-                                match |an|::slices_eq(kn, "free_slots") {
-                                    true -> 4,
-                                    false -> 0
-                                }
-                        }
-                }
-        }
+        let res: u8 = match {
+            |an|::slices_eq(kn, "private_pages") -> 1,
+            |an|::slices_eq(kn, "reader_pages") -> 2,
+            |an|::slices_eq(kn, "frames") -> 3,
+            |an|::slices_eq(kn, "free_slots") -> 4,
+            _ -> 0
+        };
+        res
     }
 
     machine val(
@@ -1800,8 +1772,9 @@ machine parse_account_obj(
         terminates? {
         let r: OptU64Res = parse_json_opt_u64(s, vpos);
         c.acc_priv = OptU64 { some: r.some, val: r.val };
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -1817,8 +1790,9 @@ machine parse_account_obj(
         terminates? {
         let r: OptU64Res = parse_json_opt_u64(s, vpos);
         c.acc_rdr = OptU64 { some: r.some, val: r.val };
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -1834,8 +1808,9 @@ machine parse_account_obj(
         terminates? {
         let r: OptU64Res = parse_json_opt_u64(s, vpos);
         c.acc_frames = OptU64 { some: r.some, val: r.val };
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -1851,8 +1826,9 @@ machine parse_account_obj(
         terminates? {
         let r: OptU64Res = parse_json_opt_u64(s, vpos);
         c.acc_free = OptU64 { some: r.some, val: r.val };
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -1867,8 +1843,9 @@ machine parse_account_obj(
         ensures result.next >= orig && result.next <= s.length
         terminates? {
         let vr: PosRes = skip_json_value(s, vpos, 0);
+        let ws_next: u64 = skip_ws(s, vr.next);
         transition vr.ok {
-            true -> after(s, orig, skip_ws(s, vr.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -1882,17 +1859,11 @@ machine parse_account_obj(
         requires orig <= nxt && nxt <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition nxt < s.length {
-            true ->
-                match s[nxt] == 44 {
-                    true -> pair(s, orig, nxt + 1, c),
-                    false ->
-                        match s[nxt] == 125 {
-                            true -> PosRes { ok: true, next: nxt + 1 },
-                            false -> PosRes { ok: false, next: orig }
-                        }
-                },
-            false -> PosRes { ok: false, next: orig }
+        transition {
+            (nxt < s.length) && (s[nxt] == 44) -> pair(s, orig, nxt + 1, c),
+            (nxt < s.length) && (s[nxt] == 125) -> PosRes { ok: true, next: nxt + 1 },
+            nxt < s.length -> PosRes { ok: false, next: orig },
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 }
@@ -1922,13 +1893,10 @@ machine parse_shell_low(
         requires orig <= p && p <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 91 {
-                    true -> read4(s, orig, p + 1, c),
-                    false -> PosRes { ok: false, next: orig }
-                },
-            false -> PosRes { ok: false, next: orig }
+        transition {
+            (p < s.length) && (s[p] == 91) -> read4(s, orig, p + 1, c),
+            p < s.length -> PosRes { ok: false, next: orig },
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 
@@ -2012,13 +1980,11 @@ machine parse_cycle_obj(
     terminates? {
     reset_cycle(c);
     let p: u64 = skip_ws(s, pos);
-    transition p < s.length {
-        true ->
-            match s[p] == 123 {
-                true -> start(s, pos, skip_ws(s, p + 1), c),
-                false -> PosRes { ok: false, next: pos }
-            },
-        false -> PosRes { ok: false, next: pos }
+    let ws_next: u64 = match p < s.length { true -> skip_ws(s, p + 1), false -> s.length };
+    transition {
+        (p < s.length) && (s[p] == 123) -> start(s, pos, ws_next, c),
+        p < s.length -> PosRes { ok: false, next: pos },
+        _ -> PosRes { ok: false, next: pos }
     }
 
     machine start(
@@ -2030,13 +1996,10 @@ machine parse_cycle_obj(
         requires orig <= p && p <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 125 {
-                    true -> PosRes { ok: true, next: p + 1 },
-                    false -> pair(s, orig, p, c)
-                },
-            false -> PosRes { ok: false, next: orig }
+        transition {
+            (p < s.length) && (s[p] == 125) -> PosRes { ok: true, next: p + 1 },
+            p < s.length -> pair(s, orig, p, c),
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 
@@ -2061,7 +2024,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "cycle") {
+        let cond: bool8 = |an|::slices_eq(kn, "cycle");
+        transition cond {
             true -> 1,
             false -> c2(kn)
         }
@@ -2071,7 +2035,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "seconds") {
+        let cond: bool8 = |an|::slices_eq(kn, "seconds");
+        transition cond {
             true -> 2,
             false -> c3(kn)
         }
@@ -2081,7 +2046,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "heap_live_end") {
+        let cond: bool8 = |an|::slices_eq(kn, "heap_live_end");
+        transition cond {
             true -> 3,
             false -> c4(kn)
         }
@@ -2091,7 +2057,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "heap_peak") {
+        let cond: bool8 = |an|::slices_eq(kn, "heap_peak");
+        transition cond {
             true -> 4,
             false -> c5(kn)
         }
@@ -2101,7 +2068,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "heap_capacity") {
+        let cond: bool8 = |an|::slices_eq(kn, "heap_capacity");
+        transition cond {
             true -> 5,
             false -> c6(kn)
         }
@@ -2111,7 +2079,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "provider_requests") {
+        let cond: bool8 = |an|::slices_eq(kn, "provider_requests");
+        transition cond {
             true -> 6,
             false -> c7(kn)
         }
@@ -2121,7 +2090,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "collection_passes") {
+        let cond: bool8 = |an|::slices_eq(kn, "collection_passes");
+        transition cond {
             true -> 7,
             false -> c8(kn)
         }
@@ -2131,7 +2101,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "windows") {
+        let cond: bool8 = |an|::slices_eq(kn, "windows");
+        transition cond {
             true -> 8,
             false -> c9(kn)
         }
@@ -2141,7 +2112,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "account") {
+        let cond: bool8 = |an|::slices_eq(kn, "account");
+        transition cond {
             true -> 9,
             false -> c10(kn)
         }
@@ -2151,7 +2123,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "provider_pages_low") {
+        let cond: bool8 = |an|::slices_eq(kn, "provider_pages_low");
+        transition cond {
             true -> 10,
             false -> c11(kn)
         }
@@ -2161,7 +2134,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "provider_frames_low") {
+        let cond: bool8 = |an|::slices_eq(kn, "provider_frames_low");
+        transition cond {
             true -> 11,
             false -> c12(kn)
         }
@@ -2171,7 +2145,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "shell_low") {
+        let cond: bool8 = |an|::slices_eq(kn, "shell_low");
+        transition cond {
             true -> 12,
             false -> c13(kn)
         }
@@ -2181,7 +2156,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "failures") {
+        let cond: bool8 = |an|::slices_eq(kn, "failures");
+        transition cond {
             true -> 13,
             false -> c14(kn)
         }
@@ -2191,7 +2167,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "phases") {
+        let cond: bool8 = |an|::slices_eq(kn, "phases");
+        transition cond {
             true -> 14,
             false -> c15(kn)
         }
@@ -2201,7 +2178,8 @@ machine parse_cycle_obj(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "edit_steps") {
+        let cond: bool8 = |an|::slices_eq(kn, "edit_steps");
+        transition cond {
             true -> 15,
             false -> 0
         }
@@ -2218,8 +2196,10 @@ machine parse_cycle_obj(
         requires orig <= cpos && ks <= ke && ke <= s.length && cpos < s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
+        let tag: u8 = classify(@s[ks..ke]);
+        let next_pos: u64 = skip_ws(s, cpos + 1);
         transition s[cpos] == 58 {
-            true -> dispatch(s, orig, classify(@s[ks..ke]), skip_ws(s, cpos + 1), c),
+            true -> dispatch(s, orig, tag, next_pos, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2265,8 +2245,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
         c.cycle = r.value;
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2282,8 +2263,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: |an|::NumRes = parse_centiseconds(s, vp);
         c.seconds_cs = r.value;
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2299,8 +2281,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: OptU64Res = parse_json_opt_u64(s, vp);
         c.heap_live_end = OptU64 { some: r.some, val: r.val };
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2316,8 +2299,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: OptU64Res = parse_json_opt_u64(s, vp);
         c.heap_peak = OptU64 { some: r.some, val: r.val };
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2333,8 +2317,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: OptU64Res = parse_json_opt_u64(s, vp);
         c.heap_capacity = OptU64 { some: r.some, val: r.val };
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2350,8 +2335,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
         c.provider_requests = r.value;
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2367,8 +2353,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
         c.collection_passes = r.value;
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2384,8 +2371,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
         c.windows = r.value;
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2400,8 +2388,9 @@ machine parse_cycle_obj(
         ensures result.next >= orig && result.next <= s.length
         terminates? {
         let r: PosRes = parse_account_obj(s, vp, c);
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2417,8 +2406,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: OptU64Res = parse_json_opt_u64(s, vp);
         c.provider_pages_low = OptU64 { some: r.some, val: r.val };
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2434,8 +2424,9 @@ machine parse_cycle_obj(
         terminates? {
         let r: OptU64Res = parse_json_opt_u64(s, vp);
         c.provider_frames_low = OptU64 { some: r.some, val: r.val };
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2450,8 +2441,9 @@ machine parse_cycle_obj(
         ensures result.next >= orig && result.next <= s.length
         terminates? {
         let r: PosRes = parse_shell_low(s, vp, c);
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2466,8 +2458,9 @@ machine parse_cycle_obj(
         ensures result.next >= orig && result.next <= s.length
         terminates? {
         let r: PosRes = parse_kv_map_to_text(s, vp, @mutable c.failures, true);
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2482,8 +2475,9 @@ machine parse_cycle_obj(
         ensures result.next >= orig && result.next <= s.length
         terminates? {
         let r: PosRes = parse_kv_map_to_text(s, vp, @mutable c.phases, false);
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2498,8 +2492,9 @@ machine parse_cycle_obj(
         ensures result.next >= orig && result.next <= s.length
         terminates? {
         let r: PosRes = parse_kv_map_to_text(s, vp, @mutable c.edit_steps, false);
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, orig, skip_ws(s, r.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2514,8 +2509,9 @@ machine parse_cycle_obj(
         ensures result.next >= orig && result.next <= s.length
         terminates? {
         let vr: PosRes = skip_json_value(s, vp, 0);
+        let ws_next: u64 = skip_ws(s, vr.next);
         transition vr.ok {
-            true -> after(s, orig, skip_ws(s, vr.next), c),
+            true -> after(s, orig, ws_next, c),
             false -> PosRes { ok: false, next: orig }
         }
     }
@@ -2529,17 +2525,11 @@ machine parse_cycle_obj(
         requires orig <= nxt && nxt <= s.length
         ensures result.next >= orig && result.next <= s.length
         terminates? {
-        transition nxt < s.length {
-            true ->
-                match s[nxt] == 44 {
-                    true -> pair(s, orig, nxt + 1, c),
-                    false ->
-                        match s[nxt] == 125 {
-                            true -> PosRes { ok: true, next: nxt + 1 },
-                            false -> PosRes { ok: false, next: orig }
-                        }
-                },
-            false -> PosRes { ok: false, next: orig }
+        transition {
+            (nxt < s.length) && (s[nxt] == 44) -> pair(s, orig, nxt + 1, c),
+            (nxt < s.length) && (s[nxt] == 125) -> PosRes { ok: true, next: nxt + 1 },
+            nxt < s.length -> PosRes { ok: false, next: orig },
+            _ -> PosRes { ok: false, next: orig }
         }
     }
 }
@@ -2650,13 +2640,11 @@ machine parse_report_header(
     reaches none
     terminates? {
     let p: u64 = skip_ws(s, 0);
-    transition p < s.length {
-        true ->
-            match s[p] == 123 {
-                true -> walk(s, skip_ws(s, p + 1), 0, false, false, 0),
-                false -> bad()
-            },
-        false -> bad()
+    let ws_next: u64 = match p < s.length { true -> skip_ws(s, p + 1), false -> s.length };
+    transition {
+        (p < s.length) && (s[p] == 123) -> walk(s, ws_next, 0, false, false, 0),
+        p < s.length -> bad(),
+        _ -> bad()
     }
 
     machine bad(
@@ -2682,19 +2670,16 @@ machine parse_report_header(
         requires p <= s.length && cp <= s.length
         ensures result.cycles_pos <= s.length
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 125 {
-                    true -> ReportHeader {
-                            ok: hc,
-                            nested_depth: nd,
-                            reboot: rb,
-                            has_cycles: hc,
-                            cycles_pos: cp
-                        },
-                    false -> pair(s, p, nd, rb, hc, cp)
-                },
-            false -> bad()
+        transition {
+            p < s.length && s[p] == 125 -> ReportHeader {
+                ok: hc,
+                nested_depth: nd,
+                reboot: rb,
+                has_cycles: hc,
+                cycles_pos: cp
+            },
+            p < s.length -> pair(s, p, nd, rb, hc, cp),
+            _ -> bad()
         }
     }
 
@@ -2721,18 +2706,13 @@ machine parse_report_header(
         kn: @[u8]
     ) -> u8
         terminates? {
-        transition |an|::slices_eq(kn, "nested_depth") {
-            true -> 1,
-            false ->
-                match |an|::slices_eq(kn, "reboot") {
-                    true -> 2,
-                    false ->
-                        match |an|::slices_eq(kn, "cycles") {
-                            true -> 3,
-                            false -> 0
-                        }
-                }
-        }
+        let res: u8 = match {
+            |an|::slices_eq(kn, "nested_depth") -> 1,
+            |an|::slices_eq(kn, "reboot") -> 2,
+            |an|::slices_eq(kn, "cycles") -> 3,
+            _ -> 0
+        };
+        res
     }
 
     machine col(
@@ -2748,8 +2728,10 @@ machine parse_report_header(
         requires ks <= ke && ke <= s.length && cpos < s.length && cp <= s.length
         ensures result.cycles_pos <= s.length
         terminates? {
+        let tag: u8 = classify(@s[ks..ke]);
+        let vp: u64 = skip_ws(s, cpos + 1);
         transition s[cpos] == 58 {
-            true -> dispatch(s, classify(@s[ks..ke]), skip_ws(s, cpos + 1), nd, rb, hc, cp),
+            true -> dispatch(s, tag, vp, nd, rb, hc, cp),
             false -> bad()
         }
     }
@@ -2785,8 +2767,9 @@ machine parse_report_header(
         ensures result.cycles_pos <= s.length
         terminates? {
         let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, skip_ws(s, r.next), r.value, rb, hc, cp),
+            true -> after(s, ws_next, r.value, rb, hc, cp),
             false -> bad()
         }
     }
@@ -2802,8 +2785,9 @@ machine parse_report_header(
         ensures result.cycles_pos <= s.length
         terminates? {
         let r: BoolRes = parse_json_bool(s, vp);
+        let ws_next: u64 = skip_ws(s, r.next);
         transition r.ok {
-            true -> after(s, skip_ws(s, r.next), nd, r.val, hc, cp),
+            true -> after(s, ws_next, nd, r.val, hc, cp),
             false -> bad()
         }
     }
@@ -2818,8 +2802,9 @@ machine parse_report_header(
         ensures result.cycles_pos <= s.length
         terminates? {
         let vr: PosRes = skip_json_value(s, vp, 0);
+        let ws_next: u64 = skip_ws(s, vr.next);
         transition vr.ok {
-            true -> after(s, skip_ws(s, vr.next), nd, rb, true, vp),
+            true -> after(s, ws_next, nd, rb, true, vp),
             false -> bad()
         }
     }
@@ -2836,8 +2821,9 @@ machine parse_report_header(
         ensures result.cycles_pos <= s.length
         terminates? {
         let vr: PosRes = skip_json_value(s, vp, 0);
+        let ws_next: u64 = skip_ws(s, vr.next);
         transition vr.ok {
-            true -> after(s, skip_ws(s, vr.next), nd, rb, hc, cp),
+            true -> after(s, ws_next, nd, rb, hc, cp),
             false -> bad()
         }
     }
@@ -2853,23 +2839,16 @@ machine parse_report_header(
         requires nxt <= s.length && cp <= s.length
         ensures result.cycles_pos <= s.length
         terminates? {
-        transition nxt < s.length {
-            true ->
-                match s[nxt] == 44 {
-                    true -> pair(s, nxt + 1, nd, rb, hc, cp),
-                    false ->
-                        match s[nxt] == 125 {
-                            true -> ReportHeader {
-                                    ok: hc,
-                                    nested_depth: nd,
-                                    reboot: rb,
-                                    has_cycles: hc,
-                                    cycles_pos: cp
-                                },
-                            false -> bad()
-                        }
-                },
-            false -> bad()
+        transition {
+            nxt < s.length && s[nxt] == 44 -> pair(s, nxt + 1, nd, rb, hc, cp),
+            nxt < s.length && s[nxt] == 125 -> ReportHeader {
+                ok: hc,
+                nested_depth: nd,
+                reboot: rb,
+                has_cycles: hc,
+                cycles_pos: cp
+            },
+            _ -> bad()
         }
     }
 }
@@ -2950,13 +2929,10 @@ public machine emit_report_from_bytes(
         requires p <= s.length
         reaches |proc_auth|::StandardOutput
         terminates? {
-        transition p < s.length {
-            true ->
-                match s[p] == 93 {
-                    true -> true,
-                    false -> one_cycle(s, p, c, tr)
-                },
-            false -> false
+        transition {
+            (p < s.length) && (s[p] == 93) -> true,
+            p < s.length -> one_cycle(s, p, c, tr),
+            _ -> false
         }
     }
 
@@ -2988,8 +2964,9 @@ public machine emit_report_from_bytes(
         terminates? {
         emit_cycle_line(c);
         record_trend(tr, c.seconds_cs);
+        let ws_next: u64 = skip_ws(s, nxt + 1);
         transition s[nxt] == 44 {
-            true -> walk_cycles(s, skip_ws(s, nxt + 1), c, tr),
+            true -> walk_cycles(s, ws_next, c, tr),
             false -> (s[nxt] == 93)
         }
     }
