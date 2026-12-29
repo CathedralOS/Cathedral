@@ -27,21 +27,23 @@ enters the bundled `allocation` package. The occupied image remains read-only.
 External views of firmware and devices carry backing without vacancy. The
 page tests reuse the [boot ownership policies](source/kernel/boot/policy/).
 
-On Omega `1274419d575` the [kernel smoke command](wiki/tools/boot/harness.md)
+On Omega `f2ee65b8cbc` the [kernel smoke command](wiki/tools/boot/harness.md)
 passes source proof checking, including the [interrupt installation](source/kernel/boot/uefi/lab/memory/install.omg)
 and the virtual reservation at 1 GiB. The literal address in the reservation
 lets the checker establish the provider's exact base requirement. The provider
 still issues the reservation and the source page retains its separate owner.
 
+The [nine returning trap and IRQ roots](source/kernel/boot/uefi/runtime/interrupts/traps.omg)
+and the timer inherit the core `InterruptEntry` requirement. Omega rejected
+a test substitution of `TrapHandler00::enter` for `TrapHandler06::enter`.
+With the original [38 callback bindings](source/kernel/boot/uefi/runtime/interrupts/registrar.omg),
 Psi publication stops at synchronization admission, machine 0, tag 152.
-The [38 callback bindings](source/kernel/boot/uefi/runtime/interrupts/registrar.omg)
-need a checked registration linking the installer to the selected registrar
-and the exact private slot in the interrupt table. The timer address occupies
-three fragments of its gate. Omega checks literal pointer coverage and rejects
-overlapping fields. It still needs to associate executed layout calls with
-their resolved slot applications and check the registrar's calling plan.
-The smoke run after merging Cathedral `a7e77ec6` stopped in `--emit-psi`
-before producing an EFI kernel or starting QEMU.
+The installer lacks a checked registrar and slot record. Build selects the
+registrar provider, but the Omega spec leaves open how to designate the
+timer gate among ten acknowledgement handlers. Once that is settled, Omega
+still needs to associate executed layout calls with their resolved slot
+applications and check the registrar's calling plan. The smoke run stopped
+in `--emit-psi` before producing an EFI kernel or starting QEMU.
 
 The merged tree passed formatting, source layout (957 Omega package edges),
 and the ELF and ABI boundary check. The allocation canary and timer wake test
