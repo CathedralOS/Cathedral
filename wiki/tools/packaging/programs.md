@@ -17,7 +17,7 @@ On Linux x86-64 use
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
-build/host/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/notes/native
+build/host/harness/cathedral_harness --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/notes/native
 ```
 
 The last required argument is a directory under `source/`, with forward

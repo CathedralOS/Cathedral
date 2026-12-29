@@ -13,7 +13,8 @@ use util.omg as u;
 public machine interactive(
     mode: @[u8]
 ) -> bool8
-    reaches none {
+    reaches none
+{
     |u|::bytes_eq(mode, "interactive") || |u|::starts_with(mode, "interactive-")
 }
 
@@ -31,8 +32,9 @@ public data App [copy] {
 public machine source(
     app: App
 ) -> @[u8]
-    reaches none {
-    match app {
+    reaches none
+{
+    transition app {
         App::Notes -> "distribution/applications/notes/native",
         App::Colors -> "distribution/applications/colors/native",
         App::Background -> "distribution/applications/background/native",
@@ -45,8 +47,9 @@ public machine source(
 machine filename(
     app: App
 ) -> @[u8]
-    reaches none {
-    match app {
+    reaches none
+{
+    transition app {
         App::Notes -> "build/apps/Notes.cxe",
         App::Colors -> "build/apps/Colors.cxe",
         App::Background -> "build/apps/Background.cxe",
@@ -59,8 +62,9 @@ machine filename(
 machine title(
     app: App
 ) -> @[u8]
-    reaches none {
-    match app {
+    reaches none
+{
+    transition app {
         App::Notes -> "NOTES",
         App::Colors -> "COLORS",
         App::Background -> "BACKGROUND",
@@ -74,7 +78,8 @@ public machine eligible(
     enabled: bool8,
     dir: @[u8]
 ) -> bool8
-    reaches none {
+    reaches none
+{
     enabled && (|u|::bytes_eq(dir, source(App::Notes)) || |u|::bytes_eq(dir, source(App::Colors)) || |u|::bytes_eq(dir, source(App::Chooser))
         || |u|::bytes_eq(dir, source(App::Files)) || |u|::bytes_eq(dir, source(App::Folio)) || |u|::bytes_eq(dir, source(App::Background)) || |u|::bytes_eq(
         dir,
@@ -90,7 +95,8 @@ public machine linked_path(
     dir: @[u8],
     dst: @mutable |u|::PathBuf
 ) -> bool8
-    reaches none {
+    reaches none
+{
     |u|::p_join4(repo, "build/omega-cxe", dir, "program.cxe", dst)
 }
 
@@ -104,14 +110,16 @@ public machine package<'a>(
 ) -> bool8
     blocks?
     terminates?
-    reaches |launch_auth|::ProgramLaunch {
+    reaches |launch_auth|::ProgramLaunch
+{
     let env: [@'a [u8]; 0] = [];
     let titled: [@'a [u8]; 5] = ["--cathedral", "--title", title, src, dst];
     let plain: [@'a [u8]; 3] = ["--cathedral", src, dst];
-    match title.length == 0 || |u|::bytes_eq(title, "-") {
+    let outcome: bool8 = match title.length == 0 || |u|::bytes_eq(title, "-") {
         true -> blocks? |u|::spawn_inherit_stderr(packager, @plain[..], repo, @env[..]) == 0,
         false -> blocks? |u|::spawn_inherit_stderr(packager, @titled[..], repo, @env[..]) == 0
-    }
+    };
+    outcome
 }
 
 // A Windows launch pins the exact packaged bytes. Hash the staging file
@@ -125,17 +133,19 @@ public machine publish(
 ) -> bool8
     blocks?
     terminates?
-    reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable linked: |u|::PathBuf;
     mutable pending: |u|::PathBuf;
     mutable output: |u|::PathBuf;
     let file: @[u8] = filename(app);
     let ok: bool8 = linked_path(repo, source(app), @mutable linked) && |u|::p_join(repo, file, @mutable output) && |u|::p_join(repo, file, @mutable pending)
         && |u|::p_append(@mutable pending, ".pending") && (blocks? package(repo, packager, |u|::pslice(@linked), |u|::pslice(@pending), title(app)));
-    transition ok {
+    let outcome: bool8 = match ok {
         true -> blocks? measure(|u|::pslice(@pending), |u|::pslice(@output), option),
         false -> false
-    }
+    };
+    outcome
 }
 
 machine measure(
@@ -145,11 +155,13 @@ machine measure(
 ) -> bool8
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-    transition |byte_obs|::no_nul(src) && |byte_obs|::no_nul(dst) {
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let outcome: bool8 = match |byte_obs|::no_nul(src) && |byte_obs|::no_nul(dst) {
         true -> blocks? checked(src, dst, option),
         false -> false
-    }
+    };
+    outcome
 
     machine checked(
         src: @[u8],
@@ -159,9 +171,10 @@ machine measure(
         requires |byte_obs|::no_nul(src) && |byte_obs|::no_nul(dst)
         blocks?
         terminates?
-        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         mutable file: [u8; 2097152];
-        transition blocks? |fs|::Filesystem::read_all(src as + |paths|::Path, @mutable file[..], 2097152) {
+        let outcome: bool8 = match blocks? |fs|::Filesystem::read_all(src as + |paths|::Path, @mutable file[..], 2097152) {
             |fs|::IoResult::Ok { count } ->
                 match count > 0 && count < 2097152 {
                     true -> {
@@ -174,7 +187,8 @@ machine measure(
                     false -> false
                 },
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -182,7 +196,8 @@ machine append_digest(
     option: @mutable |u|::PathBuf,
     digest: @[u8; 32]
 ) -> bool8
-    reaches none {
+    reaches none
+{
     mutable text: [u8; 64];
     encode(digest, @mutable text, 0);
     |u|::p_append(option, @text[..])
@@ -193,19 +208,20 @@ machine append_digest(
         i: u64
     )
         requires i <= 32
-        terminates by 32u64 - i {
-        transition i < 32 {
+        terminates by 32u64 - i
+    {
+        match i < 32 {
             true -> {
                 let digits: @[u8] = "0123456789abcdef";
                 let v: u64 = digest[i] as u64;
                 out[i * 2] = digits[(v >> 4) & 15];
                 out[i * 2 + 1] = digits[v & 15];
-                transition {
+                match {
                     _ -> encode(digest, out, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 

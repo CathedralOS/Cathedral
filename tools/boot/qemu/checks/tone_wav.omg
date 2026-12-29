@@ -43,7 +43,7 @@ machine observe(
         true -> a,
         false -> 0
     };
-    transition {
+    match {
         // Resampling can put one stereo sample at zero between opposite signs.
         a == 0 && b == 0 && s.sign != 0 && !s.crossing -> {
             s.crossing = true;
@@ -70,7 +70,7 @@ machine observe(
             s.sign = current;
             s.crossing = false;
         }
-    }
+    };
 }
 
 machine verdict(
@@ -78,11 +78,12 @@ machine verdict(
     declared_frames: u64,
     audible: bool8
 ) -> bool8 {
-    transition {
+    let outcome: bool8 = match {
         s.frames != declared_frames || s.frames < 4096 -> false,
         audible -> (s.tone_frames >= s.frames / 4),
         _ -> (s.longest < 16 && s.loud_frames <= s.frames / 100)
-    }
+    };
+    outcome
 }
 
 public machine self_test(
@@ -117,8 +118,9 @@ public machine self_test(
         i: u64
     )
         requires half > 0 && i <= 8192
-        terminates by 8192 - i {
-        transition i < 8192 {
+        terminates by 8192 - i
+    {
+        match i < 8192 {
             true -> {
                 let value: u64 = match i < active && i % half >= gap {
                     true ->
@@ -129,12 +131,12 @@ public machine self_test(
                     false -> 0
                 };
                 observe(s, value, value);
-                transition {
+                match {
                     _ -> generate(s, half, active, gap, i + 1)
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -146,10 +148,11 @@ machine read_exact(
     requires i <= buf.length
     reaches |fa|::FilesystemContentRead
     blocks?
-    terminates? {
+    terminates?
+{
     let remaining: u64 = buf.length - i;
     let end: u64 = buf.length;
-    transition i < end {
+    let outcome: bool8 = match i < end {
         true ->
             match blocks? |fs|::Filesystem::read($f, @mutable buf[i..end], remaining) {
                 |fs|::IoResult::Ok { count } ->
@@ -160,7 +163,8 @@ machine read_exact(
                 _ -> false
             },
         false -> true
-    }
+    };
+    outcome
 }
 
 machine pcm(
@@ -169,18 +173,19 @@ machine pcm(
     s: @mutable Pattern
 )
     requires i <= buf.length && buf.length <= 4096
-    terminates by buf.length - i {
-    transition i + 4 <= buf.length {
+    terminates by buf.length - i
+{
+    match i + 4 <= buf.length {
         true -> {
             let l: u64 = buf[i] as u64 | ((buf[i + 1] as u64) << 8);
             let r: u64 = buf[i + 2] as u64 | ((buf[i + 3] as u64) << 8);
             observe(s, l, r);
-            transition {
+            match {
                 _ -> pcm(buf, i + 4, s)
             }
         },
         false -> {}
-    }
+    };
 }
 
 public machine verify(
@@ -189,11 +194,13 @@ public machine verify(
 ) -> bool8
     blocks?
     terminates?
-    reaches |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite + |fa|::FilesystemNamespaceMutation + |fa|::FilesystemMetadataMutation {
-    transition |bytes|::no_nul(path) {
+    reaches |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite + |fa|::FilesystemNamespaceMutation + |fa|::FilesystemMetadataMutation
+{
+    let outcome: bool8 = match |bytes|::no_nul(path) {
         true -> blocks? open(path, audible),
         false -> false
-    }
+    };
+    outcome
 
     machine open(
         path: @[u8],
@@ -202,8 +209,9 @@ public machine verify(
         requires |bytes|::no_nul(path)
         blocks?
         terminates?
-        reaches |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite + |fa|::FilesystemNamespaceMutation + |fa|::FilesystemMetadataMutation {
-        transition blocks? |fs|::Filesystem::open(path as + |paths|::Path) {
+        reaches |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite + |fa|::FilesystemNamespaceMutation + |fa|::FilesystemMetadataMutation
+    {
+        let outcome: bool8 = match blocks? |fs|::Filesystem::open(path as + |paths|::Path) {
             |fs|::OpenResult::Ok { file } -> {
                 mutable header: [u8; 44];
                 let ok: bool8 = blocks? read_exact(@file, @mutable header[..], 0) && blocks? data (@file, @header, audible);
@@ -211,7 +219,8 @@ public machine verify(
                 ok
             },
             _ -> false
-        }
+        };
+        outcome
     }
 
     machine data(
@@ -221,20 +230,22 @@ public machine verify(
     ) -> bool8
         blocks?
         terminates?
-        reaches |fa|::FilesystemContentRead {
+        reaches |fa|::FilesystemContentRead
+    {
         let length: u64 = h[40] as u64 | ((h[41] as u64) << 8) | ((h[42] as u64) << 16) | ((h[43] as u64) << 24);
         let format: bool8 = |qmp|::bytes_eq(@h[0..4], "RIFF") && |qmp|::bytes_eq(@h[8..16], "WAVEfmt ") && h[16] == 16 && h[17] == 0 && h[18] == 0
             && h[19] == 0 && h[20] == 1 && h[21] == 0 && h[22] == 2 && h[23] == 0 && h[24] == 128 && h[25] == 187 && h[26] == 0 && h[27] == 0
             && h[32] == 4 && h[33] == 0 && h[34] == 16 && h[35] == 0 && |qmp|::bytes_eq(@h[36..40], "data");
         // Require actual captured frames in every phase, including muted ones.
-        transition format && length >= 16384 && length <= 16777216 && length % 4 == 0 {
+        let outcome: bool8 = match format && length >= 16384 && length <= 16777216 && length % 4 == 0 {
             true -> {
                 mutable pattern: Pattern;
                 mutable buf: [u8; 4096];
                 blocks? chunks(f, length, @mutable buf, @mutable pattern) && verdict(@pattern, length / 4, audible)
             },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine chunks(
@@ -245,13 +256,14 @@ public machine verify(
     ) -> bool8
         blocks?
         terminates?
-        reaches |fa|::FilesystemContentRead {
+        reaches |fa|::FilesystemContentRead
+    {
         let n: u64 = |qmp|::clamp_u64(left, 4096);
-        transition left == 0 {
+        let outcome: bool8 = match left == 0 {
             true -> true,
             false -> {
                 let ok: bool8 = blocks? read_exact(f, @mutable buf[0..n], 0);
-                transition ok {
+                match ok {
                     true -> {
                         pcm(@buf[0..n], 0, s);
                         blocks? chunks(f, left - n, buf, s)
@@ -259,6 +271,7 @@ public machine verify(
                     false -> false
                 }
             }
-        }
+        };
+        outcome
     }
 }

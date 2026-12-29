@@ -20,7 +20,7 @@ the default library.
 ```sh
 OMEGA_BIN="$(command -v omega)"
 "$OMEGA_BIN" build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
-h=build/host/harness/omega-program
+h=build/host/harness/cathedral_harness
 "$h" --self-test
 "$h" --source-layout "$PWD" "$OMEGA_BIN" linux_x86_64 "${OMEGA_LIB:--}"
 "$h" --self-test-all "$PWD" "$OMEGA_BIN" linux_x86_64 "${OMEGA_LIB:--}"

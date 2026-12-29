@@ -17,7 +17,7 @@ against the small firmware-return fixture:
 
 ```sh
 "$OMEGA_BIN" build --target linux_x86_64 --build-dir build/host/boot-harness-cli tools/hosted/boot/harness-cli/build.omg
-./build/host/boot-harness-cli/omega-program --run "$(pwd)" "$OMEGA_BIN" arrival 30000 build/boot-harness/arrival "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}"
+./build/host/boot-harness-cli/cathedral_boot_harness_cli --run "$(pwd)" "$OMEGA_BIN" arrival 30000 build/boot-harness/arrival "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}"
 ```
 
 Set `OVMF` to the firmware image when it lives outside the standard search
@@ -48,7 +48,7 @@ for each compatible firmware. Keep separate writable state. Preserve the ESP,
 assumptions for each boot. Run the comparison on those saved directories.
 
 ```sh
-./build/host/boot-harness-cli/omega-program --check-smoke-pair build/boot-harness/ovmf build/boot-harness/authored
+./build/host/boot-harness-cli/cathedral_boot_harness_cli --check-smoke-pair build/boot-harness/ovmf build/boot-harness/authored
 ```
 
 The command rejects identical joined image paths, checks the MZ prefix and
@@ -70,9 +70,9 @@ Build and run the standalone pure-Omega [harness-cli](../../../tools/hosted/boot
 
 ```sh
 "$OMEGA_BIN" build --target linux_x86_64 --build-dir build/host/boot-harness-cli tools/hosted/boot/harness-cli/build.omg
-./build/host/boot-harness-cli/omega-program --self-test
-./build/host/boot-harness-cli/omega-program --run "$(pwd)" "$OMEGA_BIN" build-only 30000 build/boot-harness/run - -
-./build/host/boot-harness-cli/omega-program --run "$(pwd)" "$OMEGA_BIN" smoke 30000 build/boot-harness/smoke qemu-system-x86_64 -
+./build/host/boot-harness-cli/cathedral_boot_harness_cli --self-test
+./build/host/boot-harness-cli/cathedral_boot_harness_cli --run "$(pwd)" "$OMEGA_BIN" build-only 30000 build/boot-harness/run - -
+./build/host/boot-harness-cli/cathedral_boot_harness_cli --run "$(pwd)" "$OMEGA_BIN" smoke 30000 build/boot-harness/smoke qemu-system-x86_64 -
 ```
 
 The timer installation requires two explicitly reviewed platform conditions.
@@ -231,7 +231,7 @@ share images or logs. No network device is attached and reboot is disabled.
 Host-only milestone and parser self-test:
 
 ```sh
-./build/host/boot-harness-cli/omega-program --self-test
+./build/host/boot-harness-cli/cathedral_boot_harness_cli --self-test
 ```
 
 ## Hosted boot policy checks
@@ -241,7 +241,7 @@ against the eight hosted fixtures:
 
 ```sh
 "$OMEGA_BIN" build --target linux_x86_64 --build-dir build/host/boot-harness-cli tools/hosted/boot/harness-cli/build.omg
-./build/host/boot-harness-cli/omega-program --run-policies "$OMEGA_BIN" "$(pwd)" linux_x86_64 build/boot-policy
+./build/host/boot-harness-cli/cathedral_boot_harness_cli --run-policies "$OMEGA_BIN" "$(pwd)" linux_x86_64 build/boot-policy
 ```
 
 The runner updates each fixture's local package lock, interprets the selected

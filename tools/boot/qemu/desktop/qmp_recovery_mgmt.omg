@@ -27,8 +27,9 @@ machine hex_digit_char(
     n: u64
 ) -> u8
     requires n < 16
-    reaches none {
-    match n < 10 {
+    reaches none
+{
+    transition n < 10 {
         true -> (48 + n) as u8,
         false -> (87 + n) as u8
     }
@@ -37,8 +38,9 @@ machine hex_digit_char(
 machine parse_hex_nibble(
     b: u8
 ) -> u64
-    reaches none {
-    match b >= 48 && b <= 57 {
+    reaches none
+{
+    let outcome: u64 = match b >= 48 && b <= 57 {
         true -> (b - 48) as u64,
         false ->
             match b >= 97 && b <= 102 {
@@ -49,7 +51,8 @@ machine parse_hex_nibble(
                         false -> 16
                     }
             }
-    }
+    };
+    outcome
 }
 
 machine write_hex64(
@@ -60,8 +63,9 @@ machine write_hex64(
 )
     requires off <= 17 && i <= 16
     reaches none
-    terminates by 16 - i {
-    transition i < 16 {
+    terminates by 16 - i
+{
+    match i < 16 {
         true -> {
             let shift: u64 = (15 - i) * 4;
             let nib: u64 = (val >> shift) & 15;
@@ -69,7 +73,7 @@ machine write_hex64(
             write_hex64(val, dst, off, i + 1)
         },
         false -> {}
-    }
+    };
 }
 
 data Hex64Res [copy] {
@@ -85,8 +89,9 @@ machine read_hex64(
 ) -> Hex64Res
     requires src.length >= 33 && off <= 17 && i <= 16
     reaches none
-    terminates by 16 - i {
-    transition i < 16 {
+    terminates by 16 - i
+{
+    let outcome: Hex64Res = match i < 16 {
         true -> {
             let nib: u64 = parse_hex_nibble(src[off + i]);
             match nib < 16 {
@@ -95,14 +100,16 @@ machine read_hex64(
             }
         },
         false -> Hex64Res { ok: true, val: acc }
-    }
+    };
+    outcome
 }
 
 public machine format_digest33(
     d: |qry|::RectDigest,
     dst: @mutable [u8; 33]
 )
-    reaches none {
+    reaches none
+{
     write_hex64(d.h1, dst, 0, 0);
     dst[16] = 58;
     write_hex64(d.h2, dst, 17, 0)
@@ -111,9 +118,10 @@ public machine format_digest33(
 public machine parse_digest33(
     src: @[u8]
 ) -> |qry|::RectDigest
-    reaches none {
+    reaches none
+{
     let bad: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
-    transition src.length == 33 && src[16] == 58 {
+    let outcome: |qry|::RectDigest = match src.length == 33 && src[16] == 58 {
         true -> {
             let r1: Hex64Res = read_hex64(src, 0, 0, 0);
             let r2: Hex64Res = read_hex64(src, 17, 0, 0);
@@ -123,7 +131,8 @@ public machine parse_digest33(
             }
         },
         false -> bad
-    }
+    };
+    outcome
 }
 
 machine write_digest_file(
@@ -132,11 +141,13 @@ machine write_digest_file(
 ) -> bool8
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-    transition d.ok && path.length > 0 && |byte_obs|::no_nul(path) {
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let outcome: bool8 = match d.ok && path.length > 0 && |byte_obs|::no_nul(path) {
         true -> blocks? do_write(path, d),
         false -> false
-    }
+    };
+    outcome
 
     machine do_write(
         p: @[u8],
@@ -145,18 +156,20 @@ machine write_digest_file(
         requires |byte_obs|::no_nul(p)
         blocks?
         terminates?
-        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         mutable buf: [u8; 33];
         format_digest33(d, @mutable buf);
         let op: |fs|::OpenResult = blocks? |fs|::Filesystem::create(p as + |paths|::Path);
-        transition op {
+        let outcome: bool8 = match op {
             |fs|::OpenResult::Ok { file } -> {
                 let ok_w: bool8 = blocks? write_all33(file, @buf[..], 0);
                 _ = blocks? |fs|::Filesystem::close(file);
                 ok_w
             },
             |fs|::OpenResult::Error { .. } -> false
-        }
+        };
+        outcome
     }
 
     machine write_all33(
@@ -167,10 +180,11 @@ machine write_digest_file(
         requires off <= data.length
         blocks?
         terminates?
-        reaches |fs_auth|::FilesystemContentWrite {
-        transition off < data.length {
+        reaches |fs_auth|::FilesystemContentWrite
+    {
+        let outcome: bool8 = match off < data.length {
             true ->
-                match blocks? |fs|::Filesystem::write(f, @data [off..data.length]) {
+                match blocks? |fs|::Filesystem::write(f, @data[off..data.length]) {
                     |fs|::IoResult::Ok { count } ->
                         match count > 0 && count <= data.length - off {
                             true -> blocks? write_all33(f, data, off + count),
@@ -179,7 +193,8 @@ machine write_digest_file(
                     |fs|::IoResult::Error { .. } -> false
                 },
             false -> true
-        }
+        };
+        outcome
     }
 }
 
@@ -188,12 +203,14 @@ machine read_digest_file(
 ) -> |qry|::RectDigest
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     let bad: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
-    transition path.length > 0 && |byte_obs|::no_nul(path) {
+    let outcome: |qry|::RectDigest = match path.length > 0 && |byte_obs|::no_nul(path) {
         true -> blocks? do_read(path),
         false -> bad
-    }
+    };
+    outcome
 
     machine do_read(
         p: @[u8]
@@ -201,10 +218,11 @@ machine read_digest_file(
         requires |byte_obs|::no_nul(p)
         blocks?
         terminates?
-        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let bad: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let op: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
-        transition op {
+        let outcome: |qry|::RectDigest = match op {
             |fs|::OpenResult::Ok { file } -> {
                 mutable buf: [u8; 33];
                 let ok_r: bool8 = blocks? |scn|::read_exact(file, @mutable buf[..], 33);
@@ -215,7 +233,8 @@ machine read_digest_file(
                 }
             },
             |fs|::OpenResult::Error { .. } -> bad
-        }
+        };
+        outcome
     }
 }
 
@@ -226,7 +245,8 @@ public machine verify_recovery_mgmt_panics(
     stripped: @[u8],
     kind: u8
 ) -> bool8
-    reaches none {
+    reaches none
+{
     transition stripped.length <= |qmp|::SERIAL_CAP {
         true -> scan(stripped, 0, kind, stripped.length),
         false -> false
@@ -239,19 +259,20 @@ public machine verify_recovery_mgmt_panics(
         fuel: u64
     ) -> bool8
         requires s.length <= |qmp|::SERIAL_CAP && pos <= s.length
-        terminates by fuel {
-        transition fuel > 0 && pos < s.length {
+        terminates by fuel
+    {
+        let outcome: bool8 = match fuel > 0 && pos < s.length {
             true -> {
                 let hit: u64 = |qmp|::find_bytes(s, pos, "Cathedral user panic:");
-                transition hit != |qmp|::NOT_FOUND && hit <= |qmp|::SERIAL_CAP && hit + 21 <= s.length {
+                match hit != |qmp|::NOT_FOUND && hit <= |qmp|::SERIAL_CAP && hit + 21 <= s.length {
                     true -> {
                         let l0_start: u64 = hit + 21;
                         let nl1: u64 = |qcs|::find_byte(s, l0_start, 10);
-                        transition nl1 != |qmp|::NOT_FOUND && nl1 < s.length {
+                        match nl1 != |qmp|::NOT_FOUND && nl1 < s.length {
                             true -> {
                                 let l1_start: u64 = nl1 + 1;
                                 let nl2: u64 = |qcs|::find_byte(s, l1_start, 10);
-                                transition nl2 != |qmp|::NOT_FOUND && nl2 <= s.length && nl2 >= l1_start {
+                                match nl2 != |qmp|::NOT_FOUND && nl2 <= s.length && nl2 >= l1_start {
                                     true -> {
                                         let l1_end: u64 = match nl2 > l1_start && s[nl2 - 1] == 13 {
                                             true -> nl2 - 1,
@@ -283,7 +304,8 @@ public machine verify_recovery_mgmt_panics(
                 }
             },
             false -> true
-        }
+        };
+        outcome
     }
 }
 
@@ -294,7 +316,8 @@ machine qmp_key_tap(
 ) -> bool8
     blocks?
     reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-    terminates? {
+    terminates?
+{
     blocks? |qs|::qmp_key(flow, qb, code, true, 80) && blocks? |qs|::qmp_key(flow, qb, code, false, 80)
 }
 
@@ -307,8 +330,9 @@ machine qmp_key_tap(
 machine pl_mode_id(
     mode: @[u8]
 ) -> u8
-    reaches none {
-    match |qmp|::bytes_eq(mode, "precommit") {
+    reaches none
+{
+    let outcome: u8 = match |qmp|::bytes_eq(mode, "precommit") {
         true -> 0,
         false ->
             match |qmp|::bytes_eq(mode, "postcommit") {
@@ -331,7 +355,8 @@ machine pl_mode_id(
                             }
                     }
             }
-    }
+    };
+    outcome
 }
 
 public machine run_provider_live_suite(
@@ -344,10 +369,11 @@ public machine run_provider_live_suite(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     let bar: u64 = |qcs|::find_byte(extra, 0, 124);
     let comma: u64 = |qcs|::find_byte(extra, 0, 44);
-    transition bar != |qmp|::NOT_FOUND && comma != |qmp|::NOT_FOUND && comma < bar && bar + 1 < extra.length {
+    let outcome: bool8 = match bar != |qmp|::NOT_FOUND && comma != |qmp|::NOT_FOUND && comma < bar && bar + 1 < extra.length {
         true -> {
             let mode: u8 = pl_mode_id(@extra[0..comma]);
             let boot: u64 = |qmp|::parse_u64(@extra[(comma + 1)..bar]);
@@ -357,7 +383,7 @@ public machine run_provider_live_suite(
             mutable dig_b: |qmp|::SmallBuf;
             let ok_p: bool8 = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_b) && |qs|::join_suite_path(out_dir, "display.png", @mutable png_b)
                 && |qs|::join_suite_path(out_dir, "saved_digest.txt", @mutable dig_b);
-            transition mode <= 5 && boot >= 1 && boot <= 2 && ok_p {
+            match mode <= 5 && boot >= 1 && boot <= 2 && ok_p {
                 true -> {
                     let ppm_s: @[u8] = @ppm_b.bytes[0..|qmp|::clamp_u64(ppm_b.len, 1024)];
                     let png_s: @[u8] = @png_b.bytes[0..|qmp|::clamp_u64(png_b.len, 1024)];
@@ -368,7 +394,8 @@ public machine run_provider_live_suite(
             }
         },
         false -> |qps|::fail_msg("invalid --run-provider-live-test extra (expected mode,boot|font.hex)")
-    }
+    };
+    outcome
 
     machine serial_ok(
         serial_s: @[u8],
@@ -376,17 +403,19 @@ public machine run_provider_live_suite(
     ) -> u64
         blocks?
         terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
         let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
         let bad: bool8 = |qmp|::contains (txt, "user panic:") || |qmp|::contains (txt, "CATHEDRAL_RS_PANIC") || |qmp|::contains (txt, "initial program stopped");
-        match bad {
+        let outcome: u64 = match bad {
             true -> {
                 _ = |qps|::fail_msg("unexpected panic or initial program stop in serial.log");
                 |qmp|::NOT_FOUND
             },
             false -> n
-        }
+        };
+        outcome
     }
 
     machine scan_live(
@@ -413,10 +442,11 @@ public machine run_provider_live_suite(
         requires offset_y <= 64
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let bad: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let n: u64 = blocks? serial_ok(serial_s, sbuf);
-        transition n != |qmp|::NOT_FOUND && blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+        let outcome: |qry|::RectDigest = match n != |qmp|::NOT_FOUND && blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
             true -> {
                 let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
                 let ok_ser: bool8 = match ser_sub.length == 0 {
@@ -474,7 +504,7 @@ public machine run_provider_live_suite(
                         },
                     false -> false
                 };
-                transition done {
+                match done {
                     true -> {
                         blocks? |qcs|::dump_ppm_to_png(ppm_s, png_s);
                         d
@@ -515,7 +545,8 @@ public machine run_provider_live_suite(
                 }
             },
             false -> bad
-        }
+        };
+        outcome
     }
 
     machine cancel_close(
@@ -532,7 +563,8 @@ public machine run_provider_live_suite(
         requires offset_y <= 64
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let s1: |qry|::RectDigest = match blocks? |qcs|::qmp_click_paced(flow, qb, 1002, 18, 80, 100) {
             true ->
@@ -611,7 +643,8 @@ public machine run_provider_live_suite(
         requires mode <= 5 && offset_y <= 64 && attempt >= 1 && attempt <= attempts && attempts <= 4
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let armed: |qry|::RectDigest = blocks? scan_live(
             flow,
@@ -659,7 +692,7 @@ public machine run_provider_live_suite(
                 ),
             false -> zero
         };
-        transition failed_ack.ok {
+        let outcome: |qry|::RectDigest = match failed_ack.ok {
             true ->
                 match mode == 3 {
                     true -> {
@@ -850,7 +883,8 @@ public machine run_provider_live_suite(
                         }
                 },
             false -> zero
-        }
+        };
+        outcome
     }
 
     machine scan_right_sibling(
@@ -865,13 +899,14 @@ public machine run_provider_live_suite(
         requires offset_y <= 64
         blocks?
         terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let bad: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
-        match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+        let outcome: |qry|::RectDigest = match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
             true -> {
                 let d: |qry|::RectDigest = blocks? |qry|::ppm_rect_digest(ppm_s, 528, 28 + offset_y, 240, 48, 234, 241, 254);
                 let ready: bool8 = d.ok && d.has_rgb;
-                transition ready && has_prev && |qry|::digest_eq(d, prev_d) {
+                match ready && has_prev && |qry|::digest_eq(d, prev_d) {
                     true -> d,
                     false ->
                         match |qs|::duration_ms(|time|::elapsed_since(start)) < 15000 {
@@ -887,7 +922,8 @@ public machine run_provider_live_suite(
                 }
             },
             false -> bad
-        }
+        };
+        outcome
     }
 
     machine drive(
@@ -905,7 +941,8 @@ public machine run_provider_live_suite(
         requires mode <= 5 && boot >= 1 && boot <= 2
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let nested: bool8 = mode == 4 || mode == 5;
         let offset_y: u64 = match mode == 5 {
             true -> 64,
@@ -1067,7 +1104,7 @@ public machine run_provider_live_suite(
                 ),
             false -> zero
         };
-        transition initial.ok {
+        let outcome: bool8 = match initial.ok {
             true ->
                 match boot == 2 {
                     true -> {
@@ -1501,7 +1538,7 @@ public machine run_provider_live_suite(
                                 },
                             false -> zero
                         };
-                        transition expected.ok {
+                        match expected.ok {
                             true -> {
                                 let nf: u64 = blocks? serial_ok(serial_s, sbuf);
                                 let tf: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(nf, |qmp|::SERIAL_CAP)];
@@ -1523,7 +1560,8 @@ public machine run_provider_live_suite(
                     }
                 },
             false -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -1536,8 +1574,9 @@ public machine run_provider_live_suite(
 machine lr_mode_id(
     mode: @[u8]
 ) -> u8
-    reaches none {
-    match |qmp|::bytes_eq(mode, "recover") {
+    reaches none
+{
+    let outcome: u8 = match |qmp|::bytes_eq(mode, "recover") {
         true -> 0,
         false ->
             match |qmp|::bytes_eq(mode, "clean") {
@@ -1564,7 +1603,8 @@ machine lr_mode_id(
                             }
                     }
             }
-    }
+    };
+    outcome
 }
 
 public machine run_launcher_recovery_suite(
@@ -1577,10 +1617,11 @@ public machine run_launcher_recovery_suite(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     let bar: u64 = |qcs|::find_byte(extra, 0, 124);
     let comma: u64 = |qcs|::find_byte(extra, 0, 44);
-    transition bar != |qmp|::NOT_FOUND && comma != |qmp|::NOT_FOUND && comma < bar && bar + 1 < extra.length {
+    let outcome: bool8 = match bar != |qmp|::NOT_FOUND && comma != |qmp|::NOT_FOUND && comma < bar && bar + 1 < extra.length {
         true -> {
             let mode: u8 = lr_mode_id(@extra[0..comma]);
             let boot: u64 = |qmp|::parse_u64(@extra[(comma + 1)..bar]);
@@ -1593,7 +1634,7 @@ public machine run_launcher_recovery_suite(
             let ok_p: bool8 = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_b) && |qs|::join_suite_path(out_dir, "display.png", @mutable png_b)
                 && |qs|::join_suite_path(out_dir, "saved_digest.txt", @mutable dig_b) && |qs|::join_suite_path(out_dir, "fallback-1.png", @mutable fb1_b)
                 && |qs|::join_suite_path(out_dir, "fallback-2.png", @mutable fb2_b);
-            transition mode <= 6 && boot >= 1 && boot <= 2 && ok_p {
+            match mode <= 6 && boot >= 1 && boot <= 2 && ok_p {
                 true -> {
                     let ppm_s: @[u8] = @ppm_b.bytes[0..|qmp|::clamp_u64(ppm_b.len, 1024)];
                     let png_s: @[u8] = @png_b.bytes[0..|qmp|::clamp_u64(png_b.len, 1024)];
@@ -1630,7 +1671,8 @@ public machine run_launcher_recovery_suite(
             }
         },
         false -> |qps|::fail_msg("invalid --run-launcher-recovery-test extra (expected mode,boot|font.hex)")
-    }
+    };
+    outcome
 
     machine serial_ok(
         serial_s: @[u8],
@@ -1638,20 +1680,22 @@ public machine run_launcher_recovery_suite(
     ) -> u64
         blocks?
         terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, true);
         let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
         let bad: bool8 = |qmp|::contains (txt, "CATHEDRAL_RS_PANIC") || |qmp|::contains (txt, "initial program stopped") || |qmp|::contains (
             txt,
             "storage offline"
         ) || |qmp|::contains (txt, "launcher-recovery-refused") || !verify_recovery_mgmt_panics(txt, 1);
-        match bad {
+        let outcome: u64 = match bad {
             true -> {
                 _ = |qps|::fail_msg("unexpected panic or refused launcher recovery in serial.log");
                 |qmp|::NOT_FOUND
             },
             false -> n
-        }
+        };
+        outcome
     }
 
     machine scan_lr(
@@ -1681,10 +1725,11 @@ public machine run_launcher_recovery_suite(
         requires margin <= 100
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let bad: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let n: u64 = blocks? serial_ok(serial_s, sbuf);
-        transition n != |qmp|::NOT_FOUND && blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+        let outcome: |qry|::RectDigest = match n != |qmp|::NOT_FOUND && blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
             true -> {
                 let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
                 let ok_s1: bool8 = match s1.length == 0 {
@@ -1754,7 +1799,7 @@ public machine run_launcher_recovery_suite(
                         },
                     false -> false
                 };
-                transition done {
+                match done {
                     true -> {
                         blocks? |qcs|::dump_ppm_to_png(ppm_s, png_s);
                         d
@@ -1798,7 +1843,8 @@ public machine run_launcher_recovery_suite(
                 }
             },
             false -> bad
-        }
+        };
+        outcome
     }
 
     machine open_settings(
@@ -1815,7 +1861,8 @@ public machine run_launcher_recovery_suite(
         requires margin <= 100 && bar >= 64 && bar <= 200
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         mutable ob: |qmp|::SmallBuf;
         |qprov|::fmt_text_op(260, 768 - margin - bar + 10, "BAR HEIGHT", @mutable ob) && blocks? |qcs|::qmp_click_paced(
@@ -1862,7 +1909,8 @@ public machine run_launcher_recovery_suite(
         requires margin <= 100 && bar >= 64 && bar <= 200 && row <= 2
         blocks?
         terminates?
-        reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let dx: u64 = match right {
             true -> 120,
             false -> 40
@@ -1881,7 +1929,8 @@ public machine run_launcher_recovery_suite(
     ) -> bool8
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let s0: |qry|::RectDigest = blocks? scan_lr(
             flow,
@@ -1907,7 +1956,7 @@ public machine run_launcher_recovery_suite(
             sbuf,
             |time|::instant_now()
         );
-        transition s0.ok {
+        let outcome: bool8 = match s0.ok {
             true -> {
                 blocks? |time_host|::TimeHost::sleep(3000);
                 let n0: u64 = blocks? serial_ok(serial_s, sbuf);
@@ -1928,7 +1977,8 @@ public machine run_launcher_recovery_suite(
                 }
             },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine startup_retry(
@@ -1944,7 +1994,8 @@ public machine run_launcher_recovery_suite(
         requires attempt >= 1 && attempt <= 2
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let ok1: bool8 = blocks? |qcs|::qmp_click_paced(flow, qb, 512, 736, 70, 100) && (blocks? scan_lr(
             flow,
@@ -1970,7 +2021,7 @@ public machine run_launcher_recovery_suite(
             sbuf,
             |time|::instant_now()
         )).ok;
-        match ok1 {
+        let outcome: bool8 = match ok1 {
             true -> {
                 blocks? |time_host|::TimeHost::sleep(2000);
                 let n: u64 = blocks? serial_ok(serial_s, sbuf);
@@ -1981,7 +2032,8 @@ public machine run_launcher_recovery_suite(
                 }
             },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine finish_tail(
@@ -2001,7 +2053,8 @@ public machine run_launcher_recovery_suite(
         requires margin <= 100
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let d2: |qry|::RectDigest = match blocks? |qcs|::qmp_click_paced(flow, qb, margin + 200, margin + 130, 70, 100) && blocks? qmp_key_tap(flow, qb, "y") {
             true ->
@@ -2116,7 +2169,7 @@ public machine run_launcher_recovery_suite(
             sbuf,
             |time|::instant_now()
         )).ok;
-        transition ok_close_dlg {
+        let outcome: bool8 = match ok_close_dlg {
             true -> {
                 let n1: u64 = blocks? serial_ok(serial_s, sbuf);
                 let t1: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n1, |qmp|::SERIAL_CAP)];
@@ -2160,7 +2213,8 @@ public machine run_launcher_recovery_suite(
                 }
             },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine drive_recover_phase(
@@ -2178,7 +2232,8 @@ public machine run_launcher_recovery_suite(
     ) -> bool8
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let resized: bool8 = blocks? open_settings(flow, qb, serial_s, ppm_s, png_s, font_s, 24, 96, sbuf) && blocks? click_action(flow, qb, 24, 96, 0, true)
             && blocks? click_action(flow, qb, 24, 96, 1, false) && blocks? click_action(flow, qb, 24, 96, 2, false) && (blocks? scan_lr(
@@ -2389,7 +2444,7 @@ public machine run_launcher_recovery_suite(
             sbuf,
             |time|::instant_now()
         )).ok;
-        match att2 {
+        transition att2 {
             true -> blocks? finish_tail(flow, qb, serial_s, ppm_s, png_s, dig_s, font_s, 8, 3, true, d2, sbuf),
             false -> false
         }
@@ -2412,9 +2467,10 @@ public machine run_launcher_recovery_suite(
         requires mode <= 6 && boot >= 1 && boot <= 2
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
-        transition blocks? |qcs|::qmp_click_paced(flow, qb, 436, 384, 70, 100) {
+        let outcome: bool8 = match blocks? |qcs|::qmp_click_paced(flow, qb, 436, 384, 70, 100) {
             true ->
                 match mode == 2 {
                     true -> blocks? drive_startup(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf),
@@ -2479,7 +2535,7 @@ public machine run_launcher_recovery_suite(
                                 ),
                             false -> zero
                         };
-                        transition initial.ok && blocks? |qcs|::qmp_click_paced(flow, qb, 208, 138, 70, 100) {
+                        match initial.ok && blocks? |qcs|::qmp_click_paced(flow, qb, 208, 138, 70, 100) {
                             true ->
                                 match boot == 2 {
                                     true -> {
@@ -2681,7 +2737,7 @@ public machine run_launcher_recovery_suite(
                                             },
                                             false -> false
                                         };
-                                        transition nl_ok {
+                                        match nl_ok {
                                             true ->
                                                 match mode == 0 {
                                                     true ->
@@ -2793,7 +2849,8 @@ public machine run_launcher_recovery_suite(
                     }
                 },
             false -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -2805,8 +2862,9 @@ public machine run_launcher_recovery_suite(
 machine mg_mode_id(
     mode: @[u8]
 ) -> u8
-    reaches none {
-    match |qmp|::bytes_eq(mode, "original") {
+    reaches none
+{
+    let outcome: u8 = match |qmp|::bytes_eq(mode, "original") {
         true -> 0,
         false ->
             match |qmp|::bytes_eq(mode, "recovered") {
@@ -2817,7 +2875,8 @@ machine mg_mode_id(
                         false -> 99
                     }
             }
-    }
+    };
+    outcome
 }
 
 public machine run_management_suite(
@@ -2830,10 +2889,11 @@ public machine run_management_suite(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+{
     let bar: u64 = |qcs|::find_byte(extra, 0, 124);
     let comma: u64 = |qcs|::find_byte(extra, 0, 44);
-    transition bar != |qmp|::NOT_FOUND && comma != |qmp|::NOT_FOUND && comma < bar && bar + 1 < extra.length {
+    let outcome: bool8 = match bar != |qmp|::NOT_FOUND && comma != |qmp|::NOT_FOUND && comma < bar && bar + 1 < extra.length {
         true -> {
             let mode: u8 = mg_mode_id(@extra[0..comma]);
             let boot: u64 = |qmp|::parse_u64(@extra[(comma + 1)..bar]);
@@ -2844,7 +2904,7 @@ public machine run_management_suite(
             mutable conf_b: |qmp|::SmallBuf;
             let ok_p: bool8 = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_b) && |qs|::join_suite_path(out_dir, "display.png", @mutable png_b)
                 && |qs|::join_suite_path(out_dir, "saved_digest.txt", @mutable dig_b) && |qs|::join_suite_path(out_dir, "confirmation.png", @mutable conf_b);
-            transition mode <= 2 && boot >= 1 && boot <= 2 && ok_p {
+            match mode <= 2 && boot >= 1 && boot <= 2 && ok_p {
                 true -> {
                     let ppm_s: @[u8] = @ppm_b.bytes[0..|qmp|::clamp_u64(ppm_b.len, 1024)];
                     let png_s: @[u8] = @png_b.bytes[0..|qmp|::clamp_u64(png_b.len, 1024)];
@@ -2879,7 +2939,8 @@ public machine run_management_suite(
             }
         },
         false -> |qps|::fail_msg("invalid --run-management-test extra (expected mode,boot|font.hex)")
-    }
+    };
+    outcome
 
     machine serial_ok(
         serial_s: @[u8],
@@ -2888,7 +2949,8 @@ public machine run_management_suite(
     ) -> u64
         blocks?
         terminates?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
         let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, true);
         let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
         let pk: u8 = match recover {
@@ -2899,13 +2961,14 @@ public machine run_management_suite(
             txt,
             "storage offline"
         ) || !verify_recovery_mgmt_panics(txt, pk);
-        match bad {
+        let outcome: u64 = match bad {
             true -> {
                 _ = |qps|::fail_msg("unexpected panic or storage offline in management_test");
                 |qmp|::NOT_FOUND
             },
             false -> n
-        }
+        };
+        outcome
     }
 
     machine scan_mg(
@@ -2934,10 +2997,11 @@ public machine run_management_suite(
     ) -> |qry|::RectDigest
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let bad: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let n: u64 = blocks? serial_ok(serial_s, recover, sbuf);
-        transition n != |qmp|::NOT_FOUND && blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+        let outcome: |qry|::RectDigest = match n != |qmp|::NOT_FOUND && blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
             true -> {
                 let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
                 let ok_s1: bool8 = match s1.length == 0 {
@@ -2981,7 +3045,7 @@ public machine run_management_suite(
                         },
                     false -> false
                 };
-                transition done {
+                match done {
                     true -> {
                         blocks? |qcs|::dump_ppm_to_png(ppm_s, png_s);
                         d
@@ -3025,7 +3089,8 @@ public machine run_management_suite(
                 }
             },
             false -> bad
-        }
+        };
+        outcome
     }
 
     machine trigger_warning(
@@ -3040,7 +3105,8 @@ public machine run_management_suite(
     ) -> bool8
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         blocks? |qcs|::qmp_click_paced(flow, qb, 256, 720, 70, 100) && (blocks? scan_mg(
             flow,
@@ -3104,16 +3170,17 @@ public machine run_management_suite(
     ) -> u8
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let n: u64 = blocks? serial_ok(serial_s, recover, sbuf);
-        transition n != |qmp|::NOT_FOUND && blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+        let outcome: u8 = match n != |qmp|::NOT_FOUND && blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
             true -> {
                 let is_blue: bool8 = blocks? |qcs|::check_single_op(ppm_s, "-", "px:13,18,315ca8");
                 let is_amber: bool8 = match is_blue {
                     true -> false,
                     false -> blocks? |qcs|::check_single_op(ppm_s, "-", "px:13,18,d18b35")
                 };
-                transition is_blue || is_amber {
+                match is_blue || is_amber {
                     true -> {
                         blocks? |qcs|::dump_ppm_to_png(ppm_s, png_s);
                         match is_blue {
@@ -3136,7 +3203,8 @@ public machine run_management_suite(
                 }
             },
             false -> 0
-        }
+        };
+        outcome
     }
 
     machine drive(
@@ -3155,7 +3223,8 @@ public machine run_management_suite(
         requires mode <= 2 && boot >= 1 && boot <= 2
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    {
         let recover: bool8 = mode == 1 || mode == 2;
         let zero: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let open_ok: bool8 = blocks? |qcs|::qmp_click_paced(flow, qb, 436, 384, 70, 100) && (blocks? scan_mg(
@@ -3210,7 +3279,7 @@ public machine run_management_suite(
                 ),
             false -> zero
         };
-        transition initial.ok {
+        let outcome: bool8 = match initial.ok {
             true ->
                 match boot == 2 {
                     true -> {
@@ -3301,7 +3370,7 @@ public machine run_management_suite(
                                 ),
                             false -> zero
                         };
-                        transition draft.ok {
+                        match draft.ok {
                             true ->
                                 match mode == 2 {
                                     true ->
@@ -3711,7 +3780,7 @@ public machine run_management_suite(
                                             sbuf,
                                             |time|::instant_now()
                                         )).ok && blocks? |qcs|::qmp_click_paced(flow, qb, 390, 720, 70, 100);
-                                        transition stop_ok {
+                                        match stop_ok {
                                             true -> {
                                                 let before_c: u8 = blocks? scan_colors_hdr(
                                                     flow,
@@ -3723,7 +3792,7 @@ public machine run_management_suite(
                                                     sbuf,
                                                     |time|::instant_now()
                                                 );
-                                                transition before_c == 1 || before_c == 2 {
+                                                match before_c == 1 || before_c == 2 {
                                                     true -> {
                                                         let want_op: @[u8] = match before_c == 1 {
                                                             true -> "px:13,18,d18b35",
@@ -3767,7 +3836,8 @@ public machine run_management_suite(
                     }
                 },
             false -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -3775,7 +3845,8 @@ public machine run_management_suite(
 
 public machine recovery_mgmt_self_test(
 ) -> bool8
-    reaches none {
+    reaches none
+{
     let d_in: |qry|::RectDigest = |qry|::RectDigest {
         ok: true,
         h1: 1234567890123456789,

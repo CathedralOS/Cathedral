@@ -48,7 +48,7 @@ installed on Linux x86-64, run
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
-build/host/harness/omega-program --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/files/native
+build/host/harness/cathedral_harness --build-cxe "$PWD" "$(command -v omega)" linux_x86_64 distribution/applications/files/native
 omega build --target linux_x86_64 --build-dir build/files-view-check source/distribution/applications/files/check/build.omg
 build/files-view-check/omega-program
 ```

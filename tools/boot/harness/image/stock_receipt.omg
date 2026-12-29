@@ -19,17 +19,19 @@ public machine load(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     receipt.prior.len = 0;
     let ready: bool8 = |u|::p_set(@mutable receipt.path, disk) && |u|::p_append(@mutable receipt.path, ".stock");
     let path: @[u8] = |u|::pslice(@receipt.path);
-    transition {
+    let outcome: bool8 = match {
         !ready -> (false),
         !reuse -> (true),
         (blocks? |u|::is_regular_file(path)) && (blocks? |u|::read_file_out(path, @mutable receipt.prior)) && receipt.prior.len < |u|::OUT_CAP && complete(|u|::oslice(@receipt.prior)) ->
             (true),
         _ -> fail("Saved desktop needs its matching .stock receipt. Restore the pair or move the saved disk aside for a fresh install.")
-    }
+    };
+    outcome
 }
 
 // The installer ends a successful report with the cold verification result.
@@ -47,11 +49,13 @@ machine complete(
         i: u64
     ) -> bool8
         requires i <= log.length
-        terminates by i {
-        transition {
+        terminates by i
+    {
+        let outcome: bool8 = match {
             i > 0 && log[i - 1] != 10 -> last_line(log, i - 1),
             _ -> |u|::starts_with(@log[i..log.length], "VERIFIED: ")
-        }
+        };
+        outcome
     }
 }
 
@@ -60,7 +64,8 @@ public machine previous(
     path: @[u8],
     dst: @mutable |u|::OutBuf
 ) -> bool8
-    reaches none {
+    reaches none
+{
     scan(log, path, dst, 0, log.length)
 
     machine scan(
@@ -71,15 +76,17 @@ public machine previous(
         fuel: u64
     ) -> bool8
         requires i <= log.length
-        terminates by fuel {
+        terminates by fuel
+    {
         let end: u64 = |u|::find_byte(log, i, 10);
         let line: @[u8] = @log[i..end];
-        transition {
+        let outcome: bool8 = match {
             end == log.length -> |u|::o_append(dst, "-\n"),
             selected(line, path) && end >= 64 -> (|u|::o_append(dst, @log[end - 64..end]) && |u|::o_append(dst, "\n")),
             end < log.length && fuel > 0 -> scan(log, path, dst, end + 1, fuel - 1),
             _ -> (false)
-        }
+        };
+        outcome
     }
 
     machine selected(
@@ -87,17 +94,19 @@ public machine previous(
         path: @[u8]
     ) -> bool8 {
         let tag: @[u8] = "STOCK_SELECTED ";
-        transition line.length >= tag.length && line.length - tag.length >= 65 {
+        let outcome: bool8 = match line.length >= tag.length && line.length - tag.length >= 65 {
             true -> (|u|::starts_with(line, tag) && line[line.length - 65] == 32 && |u|::bytes_eq(@line[tag.length..line.length - 65], path)),
             _ -> (false)
-        }
+        };
+        outcome
     }
 }
 
 machine fail(
     message: @[u8]
 ) -> bool8
-    reaches |proc_auth|::StandardError {
+    reaches |proc_auth|::StandardError
+{
     _ = |u|::fail(message);
     false
 }
@@ -110,12 +119,13 @@ public machine install<'a>(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     let env: [@'a [u8]; 0] = [];
     let av: [@'a [u8]; 2] = ["install", at_arg];
     mutable report: |u|::OutBuf;
     let rc: i32 = blocks? |u|::capture_with_diagnostics(vcli, @av[..], repo, @env[..], @mutable report);
-    transition {
+    let outcome: bool8 = match {
         rc != 0 -> fail("Installation failed. Previous stock receipt retained."),
         report.len >= |u|::OUT_CAP -> fail("Disk published but installer report too large to save."),
         !complete(|u|::oslice(@report)) -> fail("Disk published without a complete verification report. Previous receipt retained."),
@@ -124,7 +134,8 @@ public machine install<'a>(
             |u|::info("Activation on next launch. Offline install, no live notification targets.");
             (blocks? |u|::write_file(|u|::pslice(@receipt.path), |u|::oslice(@report))) || fail("Disk published but stock receipt write failed.")
         }
-    }
+    };
+    outcome
 }
 
 public machine self_test(

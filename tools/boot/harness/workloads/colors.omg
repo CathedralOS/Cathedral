@@ -14,7 +14,7 @@ data Trace {
 machine stage(
     i: u64
 ) -> @[u8] {
-    match i {
+    transition i {
         0 -> "open",
         1 -> "toggle",
         2 -> "reopen",
@@ -25,7 +25,7 @@ machine stage(
 machine expected(
     i: u64
 ) -> @[u8] {
-    match i {
+    transition i {
         0 -> "d18b35",
         1 -> "315ca8",
         2 -> "315ca8",
@@ -37,13 +37,14 @@ machine write_observed(
     t: @Trace,
     i: u64
 )
-    reaches |proc_auth|::StandardError {
-    transition {
+    reaches |proc_auth|::StandardError
+{
+    match {
         i < t.count && i < 3 -> |stderr|::ErrorConsole::write(@t.rgb[i][..]),
         t.invalid -> |stderr|::ErrorConsole::write("invalid"),
         i == 3 -> |stderr|::ErrorConsole::write("end"),
         _ -> |stderr|::ErrorConsole::write("missing")
-    }
+    };
 }
 
 machine record(
@@ -52,13 +53,13 @@ machine record(
     prefix: @[u8]
 ) -> bool8 {
     let tag: @[u8] = stage(t.count);
-    transition t.count < 3 && prefix.length <= line.length && |u|::starts_with(line, prefix) {
+    let outcome: bool8 = match t.count < 3 && prefix.length <= line.length && |u|::starts_with(line, prefix) {
         true -> {
             let rest: @[u8] = @line[prefix.length..line.length];
             match rest.length >= 7 && tag.length == rest.length - 7 && |u|::starts_with(rest, tag) && rest[tag.length] == 32 {
                 true -> {
                     let color: @[u8] = @rest[(rest.length - 6)..rest.length];
-                    transition read_hex(color, @mutable t.rgb[t.count], 0) {
+                    match read_hex(color, @mutable t.rgb[t.count], 0) {
                         true -> {
                             t.count = t.count + 1;
                             true
@@ -70,7 +71,8 @@ machine record(
             }
         },
         false -> false
-    }
+    };
+    outcome
 
     machine read_hex(
         src: @[u8],
@@ -78,8 +80,9 @@ machine record(
         i: u64
     ) -> bool8
         requires src.length == 6 && i <= 6
-        terminates by 6 - i {
-        transition i < 6 {
+        terminates by 6 - i
+    {
+        let outcome: bool8 = match i < 6 {
             true -> {
                 let b: u8 = src[i];
                 dst[i] = b;
@@ -89,7 +92,8 @@ machine record(
                 }
             },
             false -> true
-        }
+        };
+        outcome
     }
 }
 
@@ -108,8 +112,9 @@ machine scan(
         fuel: u64
     )
         requires start <= log.length
-        terminates by fuel {
-        transition start < log.length && fuel > 0 {
+        terminates by fuel
+    {
+        match start < log.length && fuel > 0 {
             true -> {
                 let end: u64 = |u|::find_byte(log, start, 10);
                 let stop: u64 = match end > start && log[end - 1] == 13 {
@@ -117,7 +122,7 @@ machine scan(
                     false -> end
                 };
                 let line: @[u8] = @log[start..stop];
-                transition {
+                match {
                     (|u|::starts_with(line, "COLORS_HOST") || |u|::starts_with(line, "COLORS_GUEST")) && (end == log.length || !record(t, line, prefix)) -> {
                         t.invalid = true;
                     },
@@ -126,7 +131,7 @@ machine scan(
                 }
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -136,26 +141,29 @@ machine first_difference(
     i: u64
 ) -> u64
     requires i <= 3
-    terminates by 3 - i {
-    transition {
+    terminates by 3 - i
+{
+    let outcome: u64 = match {
         i == 3 && !host.invalid && !guest.invalid -> 4,
         i < 3 && i < host.count && i < guest.count && |u|::bytes_eq(@host.rgb[i][..], expected(i)) && |u|::bytes_eq(@guest.rgb[i][..], @host.rgb[i][..]) ->
             first_difference(host, guest, i + 1),
         _ -> i
-    }
+    };
+    outcome
 }
 
 machine compare(
     a: @[u8],
     b: @[u8]
 ) -> i32
-    reaches |proc_auth|::StandardError + |proc_auth|::StandardOutput {
+    reaches |proc_auth|::StandardError + |proc_auth|::StandardOutput
+{
     mutable host: Trace;
     mutable guest: Trace;
     scan(a, "COLORS_HOST ", @mutable host);
     scan(b, "COLORS_GUEST ", @mutable guest);
     let i: u64 = first_difference(@host, @guest, 0);
-    transition i == 4 {
+    let outcome: i32 = match i == 4 {
         true -> {
             |u|::info("Colors traces match at open, toggle and reopen");
             0
@@ -171,26 +179,29 @@ machine compare(
             |stderr|::ErrorConsole::write_line(expected(i));
             1
         }
-    }
+    };
+    outcome
 }
 
 public machine dispatch(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable a: |u|::PathBuf;
     mutable b: |u|::PathBuf;
     mutable extra: |u|::PathBuf;
     mutable host: |u|::OutBuf;
     mutable guest: |u|::OutBuf;
-    transition {
+    let outcome: i32 = match {
         |u|::read_arg(2, @mutable a) != 1 || |u|::read_arg(3, @mutable b) != 1 || |u|::read_arg(4, @mutable extra) != 0 ->
             |u|::fail("usage: --compare-colors <host-log> <guest-log>"),
         !(blocks? |u|::read_file_out(|u|::pslice(@a), @mutable host)) || host.len >= |u|::OUT_CAP -> |u|::fail("Colors host log unreadable or too large"),
         !(blocks? |u|::read_file_out(|u|::pslice(@b), @mutable guest)) || guest.len >= |u|::OUT_CAP -> |u|::fail("Colors guest log unreadable or too large"),
         _ -> compare(|u|::oslice(@host), |u|::oslice(@guest))
-    }
+    };
+    outcome
 }
 
 public machine self_test(

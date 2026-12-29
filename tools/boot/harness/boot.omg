@@ -38,8 +38,9 @@ public machine cmd_boot(
 ) -> i32
     blocks?
     terminates?
-    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-    transition {
+    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let outcome: i32 = match {
         !|modes|::is_valid_boot_mode(mode) || |modes|::window_accelerator(mode, target).length == 0 ->
             |u|::fail("boot: unsupported mode or host. Hardware acceleration requires windows_x86_64 or linux_x86_64."),
         |u|::bytes_eq(compiler, "reuse-preview") -> {
@@ -71,7 +72,8 @@ public machine cmd_boot(
             }
         },
         _ -> blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root, llvm_dir)
-    }
+    };
+    outcome
 }
 
 machine run_boot(
@@ -88,7 +90,8 @@ machine run_boot(
 ) -> i32
     blocks?
     terminates?
-    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable ok_bin: |u|::PathBuf;
     mutable qr_bin: |u|::PathBuf;
     mutable efi_bin: |u|::PathBuf;
@@ -103,14 +106,14 @@ machine run_boot(
         @mutable qr_bin
     ));
     |timing|::elapsed("boot host_tools_ms=", tools_start);
-    transition ok_tools {
+    let outcome: i32 = match ok_tools {
         true -> {
             |u|::info("Preparing the UEFI kernel (the first build can take several minutes)");
             let kernel_start: |time|::Instant = |time|::instant_now();
             let ok_efi: bool8 = blocks? |kernel_image|::ensure(repo, compiler, target, lib_root, |u|::pslice(@ok_bin), @mutable efi_bin);
             |timing|::elapsed("boot kernel_image_ms=", kernel_start);
             let ok_out: bool8 = |u|::p_join3(repo, "build/boot-harness-rs", mode, @mutable out_dir);
-            transition ok_efi && ok_out {
+            match ok_efi && ok_out {
                 true ->
                     blocks? stage_esp_and_profile(
                         repo,
@@ -131,7 +134,8 @@ machine run_boot(
             }
         },
         false -> |u|::fail("boot: failed to build omega-kernel or qemu-runner")
-    }
+    };
+    outcome
 }
 
 machine resolve_profile_path<'a>(
@@ -145,9 +149,10 @@ machine resolve_profile_path<'a>(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     let pressure: bool8 = |u|::bytes_eq(mode, "matrix-desktop-pressure-test");
-    transition |u|::bytes_eq(mode, "omega-desktop") || pressure {
+    let outcome: bool8 = match |u|::bytes_eq(mode, "omega-desktop") || pressure {
         true -> {
             mutable dc_bin: |u|::PathBuf;
             mutable base_p: |u|::PathBuf;
@@ -166,13 +171,14 @@ machine resolve_profile_path<'a>(
                 },
                 dst
             ) && (blocks? |u|::ensure_dir(out_dir));
-            transition ok_p {
+            match ok_p {
                 true -> blocks? run_dc(repo, pressure, |u|::pslice(@dc_bin), |u|::pslice(@base_p), @dst.bytes[0..|u|::clamp_u64(dst.len, |u|::PATH_CAP)]),
                 false -> false
             }
         },
         false -> |u|::p_join(repo, |modes|::profile_rel_for_mode(mode), dst)
-    }
+    };
+    outcome
 
     machine run_dc<'b>(
         repo: @[u8],
@@ -183,10 +189,11 @@ machine resolve_profile_path<'a>(
     ) -> bool8
         blocks?
         terminates?
-        reaches |launch_auth|::ProgramLaunch {
+        reaches |launch_auth|::ProgramLaunch
+    {
         let env: [@'b [u8]; 0] = [];
         let av: [@'b [u8]; 2] = [src_p, dst_p];
-        transition pressure {
+        let outcome: bool8 = match pressure {
             true -> {
                 let args: [@'b [u8]; 4] = ["--apply-pressure", "matrix-desktop", src_p, dst_p];
                 blocks? |u|::spawn_inherit(dc_bin, @args[..], repo, @env[..]) == 0
@@ -194,7 +201,8 @@ machine resolve_profile_path<'a>(
             false -> {
                 blocks? |u|::spawn_inherit(dc_bin, @av[..], repo, @env[..]) == 0
             }
-        }
+        };
+        outcome
     }
 }
 
@@ -215,7 +223,8 @@ machine stage_esp_and_profile<'a>(
 ) -> i32
     blocks?
     terminates?
-    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     let env: [@'a [u8]; 0] = [];
     let stage_start: |time|::Instant = |time|::instant_now();
     let is_smoke: bool8 = |u|::bytes_eq(mode, "smoke");
@@ -232,7 +241,7 @@ machine stage_esp_and_profile<'a>(
         true -> blocks? |u|::spawn_capture(qr_bin, @av_st[..], repo, @env[..], @mutable cap),
         false -> -1
     };
-    transition rc_st == 0 {
+    let outcome: i32 = match rc_st == 0 {
         true -> {
             |u|::info("EFI image staged");
             mutable staged: |bnd|::StageResult;
@@ -265,9 +274,9 @@ machine stage_esp_and_profile<'a>(
                 }
             };
             |timing|::elapsed("boot esp_and_profile_ms=", stage_start);
-            transition ok_stage {
+            match ok_stage {
                 true -> {
-                    transition |u|::bytes_eq(mode, "build-only") || |u|::bytes_eq(mode, "chat-build") {
+                    match |u|::bytes_eq(mode, "build-only") || |u|::bytes_eq(mode, "chat-build") {
                         true -> 0,
                         false ->
                             blocks? resolve_and_run(
@@ -291,7 +300,8 @@ machine stage_esp_and_profile<'a>(
             }
         },
         false -> |u|::fail("boot: qemu-runner --stage-esp failed")
-    }
+    };
+    outcome
 }
 
 machine resolve_and_run<'a>(
@@ -311,12 +321,13 @@ machine resolve_and_run<'a>(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     let env: [@'a [u8]; 0] = [];
     let av_ov: [@'a [u8]; 6] = ["--resolve-ovmf", out_dir, qemu_exe, ovmf_path, "-", "-"];
     mutable cap: |u|::OutBuf;
     let rc_ov: i32 = blocks? |u|::spawn_capture(qr_bin, @av_ov[..], repo, @env[..], @mutable cap);
-    transition rc_ov == 0 {
+    let outcome: i32 = match rc_ov == 0 {
         true -> {
             mutable oa: |qemu|::OvmfArgs;
             |qemu|::parse_lines_4(|u|::oslice(@cap), @mutable oa);
@@ -328,7 +339,7 @@ machine resolve_and_run<'a>(
                     true
                 }
             };
-            transition (oa.count == 2 || oa.count == 4) && ok_da {
+            match (oa.count == 2 || oa.count == 4) && ok_da {
                 true ->
                     blocks? dispatch_qemu(
                         repo,
@@ -350,7 +361,8 @@ machine resolve_and_run<'a>(
             }
         },
         false -> |u|::fail("boot: failed to resolve OVMF firmware")
-    }
+    };
+    outcome
 }
 
 machine dispatch_qemu(
@@ -372,10 +384,11 @@ machine dispatch_qemu(
     requires oa.count == 2 || oa.count == 4
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-    transition {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let outcome: i32 = match {
         |u|::bytes_eq(mode, "network-pair") -> {
-            transition blocks? |peer|::start(repo, compiler, target, lib_root) {
+            match blocks? |peer|::start(repo, compiler, target, lib_root) {
                 |peer|::Started::Ready { process } -> {
                     let rc: i32 = blocks? |protocol|::run_protocol_mode(
                         repo,
@@ -578,12 +591,14 @@ machine dispatch_qemu(
         |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") || |u|::bytes_eq(mode, "desktop-audio") ->
             blocks? |desktop|::run_qmp_suite(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
         _ -> blocks? |desktop|::dispatch_desktop(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, lib_root, out_dir, oa, staged, disk_arg)
-    }
+    };
+    outcome
 }
 
 public machine self_test(
 ) -> bool8
-    reaches none {
+    reaches none
+{
     mutable darg: |u|::PathBuf;
     let ok_d: bool8 = |qemu|::format_disk_drive_arg("/tmp/a,b/preview-refresh.raw", true, @mutable darg) && |u|::bytes_eq(
         |u|::pslice(@darg),

@@ -26,11 +26,13 @@ machine write_bytes_file(
 ) -> bool8
     blocks?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
-    transition |byte_obs|::no_nul(path) {
+    terminates?
+{
+    let outcome: bool8 = match |byte_obs|::no_nul(path) {
         true -> blocks? do_open(path, data),
         false -> false
-    }
+    };
+    outcome
 
     machine do_open(
         path: @[u8],
@@ -39,9 +41,10 @@ machine write_bytes_file(
         requires |byte_obs|::no_nul(path)
         blocks?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::create(path as + |paths|::Path);
-        transition opened {
+        let outcome: bool8 = match opened {
             |fs|::OpenResult::Ok { file } -> {
                 let ok_w: bool8 = blocks? write_all(@file, data, 0);
                 let cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
@@ -51,7 +54,8 @@ machine write_bytes_file(
                 }
             },
             |fs|::OpenResult::Error { .. } -> false
-        }
+        };
+        outcome
     }
 
     machine write_all(
@@ -62,10 +66,11 @@ machine write_bytes_file(
         requires off <= data.length
         blocks?
         reaches |fs_auth|::FilesystemContentWrite
-        terminates? {
-        transition off < data.length {
+        terminates?
+    {
+        let outcome: bool8 = match off < data.length {
             true -> {
-                let res: |fs|::IoResult = blocks? |fs|::Filesystem::write($file, @data [off..data.length]);
+                let res: |fs|::IoResult = blocks? |fs|::Filesystem::write($file, @data[off..data.length]);
                 match res {
                     |fs|::IoResult::Ok { count } ->
                         match count > 0 && count <= data.length - off {
@@ -76,7 +81,8 @@ machine write_bytes_file(
                 }
             },
             false -> true
-        }
+        };
+        outcome
     }
 }
 
@@ -87,9 +93,10 @@ public machine read_serial_stripped(
 ) -> u64
     blocks?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    terminates?
+{
     dst.len = 0;
-    transition |byte_obs|::no_nul(path) {
+    let outcome: u64 = match |byte_obs|::no_nul(path) {
         true -> {
             let ok_r: bool8 = blocks? do_open(path, dst);
             match ok_r {
@@ -104,7 +111,8 @@ public machine read_serial_stripped(
             }
         },
         false -> 0
-    }
+    };
+    outcome
 
     machine do_open(
         path: @[u8],
@@ -113,9 +121,10 @@ public machine read_serial_stripped(
         requires |byte_obs|::no_nul(path)
         blocks?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
-        transition opened {
+        let outcome: bool8 = match opened {
             |fs|::OpenResult::Ok { file } -> {
                 let total: u64 = blocks? read_loop(@file, dst, 0);
                 dst.len = total;
@@ -126,7 +135,8 @@ public machine read_serial_stripped(
                 }
             },
             |fs|::OpenResult::Error { .. } -> false
-        }
+        };
+        outcome
     }
 
     machine read_loop(
@@ -137,8 +147,9 @@ public machine read_serial_stripped(
         requires off <= |qmp|::SERIAL_CAP
         blocks?
         reaches |fs_auth|::FilesystemContentRead
-        terminates? {
-        transition off < |qmp|::SERIAL_CAP {
+        terminates?
+    {
+        let outcome: u64 = match off < |qmp|::SERIAL_CAP {
             true -> {
                 let res: |fs|::IoResult = blocks? |fs|::Filesystem::read($file, @mutable dst.bytes[off..|qmp|::SERIAL_CAP], |qmp|::SERIAL_CAP - off);
                 match res {
@@ -151,7 +162,8 @@ public machine read_serial_stripped(
                 }
             },
             false -> off
-        }
+        };
+        outcome
     }
 }
 
@@ -164,7 +176,8 @@ machine serial_contains_after(
 ) -> bool8
     blocks?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    terminates?
+{
     let n: u64 = blocks? read_serial_stripped(serial_path, sbuf, strip_prefix);
     let cl: u64 = |qmp|::clamp_u64(n, |qmp|::SERIAL_CAP);
     transition offset <= cl {
@@ -184,7 +197,8 @@ machine wait_serial_marker(
 ) -> bool8
     blocks?
     reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |time_host|::TimeHost
-    terminates? {
+    terminates?
+{
     let started: |time|::Instant = |time|::instant_now();
     blocks? poll(serial_path, marker, offset, timeout_ms, poll_ms, strip_prefix, sbuf, started)
 
@@ -200,12 +214,13 @@ machine wait_serial_marker(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |time_host|::TimeHost
-        terminates? {
-        transition blocks? serial_contains_after(serial_path, marker, offset, strip_prefix, sbuf) {
+        terminates?
+    {
+        let outcome: bool8 = match blocks? serial_contains_after(serial_path, marker, offset, strip_prefix, sbuf) {
             true -> true,
             false -> {
                 let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
-                transition elapsed >= timeout_ms {
+                match elapsed >= timeout_ms {
                     true -> {
                         |stderr|::ErrorConsole::write("Missing serial evidence: ");
                         |stderr|::ErrorConsole::write_line(marker);
@@ -217,14 +232,16 @@ machine wait_serial_marker(
                     }
                 }
             }
-        }
+        };
+        outcome
     }
 }
 
 public machine fail_msg(
     msg: @[u8]
 ) -> bool8
-    reaches |proc_auth|::StandardError {
+    reaches |proc_auth|::StandardError
+{
     |stderr|::ErrorConsole::write_line(msg);
     false
 }
@@ -237,7 +254,8 @@ public machine tap_key(
 ) -> bool8
     blocks?
     reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-    terminates? {
+    terminates?
+{
     blocks? |qs|::qmp_key(flow, qb, qcode, true, delay_ms) && blocks? |qs|::qmp_key(flow, qb, qcode, false, delay_ms)
 }
 
@@ -247,13 +265,15 @@ machine check_single_pixel(
 ) -> bool8
     blocks?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    terminates?
+{
     mutable q: |qry|::QueryList;
     |qry|::query_init(@mutable q);
-    transition |qry|::query_push_op(@mutable q, op) {
+    let outcome: bool8 = match |qry|::query_push_op(@mutable q, op) {
         true -> blocks? |qry|::cmd_check_ppm(ppm_s, "-", "-", @q) == 0,
         false -> false
-    }
+    };
+    outcome
 }
 
 // Format seconds from milliseconds as `<whole>.<mmm>` into `out`.
@@ -261,7 +281,8 @@ public machine buf_append_ms_as_sec(
     dst: @mutable |qmp|::SmallBuf,
     ms: u64
 ) -> bool8
-    reaches none {
+    reaches none
+{
     let whole: u64 = ms / 1000;
     let frac: u64 = ms % 1000;
     let d0: u8 = (48 + (frac / 100)) as u8;
@@ -275,7 +296,8 @@ public machine format_latency_json(
     vis_ms: u64,
     out: @mutable |qmp|::SmallBuf
 ) -> bool8
-    reaches none {
+    reaches none
+{
     out.len = 0;
     |qmp|::buf_append(out, "{\n  \"reports\": 120,\n  \"send_seconds\": ") && buf_append_ms_as_sec(out, send_ms) && |qmp|::buf_append(
         out,
@@ -295,7 +317,8 @@ public machine run_pointer_suite(
 ) -> bool8
     blocks?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-    terminates? {
+    terminates?
+{
     let init_n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
     let has_probe: bool8 = |qmp|::contains (@sbuf.bytes[0..init_n], "hardware spoof wrong owner unearned capture bounds and stale lease passed");
     transition has_probe {
@@ -313,11 +336,12 @@ public machine run_pointer_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         mutable ppm_p: |qmp|::SmallBuf;
         mutable png_p: |qmp|::SmallBuf;
         let ok_p: bool8 = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_p) && |qs|::join_suite_path(out_dir, "display.png", @mutable png_p);
-        transition ok_p {
+        let outcome: bool8 = match ok_p {
             true -> {
                 let ppm_s: @[u8] = @ppm_p.bytes[0..|qmp|::clamp_u64(ppm_p.len, 1024)];
                 let png_s: @[u8] = @png_p.bytes[0..|qmp|::clamp_u64(png_p.len, 1024)];
@@ -347,7 +371,8 @@ public machine run_pointer_suite(
                 }
             },
             false -> fail_msg("Pointer output path too long")
-        }
+        };
+        outcome
     }
 
     machine p_wait(
@@ -358,7 +383,8 @@ public machine run_pointer_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         blocks? wait_serial_marker(serial_path, marker, offset, 12000, 20, false, sbuf)
     }
 
@@ -371,7 +397,8 @@ public machine run_pointer_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let ok0: bool8 = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 50, 40, 100);
         let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
         let ok1: bool8 = ok0 && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 200, 100) && blocks? p_wait(
@@ -394,7 +421,7 @@ public machine run_pointer_suite(
             o3,
             sbuf
         );
-        transition ok3 {
+        let outcome: bool8 = match ok3 {
             true ->
                 match blocks? serial_contains_after(serial_path, "app=2 id=0", o3, false, sbuf) {
                     true -> fail_msg("Captured drag leaked to the overlapped app"),
@@ -406,7 +433,8 @@ public machine run_pointer_suite(
                     }
                 },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine phase_overlap_and_fault(
@@ -418,7 +446,8 @@ public machine run_pointer_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
         let ok1: bool8 = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 280, 200, 100) && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0) && blocks? p_wait(
             serial_path,
@@ -426,7 +455,7 @@ public machine run_pointer_suite(
             o1,
             sbuf
         );
-        transition ok1 {
+        let outcome: bool8 = match ok1 {
             true ->
                 match blocks? serial_contains_after(serial_path, "app=1 id=0 kind=2", o1, false, sbuf) {
                     true -> fail_msg("Overlap press reached the covered app"),
@@ -471,7 +500,8 @@ public machine run_pointer_suite(
                     }
                 },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine phase_source_and_flood(
@@ -484,7 +514,8 @@ public machine run_pointer_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let ok0: bool8 = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 200, 100);
         let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
         let ok1: bool8 = ok0 && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0) && blocks? p_wait(
@@ -498,7 +529,7 @@ public machine run_pointer_suite(
             o1,
             sbuf
         ) && blocks? |qs|::qmp_btn(flow, qb, "left", false, 0) && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 121, 200, 100);
-        transition ok1 {
+        let outcome: bool8 = match ok1 {
             true -> {
                 blocks? |time_host|::TimeHost::sleep(100);
                 let o2: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
@@ -539,7 +570,8 @@ public machine run_pointer_suite(
                 }
             },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine flood_poll(
@@ -553,17 +585,18 @@ public machine run_pointer_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
-        transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+        terminates?
+    {
+        let outcome: bool8 = match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
             true -> {
-                transition blocks? serial_contains_after(serial_path, "Cathedral pointer: app 1 recovered", offset, false, sbuf) {
+                match blocks? serial_contains_after(serial_path, "Cathedral pointer: app 1 recovered", offset, false, sbuf) {
                     true -> fail_msg("Cursor flood probe ran after recovery; no live-flood evidence"),
                     false -> {
-                        transition blocks? check_single_pixel(ppm_s, "px:280,200,ffffff") {
+                        match blocks? check_single_pixel(ppm_s, "px:280,200,ffffff") {
                             true -> true,
                             false -> {
                                 let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
-                                transition elapsed >= 2000 {
+                                match elapsed >= 2000 {
                                     true -> fail_msg("Root cursor stopped progressing during client flood"),
                                     false -> {
                                         blocks? |time_host|::TimeHost::sleep(50);
@@ -576,7 +609,8 @@ public machine run_pointer_suite(
                 }
             },
             false -> fail_msg("Screendump failed during cursor flood check")
-        }
+        };
+        outcome
     }
 }
 
@@ -593,7 +627,8 @@ public machine run_session_suite(
 ) -> bool8
     blocks?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-    terminates? {
+    terminates?
+{
     let init_n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
     let has_press: bool8 = |qmp|::contains (@sbuf.bytes[0..init_n], "Cathedral pressure: active");
     let interactive_startup: bool8 = |qmp|::contains (@sbuf.bytes[0..init_n], "interactive startup; destructive probes disabled");
@@ -601,19 +636,20 @@ public machine run_session_suite(
         @sbuf.bytes[0..init_n],
         "real child scope clipping wrong-owner stale hosting and attenuated focus denials passed"
     );
-    transition has_press == pressure {
+    let outcome: bool8 = match has_press == pressure {
         true -> {
             let ok_init: bool8 = match interactive_startup {
                 true -> true,
                 false -> has_startup
             };
-            transition ok_init {
+            match ok_init {
                 true -> blocks? run_all(flow, qb, serial_path, out_dir, font_path, pressure, sbuf),
                 false -> fail_msg("Session startup evidence missing")
             }
         },
         false -> fail_msg("Session pressure workload does not match the requested mode")
-    }
+    };
+    outcome
 
     machine s_wait(
         serial_path: @[u8],
@@ -623,7 +659,8 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         blocks? wait_serial_marker(serial_path, marker, offset, 25000, 25, true, sbuf)
     }
 
@@ -641,7 +678,8 @@ public machine run_session_suite(
         requires x < 1024 && y < 768
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let ok0: bool8 = blocks? |qs|::qmp_move_to(flow, qb, pos, false, x, y, 100);
         let off: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
         ok0 && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0) && blocks? s_wait(serial_path, m_down, off, sbuf) && blocks? |qs|::qmp_btn(
@@ -664,7 +702,8 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let off: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
         blocks? tap_key(flow, qb, qcode, 40) && blocks? s_wait(serial_path, m_down, off, sbuf) && blocks? s_wait(serial_path, m_up, off, sbuf)
     }
@@ -686,7 +725,8 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let started: |time|::Instant = |time|::instant_now();
         blocks? poll(flow, qb, ppm_s, font_path, png_s, vals, sels, m0, phys, synth, press_s, status, focus, started)
 
@@ -708,8 +748,9 @@ public machine run_session_suite(
         ) -> bool8
             blocks?
             reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-            terminates? {
-            transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+            terminates?
+        {
+            let outcome: bool8 = match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
                 true -> {
                     let rc: i32 = blocks? |scn|::cmd_verify_session_scene(
                         ppm_s,
@@ -726,11 +767,11 @@ public machine run_session_suite(
                         status,
                         focus
                     );
-                    transition rc == 0 {
+                    match rc == 0 {
                         true -> true,
                         false -> {
                             let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
-                            transition elapsed >= 3000 {
+                            match elapsed >= 3000 {
                                 true -> fail_msg("Session scanout mismatch (timed out)"),
                                 false -> {
                                     blocks? |time_host|::TimeHost::sleep(25);
@@ -741,7 +782,8 @@ public machine run_session_suite(
                     }
                 },
                 false -> fail_msg("Session screendump failed")
-            }
+            };
+            outcome
         }
     }
 
@@ -756,13 +798,14 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         mutable ppm_p: |qmp|::SmallBuf;
         mutable png_p: |qmp|::SmallBuf;
         mutable lat_p: |qmp|::SmallBuf;
         let ok_p: bool8 = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_p) && |qs|::join_suite_path(out_dir, "display.png", @mutable png_p)
             && |qs|::join_suite_path(out_dir, "latency.json", @mutable lat_p);
-        transition ok_p {
+        let outcome: bool8 = match ok_p {
             true -> {
                 let ppm_s: @[u8] = @ppm_p.bytes[0..|qmp|::clamp_u64(ppm_p.len, 1024)];
                 let png_s: @[u8] = @png_p.bytes[0..|qmp|::clamp_u64(png_p.len, 1024)];
@@ -805,7 +848,8 @@ public machine run_session_suite(
                 }
             },
             false -> fail_msg("Session output path too long")
-        }
+        };
+        outcome
     }
 
     machine phase_1_focus_and_child(
@@ -821,7 +865,8 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let ok0: bool8 = blocks? s_snap(flow, qb, ppm_s, font_path, png_s, "0,0,0", "0,0,0", "-", "40,40", "424,184", press_s, "READY", "NONE")
             && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 50, 40, 100) && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 90, 170, 100);
         let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
@@ -831,7 +876,7 @@ public machine run_session_suite(
             "ret",
             40
         );
-        transition ok1 {
+        let outcome: bool8 = match ok1 {
             true -> {
                 blocks? |time_host|::TimeHost::sleep(150);
                 match blocks? serial_contains_after(serial_path, " key a=", o1, true, sbuf) {
@@ -883,7 +928,8 @@ public machine run_session_suite(
                 }
             },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine phase_2_compositor_recovery(
@@ -899,12 +945,13 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let ok0: bool8 = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 280, 100);
         let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
         let ok1: bool8 = ok0 && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0) && blocks? s_wait(serial_path, "app=1 pointer a=0 b=1 value=2", o1, sbuf)
             && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 440, 280, 100);
-        transition ok1 {
+        let outcome: bool8 = match ok1 {
             true -> {
                 blocks? |time_host|::TimeHost::sleep(100);
                 let o2: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
@@ -1003,7 +1050,8 @@ public machine run_session_suite(
                 }
             },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine phase_3_host_and_source(
@@ -1019,7 +1067,8 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
         let ok1: bool8 = blocks? tap_key(flow, qb, "f6", 40) && blocks? s_wait(serial_path, "host loss hid child and revoked descendant input", o1, sbuf)
             && blocks? s_wait(serial_path, "host replaced; child process and value preserved", o1, sbuf) && blocks? s_snap(
@@ -1086,10 +1135,11 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
-        transition rem > 0 {
+        terminates?
+    {
+        let outcome: bool8 = match rem > 0 {
             true -> {
-                transition blocks? |qs|::qmp_cmd_ok(
+                match blocks? |qs|::qmp_cmd_ok(
                         flow,
                         qb,
                         "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"rel\",\"data\":{\"axis\":\"x\",\"value\":1}}]}}\n"
@@ -1102,7 +1152,8 @@ public machine run_session_suite(
                 }
             },
             false -> true
-        }
+        };
+        outcome
     }
 
     machine drag_wait_cursor(
@@ -1113,14 +1164,15 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
-        transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+        terminates?
+    {
+        let outcome: bool8 = match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
             true -> {
-                transition blocks? check_single_pixel(ppm_s, "px:240,280,ffffff") {
+                match blocks? check_single_pixel(ppm_s, "px:240,280,ffffff") {
                     true -> true,
                     false -> {
                         let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(sent));
-                        transition elapsed > 1000 {
+                        match elapsed > 1000 {
                             true -> fail_msg("Sustained drag lost motion or cursor lag exceeded one second"),
                             false -> {
                                 blocks? |time_host|::TimeHost::sleep(10);
@@ -1131,7 +1183,8 @@ public machine run_session_suite(
                 }
             },
             false -> fail_msg("Screendump failed during sustained drag")
-        }
+        };
+        outcome
     }
 
     machine phase_4_drag_and_finish(
@@ -1149,11 +1202,12 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let ok0: bool8 = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 280, 100);
         let off: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
         let ok1: bool8 = ok0 && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0) && blocks? s_wait(serial_path, "app=1 pointer a=0 b=1 value=2", off, sbuf);
-        transition ok1 {
+        let outcome: bool8 = match ok1 {
             true -> {
                 let start: |time|::Instant = |time|::instant_now();
                 let ok_d: bool8 = blocks? drag_send_120(flow, qb, 120) && blocks? |qs|::qmp_btn(flow, qb, "left", false, 0);
@@ -1216,7 +1270,8 @@ public machine run_session_suite(
                 }
             },
             false -> false
-        }
+        };
+        outcome
     }
 
     machine check_pressure_and_panics(
@@ -1226,7 +1281,8 @@ public machine run_session_suite(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         let ok_p: bool8 = match pressure {
             true -> {
                 let ok_m: bool8 = blocks? s_wait(serial_path, "Cathedral pressure: page/object limits and IPC backpressure verified", 0, sbuf)
@@ -1249,7 +1305,7 @@ public machine run_session_suite(
             },
             false -> true
         };
-        transition ok_p {
+        let outcome: bool8 = match ok_p {
             true -> {
                 let n: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
                 let cl: u64 = |qmp|::clamp_u64(n, |qmp|::SERIAL_CAP);
@@ -1264,13 +1320,15 @@ public machine run_session_suite(
                 }
             },
             false -> false
-        }
+        };
+        outcome
     }
 }
 
 public machine pointer_session_self_test(
 ) -> bool8
-    reaches none {
+    reaches none
+{
     mutable b: |qmp|::SmallBuf;
     let ok1: bool8 = format_latency_json(1234, 56, @mutable b) && |qmp|::bytes_eq(
         @b.bytes[0..|qmp|::clamp_u64(b.len, 1024)],

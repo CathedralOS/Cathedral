@@ -181,7 +181,7 @@ For a fresh full OS boot on Linux, run the following commands.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
-build/host/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-fresh-stage 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
+build/host/harness/cathedral_harness --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-fresh-stage 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
 (cd build/boot-harness-rs/interactive-fresh-stage && xargs -0 qemu-system-x86_64 < qemu.args)
 ```
 

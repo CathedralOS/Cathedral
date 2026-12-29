@@ -10,8 +10,9 @@ use util.omg as u;
 machine project(
     name: @[u8]
 ) -> @[u8]
-    reaches none {
-    match {
+    reaches none
+{
+    let outcome: @[u8] = match {
         |u|::bytes_eq(name, "kernel-arch") -> "source/kernel/arch",
         |u|::bytes_eq(name, "hardware-facts") -> "source/platform/drivers/facts",
         |u|::bytes_eq(name, "extent-root-canary") -> "tools/checks/memory/extent-root",
@@ -25,13 +26,15 @@ machine project(
         |u|::bytes_eq(name, "x86-exception-vectors-canary") -> "tools/checks/x86/exception-vectors",
         |u|::bytes_eq(name, "x86-page-table-layout-canary") -> "tools/checks/x86/page-table-layout",
         _ -> ""
-    }
+    };
+    outcome
 }
 
 machine runnable(
     name: @[u8]
 ) -> bool8
-    reaches none {
+    reaches none
+{
     |u|::bytes_eq(name, "extent-root-canary") || |u|::bytes_eq(name, "timer-root-work-canary") || |u|::bytes_eq(name, "uefi-calling-policy-canary")
         || |u|::bytes_eq(name, "x86-page-table-layout-canary")
 }
@@ -44,14 +47,15 @@ public machine cmd_canary_check(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
     let dir: @[u8] = project(name);
-    transition dir.length > 0 {
+    let outcome: i32 = match dir.length > 0 {
         true -> {
             mutable build_omg: |u|::PathBuf;
             mutable lib_env: |u|::PathBuf;
             let ok_p: bool8 = |u|::p_join3(repo, dir, "build.omg", @mutable build_omg) && |u|::build_lib_env(repo, lib_root, @mutable lib_env);
-            transition ok_p {
+            match ok_p {
                 true -> {
                     let result: i32 = blocks? run_check(
                         repo,
@@ -69,7 +73,8 @@ public machine cmd_canary_check(
             }
         },
         false -> |u|::fail("canary-check: unknown canary name")
-    }
+    };
+    outcome
 
     machine run_check<'a>(
         repo: @[u8],
@@ -80,9 +85,10 @@ public machine cmd_canary_check(
     ) -> i32
         blocks?
         terminates?
-        reaches |launch_auth|::ProgramLaunch {
+        reaches |launch_auth|::ProgramLaunch
+    {
         let env: [@'a [u8]; 1] = [lib_env];
-        transition firmware {
+        let outcome: i32 = match firmware {
             true -> {
                 let av: [@'a [u8]; 4] = ["--check", "--target", "uefi_x86_64", build_omg];
                 blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..])
@@ -91,7 +97,8 @@ public machine cmd_canary_check(
                 let av: [@'a [u8]; 2] = ["--check", build_omg];
                 blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..])
             }
-        }
+        };
+        outcome
     }
 }
 
@@ -104,28 +111,27 @@ public machine cmd_canary_run(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     let dir: @[u8] = project(name);
-    transition dir.length > 0 && runnable(name) {
+    let outcome: i32 = match dir.length > 0 && runnable(name) {
         true -> {
             mutable build_omg: |u|::PathBuf;
             mutable out_dir: |u|::PathBuf;
             mutable bin_path: |u|::PathBuf;
             mutable lib_env: |u|::PathBuf;
             let ok_p: bool8 = |u|::p_join3(repo, dir, "build.omg", @mutable build_omg) && |u|::p_join3(repo, "build/host/canary", name, @mutable out_dir)
-                && |u|::p_join(|u|::pslice(@out_dir), |reg|::binary_name_for_target(target), @mutable bin_path) && |u|::build_lib_env(
-                repo,
-                lib_root,
-                @mutable lib_env
-            );
-            transition ok_p {
+                && |u|::p_join(|u|::pslice(@out_dir), |reg|::product_name(name), @mutable bin_path) && |reg|::executable_suffix(@mutable bin_path, target)
+                && |u|::build_lib_env(repo, lib_root, @mutable lib_env);
+            match ok_p {
                 true ->
                     blocks? build_and_run(repo, compiler, target, |u|::pslice(@build_omg), |u|::pslice(@out_dir), |u|::pslice(@bin_path), |u|::pslice(@lib_env)),
                 false -> |u|::fail("canary-run: path too long")
             }
         },
         false -> |u|::fail("canary-run: expected a hosted executable, use --canary-check for compile-only projects")
-    }
+    };
+    outcome
 
     machine build_and_run<'a>(
         repo: @[u8],
@@ -138,13 +144,14 @@ public machine cmd_canary_run(
     ) -> i32
         blocks?
         terminates?
-        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-        transition blocks? |u|::ensure_dir(out_dir) {
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let outcome: i32 = match blocks? |u|::ensure_dir(out_dir) {
             true -> {
                 let env: [@'a [u8]; 1] = [lib_env];
                 let av: [@'a [u8]; 6] = ["build", "--target", target, "--build-dir", out_dir, build_omg];
                 let rc_b: i32 = blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..]);
-                transition rc_b == 0 && (blocks? |u|::is_regular_file(bin_path)) {
+                match rc_b == 0 && (blocks? |u|::is_regular_file(bin_path)) {
                     true -> {
                         let e0: [@[u8]; 0] = [];
                         let a0: [@[u8]; 0] = [];
@@ -154,13 +161,15 @@ public machine cmd_canary_run(
                 }
             },
             false -> |u|::fail("canary-run: failed to create build dir")
-        }
+        };
+        outcome
     }
 }
 
 public machine self_test(
 ) -> bool8
-    reaches none {
+    reaches none
+{
     |u|::bytes_eq(project("kernel-arch"), "source/kernel/arch") && |u|::bytes_eq(project("hardware-facts"), "source/platform/drivers/facts") && !runnable("kernel-arch")
         && runnable("extent-root-canary") && runnable("timer-root-work-canary") && runnable("uefi-calling-policy-canary") && |u|::bytes_eq(
         project("owned-machine-handoff-contract-canary"),
@@ -176,8 +185,9 @@ machine check_rejections(
 ) -> i32
     blocks?
     terminates?
-    reaches |launch_auth|::ProgramLaunch + |proc_auth|::StandardError {
-    transition {
+    reaches |launch_auth|::ProgramLaunch + |proc_auth|::StandardError
+{
+    let outcome: i32 = match {
         !(blocks? rejected(repo, compiler, lib_env, "tools/checks/memory/extent-root/forge/build.omg", "domain's establishment routes")) ->
             |u|::fail("root canary: expected permit forgery rejection"),
         !(blocks? rejected(repo, compiler, lib_env, "tools/checks/memory/extent-root/retarget/build.omg", "write preserves invariant")) ->
@@ -189,7 +199,8 @@ machine check_rejections(
         !(blocks? rejected(repo, compiler, lib_env, "tools/checks/memory/extent-root/unbound/build.omg", "RootSource::confirm` has no provider")) ->
             |u|::fail("root canary: expected missing provider rejection"),
         _ -> 0
-    }
+    };
+    outcome
 
     machine rejected<'a>(
         repo: @[u8],
@@ -200,7 +211,8 @@ machine check_rejections(
     ) -> bool8
         blocks?
         terminates?
-        reaches |launch_auth|::ProgramLaunch {
+        reaches |launch_auth|::ProgramLaunch
+    {
         let env: [@'a [u8]; 1] = [lib_env];
         let args: [@'a [u8]; 2] = ["--check", project];
         mutable output: |u|::OutBuf;

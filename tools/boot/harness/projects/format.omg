@@ -9,7 +9,8 @@ use util.omg as u;
 public machine is_checked_omega_path(
     rel: @[u8]
 ) -> bool8
-    reaches none {
+    reaches none
+{
     let ok_pre: bool8 = |u|::starts_with(rel, "source/") || |u|::starts_with(rel, "source\\") || |u|::starts_with(rel, "tools/") || |u|::starts_with(
         rel,
         "tools\\"
@@ -24,8 +25,9 @@ machine resolve_git(
 ) -> bool8
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemMetadataQuery {
-    match blocks? |u|::is_regular_file("/usr/bin/git") {
+    reaches |fs_auth|::FilesystemMetadataQuery
+{
+    let outcome: bool8 = match blocks? |u|::is_regular_file("/usr/bin/git") {
         true -> |u|::p_set(dst, "/usr/bin/git"),
         false ->
             match blocks? |u|::is_regular_file("/usr/local/bin/git") {
@@ -40,7 +42,8 @@ machine resolve_git(
                             }
                     }
             }
-    }
+    };
+    outcome
 }
 
 public machine run_format(
@@ -51,14 +54,16 @@ public machine run_format(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery
+{
     mutable rev_arg: |u|::PathBuf;
     mutable git_exe: |u|::PathBuf;
     let ok_r: bool8 = |u|::p_set(@mutable rev_arg, base) && |u|::p_append(@mutable rev_arg, "^{commit}") && (blocks? resolve_git(@mutable git_exe));
-    transition ok_r {
+    let outcome: i32 = match ok_r {
         true -> blocks? run_git(repo, compiler, |u|::pslice(@git_exe), |u|::pslice(@rev_arg), check),
         false -> |u|::fail("source-format: base ref too long")
-    }
+    };
+    outcome
 
     machine run_git(
         repo: @[u8],
@@ -69,19 +74,20 @@ public machine run_format(
     ) -> i32
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery
+    {
         let env: [@[u8]; 0] = [];
         let av_rev: [@[u8]; 4] = ["rev-parse", "--verify", "--end-of-options", rev_spec];
         mutable out: |u|::OutBuf;
         let rc1: i32 = blocks? |u|::spawn_capture(git_exe, @av_rev[..], repo, @env[..], @mutable out);
-        transition rc1 == 0 {
+        let outcome: i32 = match rc1 == 0 {
             true -> {
                 let raw1: @[u8] = |u|::oslice(@out);
                 mutable commit_buf: |u|::PathBuf;
                 _ = |u|::p_set(@mutable commit_buf, @raw1[0..|u|::trim_right(raw1)]);
                 let av_mb: [@[u8]; 3] = ["merge-base", |u|::pslice(@commit_buf), "HEAD"];
                 let rc2: i32 = blocks? |u|::spawn_capture(git_exe, @av_mb[..], repo, @env[..], @mutable out);
-                transition rc2 == 0 {
+                match rc2 == 0 {
                     true -> {
                         let raw2: @[u8] = |u|::oslice(@out);
                         mutable anc_buf: |u|::PathBuf;
@@ -92,7 +98,8 @@ public machine run_format(
                 }
             },
             false -> |u|::fail("source-format: git rev-parse failed")
-        }
+        };
+        outcome
     }
 
     machine collect_and_format(
@@ -104,7 +111,8 @@ public machine run_format(
     ) -> i32
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery
+    {
         let env: [@[u8]; 0] = [];
         mutable out: |u|::OutBuf;
         // Tracked and untracked paths are disjoint. Exact moves stay exempt.
@@ -130,7 +138,7 @@ public machine run_format(
             "tools/*.omg"
         ];
         mutable pending: |u|::OutBuf;
-        transition {
+        let outcome: i32 = match {
             (blocks? |u|::spawn_capture(git_exe, @av_diff[..], repo, @env[..], @mutable out)) != 0 -> |u|::fail("source-format: git diff failed"),
             (blocks? |u|::spawn_capture(git_exe, @av_ls[..], repo, @env[..], @mutable pending)) != 0 -> |u|::fail("source-format: git ls-files failed"),
             !complete(|u|::oslice(@out)) || !complete(|u|::oslice(@pending)) -> |u|::fail("source-format: incomplete Git path list"),
@@ -145,14 +153,16 @@ public machine run_format(
                     false -> rc
                 }
             }
-        }
+        };
+        outcome
     }
 }
 
 machine complete(
     raw: @[u8]
 ) -> bool8
-    reaches none {
+    reaches none
+{
     raw.length < |u|::OUT_CAP && (raw.length == 0 || raw[raw.length - 1] == 0)
 }
 
@@ -166,12 +176,13 @@ machine format_paths(
     requires pos <= raw.length
     blocks?
     terminates?
-    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
-    transition pos < raw.length {
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery
+{
+    let outcome: i32 = match pos < raw.length {
         false -> 0,
         true -> {
             let end: u64 = |u|::find_byte(raw, pos, 0);
-            transition end >= pos && end < raw.length {
+            match end >= pos && end < raw.length {
                 false -> |u|::fail("source-format: malformed Git path"),
                 true -> {
                     let rc: i32 = blocks? format_one(repo, compiler, @raw[pos..end], check);
@@ -182,7 +193,8 @@ machine format_paths(
                 }
             }
         }
-    }
+    };
+    outcome
 }
 
 machine format_one(
@@ -193,10 +205,11 @@ machine format_one(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery
+{
     mutable full: |u|::PathBuf;
     let env: [@[u8]; 0] = [];
-    transition {
+    let outcome: i32 = match {
         !is_checked_omega_path(rel) -> 0,
         !|u|::p_join(repo, rel, @mutable full) -> |u|::fail("source-format: path too long"),
         !(blocks? |u|::is_regular_file(|u|::pslice(@full))) -> 0,
@@ -208,12 +221,14 @@ machine format_one(
             let av: [@[u8]; 4] = ["source", "format", "--", |u|::pslice(@full)];
             blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..])
         }
-    }
+    };
+    outcome
 }
 
 public machine self_test(
 ) -> bool8
-    reaches none {
+    reaches none
+{
     complete("") && !complete("missing terminator") && is_checked_omega_path("source/kernel/main.omg") && is_checked_omega_path("source\\distribution\\app.omg")
         && is_checked_omega_path("tools/boot/harness/main.omg") && is_checked_omega_path("tools\\app\\main.omg") && !is_checked_omega_path("tools/tests/fixtures/bad.omg")
         && !is_checked_omega_path("build/app/main.omg") && !is_checked_omega_path("source/kernel/README.md") && !is_checked_omega_path("source/kernel/tests/fixtures/bad.omg")

@@ -12,14 +12,15 @@ use util.omg as u;
 machine folder(
     name: @[u8]
 ) -> @[u8] {
-    transition {
+    let outcome: @[u8] = match {
         |u|::bytes_eq(name, "policy") -> "hosted/matrix/bridge",
         |u|::bytes_eq(name, "session") -> "hosted/session",
         |u|::bytes_eq(name, "colors") -> "hosted/apps/colors",
         |u|::bytes_eq(name, "notes") -> "hosted/apps/notes",
         |u|::bytes_eq(name, "chooser") -> "hosted/apps/chooser",
         _ -> ""
-    }
+    };
+    outcome
 }
 
 machine valid_backend(
@@ -45,7 +46,8 @@ public machine dispatch(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::ProcessArguments + |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |proc_auth|::ProcessArguments + |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable root: |u|::PathBuf;
     mutable omega: |u|::PathBuf;
     mutable suite: |u|::PathBuf;
@@ -67,13 +69,13 @@ public machine dispatch(
     mutable sweep: |cache|::Sweep;
     let name: @[u8] = |u|::pslice(@suite);
     let mode: @[u8] = |u|::pslice(@backend);
-    transition {
+    let outcome: i32 = match {
         !valid || repo.length == 0 || compiler.length == 0 -> |u|::fail("hosted: expected repo, compiler, suite and backend"),
         !valid_target(target) -> |u|::fail("hosted: unsupported host target"),
         !valid_backend(mode) -> |u|::fail("hosted: choose psi, native, cached or both"),
         |u|::bytes_eq(name, "all") -> {
             let lib: @[u8] = |u|::pslice(@library);
-            transition {
+            match {
                 (blocks? run(repo, compiler, target, "policy", mode, lib, @mutable sweep)) != 0 -> 1,
                 (blocks? run(repo, compiler, target, "session", mode, lib, @mutable sweep)) != 0 -> 1,
                 (blocks? run(repo, compiler, target, "colors", mode, lib, @mutable sweep)) != 0 -> 1,
@@ -84,7 +86,8 @@ public machine dispatch(
         },
         folder(name).length == 0 -> |u|::fail("hosted: choose policy, session, colors, notes, chooser or all"),
         _ -> blocks? run(repo, compiler, target, name, mode, |u|::pslice(@library), @mutable sweep)
-    }
+    };
+    outcome
 }
 
 machine run(
@@ -98,7 +101,8 @@ machine run(
 ) -> i32
     blocks?
     terminates?
-    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
     mutable env: |u|::PathBuf;
     mutable plan: |u|::PathBuf;
     mutable output: |u|::PathBuf;
@@ -106,17 +110,14 @@ machine run(
     let cached: bool8 = |u|::bytes_eq(mode, "cached");
     mutable check: |cache|::Check;
     let paths: bool8 = |u|::build_lib_env(repo, lib_root, @mutable env) && |u|::p_join4(repo, "tools", folder(name), "build.omg", @mutable plan)
-        && |u|::p_join3(repo, "build/host/replay", name, @mutable output) && |u|::p_join(
-        |u|::pslice(@output),
-        |reg|::binary_name_for_target(target),
-        @mutable executable
-    );
+        && |u|::p_join3(repo, "build/host/replay", name, @mutable output) && |u|::p_join(|u|::pslice(@output), |reg|::product_name(name), @mutable executable)
+        && |reg|::executable_suffix(@mutable executable, target);
     |u|::info(folder(name));
     let lib: @[u8] = |u|::pslice(@env);
     let source: @[u8] = |u|::pslice(@plan);
     let dir: @[u8] = |u|::pslice(@output);
     let bin: @[u8] = |u|::pslice(@executable);
-    transition {
+    let outcome: i32 = match {
         !paths -> |u|::fail("hosted: path too long"),
         !cached && !|u|::bytes_eq(mode, "native") && (blocks? interpret(repo, compiler, target, source, lib)) != 0 -> |u|::fail("hosted: Psi run failed"),
         |u|::bytes_eq(mode, "psi") -> 0,
@@ -136,7 +137,8 @@ machine run(
             };
             blocks? execute(repo, bin)
         }
-    }
+    };
+    outcome
 }
 
 machine execute(
@@ -145,12 +147,13 @@ machine execute(
 ) -> i32
     blocks?
     terminates?
-    reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
     let empty: [@[u8]; 0] = [];
     let start: |time|::Instant = |time|::instant_now();
     let code: i32 = blocks? |u|::spawn_inherit(bin, @empty[..], repo, @empty[..]);
     |timing|::elapsed_us("hosted native_run_us=", start);
-    match code == 0 {
+    transition code == 0 {
         true -> 0,
         false -> |u|::fail("hosted: native run failed")
     }
@@ -165,7 +168,8 @@ machine interpret<'a>(
 ) -> i32
     blocks?
     terminates?
-    reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
     let env: [@'a [u8]; 1] = [lib];
     let args: [@'a [u8]; 6] = [
         "run",
@@ -191,7 +195,8 @@ machine compile<'a>(
 ) -> i32
     blocks?
     terminates?
-    reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
     let env: [@'a [u8]; 1] = [lib];
     let args: [@'a [u8]; 6] = ["build", "--target", target, "--build-dir", dir, source];
     let start: |time|::Instant = |time|::instant_now();

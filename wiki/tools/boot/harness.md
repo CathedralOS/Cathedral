@@ -8,15 +8,15 @@ are written in pure Omega (zero Python, zero Rust). Build and run
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
-build/host/harness/omega-program --self-test
-build/host/harness/omega-program --format-check "$PWD" "$OMEGA_BIN" origin/main
-build/host/harness/omega-program --source-layout "$PWD" "$OMEGA_BIN" linux_x86_64
-build/host/harness/omega-program --check-boundary "$PWD" "$OMEGA_BIN" linux_x86_64
-build/host/harness/omega-program --self-test-all "$PWD" "$OMEGA_BIN" linux_x86_64
-build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" all both
-build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 smoke 120000 256 /usr/bin/qemu-system-x86_64 -
-build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 matrix-desktop-test 120000 256 /usr/bin/qemu-system-x86_64 -
-build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
+build/host/harness/cathedral_harness --self-test
+build/host/harness/cathedral_harness --format-check "$PWD" "$OMEGA_BIN" origin/main
+build/host/harness/cathedral_harness --source-layout "$PWD" "$OMEGA_BIN" linux_x86_64
+build/host/harness/cathedral_harness --check-boundary "$PWD" "$OMEGA_BIN" linux_x86_64
+build/host/harness/cathedral_harness --self-test-all "$PWD" "$OMEGA_BIN" linux_x86_64
+build/host/harness/cathedral_harness --hosted "$PWD" "$OMEGA_BIN" all both
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 smoke 120000 256 /usr/bin/qemu-system-x86_64 -
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 matrix-desktop-test 120000 256 /usr/bin/qemu-system-x86_64 -
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
 ```
 
 A warm `--boot` verifies the UEFI image against the compiler and builder executables, the kernel’s local package sources, and the bundled Omega library sources and registry. Changing an input or replacing the EFI triggers a rebuild, caching the intermediate `--emit-psi` + `OMGINST2` assumption stage in `psi.inputs` so an interrupted native UEFI build resumes directly at `--build-efi`. The harness also rebuilds when it cannot measure those inputs.
@@ -86,7 +86,7 @@ artwork packaging. Chooser has the stock title `LAUNCHER`.
 To stage the six files for the native desktop, run
 
 ```sh
-build/host/harness/omega-program --stock-apps "$PWD" "$OMEGA_BIN" linux_x86_64
+build/host/harness/cathedral_harness --stock-apps "$PWD" "$OMEGA_BIN" linux_x86_64
 ```
 
 Use the host target and executable for your system. Optional final arguments
@@ -142,7 +142,7 @@ For example, on Windows with Omega and QEMU on PATH, run
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
-build/host/harness/omega-program.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 interactive-app 120000 256 (Get-Command qemu-system-x86_64.exe).Source -
+build/host/harness/cathedral_harness.exe --boot "$PWD" (Get-Command omega.exe).Source windows_x86_64 interactive-app 120000 256 (Get-Command qemu-system-x86_64.exe).Source -
 ```
 
 Create a user and enter that workspace. Use the arrow at
@@ -185,7 +185,7 @@ From the command line, pass `reuse-preview` in the compiler position of
 QEMU on PATH and automatic firmware discovery, run
 
 ```powershell
-build/host/harness/omega-program.exe --boot "$PWD" reuse-preview windows_x86_64 interactive-app 120000 256 (Get-Command qemu-system-x86_64.exe).Source -
+build/host/harness/cathedral_harness.exe --boot "$PWD" reuse-preview windows_x86_64 interactive-app 120000 256 (Get-Command qemu-system-x86_64.exe).Source -
 ```
 
 ### Guest admission
@@ -232,9 +232,9 @@ Set `OMEGA_BIN` and `QEMU` to absolute executable paths. Supply `OVMF`,
 `OMEGA_LIBRARY_ROOT` and `LLVM_BIN` if the defaults do not find your tools.
 
 ```sh
-build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" notes cached "${OMEGA_LIBRARY_ROOT:--}"
-build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-apps-test 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}"
-build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 notes-recovery-test 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}"
+build/host/harness/cathedral_harness --hosted "$PWD" "$OMEGA_BIN" notes cached "${OMEGA_LIBRARY_ROOT:--}"
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-apps-test 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}"
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 notes-recovery-test 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}"
 ```
 
 Use [`both`](#choosing-a-hosted-check) to run the same assertions in Psi
@@ -260,8 +260,8 @@ those hosts.
 | `all` | The five suites above in order, stopping on the first failure |
 
 ```sh
-build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors both
-build/host/replay/colors/omega-program
+build/host/harness/cathedral_harness --hosted "$PWD" "$OMEGA_BIN" colors both
+build/host/replay/colors/cathedral_hosted_colors
 ```
 
 The first command runs the assertions in Psi, then builds and runs them
@@ -279,8 +279,8 @@ Use `cached` for repeated native checks in a trusted local checkout.
 Every invocation runs the assertions. Only compilation can be skipped.
 
 ```sh
-build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors cached
-build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" all cached
+build/host/harness/cathedral_harness --hosted "$PWD" "$OMEGA_BIN" colors cached
+build/host/harness/cathedral_harness --hosted "$PWD" "$OMEGA_BIN" all cached
 ```
 
 The first run builds the measurement tools if needed, compiles the test and
@@ -325,9 +325,9 @@ use these commands from the repository root with the usual compiler,
 QEMU and firmware paths.
 
 ```sh
-build/host/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors cached "${OMEGA_LIBRARY_ROOT:--}" >build/colors-host.log 2>&1
-build/host/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop-colors 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}" >build/colors-guest.log 2>&1
-build/host/harness/omega-program --compare-colors build/colors-host.log build/colors-guest.log
+build/host/harness/cathedral_harness --hosted "$PWD" "$OMEGA_BIN" colors cached "${OMEGA_LIBRARY_ROOT:--}" >build/colors-host.log 2>&1
+build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop-colors 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}" >build/colors-guest.log 2>&1
+build/host/harness/cathedral_harness --compare-colors build/colors-host.log build/colors-guest.log
 ```
 
 Check each command's exit status. The [comparison](../../../tools/boot/harness/workloads/colors.omg)
@@ -373,8 +373,8 @@ to check a profile without booting. From the Cathedral root after the first
 harness build of the staging tools, run both steps in order.
 
 ```sh
-build/host/resource-budgets/omega-program --plan-startup tools/boot/profiles/omega-chooser.json
-build/host/resource-budgets/omega-program --plan-entries tools/boot/profiles/omega-chooser.json
+build/host/resource-budgets/cathedral_resource_budgets --plan-startup tools/boot/profiles/omega-chooser.json
+build/host/resource-budgets/cathedral_resource_budgets --plan-entries tools/boot/profiles/omega-chooser.json
 ```
 
 [Startup](../../../tools/boot/image/budgets/profile/startup.omg) checks the
@@ -513,11 +513,11 @@ to boot independently while keeping the saved image for recovery.
 [artifact-capture](../../../tools/boot/image/artifacts/build.omg) captures compiled roles into content-hashed loadable ELF artifacts. The [rendering fixture](../../architecture/distribution/labs/rendering.md#rendering-lease-investigation) runs host pixel benchmarks via pure-Omega `source/distribution/lab/rendering/host/build.omg`, and `tools/hosted/boot/harness-cli/` runs standalone UEFI kernel policy and boot checks.
 
 Timing and trace analyzers run directly in pure Omega:
-- `build/host/desktop-timing/omega-program report <artifact-dir>` summarizes `boot-N-latency.json` and `boot-N-boot-timing.json`.
-- `build/host/desktop-soak/omega-program report-dir <artifact-dir>` validates soak heap headroom (`>= 32 KiB`), accounting floors, and cold reopen summaries.
-- `build/host/timing-report/omega-program control <serial.log>` breaks `Matrix t:` intervals into elapsed, charged CPU, and off-CPU time.
-- `build/host/timing-report/omega-program <serial.log> [--all] [--verify-waits]` summarizes kernel phases and optionally verifies periodic waits. Use `--verify-waits-only` to skip the phase summary.
-- `build/host/timing-report/omega-program hop-latency <serial.log>` and `startup-timeline <serial.log> [INDEX]` analyze stage hop latency and matrix startup request timelines.
+- `build/host/desktop-timing/cathedral_desktop_timing report <artifact-dir>` summarizes `boot-N-latency.json` and `boot-N-boot-timing.json`.
+- `build/host/desktop-soak/cathedral_desktop_soak report-dir <artifact-dir>` validates soak heap headroom (`>= 32 KiB`), accounting floors, and cold reopen summaries.
+- `build/host/timing-report/cathedral_timing_report control <serial.log>` breaks `Matrix t:` intervals into elapsed, charged CPU, and off-CPU time.
+- `build/host/timing-report/cathedral_timing_report <serial.log> [--all] [--verify-waits]` summarizes kernel phases and optionally verifies periodic waits. Use `--verify-waits-only` to skip the phase summary.
+- `build/host/timing-report/cathedral_timing_report hop-latency <serial.log>` and `startup-timeline <serial.log> [INDEX]` analyze stage hop latency and matrix startup request timelines.
 
 Runs default to QEMU TCG (`-machine q35 -cpu Haswell -accel tcg -smp 1`); compare timing numbers only within the same accelerator.
 
