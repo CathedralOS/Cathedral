@@ -46,11 +46,13 @@ machine child_word(
     index: u64,
     observed: u64
 ) -> u64
-    requires index < 512 && level >= 2 && level <= 4 {
-    transition (parent & 1) != 0 {
+    requires index < 512 && level >= 2 && level <= 4
+{
+    let outcome: u64 = match (parent & 1) != 0 {
         true -> present(parent, level, index, observed),
         _ -> 0
-    }
+    };
+    outcome
 
     machine present(
         parent: u64,
@@ -58,11 +60,13 @@ machine child_word(
         index: u64,
         observed: u64
     ) -> u64
-        requires index < 512 && level >= 2 && level <= 4 {
-        transition (parent & 128) != 0 {
+        requires index < 512 && level >= 2 && level <= 4
+    {
+        let outcome: u64 = match (parent & 128) != 0 {
             true -> large(parent, level, index),
             _ -> restrict_write(parent, observed)
-        }
+        };
+        outcome
     }
 
     machine large(
@@ -70,7 +74,8 @@ machine child_word(
         level: u64,
         index: u64
     ) -> u64
-        requires index < 512 && level >= 2 && level <= 4 {
+        requires index < 512 && level >= 2 && level <= 4
+    {
         let flags: u64 = parent & ~0x000FFFFFFFFFF000u64;
         transition level == 3 {
             true -> restrict_write(parent, flags | (parent & 4096) | ((parent & 0x000FFFFFC0000000) + (index << 21))),
@@ -82,10 +87,11 @@ machine child_word(
         parent: u64,
         word: u64
     ) -> u64 {
-        transition (parent & 2) != 0 {
+        let outcome: u64 = match (parent & 2) != 0 {
             true -> word,
             _ -> (word & ~2u64)
-        }
+        };
+        outcome
     }
 }
 
@@ -94,11 +100,12 @@ machine child_available(
     level: u64,
     observed: @X86ObservedTablePage
 ) -> bool8 {
-    transition |walk|::classify(parent, level) {
+    let outcome: bool8 = match |walk|::classify(parent, level) {
         |walk|::X86TableEntryRoute::Invalid -> false,
         |walk|::X86TableEntryRoute::End -> true,
         |walk|::X86TableEntryRoute::Link { address } -> (observed.available && observed.address == address)
-    }
+    };
+    outcome
 }
 
 machine copy_child(
@@ -107,10 +114,11 @@ machine copy_child(
     observed: @[u64; 512],
     result: @mutable [u64; 512]
 )
-    requires level >= 2 && level <= 4 {
-    transition {
+    requires level >= 2 && level <= 4
+{
+    match {
         _ -> copy(parent, level, observed, result, 0)
-    }
+    };
 
     machine copy(
         parent: u64,
@@ -120,7 +128,8 @@ machine copy_child(
         next: u64
     )
         requires level >= 2 && level <= 4 && next <= 512
-        terminates by next -> |nat|::Nat::IncreasingTo(512) {
+        terminates by next -> |nat|::Nat::IncreasingTo(512)
+    {
         transition next < 512 {
             true -> word(parent, level, observed, result, next),
             _ -> done()
@@ -135,11 +144,12 @@ machine copy_child(
         next: u64
     )
         requires level >= 2 && level <= 4 && next < 512
-        terminates by next -> |nat|::Nat::IncreasingTo(512) {
+        terminates by next -> |nat|::Nat::IncreasingTo(512)
+    {
         result[next] = child_word(parent, level, next, observed[next]);
-        transition {
+        match {
             _ -> copy(parent, level, observed, result, next + 1)
-        }
+        };
     }
 
     machine done() {
@@ -191,11 +201,13 @@ public machine prepare_range(
         virtual_address: u64,
         pages: u64
     ) -> X86PageTableCloneResult
-        requires pages >= 1 && pages <= 512 && target <= 0x000FFFFFFFFFF000 {
-        transition |geometry|::x86_decompose_bootstrap_virtual_address(virtual_address) {
+        requires pages >= 1 && pages <= 512 && target <= 0x000FFFFFFFFFF000
+    {
+        let outcome: X86PageTableCloneResult = match |geometry|::x86_decompose_bootstrap_virtual_address(virtual_address) {
             |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> capacity(source, new_root, target, virtual_address, pages, indices.pt_index),
             _ -> X86PageTableCloneResult::Invalid
-        }
+        };
+        outcome
     }
 
     machine capacity(
@@ -206,7 +218,8 @@ public machine prepare_range(
         pages: u64,
         first: u64
     ) -> X86PageTableCloneResult
-        requires pages >= 1 && pages <= 512 && first < 512 && target <= 0x000FFFFFFFFFF000 {
+        requires pages >= 1 && pages <= 512 && first < 512 && target <= 0x000FFFFFFFFFF000
+    {
         transition pages <= 512 - first {
             true -> clone(source, new_root, target, virtual_address, pages, first),
             _ -> X86PageTableCloneResult::Invalid
@@ -221,11 +234,13 @@ public machine prepare_range(
         pages: u64,
         first: u64
     ) -> X86PageTableCloneResult
-        requires pages >= 1 && pages <= 512 && first < 512 && target <= 0x000FFFFFFFFFF000 {
-        transition clone_path(source, new_root, virtual_address) {
+        requires pages >= 1 && pages <= 512 && first < 512 && target <= 0x000FFFFFFFFFF000
+    {
+        let outcome: X86PageTableCloneResult = match clone_path(source, new_root, virtual_address) {
             X86PageTableCloneResult::Ready { tables } -> write(tables, first, pages, target),
             _ -> X86PageTableCloneResult::Invalid
-        }
+        };
+        outcome
     }
 
     machine write(
@@ -235,7 +250,8 @@ public machine prepare_range(
         physical: u64
     ) -> X86PageTableCloneResult
         requires slot < 512 && remaining >= 1 && remaining <= 512 && physical <= 0x000FFFFFFFFFF000
-        terminates by remaining {
+        terminates by remaining
+    {
         mutable installed: X86ClonedPageTables = tables;
         installed.pt[slot] = physical | 0x8000000000000003;
         transition remaining > 1 {
@@ -251,7 +267,8 @@ public machine prepare_range(
         physical: u64
     ) -> X86PageTableCloneResult
         requires slot < 512 && remaining > 1 && remaining <= 512 && physical <= 0x000FFFFFFFFFF000
-        terminates by remaining {
+        terminates by remaining
+    {
         transition slot < 511 && physical <= 0x000FFFFFFFFFE000 {
             true -> write(tables, slot + 1, remaining - 1, physical + 4096),
             _ -> X86PageTableCloneResult::Invalid
@@ -275,11 +292,13 @@ machine clone_path(
         new_root: u64,
         virtual_address: u64
     ) -> X86PageTableCloneResult
-        requires new_root <= 0x000FFFFFFFFFC000 {
-        transition |geometry|::x86_decompose_bootstrap_virtual_address(virtual_address) {
+        requires new_root <= 0x000FFFFFFFFFC000
+    {
+        let outcome: X86PageTableCloneResult = match |geometry|::x86_decompose_bootstrap_virtual_address(virtual_address) {
             |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> root(source, new_root, indices),
             _ -> X86PageTableCloneResult::Invalid
-        }
+        };
+        outcome
     }
 
     machine root(
@@ -287,12 +306,14 @@ machine clone_path(
         new_root: u64,
         indices: |geometry|::X86BootstrapVirtualAddressIndices
     ) -> X86PageTableCloneResult
-        requires new_root <= 0x000FFFFFFFFFC000 {
+        requires new_root <= 0x000FFFFFFFFFC000
+    {
         let parent: u64 = source.pml4.entries[indices.pml4_index];
-        transition child_available(parent, 4, @source.pdpt) {
+        let outcome: X86PageTableCloneResult = match child_available(parent, 4, @source.pdpt) {
             true -> directory_pointer(source, new_root, indices, parent),
             _ -> X86PageTableCloneResult::Invalid
-        }
+        };
+        outcome
     }
 
     machine directory_pointer(
@@ -301,16 +322,18 @@ machine clone_path(
         indices: |geometry|::X86BootstrapVirtualAddressIndices,
         parent: u64
     ) -> X86PageTableCloneResult
-        requires new_root <= 0x000FFFFFFFFFC000 {
+        requires new_root <= 0x000FFFFFFFFFC000
+    {
         mutable tables: X86ClonedPageTables;
         tables.pml4 = source.pml4.entries;
         copy_child(parent, 4, @source.pdpt.entries, @mutable tables.pdpt);
         tables.pml4[indices.pml4_index] = pointer(parent, new_root + 4096);
         let next: u64 = tables.pdpt[indices.pdpt_index];
-        transition child_available(next, 3, @source.pd) {
+        let outcome: X86PageTableCloneResult = match child_available(next, 3, @source.pd) {
             true -> directory(source, new_root, indices, tables, next),
             _ -> X86PageTableCloneResult::Invalid
-        }
+        };
+        outcome
     }
 
     machine directory(
@@ -320,15 +343,17 @@ machine clone_path(
         tables: X86ClonedPageTables,
         parent: u64
     ) -> X86PageTableCloneResult
-        requires new_root <= 0x000FFFFFFFFFC000 {
+        requires new_root <= 0x000FFFFFFFFFC000
+    {
         mutable copied: X86ClonedPageTables = tables;
         copy_child(parent, 3, @source.pd.entries, @mutable copied.pd);
         copied.pdpt[indices.pdpt_index] = pointer(parent, new_root + 8192);
         let next: u64 = copied.pd[indices.pd_index];
-        transition child_available(next, 2, @source.pt) {
+        let outcome: X86PageTableCloneResult = match child_available(next, 2, @source.pt) {
             true -> leaves(source, new_root, indices, copied, next),
             _ -> X86PageTableCloneResult::Invalid
-        }
+        };
+        outcome
     }
 
     machine leaves(
@@ -338,7 +363,8 @@ machine clone_path(
         tables: X86ClonedPageTables,
         parent: u64
     ) -> X86PageTableCloneResult
-        requires new_root <= 0x000FFFFFFFFFC000 {
+        requires new_root <= 0x000FFFFFFFFFC000
+    {
         mutable copied: X86ClonedPageTables = tables;
         copy_child(parent, 2, @source.pt.entries, @mutable copied.pt);
         copied.pd[indices.pd_index] = pointer(parent, new_root + 12288);

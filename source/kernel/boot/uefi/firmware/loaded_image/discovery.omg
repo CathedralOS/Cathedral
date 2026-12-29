@@ -48,7 +48,8 @@ public boundary trait UefiHandleProtocol: |abi|::Calling<|uefi_calling|::UefiBoo
 machine readonly_field<'text>(
     field: |reflect|::FieldInfo<'text>
 ) -> |layout|::AccessFieldEntry<'text>
-    reaches none {
+    reaches none
+{
     |layout|::AccessFieldEntry {
         field: field,
         access: |layout|::FieldAccess::Stable {
@@ -65,7 +66,8 @@ public EfiLoadedImageTableAccess satisfies |layout|::AccessPolicy {
     machine plan(
         schema: |reflect|::TypeSchema
     ) -> |layout|::AccessPlan
-        reaches none {
+        reaches none
+    {
         mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
         plan.fields[0] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::revision));
         plan.fields[1] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::parent_handle));
@@ -119,31 +121,33 @@ public machine query<'s, 'b>(
     invokes UefiHandleProtocol
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     invokes |program_image|::ProgramImage
-    invokes |backing|::VirtualMapping<Table, Firmware, |region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, Request, Ticket, u64>
+    invokes |backing|::VirtualMapping<Table, Firmware, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, Request, Ticket, u64>
     crashes? Trap
-    crashes? Abort {
+    crashes? Abort
+{
     mutable ptr: u64 = 0;
     let status: u64 = UefiHandleProtocol::handle_protocol(bs, session.image_handle, @LOADED_IMAGE_PROTOCOL_GUID, @mutable ptr);
-    transition status == |boot|::EFI_SUCCESS && ptr != 0 {
+    let outcome: |report|::Image = match status == |boot|::EFI_SUCCESS && ptr != 0 {
         false -> failed(status),
         true -> {
             let base: address = ptr as address;
             let token: Interface<base> = Interface {};
             let request: Request = Request { base: base, permit: token as + Interface::Located };
-            match |backing|::VirtualMapping::<Table, Firmware, |region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, Request, Ticket, u64>::activate(move request) {
+            match |backing|::VirtualMapping::<Table, Firmware, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, Request, Ticket, u64>::activate(move request) {
                 |backing|::MappingOutcome::Failed { reason } -> failed(reason),
                 |backing|::MappingOutcome::Mapped { mapping } -> {
                     let { base as start, length, region as proof, ticket as _ } = move mapping;
-                    let storage: |backing|::BackedRange = |backing|::BackedRange { base: start, length: length, region: proof };
+                    let storage: |backing|::BackedRange<|region|::Access::ReadWrite> = |backing|::BackedRange { base: start, length: length, region: proof };
                     let image: |report|::Image = inspect(@storage, session.image_handle);
                     let { base as origin, length as size, region as r } = move storage;
-                    let raw: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, origin, size> = r as - |region|::Region::Backed;
+                    let raw: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, origin, size> = r as - |region|::Region::Backed;
                     let {} = raw;
                     image
                 }
             }
         }
-    }
+    };
+    outcome
 
     machine read(
         view: @|tables|::EfiLoadedImageTable in EfiLoadedImageFirmwareTable,
@@ -164,12 +168,13 @@ public machine query<'s, 'b>(
     }
 
     machine inspect(
-        storage: @|backing|::BackedRange,
+        storage: @|backing|::BackedRange<|region|::Access::ReadWrite>,
         handle: u64
     ) -> |report|::Image {
-        transition |access|::view_backing::<|tables|::EfiLoadedImageTable in EfiLoadedImageFirmwareTable, |table_views|::EfiFirmwareTableRole>(storage) {
+        let outcome: |report|::Image = match |access|::view_backing::<|tables|::EfiLoadedImageTable in EfiLoadedImageFirmwareTable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(storage) {
             |layout|::AccessOutcome::Ready { view } -> read(view, handle),
             |layout|::AccessOutcome::Rejected { returned as _, reason as _ } -> failed(|boot|::EFI_INVALID_PARAMETER)
-        }
+        };
+        outcome
     }
 }

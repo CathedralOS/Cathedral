@@ -45,19 +45,21 @@ public data Ticket [copy] {}
 
 // The firmware image is already mapped and occupied. No vacant witness is
 // issued, even transiently. Only the prefix preceding the retained stack travels.
-public ImageMapping satisfies |backing|::VirtualMapping<ImageRole, FirmwarePhysical, |region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, ImageRequest, Ticket, u64> {
+public ImageMapping satisfies |backing|::VirtualMapping<ImageRole, FirmwarePhysical, |region|::ActiveVirtual, |region|::Access::ReadOnly, |region|::UnknownFill, ImageRequest, Ticket, u64> {
     machine activate(
         request: ImageRequest
-    ) -> |backing|::MappingOutcome<|region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, Ticket, u64>
+    ) -> |backing|::MappingOutcome<|region|::ActiveVirtual, |region|::Access::ReadOnly, |region|::UnknownFill, Ticket, u64>
         reaches none
         crashes? Trap
-        crashes? Abort {
+        crashes? Abort
+    {
         let { base, length, permit } = move request;
         let token: ImagePermit<base, length> = permit as - ImagePermit::Installed;
         let {} = token;
-        transition length > 0 && (base as u64) <= 0xFFFF_FFFF_FFFF_FFFFu64 - length {
+        let outcome: |backing|::MappingOutcome<|region|::ActiveVirtual, |region|::Access::ReadOnly, |region|::UnknownFill, Ticket, u64> = match length > 0
+                && (base as u64) <= 0xFFFF_FFFF_FFFF_FFFFu64 - length {
             true -> {
-                let r: |region|::Region<|region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, base, length> = |region|::Region {};
+                let r: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadOnly, |region|::UnknownFill, base, length> = |region|::Region {};
                 |backing|::MappingOutcome::Mapped {
                     mapping: |backing|::MappedRegion {
                         base: base,
@@ -68,7 +70,8 @@ public ImageMapping satisfies |backing|::VirtualMapping<ImageRole, FirmwarePhysi
                 }
             },
             false -> |backing|::MappingOutcome::Failed { reason: 1 }
-        }
+        };
+        outcome
     }
 }
 
@@ -78,14 +81,15 @@ public StorageAcquisition satisfies |backing|::BackingAcquisition<StorageRole, |
         host: @mutable StorageHost,
         request: StorageRequest
     ) -> |backing|::BackingOutcome<|region|::ActiveVirtual, Ticket, u64>
-        reaches none {
+        reaches none
+    {
         let _host: @mutable StorageHost = host;
         let { base, length, permit } = move request;
         let token: StoragePermit<base, length> = permit as - StoragePermit::Selected;
         let {} = token;
-        transition length > 0 && (base as u64) <= 0xFFFF_FFFF_FFFF_FFFFu64 - length {
+        let outcome: |backing|::BackingOutcome<|region|::ActiveVirtual, Ticket, u64> = match length > 0 && (base as u64) <= 0xFFFF_FFFF_FFFF_FFFFu64 - length {
             true -> {
-                let r: |region|::Region<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length> = |region|::Region {};
+                let r: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, length> = |region|::Region {};
                 |backing|::BackingOutcome::Acquired {
                     mapping: |backing|::AcquiredRegion {
                         base: base,
@@ -96,7 +100,8 @@ public StorageAcquisition satisfies |backing|::BackingAcquisition<StorageRole, |
                 }
             },
             false -> |backing|::BackingOutcome::Failed { reason: 1 }
-        }
+        };
+        outcome
     }
 }
 
@@ -105,7 +110,8 @@ public machine requests<Evidence>(
 ) -> Requests
     requires address::Bound == 0x1_0000_0000_0000_0000
     reaches RootSource<Evidence>
-    crashes? Trap {
+    crashes? Trap
+{
     let geometry: |geometry|::SeparatedBootGeometry = RootSource::<Evidence>::confirm(move evidence);
     let image_base: address = geometry.image_base as address;
     let image_length: u64 = geometry.image_length;
@@ -129,8 +135,8 @@ public machine requests<Evidence>(
 
 // The returned pair remains linear all the way to kernel entry. A provider
 // mismatch cannot be recovered by reissuing either permit.
-public data Image = |backing|::MappedRegion<|region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, Ticket>;
-public data Storage = |backing|::AcquiredRegion<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, Ticket>;
+public data Image = |backing|::MappedRegion<|region|::ActiveVirtual, |region|::Access::ReadOnly, |region|::UnknownFill, Ticket>;
+public data Storage = |backing|::AcquiredRegion<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, Ticket>;
 public data Pair [linear] {
     image: Image;
     storage: Storage;
@@ -140,25 +146,28 @@ public machine establish(
     request: Requests
 ) -> Pair
     reaches none
-    invokes |backing|::VirtualMapping<ImageRole, FirmwarePhysical, |region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, ImageRequest, Ticket, u64>
+    invokes |backing|::VirtualMapping<ImageRole, FirmwarePhysical, |region|::ActiveVirtual, |region|::Access::ReadOnly, |region|::UnknownFill, ImageRequest, Ticket, u64>
     invokes |backing|::BackingAcquisition<StorageRole, |region|::ActiveVirtual, StorageHost, StorageRequest, Ticket, u64>
     crashes? Trap
-    crashes? Abort {
+    crashes? Abort
+{
     let { image, storage } = move request;
-    transition |backing|::VirtualMapping::<ImageRole, FirmwarePhysical, |region|::ActiveVirtual, |region|::ReadOnly, |region|::UnknownFill, ImageRequest, Ticket, u64>::activate(move image) {
+    let outcome: Pair = match |backing|::VirtualMapping::<ImageRole, FirmwarePhysical, |region|::ActiveVirtual, |region|::Access::ReadOnly, |region|::UnknownFill, ImageRequest, Ticket, u64>::activate(move image) {
         |backing|::MappingOutcome::Mapped { mapping } -> acquire_storage(move mapping, move storage),
         |backing|::MappingOutcome::Failed { reason as _ } -> {
             crash Trap;
         }
-    }
+    };
+    outcome
 
     machine acquire_storage(
         image: Image,
         request: StorageRequest
     ) -> Pair
-        crashes? Trap {
+        crashes? Trap
+    {
         mutable host: StorageHost = StorageHost {};
-        transition |backing|::BackingAcquisition::<StorageRole, |region|::ActiveVirtual, StorageHost, StorageRequest, Ticket, u64>::acquire(
+        let outcome: Pair = match |backing|::BackingAcquisition::<StorageRole, |region|::ActiveVirtual, StorageHost, StorageRequest, Ticket, u64>::acquire(
                 @mutable host,
                 move request
             ) {
@@ -169,7 +178,8 @@ public machine establish(
             |backing|::BackingOutcome::Failed { reason as _ } -> {
                 crash Trap;
             }
-        }
+        };
+        outcome
     }
 }
 
@@ -185,11 +195,12 @@ public machine reserve_page(
 ) -> Parts
     requires storage.length > 4096
     reaches none
-    crashes? Trap {
+    crashes? Trap
+{
     let { base, length, region as r, ticket } = move storage;
     let tail: address = base + 4096u64;
     let remaining: u64 = length - 4096;
-    let parts: |region|::VacantRegionParts<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, 4096u64, tail, remaining> = |region|::split_vacant::<|region|::ActiveVirtual, |region|::ReadWrite, |region|::UnknownFill, base, length, 4096u64, tail, remaining>(move r);
+    let parts: |region|::VacantRegionParts<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, 4096u64, tail, remaining> = |region|::split_vacant::<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, length, 4096u64, tail, remaining>(move r);
     let { left, right } = move parts;
     Parts {
         taken: |backing|::AcquiredRegion { base: base, length: 4096, region: left, ticket: ticket },

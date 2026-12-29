@@ -45,8 +45,9 @@ machine clamp_u64(
     hi: u64
 ) -> u64
     reaches none
-    ensures result <= v && result <= hi {
-    match v <= hi {
+    ensures result <= v && result <= hi
+{
+    transition v <= hi {
         true -> v,
         false -> hi
     }
@@ -56,24 +57,27 @@ machine read_arg_status(
     index: u64,
     out: @mutable ArgBuf
 ) -> u8
-    reaches |proc_auth|::ProcessArguments {
+    reaches |proc_auth|::ProcessArguments
+{
     out.len = 0;
     let res: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(index, @mutable out.bytes[..]);
-    transition res {
+    let outcome: u8 = match res {
         |args|::ArgumentRead::Ok { length } -> {
             out.len = clamp_u64(length, 4096);
             1
         },
         |args|::ArgumentRead::End -> 0,
         _ -> 2
-    }
+    };
+    outcome
 }
 
 machine append_bytes(
     path_buffer: @mutable PathBuf,
     suffix: @[u8]
 ) -> bool8
-    reaches none {
+    reaches none
+{
     append_suffix_bytes(path_buffer, suffix, 0)
 
     machine append_suffix_bytes(
@@ -82,8 +86,9 @@ machine append_bytes(
         suffix_index: u64
     ) -> bool8
         requires suffix_index <= suffix.length
-        terminates by suffix.length - suffix_index {
-        transition suffix_index < suffix.length {
+        terminates by suffix.length - suffix_index
+    {
+        let outcome: bool8 = match suffix_index < suffix.length {
             true ->
                 match path_buffer.len < 4096 {
                     true -> {
@@ -94,7 +99,8 @@ machine append_bytes(
                     false -> false
                 },
             false -> true
-        }
+        };
+        outcome
     }
 }
 
@@ -103,7 +109,8 @@ machine join_path(
     rel: @[u8],
     out: @mutable PathBuf
 ) -> bool8
-    reaches none {
+    reaches none
+{
     out.len = 0;
     let ok1: bool8 = append_bytes(out, dir);
     let need_sep: bool8 = out.len > 0 && out.len <= 4096 && out.bytes[out.len - 1] != 47 && out.bytes[out.len - 1] != 92;
@@ -118,17 +125,20 @@ machine starts_with(
     s: @[u8],
     prefix: @[u8]
 ) -> bool8
-    reaches none {
-    transition prefix.length <= s.length {
+    reaches none
+{
+    let outcome: bool8 = match prefix.length <= s.length {
         true -> |ms|::bytes_eq(@s[0..prefix.length], prefix),
         false -> false
-    }
+    };
+    outcome
 }
 
 machine emit_check_error(
     code: u8
 ) -> i32
-    reaches |proc_auth|::StandardError {
+    reaches |proc_auth|::StandardError
+{
     transition code == |ms|::ERR_OK {
         true -> 0,
         false -> report_greeting_owned(code)
@@ -137,7 +147,8 @@ machine emit_check_error(
     machine fail(
         message: @[u8]
     ) -> i32
-        reaches |proc_auth|::StandardError {
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line(message);
         1
     }
@@ -145,8 +156,9 @@ machine emit_check_error(
     machine report_greeting_owned(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_GREETING_OWNED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_GREETING_OWNED {
             true -> fail("Expected greeting followed by a complete owned-memory report."),
             false -> report_boot_map(error_code)
         }
@@ -155,8 +167,9 @@ machine emit_check_error(
     machine report_boot_map(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_BOOT_MAP {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_BOOT_MAP {
             true -> fail("Expected complete boot-map handoff after the owned-memory report."),
             false -> report_kernel_entered(error_code)
         }
@@ -165,8 +178,9 @@ machine emit_check_error(
     machine report_kernel_entered(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_KERNEL_ENTERED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_KERNEL_ENTERED {
             true -> fail("Expected selected kernel entry after the boot-map handoff."),
             false -> report_gop(error_code)
         }
@@ -175,8 +189,9 @@ machine emit_check_error(
     machine report_gop(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_GOP {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_GOP {
             true -> fail("Expected validated GOP framebuffer handoff after kernel entry."),
             false -> report_frames(error_code)
         }
@@ -185,8 +200,9 @@ machine emit_check_error(
     machine report_frames(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_FRAMES {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_FRAMES {
             true -> fail("Expected full-map reclaiming frame allocator readiness after GOP ready."),
             false -> report_image(error_code)
         }
@@ -195,8 +211,9 @@ machine emit_check_error(
     machine report_image(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_IMAGE {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_IMAGE {
             true -> fail("Expected live PE32+ W^X kernel image verification after frames ready."),
             false -> report_policy(error_code)
         }
@@ -205,8 +222,9 @@ machine emit_check_error(
     machine report_policy(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_POLICY {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_POLICY {
             true -> fail("Expected W^X page-table and boot-layout policy verification after image ready."),
             false -> report_memory_split(error_code)
         }
@@ -215,8 +233,9 @@ machine emit_check_error(
     machine report_memory_split(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_MEMORY_SPLIT {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_MEMORY_SPLIT {
             true -> fail("Expected checked memory partition after policy ready."),
             false -> report_memory_checked(error_code)
         }
@@ -225,8 +244,9 @@ machine emit_check_error(
     machine report_memory_checked(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_MEMORY_CHECKED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_MEMORY_CHECKED {
             true -> fail("Expected resident initialization, read/write and extraction after memory split."),
             false -> report_memory_paired(error_code)
         }
@@ -235,8 +255,9 @@ machine emit_check_error(
     machine report_memory_paired(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_MEMORY_PAIRED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_MEMORY_PAIRED {
             true -> fail("Expected two coexisting resident allocations after memory checked."),
             false -> report_page_ready(error_code)
         }
@@ -245,8 +266,9 @@ machine emit_check_error(
     machine report_page_ready(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_PAGE_READY {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_PAGE_READY {
             true -> fail("Expected aligned page initialization and zero readback after memory paired."),
             false -> report_tables_ready(error_code)
         }
@@ -255,8 +277,9 @@ machine emit_check_error(
     machine report_tables_ready(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_TABLES_READY {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_TABLES_READY {
             true -> fail("Expected resident page-table links and unused-slot readback after page ready."),
             false -> report_cpu_checked(error_code)
         }
@@ -265,8 +288,9 @@ machine emit_check_error(
     machine report_cpu_checked(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_CPU_CHECKED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_CPU_CHECKED {
             true -> fail("Expected supported CPU paging profile after tables ready."),
             false -> report_root_located(error_code)
         }
@@ -275,8 +299,9 @@ machine emit_check_error(
     machine report_root_located(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_ROOT_LOCATED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_ROOT_LOCATED {
             true -> fail("Expected firmware root location in the final map after CPU checked."),
             false -> report_root_read(error_code)
         }
@@ -285,8 +310,9 @@ machine emit_check_error(
     machine report_root_read(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_ROOT_READ {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_ROOT_READ {
             true -> fail("Expected admitted firmware root snapshot after root location."),
             false -> report_tables_retained(error_code)
         }
@@ -295,8 +321,9 @@ machine emit_check_error(
     machine report_tables_retained(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_TABLES_RETAINED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_TABLES_RETAINED {
             true -> fail("Expected complete reachable firmware-table retention after root read."),
             false -> report_mapping_retired(error_code)
         }
@@ -305,8 +332,9 @@ machine emit_check_error(
     machine report_mapping_retired(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_MAPPING_RETIRED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_MAPPING_RETIRED {
             true -> fail("Expected completed mapping retirement and original root readback after table retention."),
             false -> report_mapping_checked(error_code)
         }
@@ -315,8 +343,9 @@ machine emit_check_error(
     machine report_mapping_checked(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_MAPPING_CHECKED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_MAPPING_CHECKED {
             true -> fail("Expected mapped writes and physical readback after mapping retirement."),
             false -> report_wx_active(error_code)
         }
@@ -325,8 +354,9 @@ machine emit_check_error(
     machine report_wx_active(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_WX_ACTIVE {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_WX_ACTIVE {
             true -> fail("Expected persistent W^X kernel page-table activation after Mapping checked."),
             false -> report_gdt_checked(error_code)
         }
@@ -335,8 +365,9 @@ machine emit_check_error(
     machine report_gdt_checked(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_GDT_CHECKED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_GDT_CHECKED {
             true -> fail("Expected descriptor-table load, readback and restoration after W^X active."),
             false -> report_tss_checked(error_code)
         }
@@ -345,8 +376,9 @@ machine emit_check_error(
     machine report_tss_checked(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_TSS_CHECKED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_TSS_CHECKED {
             true -> fail("Expected task-register selection and complete busy descriptor readback after GDT checked."),
             false -> report_segments_ready(error_code)
         }
@@ -355,8 +387,9 @@ machine emit_check_error(
     machine report_segments_ready(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_SEGMENTS_READY {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_SEGMENTS_READY {
             true -> fail("Expected kernel code/data selector readback and retained task-state checks after TSS checked."),
             false -> report_fx_ready(error_code)
         }
@@ -365,8 +398,9 @@ machine emit_check_error(
     machine report_fx_ready(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_FX_READY {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_FX_READY {
             true -> fail("Expected live fxsave64/fxrstor64 round-trip after Segments ready."),
             false -> report_timer_failed(error_code)
         }
@@ -375,8 +409,9 @@ machine emit_check_error(
     machine report_timer_failed(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_TIMER_FAILED {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_TIMER_FAILED {
             true -> fail("The kernel reported timer failure."),
             false -> report_timer_wakes(error_code)
         }
@@ -385,8 +420,9 @@ machine emit_check_error(
     machine report_timer_wakes(
         error_code: u8
     ) -> i32
-        reaches |proc_auth|::StandardError {
-        match error_code == |ms|::ERR_TIMER_WAKES {
+        reaches |proc_auth|::StandardError
+    {
+        transition error_code == |ms|::ERR_TIMER_WAKES {
             true -> fail("Expected exactly eight timer wake dots and a complete Timer wakes 8 line after FX ready."),
             false -> fail("Expected OVMF to start the arrival image and report EFI_NOT_READY for that boot option.")
         }
@@ -399,12 +435,14 @@ machine read_serial_file(
 ) -> bool8
     blocks?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    terminates?
+{
     serial_buffer.len = 0;
-    transition path.length > 0 && |byte_obs|::no_nul(path) {
+    let outcome: bool8 = match path.length > 0 && |byte_obs|::no_nul(path) {
         true -> blocks? open_serial_log(path, serial_buffer),
         false -> false
-    }
+    };
+    outcome
 
     machine open_serial_log(
         path: @[u8],
@@ -413,16 +451,18 @@ machine read_serial_file(
         requires |byte_obs|::no_nul(path)
         blocks?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         let open_result: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
-        transition open_result {
+        let outcome: bool8 = match open_result {
             |fs|::OpenResult::Ok { file } -> {
                 let read_succeeded: bool8 = blocks? read_log_chunks(file, serial_buffer);
                 _ = blocks? |fs|::Filesystem::close(file);
                 read_succeeded
             },
             |fs|::OpenResult::Error { .. } -> false
-        }
+        };
+        outcome
     }
 
     machine read_log_chunks(
@@ -431,9 +471,10 @@ machine read_serial_file(
     ) -> bool8
         blocks?
         reaches |fs_auth|::FilesystemContentRead
-        terminates? {
+        terminates?
+    {
         let write_offset: u64 = clamp_u64(serial_buffer.len, SERIAL_CAP);
-        transition write_offset < SERIAL_CAP {
+        let outcome: bool8 = match write_offset < SERIAL_CAP {
             true -> {
                 let remaining_capacity: u64 = SERIAL_CAP - write_offset;
                 let read_result: |fs|::IoResult = blocks? |fs|::Filesystem::read(
@@ -458,7 +499,8 @@ machine read_serial_file(
                 }
             },
             false -> true
-        }
+        };
+        outcome
     }
 }
 
@@ -468,9 +510,10 @@ machine run_check_mode(
 ) -> i32
     blocks?
     reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    terminates?
+{
     mutable serial_buffer: SerialBuf;
-    transition blocks? read_serial_file(path, @mutable serial_buffer) {
+    let outcome: i32 = match blocks? read_serial_file(path, @mutable serial_buffer) {
         true -> {
             let log_bytes: @[u8] = @serial_buffer.bytes[0..clamp_u64(serial_buffer.len, SERIAL_CAP)];
             let check_result: u8 = match mode == 0 {
@@ -487,7 +530,8 @@ machine run_check_mode(
             |stderr|::ErrorConsole::write_line("harness-cli: failed to read serial log file");
             1
         }
-    }
+    };
+    outcome
 }
 
 // --- Hosted boot policy runner (`--run-policies`) ---
@@ -500,43 +544,48 @@ machine spawn_and_wait_ok(
 ) -> bool8
     blocks?
     reaches |launch_auth|::ProgramLaunch
-    terminates? {
+    terminates?
+{
     let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
         stdin: |cp|::StreamMode::Null,
         stdout: |cp|::StreamMode::Inherit,
         stderr: |cp|::StreamMode::Inherit
     };
     let sr: |cp|::SpawnOutcome = blocks? |cp|::ConsoleProcessService::spawn(exe, argv, cwd, env_vars, stdio);
-    transition sr {
+    let outcome: bool8 = match sr {
         |cp|::SpawnOutcome::Ok { child } -> blocks? await_child(child),
         |cp|::SpawnOutcome::Error { .. } -> false
-    }
+    };
+    outcome
 
     machine await_child(
         child: |cp|::SpawnedChild
     ) -> bool8
         blocks?
-        reaches none {
+        reaches none
+    {
         _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
         _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
         _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
         let wr: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child.process);
-        match wr {
+        let outcome: bool8 = match wr {
             |cp|::WaitOutcome::Ok { status } ->
                 match status {
                     |cp|::ExitStatus::Exited { code } -> code == 0,
                     _ -> false
                 },
             |cp|::WaitOutcome::Error { .. } -> false
-        }
+        };
+        outcome
     }
 }
 
 machine fixture_name(
     idx: u64
 ) -> @[u8]
-    reaches none {
-    match idx == 0 {
+    reaches none
+{
+    let outcome: @[u8] = match idx == 0 {
         true -> "root-geometry",
         false ->
             match idx == 1 {
@@ -563,7 +612,27 @@ machine fixture_name(
                             }
                     }
             }
-    }
+    };
+    outcome
+}
+
+machine fixture_product(
+    name: @[u8]
+) -> @[u8]
+    reaches none
+{
+    let product: @[u8] = match {
+        |ms|::bytes_eq(name, "firmware-root") -> "cathedral_firmware_root_map",
+        |ms|::bytes_eq(name, "handoff-storage") -> "cathedral_handoff_storage",
+        |ms|::bytes_eq(name, "inactive-tables") -> "cathedral_inactive_tables",
+        |ms|::bytes_eq(name, "paging-profile") -> "cathedral_boot_paging_profile",
+        |ms|::bytes_eq(name, "root-geometry") -> "cathedral_boot_root_geometry",
+        |ms|::bytes_eq(name, "storage-layout") -> "cathedral_boot_storage_layout",
+        |ms|::bytes_eq(name, "table-clone") -> "cathedral_table_clone",
+        |ms|::bytes_eq(name, "table-walk") -> "cathedral_table_walk",
+        _ -> ""
+    };
+    product
 }
 
 machine run_one_policy(
@@ -579,7 +648,8 @@ machine run_one_policy(
 ) -> bool8
     blocks?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
-    terminates? {
+    terminates?
+{
     mutable harness_dir: PathBuf;
     mutable project_dir: PathBuf;
     mutable entry_path: PathBuf;
@@ -590,15 +660,9 @@ machine run_one_policy(
         name,
         @mutable project_dir
     ) && join_path(@project_dir.bytes[0..clamp_u64(project_dir.len, 4096)], "build.omg", @mutable entry_path) && join_path(tmp_dir, name, @mutable native_dir)
-        && join_path(
-        @native_dir.bytes[0..clamp_u64(native_dir.len, 4096)],
-        match starts_with(target, "windows_") {
-            true -> "omega-program.exe",
-            false -> "omega-program"
-        },
-        @mutable native_exe
-    );
-    transition ok_p {
+        && join_path(@native_dir.bytes[0..clamp_u64(native_dir.len, 4096)], fixture_product(name), @mutable native_exe) && (!starts_with(target, "windows_")
+        || append_bytes(@mutable native_exe, ".exe"));
+    let outcome: bool8 = match ok_p {
         true ->
             blocks? exec_policy(
                 compiler,
@@ -614,7 +678,8 @@ machine run_one_policy(
                 @native_exe.bytes[0..clamp_u64(native_exe.len, 4096)]
             ),
         false -> false
-    }
+    };
+    outcome
 
     machine exec_policy<'a>(
         compiler: @[u8],
@@ -631,7 +696,8 @@ machine run_one_policy(
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
-        terminates? {
+        terminates?
+    {
         let env_arr: [@'a [u8]; 4] = [env_entry, home_entry, user_entry, local_entry];
         let env_slice: @[@'a [u8]] = match env_entry.length > 0 {
             true -> @env_arr[0..4],
@@ -646,7 +712,7 @@ machine run_one_policy(
 
         let empty_args: [@[u8]; 1] = [""];
         let ok4: bool8 = ok3 && blocks? spawn_and_wait_ok(nexe, @empty_args[0..0], repo_root, env_slice);
-        match ok4 {
+        let outcome: bool8 = match ok4 {
             true -> {
                 |console|::Console::write("PASS ");
                 |console|::Console::write(name);
@@ -660,7 +726,8 @@ machine run_one_policy(
                 |stderr|::ErrorConsole::write_line(name);
                 false
             }
-        }
+        };
+        outcome
     }
 }
 
@@ -673,7 +740,8 @@ machine run_all_policies(
 ) -> i32
     blocks?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    terminates?
+{
     mutable env_buf: PathBuf;
     mutable home_buf: PathBuf;
     mutable user_buf: PathBuf;
@@ -684,7 +752,7 @@ machine run_all_policies(
         @mutable user_buf,
         "USERPROFILE="
     ) && append_bytes(@mutable user_buf, tmp_dir) && append_bytes(@mutable local_buf, "LOCALAPPDATA=") && append_bytes(@mutable local_buf, tmp_dir);
-    transition ok_dir {
+    let outcome: i32 = match ok_dir {
         false -> {
             |stderr|::ErrorConsole::write_line("harness-cli --run-policies: failed to prepare tmp dir");
             1
@@ -705,7 +773,8 @@ machine run_all_policies(
                     ),
                 false -> blocks? walk(compiler, repo_root, target, tmp_dir, "", "", "", "", 0)
             }
-    }
+    };
+    outcome
 
     machine walk(
         compiler: @[u8],
@@ -720,15 +789,17 @@ machine run_all_policies(
     ) -> i32
         blocks?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
-        terminates? {
-        transition idx < 8 {
+        terminates?
+    {
+        let outcome: i32 = match idx < 8 {
             true ->
                 match blocks? run_one_policy(compiler, repo_root, target, tmp_dir, env_entry, home_entry, user_entry, local_entry, fixture_name(idx)) {
                     true -> blocks? walk(compiler, repo_root, target, tmp_dir, env_entry, home_entry, user_entry, local_entry, idx + 1),
                     false -> 1
                 },
             false -> 0
-        }
+        };
+        outcome
     }
 }
 
@@ -737,11 +808,13 @@ machine is_regular_file(
 ) -> bool8
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemMetadataQuery {
-    transition path.length > 0 && |byte_obs|::no_nul(path) {
+    reaches |fs_auth|::FilesystemMetadataQuery
+{
+    let outcome: bool8 = match path.length > 0 && |byte_obs|::no_nul(path) {
         true -> blocks? check_file_metadata(path),
         false -> false
-    }
+    };
+    outcome
 
     machine check_file_metadata(
         path: @[u8]
@@ -749,12 +822,14 @@ machine is_regular_file(
         requires |byte_obs|::no_nul(path)
         blocks?
         terminates?
-        reaches |fs_auth|::FilesystemMetadataQuery {
+        reaches |fs_auth|::FilesystemMetadataQuery
+    {
         let metadata_result: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path);
-        transition metadata_result {
+        let outcome: bool8 = match metadata_result {
             |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
             _ -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -762,18 +837,20 @@ machine parent_dir(
     path: @[u8],
     parent_path: @mutable PathBuf
 ) -> bool8
-    reaches none {
+    reaches none
+{
     parent_path.len = 0;
     let trimmed_length: u64 = trim_trailing_separators(path, path.length);
     let separator_end: u64 = find_last_separator_end(@path[0..trimmed_length], trimmed_length);
-    transition separator_end == 0 {
+    let outcome: bool8 = match separator_end == 0 {
         true -> append_bytes(parent_path, "."),
         false ->
             match separator_end == 1 {
                 true -> append_bytes(parent_path, @path[0..1]),
                 false -> append_bytes(parent_path, @path[0..(separator_end - 1)])
             }
-    }
+    };
+    outcome
 
     machine trim_trailing_separators(
         path: @[u8],
@@ -781,15 +858,17 @@ machine parent_dir(
     ) -> u64
         requires path_length <= path.length
         ensures result <= path.length
-        terminates by path_length {
-        transition path_length > 1 {
+        terminates by path_length
+    {
+        let outcome: u64 = match path_length > 1 {
             true ->
                 match path[path_length - 1] == 47 || path[path_length - 1] == 92 {
                     true -> trim_trailing_separators(path, path_length - 1),
                     false -> path_length
                 },
             false -> path_length
-        }
+        };
+        outcome
     }
 
     machine find_last_separator_end(
@@ -798,15 +877,17 @@ machine parent_dir(
     ) -> u64
         requires search_end <= path.length
         ensures result <= path.length
-        terminates by search_end {
-        transition search_end > 0 {
+        terminates by search_end
+    {
+        let outcome: u64 = match search_end > 0 {
             true ->
                 match path[search_end - 1] == 47 || path[search_end - 1] == 92 {
                     true -> search_end,
                     false -> find_last_separator_end(path, search_end - 1)
                 },
             false -> 0
-        }
+        };
+        outcome
     }
 }
 
@@ -817,9 +898,10 @@ machine cmd_resolve_ovmf(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery
+{
     let has_ovmf: bool8 = env_ovmf.length > 0 && !|ms|::bytes_eq(env_ovmf, "-");
-    transition has_ovmf {
+    let outcome: i32 = match has_ovmf {
         true ->
             match blocks? is_regular_file(env_ovmf) {
                 true -> {
@@ -834,7 +916,8 @@ machine cmd_resolve_ovmf(
                 }
             },
         false -> blocks? probe_pairs(qemu_path, repo_root)
-    }
+    };
+    outcome
 
     machine try_dir_pair(
         dir: @[u8],
@@ -843,11 +926,12 @@ machine cmd_resolve_ovmf(
     ) -> i32
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemMetadataQuery {
+        reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemMetadataQuery
+    {
         mutable pc: PathBuf;
         mutable pv: PathBuf;
         let ok_j: bool8 = join_path(dir, code_rel, @mutable pc) && join_path(dir, vars_rel, @mutable pv);
-        transition ok_j {
+        let outcome: i32 = match ok_j {
             true -> {
                 let cs: @[u8] = @pc.bytes[0..clamp_u64(pc.len, 4096)];
                 let vs: @[u8] = @pv.bytes[0..clamp_u64(pv.len, 4096)];
@@ -866,7 +950,8 @@ machine cmd_resolve_ovmf(
                 }
             },
             false -> -1
-        }
+        };
+        outcome
     }
 
     machine probe_pairs(
@@ -875,7 +960,8 @@ machine cmd_resolve_ovmf(
     ) -> i32
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery
+    {
         mutable qdir: PathBuf;
         mutable qpar: PathBuf;
         _ = parent_dir(qemu_path, @mutable qdir);
@@ -900,13 +986,14 @@ machine cmd_resolve_ovmf(
             false ->
                 blocks? try_dir_pair(repo_root, "reference_code/rust-osdev/ovmf-prebuilt/OVMF_CODE.fd", "reference_code/rust-osdev/ovmf-prebuilt/OVMF_VARS.fd")
         };
-        transition r5 >= 0 {
+        let outcome: i32 = match r5 >= 0 {
             true -> r5,
             false -> {
                 |stderr|::ErrorConsole::write_line("OVMF firmware unavailable; set OVMF or install QEMU firmware.");
                 1
             }
-        }
+        };
+        outcome
     }
 }
 
@@ -915,11 +1002,13 @@ machine ensure_dir(
 ) -> bool8
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-    transition path.length > 0 && |byte_obs|::no_nul(path) {
+    reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+{
+    let outcome: bool8 = match path.length > 0 && |byte_obs|::no_nul(path) {
         true -> blocks? check_or_make(path),
         false -> false
-    }
+    };
+    outcome
 
     machine check_or_make(
         path: @[u8]
@@ -927,15 +1016,17 @@ machine ensure_dir(
         requires |byte_obs|::no_nul(path)
         blocks?
         terminates?
-        reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-        match blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path) {
+        reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    {
+        let outcome: bool8 = match blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path) {
             |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_dir(@meta),
             _ ->
                 match blocks? |fs|::Filesystem::create_dir_all(path as + |paths|::Path) {
                     |fs|::UnitResult::Ok -> true,
                     _ -> false
                 }
-        }
+        };
+        outcome
     }
 }
 
@@ -948,10 +1039,11 @@ machine resolve_ovmf_pair(
 ) -> bool8
     blocks?
     terminates?
-    reaches |fs_auth|::FilesystemMetadataQuery {
+    reaches |fs_auth|::FilesystemMetadataQuery
+{
     out_code.len = 0;
     out_vars.len = 0;
-    transition env_ovmf.length > 0 && !|ms|::bytes_eq(env_ovmf, "-") {
+    let outcome: bool8 = match env_ovmf.length > 0 && !|ms|::bytes_eq(env_ovmf, "-") {
         true ->
             match blocks? is_regular_file(env_ovmf) {
                 true -> append_bytes(out_code, env_ovmf) && append_bytes(out_vars, "-"),
@@ -989,7 +1081,8 @@ machine resolve_ovmf_pair(
                     )
             }
         }
-    }
+    };
+    outcome
 
     machine try_pair(
         dir: @[u8],
@@ -1000,14 +1093,16 @@ machine resolve_ovmf_pair(
     ) -> bool8
         blocks?
         terminates?
-        reaches |fs_auth|::FilesystemMetadataQuery {
+        reaches |fs_auth|::FilesystemMetadataQuery
+    {
         oc.len = 0;
         ov.len = 0;
         let ok_j: bool8 = join_path(dir, cr, oc) && join_path(dir, vr, ov);
-        transition ok_j {
+        let outcome: bool8 = match ok_j {
             true -> blocks? is_regular_file(@oc.bytes[0..clamp_u64(oc.len, 4096)]) && blocks? is_regular_file(@ov.bytes[0..clamp_u64(ov.len, 4096)]),
             false -> false
-        }
+        };
+        outcome
     }
 }
 
@@ -1026,7 +1121,8 @@ machine cmd_build_and_boot(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |time_host|::TimeHost {
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |time_host|::TimeHost
+{
     let build_only: bool8 = |ms|::bytes_eq(mode_s, "build-only");
     let arrival: bool8 = |ms|::bytes_eq(mode_s, "arrival");
     let mode_code: u8 = match build_only {
@@ -1045,7 +1141,7 @@ machine cmd_build_and_boot(
                     }
             }
     };
-    transition mode_code <= 3 && timeout_ms > 0 {
+    let outcome: i32 = match mode_code <= 3 && timeout_ms > 0 {
         false -> {
             |stderr|::ErrorConsole::write_line("harness-cli --run: invalid mode or timeout");
             2
@@ -1072,13 +1168,16 @@ machine cmd_build_and_boot(
                 && join_path(run_dir, "esp", @mutable esp_d) && join_path(@esp_d.bytes[0..clamp_u64(esp_d.len, 4096)], "EFI", @mutable efi_d)
                 && join_path(@efi_d.bytes[0..clamp_u64(efi_d.len, 4096)], "BOOT", @mutable boot_d) && join_path(
                 @compile_d.bytes[0..clamp_u64(compile_d.len, 4096)],
-                "omega-program.exe",
+                match arrival {
+                    true -> "cathedral_firmware_arrival.exe",
+                    false -> "cathedral.exe"
+                },
                 @mutable src_efi
             ) && join_path(@boot_d.bytes[0..clamp_u64(boot_d.len, 4096)], "BOOTX64.EFI", @mutable dst_efi);
             let ok_dirs: bool8 = ok_p && blocks? ensure_dir(run_dir) && blocks? ensure_dir(@compile_d.bytes[0..clamp_u64(compile_d.len, 4096)])
                 && blocks? ensure_dir(@esp_d.bytes[0..clamp_u64(esp_d.len, 4096)]) && blocks? ensure_dir(@efi_d.bytes[0..clamp_u64(efi_d.len, 4096)])
                 && blocks? ensure_dir(@boot_d.bytes[0..clamp_u64(boot_d.len, 4096)]);
-            transition ok_dirs {
+            match ok_dirs {
                 false -> {
                     |stderr|::ErrorConsole::write_line("harness-cli --run: failed to prepare run directories");
                     1
@@ -1095,7 +1194,7 @@ machine cmd_build_and_boot(
                         @src_efi.bytes[0..clamp_u64(src_efi.len, 4096)],
                         @dst_efi.bytes[0..clamp_u64(dst_efi.len, 4096)]
                     );
-                    transition ok_stage {
+                    match ok_stage {
                         false -> {
                             |stderr|::ErrorConsole::write_line("harness-cli --run: build or ESP staging failed");
                             1
@@ -1130,7 +1229,8 @@ machine cmd_build_and_boot(
                 }
             }
         }
-    }
+    };
+    outcome
 
     machine run_omega_build<'a>(
         compiler: @[u8],
@@ -1141,7 +1241,8 @@ machine cmd_build_and_boot(
     ) -> bool8
         blocks?
         terminates?
-        reaches |launch_auth|::ProgramLaunch {
+        reaches |launch_auth|::ProgramLaunch
+    {
         let env_arr: [@'a [u8]; 1] = [env_entry];
         let env_slice: @[@'a [u8]] = match env_entry.length > 0 {
             true -> @env_arr[0..1],
@@ -1155,13 +1256,15 @@ machine cmd_build_and_boot(
 public machine main()
     blocks?
     reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |proc_exit|::ProcessExit + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |time_host|::TimeHost
-    terminates? {
+    terminates?
+{
     let code: i32 = blocks? dispatch();
     |proc_exit|::ProcessExit::exit_process(code);
 
     machine usage(
     ) -> i32
-        reaches |proc_auth|::StandardError {
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line("usage: harness-cli --self-test | --check-milestones <log> | --check-smoke <log> | --check-smoke-pair <first-dir> <second-dir> | --check-arrival <log> | --run-policies <compiler> <repo> <target> <tmp-dir> [omega-lib-root] | --resolve-ovmf <qemu> <repo> <ovmf|-> | --boot <interactive|smoke|arrival> <timeout-ms> <run-dir> <qemu> <fw-code> <fw-vars|-> | --run <repo> <compiler> <build-only|interactive|smoke|arrival> <timeout-ms> <run-dir> <qemu|-> <ovmf|-> [omega-lib-root]");
         2
     }
@@ -1170,9 +1273,10 @@ public machine main()
     ) -> i32
         blocks?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         mutable a1: ArgBuf;
-        transition read_arg_status(1, @mutable a1) == 1 {
+        let outcome: i32 = match read_arg_status(1, @mutable a1) == 1 {
             true -> {
                 let s1: @[u8] = @a1.bytes[0..clamp_u64(a1.len, 4096)];
                 match {
@@ -1220,14 +1324,16 @@ public machine main()
                 }
             },
             false -> usage()
-        }
+        };
+        outcome
     }
 
     machine dispatch_run(
     ) -> i32
         blocks?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         mutable a2: ArgBuf;
         mutable a3: ArgBuf;
         mutable a4: ArgBuf;
@@ -1245,7 +1351,7 @@ public machine main()
         let st9: u8 = read_arg_status(9, @mutable a9);
         let st10: u8 = read_arg_status(10, @mutable a10);
         let tms: u64 = |boot|::parse_pos_u64(@a5.bytes[0..clamp_u64(a5.len, 4096)]);
-        transition ok_req && (st9 == 0 || (st9 == 1 && st10 == 0)) {
+        let outcome: i32 = match ok_req && (st9 == 0 || (st9 == 1 && st10 == 0)) {
             true ->
                 match st9 == 1 {
                     true ->
@@ -1272,14 +1378,16 @@ public machine main()
                         )
                 },
             false -> usage()
-        }
+        };
+        outcome
     }
 
     machine dispatch_resolve_ovmf(
     ) -> i32
         blocks?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery
-        terminates? {
+        terminates?
+    {
         mutable a2: ArgBuf;
         mutable a3: ArgBuf;
         mutable a4: ArgBuf;
@@ -1288,18 +1396,20 @@ public machine main()
             5,
             @mutable a5
         ) == 0;
-        transition ok {
+        let outcome: i32 = match ok {
             true ->
                 blocks? cmd_resolve_ovmf(@a2.bytes[0..clamp_u64(a2.len, 4096)], @a3.bytes[0..clamp_u64(a3.len, 4096)], @a4.bytes[0..clamp_u64(a4.len, 4096)]),
             false -> usage()
-        }
+        };
+        outcome
     }
 
     machine dispatch_boot(
     ) -> i32
         blocks?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |time_host|::TimeHost
-        terminates? {
+        terminates?
+    {
         mutable a2: ArgBuf;
         mutable a3: ArgBuf;
         mutable a4: ArgBuf;
@@ -1311,7 +1421,7 @@ public machine main()
             5,
             @mutable a5
         ) == 1 && read_arg_status(6, @mutable a6) == 1 && read_arg_status(7, @mutable a7) == 1 && read_arg_status(8, @mutable a8) == 0;
-        transition ok {
+        let outcome: i32 = match ok {
             true -> {
                 let smode: @[u8] = @a2.bytes[0..clamp_u64(a2.len, 4096)];
                 let timeout_ms: u64 = |boot|::parse_pos_u64(@a3.bytes[0..clamp_u64(a3.len, 4096)]);
@@ -1341,19 +1451,21 @@ public machine main()
                 }
             },
             false -> usage()
-        }
+        };
+        outcome
     }
 
     machine dispatch_pair(
     ) -> i32
         blocks?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         mutable a: ArgBuf;
         mutable b: ArgBuf;
         mutable extra: ArgBuf;
-        transition read_arg_status(2, @mutable a) == 1 && read_arg_status(3, @mutable b) == 1 && read_arg_status(4, @mutable extra) == 0 && a.len > 0
-                && b.len > 0 {
+        let outcome: i32 = match read_arg_status(2, @mutable a) == 1 && read_arg_status(3, @mutable b) == 1 && read_arg_status(4, @mutable extra) == 0
+                && a.len > 0 && b.len > 0 {
             false -> usage(),
             true -> {
                 let first: @[u8] = @a.bytes[0..clamp_u64(a.len, 4096)];
@@ -1363,7 +1475,7 @@ public machine main()
                 let ready: bool8 = join_path(first, "esp/EFI/BOOT/BOOTX64.EFI", @mutable left) && join_path(second, "esp/EFI/BOOT/BOOTX64.EFI", @mutable right);
                 let a_image: @[u8] = @left.bytes[0..clamp_u64(left.len, 4096)];
                 let b_image: @[u8] = @right.bytes[0..clamp_u64(right.len, 4096)];
-                transition ready && !|ms|::bytes_eq(a_image, b_image) && blocks? |image_pair|::identical(a_image, b_image) {
+                match ready && !|ms|::bytes_eq(a_image, b_image) && blocks? |image_pair|::identical(a_image, b_image) {
                     false -> {
                         |stderr|::ErrorConsole::write_line("Expected distinct run directories with readable, identical EFI images.");
                         1
@@ -1378,7 +1490,8 @@ public machine main()
                         }
                 }
             }
-        }
+        };
+        outcome
     }
 
     machine check_run(
@@ -1386,17 +1499,19 @@ public machine main()
     ) -> bool8
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         mutable log: PathBuf;
         let ok: bool8 = join_path(dir, "serial.log", @mutable log) && blocks? run_check_mode(1, @log.bytes[0..clamp_u64(log.len, 4096)]) == 0;
-        transition ok {
+        let outcome: bool8 = match ok {
             true -> true,
             false -> {
                 |stderr|::ErrorConsole::write("Smoke check failed in ");
                 |stderr|::ErrorConsole::write_line(dir);
                 false
             }
-        }
+        };
+        outcome
     }
 
     machine dispatch_check(
@@ -1404,20 +1519,23 @@ public machine main()
     ) -> i32
         blocks?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         mutable a2: ArgBuf;
         mutable a3: ArgBuf;
-        transition read_arg_status(2, @mutable a2) == 1 && read_arg_status(3, @mutable a3) == 0 {
+        let outcome: i32 = match read_arg_status(2, @mutable a2) == 1 && read_arg_status(3, @mutable a3) == 0 {
             true -> blocks? run_check_mode(mode, @a2.bytes[0..clamp_u64(a2.len, 4096)]),
             false -> usage()
-        }
+        };
+        outcome
     }
 
     machine dispatch_policies(
     ) -> i32
         blocks?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         mutable a2: ArgBuf;
         mutable a3: ArgBuf;
         mutable a4: ArgBuf;
@@ -1428,7 +1546,7 @@ public machine main()
             && read_arg_status(5, @mutable a5) == 1;
         let st6: u8 = read_arg_status(6, @mutable a6);
         let st7: u8 = read_arg_status(7, @mutable a7);
-        transition ok_req && st6 == 0 {
+        let outcome: i32 = match ok_req && st6 == 0 {
             true ->
                 blocks? run_all_policies(
                     @a2.bytes[0..clamp_u64(a2.len, 4096)],
@@ -1449,6 +1567,7 @@ public machine main()
                         ),
                     false -> usage()
                 }
-        }
+        };
+        outcome
     }
 }
