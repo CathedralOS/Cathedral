@@ -27,7 +27,7 @@ enters the bundled `allocation` package. The occupied image remains read-only.
 External views of firmware and devices carry backing without vacancy. The
 page tests reuse the [boot ownership policies](source/kernel/boot/policy/).
 
-On Omega `5849f774b7a` the [kernel smoke command](wiki/tools/boot/harness.md)
+On Omega `1274419d575` the [kernel smoke command](wiki/tools/boot/harness.md)
 passes source proof checking, including the [interrupt installation](source/kernel/boot/uefi/lab/memory/install.omg)
 and the virtual reservation at 1 GiB. The literal address in the reservation
 lets the checker establish the provider's exact base requirement. The provider
@@ -37,11 +37,16 @@ Psi publication stops at synchronization admission, machine 0, tag 152.
 The [38 callback bindings](source/kernel/boot/uefi/runtime/interrupts/registrar.omg)
 need a checked registration linking the installer to the selected registrar
 and the exact private slot in the interrupt table. The timer address occupies
-three fragments of its gate. No kernel EFI image or QEMU kernel smoke markers
-have been verified.
+three fragments of its gate. Omega checks literal pointer coverage and rejects
+overlapping fields. It still needs to associate executed layout calls with
+their resolved slot applications and check the registrar's calling plan.
+The smoke run after merging Cathedral `a7e77ec6` stopped in `--emit-psi`
+before producing an EFI kernel or starting QEMU.
 
-The harness self-test, source layout, ELF and ABI boundary check, allocation
-canary and timer wake test passed. All eight hosted boot policies passed in
+The merged tree passed formatting, source layout (957 Omega package edges),
+and the ELF and ABI boundary check. The allocation canary and timer wake test
+passed at the earlier migration checkpoint. With the matching compiler the
+harness self-test and all eight hosted boot policies passed, the latter in
 Psi and native execution. The [physical entry fixture](wiki/tools/hosted/boot.md#firmware-physical-entry)
 returned the expected `EFI_NOT_READY` in QEMU/OVMF. That fixture returns
 before ExitBootServices.
