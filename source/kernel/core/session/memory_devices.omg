@@ -43,8 +43,8 @@ public machine session_memory_op(
 ) -> |sess|::SyscallOutcome
     reaches none
 {
-    let allow_second: bool = number == |user|::MEMORY_SEAL || number == |user|::MEMORY_MAP;
-    transition {
+    let allow_second: bool8 = number == |user|::MEMORY_SEAL || number == |user|::MEMORY_MAP;
+    let outcome: |sess|::SyscallOutcome = match {
         slot >= |sess|::MAX_TASKS -> |sess|::syscall_err(|user|::BAD_HANDLE),
         third != 0u64 || (!allow_second && second != 0u64) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
         number == |user|::MEMORY_PRIVATE_ADDRESS -> op_priv_addr(s, slot, first),
@@ -55,17 +55,21 @@ public machine session_memory_op(
         number == |user|::MEMORY_MAP_OBJECT -> op_map_fast(s, slot, number, first, false),
         number == |user|::MEMORY_ALLOCATE && (first == 0u64 || first > |kmem|::MAX_PAGES) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
         _ -> enqueue_mem(s, slot, number, first, second)
-    }
+    };
+    outcome
+
     machine slot_addr_checked(
         idx: u64
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        transition idx < |kmem|::MAX_MAPPING_SLOTS {
+        let outcome: |sess|::SyscallOutcome = match idx < |kmem|::MAX_MAPPING_SLOTS {
             true -> |sess|::syscall_ok(|kmem|::slot_address(idx), |sch|::Event::Continue),
             _ -> |sess|::syscall_err(|user|::BAD_ADDRESS)
-        }
+        };
+        outcome
     }
+
     machine op_priv_addr(
         s: @|sess|::Session,
         slot: u64,
@@ -73,11 +77,13 @@ public machine session_memory_op(
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        transition |page_objects|::regions_private_mapping(@s.regions, slot, handle) {
+        let outcome: |sess|::SyscallOutcome = match |page_objects|::regions_private_mapping(@s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |regions|::RegionIndexOutcome::Ok { index } -> slot_addr_checked(index)
-        }
+        };
+        outcome
     }
+
     machine op_addr(
         s: @|sess|::Session,
         slot: u64,
@@ -85,10 +91,12 @@ public machine session_memory_op(
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        transition |page_objects|::regions_access(@s.regions, slot, handle) {
+        let outcome: |sess|::SyscallOutcome = match |page_objects|::regions_access(@s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |regions|::RegionIndexOutcome::Ok { index } -> read_mapped(s, slot, handle)
-        }
+        };
+        outcome
+
         machine read_mapped(
             s: @|sess|::Session,
             task: u64,
@@ -96,13 +104,15 @@ public machine session_memory_op(
         ) -> |sess|::SyscallOutcome
             reaches none
         {
-            transition |mappings|::regions_mapped(@s.regions, task, handle) {
+            let outcome: |sess|::SyscallOutcome = match |mappings|::regions_mapped(@s.regions, task, handle) {
                 |regions|::MappedOutcome::Err { code } -> |sess|::syscall_err(code),
                 |regions|::MappedOutcome::None -> |sess|::syscall_err(|user|::BAD_ADDRESS),
                 |regions|::MappedOutcome::Some { slot } -> slot_addr_checked(slot)
-            }
+            };
+            outcome
         }
     }
+
     machine op_pages(
         s: @|sess|::Session,
         slot: u64,
@@ -110,20 +120,24 @@ public machine session_memory_op(
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        transition |page_objects|::regions_access(@s.regions, slot, handle) {
+        let outcome: |sess|::SyscallOutcome = match |page_objects|::regions_access(@s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |regions|::RegionIndexOutcome::Ok { index } -> get_pages(s, index)
-        }
+        };
+        outcome
+
         machine get_pages(
             s: @|sess|::Session,
             idx: u64
         ) -> |sess|::SyscallOutcome
             reaches none
         {
-            transition idx < |regions|::MAX_REGIONS {
+            let outcome: |sess|::SyscallOutcome = match idx < |regions|::MAX_REGIONS {
                 true -> read_p(s, idx),
                 _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
-            }
+            };
+            outcome
+
             machine read_p(
                 s: @|sess|::Session,
                 idx: u64
@@ -135,6 +149,7 @@ public machine session_memory_op(
             }
         }
     }
+
     machine op_share_mutable(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -142,63 +157,71 @@ public machine session_memory_op(
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        transition |readers|::regions_share_mutable(@mutable s.regions, slot, handle) {
+        let outcome: |sess|::SyscallOutcome = match |readers|::regions_share_mutable(@mutable s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Ok { index } -> |sess|::syscall_ok(0u64, |sch|::Event::Continue),
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code)
-        }
+        };
+        outcome
     }
+
     machine op_map_fast(
         s: @mutable |sess|::Session,
         slot: u64,
         number: u64,
         handle: u64,
-        is_mutable: bool
+        is_mutable: bool8
     ) -> |sess|::SyscallOutcome
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition |page_objects|::regions_access(@s.regions, slot, handle) {
+        let outcome: |sess|::SyscallOutcome = match |page_objects|::regions_access(@s.regions, slot, handle) {
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |regions|::RegionIndexOutcome::Ok { index } -> check_idx(s, slot, number, handle, index, is_mutable)
-        }
+        };
+        outcome
+
         machine check_idx(
             s: @mutable |sess|::Session,
             slot: u64,
             number: u64,
             handle: u64,
             idx: u64,
-            is_mutable: bool
+            is_mutable: bool8
         ) -> |sess|::SyscallOutcome
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            transition idx < |regions|::MAX_REGIONS {
+            let outcome: |sess|::SyscallOutcome = match idx < |regions|::MAX_REGIONS {
                 true -> check_mode(s, slot, number, handle, idx, is_mutable),
                 _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
-            }
+            };
+            outcome
         }
+
         machine check_mode(
             s: @mutable |sess|::Session,
             slot: u64,
             number: u64,
             handle: u64,
             idx: u64,
-            is_mutable: bool
+            is_mutable: bool8
         ) -> |sess|::SyscallOutcome
             requires slot < |sess|::MAX_TASKS && idx < |regions|::MAX_REGIONS
             reaches none
         {
             let reg: |regions|::Region = s.regions.entries[idx];
-            let excl_write: bool = !is_mutable && |regions|::regions_read_is_writable(@s.regions, slot, handle);
-            let allowed: bool = match is_mutable {
+            let excl_write: bool8 = !is_mutable && |regions|::regions_read_is_writable(@s.regions, slot, handle);
+            let allowed: bool8 = match is_mutable {
                 true -> reg.shared_mutable,
                 _ -> reg.sealed || excl_write
             };
-            transition allowed {
+            let outcome: |sess|::SyscallOutcome = match allowed {
                 true -> check_existing(s, slot, number, handle),
                 _ -> |sess|::syscall_err(|user|::DENIED)
-            }
+            };
+            outcome
         }
+
         machine check_existing(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -208,13 +231,15 @@ public machine session_memory_op(
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            transition |mappings|::regions_mapped(@s.regions, slot, handle) {
+            let outcome: |sess|::SyscallOutcome = match |mappings|::regions_mapped(@s.regions, slot, handle) {
                 |regions|::MappedOutcome::Err { code } -> |sess|::syscall_err(code),
                 |regions|::MappedOutcome::Some { slot as mslot } -> slot_addr_checked(mslot),
                 |regions|::MappedOutcome::None -> enqueue_mem(s, slot, number, handle, 0u64)
-            }
+            };
+            outcome
         }
     }
+
     machine enqueue_mem(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -225,10 +250,12 @@ public machine session_memory_op(
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition s.tasks[slot].has_memory_call {
+        let outcome: |sess|::SyscallOutcome = match s.tasks[slot].has_memory_call {
             true -> |sess|::syscall_err(|user|::BUSY),
             _ -> commit_mem(s, slot, number, first, second)
-        }
+        };
+        outcome
+
         machine commit_mem(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -254,7 +281,7 @@ public machine session_memory_op(
 // Serial is an explicit hardware plan. A virtual sink never falls
 // through to that plan, even on a stale name, full channel or bad range.
 public data WritePlan [copy] {
-    serial: bool;
+    serial: bool8;
     outcome: |sess|::SyscallOutcome;
 }
 
@@ -262,15 +289,17 @@ public machine route_write(
     s: @mutable |sess|::Session,
     slot: u64,
     payload: @[u8],
-    readable: bool
+    readable: bool8
 ) -> WritePlan
     reaches none
 {
-    transition {
+    let dispatch_result: WritePlan = match {
         !readable || slot >= |sess|::MAX_TASKS || payload.length > |user|::MAX_WRITE ->
             (WritePlan { serial: false, outcome: session_write_op(s, slot, payload.length, readable, false) }),
         _ -> select_sink(s, slot, payload)
-    }
+    };
+    dispatch_result
+
     machine select_sink(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -279,12 +308,14 @@ public machine route_write(
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition |view|::diagnostics(s, slot) {
+        let dispatch_result: WritePlan = match |view|::diagnostics(s, slot) {
             |sess|::Diagnostics::Serial -> (WritePlan { serial: true, outcome: session_write_op(s, slot, payload.length, true, true) }),
             |sess|::Diagnostics::Disabled -> (WritePlan { serial: false, outcome: |sess|::syscall_err(|user|::DENIED) }),
             |sess|::Diagnostics::Endpoint -> send(s, slot, payload)
-        }
+        };
+        dispatch_result
     }
+
     machine send(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -299,10 +330,11 @@ public machine route_write(
             true -> |sess|::syscall_err(|user|::TOO_SMALL),
             false -> |iops|::session_ipc_op(s, slot, |user|::IPC_SEND, sender, 0u64, payload.length, payload, 0u64, @empty, true, 0u64)
         };
-        transition result.ok {
+        let plan: WritePlan = match result.ok {
             true -> (WritePlan { serial: false, outcome: session_write_op(s, slot, payload.length, true, true) }),
             _ -> (WritePlan { serial: false, outcome: result })
-        }
+        };
+        plan
     }
 }
 
@@ -310,18 +342,20 @@ public machine session_write_op(
     s: @mutable |sess|::Session,
     slot: u64,
     length: u64,
-    user_range_ok: bool,
-    sink_ok: bool
+    user_range_ok: bool8,
+    sink_ok: bool8
 ) -> |sess|::SyscallOutcome
     reaches none
 {
-    transition {
+    let outcome: |sess|::SyscallOutcome = match {
         slot >= |sess|::MAX_TASKS -> |sess|::syscall_err(|user|::BAD_HANDLE),
         length > |user|::MAX_WRITE -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
         !user_range_ok -> |sess|::syscall_err(|user|::BAD_ADDRESS),
         !sink_ok -> |sess|::syscall_err(|user|::IO_ERROR),
         _ -> commit(s, slot, length)
-    }
+    };
+    outcome
+
     machine commit(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -347,7 +381,7 @@ public data DeviceAction [copy] {
     case ResetDevice(device_id: u64);
     case DiskReadReg(offset: u64);
     case DiskWriteReg(offset: u64, value: u64);
-    case DiskTransfer(is_write: bool);
+    case DiskTransfer(is_write: bool8);
     case KeyboardWrite(first: u64, second: u64);
     case VirtualPointer(command: u64, param: u64);
 }
@@ -378,7 +412,7 @@ machine dev_act(
 
 data LaunchDeviceInfo [copy] {
     case None;
-    case Found(index: u64, disk: bool, has_fb: bool);
+    case Found(index: u64, disk: bool8, has_fb: bool8);
 }
 
 machine find_child_grant(
@@ -389,6 +423,7 @@ machine find_child_grant(
 {
     let launch_count: u64 = clamp_launches(s.launches_count);
     scan(s, slot, 0u64, launch_count)
+
     machine scan(
         s: @|sess|::Session,
         slot: u64,
@@ -403,6 +438,7 @@ machine find_child_grant(
             true -> step(s, slot, launch_index, launch_count),
             _ -> (LaunchDeviceInfo::None)
         }
+
         machine step(
             s: @|sess|::Session,
             slot: u64,
@@ -430,6 +466,7 @@ machine copy_48_to_80(
     mutable output_bytes: [u8; 80];
     fill(source_bytes, @mutable output_bytes, 0u64);
     output_bytes
+
     machine fill(
         source_bytes: [u8; 48],
         output_bytes: @mutable [u8; 80],
@@ -443,6 +480,7 @@ machine copy_48_to_80(
             true -> step(source_bytes, output_bytes, byte_index),
             _ -> done()
         }
+
         machine step(
             source_bytes: [u8; 48],
             output_bytes: @mutable [u8; 80],
@@ -455,6 +493,7 @@ machine copy_48_to_80(
             output_bytes[byte_index] = source_bytes[byte_index];
             fill(source_bytes, output_bytes, byte_index + 1u64)
         }
+
         machine done()
             reaches none
         {
@@ -471,17 +510,19 @@ public machine session_device_op(
     first: u64,
     second: u64,
     third: u64,
-    has_kbd_hw: bool,
-    has_disk_hw: bool,
-    user_range_ok: bool,
+    has_kbd_hw: bool8,
+    has_disk_hw: bool8,
+    user_range_ok: bool8,
     now: u64
 ) -> DeviceSyscallOutcome
     reaches none
 {
-    transition slot < |sess|::MAX_TASKS {
+    let outcome: DeviceSyscallOutcome = match slot < |sess|::MAX_TASKS {
         true -> dispatch(s, slot, number, first, second, third, has_kbd_hw, has_disk_hw, user_range_ok, now),
         _ -> dev_done(|sess|::syscall_err(|user|::BAD_HANDLE))
-    }
+    };
+    outcome
+
     machine dispatch(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -489,15 +530,15 @@ public machine session_device_op(
         first: u64,
         second: u64,
         third: u64,
-        has_kbd_hw: bool,
-        has_disk_hw: bool,
-        user_range_ok: bool,
+        has_kbd_hw: bool8,
+        has_disk_hw: bool8,
+        user_range_ok: bool8,
         now: u64
     ) -> DeviceSyscallOutcome
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition {
+        let outcome: DeviceSyscallOutcome = match {
             number >= |user|::DEVICE_HANDLE && number <= |user|::DEVICE_RELEASE -> op_leased(s, slot, number, first, second, third),
             number == |user|::INPUT_VIRTUAL_POINTER -> op_vptr(s, slot, first, second, has_kbd_hw, user_range_ok),
             number == |user|::KEYBOARD_READ || number == |user|::KEYBOARD_WRITE || number == |user|::KEYBOARD_READ_UNTIL ->
@@ -506,8 +547,10 @@ public machine session_device_op(
                 op_disk(s, slot, number, first, second, third, has_disk_hw, user_range_ok),
             number == |user|::DISPLAY_INFO -> op_display(s, slot, second, user_range_ok),
             _ -> dev_done(|sess|::syscall_err(|user|::UNKNOWN))
-        }
+        };
+        outcome
     }
+
     machine op_leased(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -519,21 +562,25 @@ public machine session_device_op(
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition {
+        let outcome: DeviceSyscallOutcome = match {
             number == |user|::DEVICE_HANDLE && (second != 0u64 || third != 0u64) -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
             number == |user|::DEVICE_HANDLE -> map_dh(|devices|::devices_handle(@s.devices, slot, name)),
             _ -> check_leased(s, slot, number, name, second, third)
-        }
+        };
+        outcome
+
         machine map_dh(
             o: |devices|::DeviceHandleOutcome
         ) -> DeviceSyscallOutcome
             reaches none
         {
-            transition o {
+            let outcome: DeviceSyscallOutcome = match o {
                 |devices|::DeviceHandleOutcome::Ok { name } -> dev_done(|sess|::syscall_ok(name, |sch|::Event::Continue)),
                 |devices|::DeviceHandleOutcome::Err { code } -> dev_done(|sess|::syscall_err(code))
-            }
+            };
+            outcome
         }
+
         machine check_leased(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -545,14 +592,16 @@ public machine session_device_op(
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            transition |devices|::devices_check(@s.devices, slot, name) {
+            let outcome: DeviceSyscallOutcome = match |devices|::devices_check(@s.devices, slot, name) {
                 |devices|::DeviceStatus::Err { code } -> dev_done(|sess|::syscall_err(code)),
                 |devices|::DeviceStatus::Ok -> {
                     let dev_id: u64 = s.devices.grants[slot].device_id;
                     run_dev(s, slot, number, name, second, third, dev_id)
                 }
-            }
+            };
+            outcome
         }
+
         machine run_dev(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -565,14 +614,16 @@ public machine session_device_op(
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            transition {
+            let outcome: DeviceSyscallOutcome = match {
                 number == |user|::DEVICE_READ8 || number == |user|::DEVICE_WRITE8 -> do_rw(s, slot, number, name, second, third, dev_id),
                 number == |user|::DEVICE_IRQ_WAIT -> do_irq_wait(s, slot, name, second, third),
                 number == |user|::DEVICE_IRQ_ARM -> do_irq_arm(s, slot, name, second, third, dev_id),
                 number == |user|::DEVICE_RELEASE -> do_release(s, slot, second, third, dev_id),
                 _ -> dev_done(|sess|::syscall_err(|user|::UNKNOWN))
-            }
+            };
+            outcome
         }
+
         machine do_rw(
             s: @|sess|::Session,
             slot: u64,
@@ -584,10 +635,12 @@ public machine session_device_op(
         ) -> DeviceSyscallOutcome
             reaches none
         {
-            transition |devices|::devices_register(@s.devices, slot, name, off) {
+            let outcome: DeviceSyscallOutcome = match |devices|::devices_register(@s.devices, slot, name, off) {
                 |devices|::DeviceStatus::Err { code } -> dev_done(|sess|::syscall_err(code)),
                 |devices|::DeviceStatus::Ok -> emit_rw(number, off, val, dev_id)
-            }
+            };
+            outcome
+
             machine emit_rw(
                 number: u64,
                 off: u64,
@@ -596,13 +649,15 @@ public machine session_device_op(
             ) -> DeviceSyscallOutcome
                 reaches none
             {
-                transition {
+                let outcome: DeviceSyscallOutcome = match {
                     (number == |user|::DEVICE_READ8 && val != 0u64) || val > 255u64 -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
                     number == |user|::DEVICE_READ8 -> dev_act(DeviceAction::ReadReg { device_id: dev_id, offset: off }),
                     _ -> dev_act(DeviceAction::WriteReg { device_id: dev_id, offset: off, value: val as u8 })
-                }
+                };
+                outcome
             }
         }
+
         machine do_irq_wait(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -613,37 +668,43 @@ public machine session_device_op(
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            transition second > 1u64 || third != 0u64 {
+            let outcome: DeviceSyscallOutcome = match second > 1u64 || third != 0u64 {
                 true -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
                 _ -> call_wait(s, slot, name, second == 1u64)
-            }
+            };
+            outcome
+
             machine call_wait(
                 s: @mutable |sess|::Session,
                 slot: u64,
                 name: u64,
-                block: bool
+                block: bool8
             ) -> DeviceSyscallOutcome
                 requires slot < |sess|::MAX_TASKS
                 reaches none
             {
-                transition |devices|::devices_wait(@mutable s.devices, slot, name, block) {
+                let outcome: DeviceSyscallOutcome = match |devices|::devices_wait(@mutable s.devices, slot, name, block) {
                     |devices|::DeviceBoolOutcome::Err { code } -> dev_done(|sess|::syscall_err(code)),
                     |devices|::DeviceBoolOutcome::Ok { flag } -> finish_w(s, slot, flag)
-                }
+                };
+                outcome
             }
+
             machine finish_w(
                 s: @mutable |sess|::Session,
                 slot: u64,
-                blocked: bool
+                blocked: bool8
             ) -> DeviceSyscallOutcome
                 requires slot < |sess|::MAX_TASKS
                 reaches none
             {
-                transition blocked {
+                let outcome: DeviceSyscallOutcome = match blocked {
                     true -> park_w(s, slot),
                     _ -> dev_done(|sess|::syscall_ok(0u64, |sch|::Event::Continue))
-                }
+                };
+                outcome
             }
+
             machine park_w(
                 s: @mutable |sess|::Session,
                 slot: u64
@@ -655,6 +716,7 @@ public machine session_device_op(
                 dev_done(|sess|::syscall_ok(0u64, |sch|::Event::Block))
             }
         }
+
         machine do_irq_arm(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -665,10 +727,12 @@ public machine session_device_op(
         ) -> DeviceSyscallOutcome
             reaches none
         {
-            transition second != 0u64 || third != 0u64 {
+            let outcome: DeviceSyscallOutcome = match second != 0u64 || third != 0u64 {
                 true -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
                 _ -> call_arm(s, slot, name, dev_id)
-            }
+            };
+            outcome
+
             machine call_arm(
                 s: @mutable |sess|::Session,
                 slot: u64,
@@ -677,12 +741,14 @@ public machine session_device_op(
             ) -> DeviceSyscallOutcome
                 reaches none
             {
-                transition |devices|::devices_arm(@mutable s.devices, slot, name) {
+                let outcome: DeviceSyscallOutcome = match |devices|::devices_arm(@mutable s.devices, slot, name) {
                     |devices|::DeviceStatus::Err { code } -> dev_done(|sess|::syscall_err(code)),
                     |devices|::DeviceStatus::Ok -> dev_act(DeviceAction::ArmIrq { device_id: dev_id })
-                }
+                };
+                outcome
             }
         }
+
         machine do_release(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -692,10 +758,12 @@ public machine session_device_op(
         ) -> DeviceSyscallOutcome
             reaches none
         {
-            transition second != 0u64 || third != 0u64 {
+            let outcome: DeviceSyscallOutcome = match second != 0u64 || third != 0u64 {
                 true -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
                 _ -> close_d(s, slot, dev_id)
-            }
+            };
+            outcome
+
             machine close_d(
                 s: @mutable |sess|::Session,
                 slot: u64,
@@ -703,49 +771,53 @@ public machine session_device_op(
             ) -> DeviceSyscallOutcome
                 reaches none
             {
-                transition |devices|::devices_close(@mutable s.devices, slot) {
+                let outcome: DeviceSyscallOutcome = match |devices|::devices_close(@mutable s.devices, slot) {
                     true -> dev_act(DeviceAction::ResetDevice { device_id: dev_id }),
                     _ -> dev_done(|sess|::syscall_ok(0u64, |sch|::Event::Continue))
-                }
+                };
+                outcome
             }
         }
     }
+
     machine op_vptr(
         s: @|sess|::Session,
         slot: u64,
         cmd: u64,
         param: u64,
-        has_kbd_hw: bool,
-        ok_dst: bool
+        has_kbd_hw: bool8,
+        ok_dst: bool8
     ) -> DeviceSyscallOutcome
         reaches none
     {
-        transition {
+        let outcome: DeviceSyscallOutcome = match {
             !s.has_keyboard_owner || s.keyboard_owner != slot -> dev_done(|sess|::syscall_err(|user|::DENIED)),
             !ok_dst -> dev_done(|sess|::syscall_err(|user|::BAD_ADDRESS)),
             !has_kbd_hw -> dev_done(|sess|::syscall_err(|user|::DENIED)),
             _ -> dev_act(DeviceAction::VirtualPointer { command: cmd, param: param })
-        }
+        };
+        outcome
     }
+
     machine op_kbd(
         s: @mutable |sess|::Session,
         slot: u64,
         number: u64,
         first: u64,
         second: u64,
-        has_kbd_hw: bool,
+        has_kbd_hw: bool8,
         now: u64
     ) -> DeviceSyscallOutcome
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        let is_until: bool = number == |user|::KEYBOARD_READ_UNTIL;
+        let is_until: bool8 = number == |user|::KEYBOARD_READ_UNTIL;
         let deadline: u64 = match is_until {
             true -> |view|::deadline(s, slot, first),
             false -> first
         };
-        let clk_ok: bool = !is_until || clk_has(|clock|::clock_handle(@s.clock, slot));
-        transition {
+        let clk_ok: bool8 = !is_until || clk_has(|clock|::clock_handle(@s.clock, slot));
+        let outcome: DeviceSyscallOutcome = match {
             !s.has_keyboard_owner || s.keyboard_owner != slot -> dev_done(|sess|::syscall_err(|user|::DENIED)),
             number == |user|::KEYBOARD_WRITE && !has_kbd_hw -> dev_done(|sess|::syscall_err(|user|::DENIED)),
             number == |user|::KEYBOARD_WRITE -> dev_act(DeviceAction::KeyboardWrite { first: first, second: second }),
@@ -753,10 +825,12 @@ public machine session_device_op(
             is_until && !|clock|::deadline_valid(now, deadline) -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
             !is_until && first > 1u64 -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
             _ -> try_pop(s, slot, is_until, deadline, now)
-        }
+        };
+        outcome
+
         machine clk_has(
             o: |clock|::ClockHandleOutcome
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition o {
@@ -764,41 +838,46 @@ public machine session_device_op(
                 _ -> (false)
             }
         }
+
         machine try_pop(
             s: @mutable |sess|::Session,
             slot: u64,
-            is_until: bool,
+            is_until: bool8,
             first: u64,
             now: u64
         ) -> DeviceSyscallOutcome
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            transition |queue|::queue_pop(@mutable s.keyboard) {
+            let outcome: DeviceSyscallOutcome = match |queue|::queue_pop(@mutable s.keyboard) {
                 |queue|::PopByteOutcome::Some { value } -> dev_done(|sess|::syscall_ok(value, |sch|::Event::Continue)),
                 |queue|::PopByteOutcome::None -> no_byte(s, slot, is_until, first, now)
-            }
+            };
+            outcome
         }
+
         machine no_byte(
             s: @mutable |sess|::Session,
             slot: u64,
-            is_until: bool,
+            is_until: bool8,
             first: u64,
             now: u64
         ) -> DeviceSyscallOutcome
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            transition {
+            let outcome: DeviceSyscallOutcome = match {
                 !is_until && first == 0u64 -> dev_done(|sess|::syscall_err(|user|::WOULD_BLOCK)),
                 |clock|::deadline_timed_out(now, is_until, first, false) -> dev_done(|sess|::syscall_err(|user|::TIMED_OUT)),
                 _ -> park_kbd(s, slot, is_until, first)
-            }
+            };
+            outcome
         }
+
         machine park_kbd(
             s: @mutable |sess|::Session,
             slot: u64,
-            has_dl: bool,
+            has_dl: bool8,
             dl: u64
         ) -> DeviceSyscallOutcome
             requires slot < |sess|::MAX_TASKS
@@ -811,6 +890,7 @@ public machine session_device_op(
             dev_done(|sess|::syscall_ok(0u64, |sch|::Event::Block))
         }
     }
+
     machine op_disk(
         s: @|sess|::Session,
         slot: u64,
@@ -818,64 +898,72 @@ public machine session_device_op(
         first: u64,
         second: u64,
         third: u64,
-        has_disk_hw: bool,
-        ok_buf: bool
+        has_disk_hw: bool8,
+        ok_buf: bool8
     ) -> DeviceSyscallOutcome
         reaches none
     {
-        transition find_child_grant(s, slot) {
+        let outcome: DeviceSyscallOutcome = match find_child_grant(s, slot) {
             LaunchDeviceInfo::Found { index, disk, has_fb } -> check_disk(number, first, second, third, disk, has_disk_hw, ok_buf),
             LaunchDeviceInfo::None -> dev_done(|sess|::syscall_err(|user|::DENIED))
-        }
+        };
+        outcome
+
         machine check_disk(
             number: u64,
             first: u64,
             second: u64,
             third: u64,
-            disk: bool,
-            has_disk_hw: bool,
-            ok_buf: bool
+            disk: bool8,
+            has_disk_hw: bool8,
+            ok_buf: bool8
         ) -> DeviceSyscallOutcome
             reaches none
         {
-            transition {
+            let outcome: DeviceSyscallOutcome = match {
                 !disk || !has_disk_hw -> dev_done(|sess|::syscall_err(|user|::DENIED)),
                 number == |user|::DISK_REGISTER_READ -> dev_act(DeviceAction::DiskReadReg { offset: first }),
                 number == |user|::DISK_REGISTER_WRITE -> dev_act(DeviceAction::DiskWriteReg { offset: first, value: second }),
                 second > 1u64 || third != 512u64 -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
                 !ok_buf -> dev_done(|sess|::syscall_err(|user|::BAD_ADDRESS)),
                 _ -> dev_act(DeviceAction::DiskTransfer { is_write: second == 1u64 })
-            }
+            };
+            outcome
         }
     }
+
     machine op_display(
         s: @|sess|::Session,
         slot: u64,
         length: u64,
-        ok_dst: bool
+        ok_dst: bool8
     ) -> DeviceSyscallOutcome
         reaches none
     {
-        transition find_child_grant(s, slot) {
+        let outcome: DeviceSyscallOutcome = match find_child_grant(s, slot) {
             LaunchDeviceInfo::Found { index, disk, has_fb } -> check_fb(s, index, has_fb, length, ok_dst),
             LaunchDeviceInfo::None -> dev_done(|sess|::syscall_err(|user|::DENIED))
-        }
+        };
+        outcome
+
         machine check_fb(
             s: @|sess|::Session,
             idx: u64,
-            has_fb: bool,
+            has_fb: bool8,
             length: u64,
-            ok_dst: bool
+            ok_dst: bool8
         ) -> DeviceSyscallOutcome
             reaches none
         {
-            transition {
+            let outcome: DeviceSyscallOutcome = match {
                 !has_fb || idx >= |sess|::MAX_LAUNCHES -> dev_done(|sess|::syscall_err(|user|::DENIED)),
                 length != |kfb|::INFO_BYTES -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
                 !ok_dst -> dev_done(|sess|::syscall_err(|user|::BAD_ADDRESS)),
                 _ -> pack_fb(s, idx)
-            }
+            };
+            outcome
         }
+
         machine pack_fb(
             s: @|sess|::Session,
             idx: u64
@@ -896,34 +984,36 @@ public machine session_device_op(
 public machine session_keyboard_poll(
     s: @mutable |sess|::Session,
     now: u64,
-    incoming_lost: bool,
+    incoming_lost: bool8,
     incoming_bytes: @[u16]
 )
     reaches none
 {
     let slot: u64 = s.keyboard_owner;
-    transition {
+    match {
         s.has_keyboard_owner && slot < |sess|::MAX_TASKS -> run(s, slot, now, incoming_lost, incoming_bytes),
         _ -> done()
-    }
+    };
+
     machine run(
         s: @mutable |sess|::Session,
         slot: u64,
         now: u64,
-        lost: bool,
+        lost: bool8,
         bytes: @[u16]
     )
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        let active: bool = s.tasks[slot].active_space;
+        let active: bool8 = s.tasks[slot].active_space;
         maybe_ingest(s, active, lost, bytes);
         maybe_wake(s, slot, now);
     }
+
     machine maybe_ingest(
         s: @mutable |sess|::Session,
-        active: bool,
-        lost: bool,
+        active: bool8,
+        lost: bool8,
         bytes: @[u16]
     )
         reaches none
@@ -932,9 +1022,10 @@ public machine session_keyboard_poll(
             true -> ingest(s, lost, bytes),
             _ -> done()
         }
+
         machine ingest(
             s: @mutable |sess|::Session,
-            lost: bool,
+            lost: bool8,
             bytes: @[u16]
         )
             reaches none
@@ -943,6 +1034,7 @@ public machine session_keyboard_poll(
             push_all(s, bytes, 0u64, lim);
             maybe_lose(s, lost);
         }
+
         machine clamp_64(
             v: u64
         ) -> u64
@@ -954,6 +1046,7 @@ public machine session_keyboard_poll(
                 _ -> (64u64)
             }
         }
+
         machine push_all(
             s: @mutable |sess|::Session,
             bytes: @[u16],
@@ -968,6 +1061,7 @@ public machine session_keyboard_poll(
                 true -> step_p(s, bytes, i, lim),
                 _ -> done()
             }
+
             machine step_p(
                 s: @mutable |sess|::Session,
                 bytes: @[u16],
@@ -982,9 +1076,10 @@ public machine session_keyboard_poll(
                 push_all(s, bytes, i + 1u64, lim)
             }
         }
+
         machine maybe_lose(
             s: @mutable |sess|::Session,
-            lost: bool
+            lost: bool8
         )
             reaches none
         {
@@ -992,6 +1087,7 @@ public machine session_keyboard_poll(
                 true -> do_lose(s),
                 _ -> done()
             }
+
             machine do_lose(
                 s: @mutable |sess|::Session
             )
@@ -1001,6 +1097,7 @@ public machine session_keyboard_poll(
             }
         }
     }
+
     machine maybe_wake(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -1013,6 +1110,7 @@ public machine session_keyboard_poll(
             true -> check_pop(s, slot, now),
             _ -> done()
         }
+
         machine check_pop(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -1021,11 +1119,12 @@ public machine session_keyboard_poll(
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            transition |queue|::queue_pop(@mutable s.keyboard) {
+            match |queue|::queue_pop(@mutable s.keyboard) {
                 |queue|::PopByteOutcome::Some { value } -> complete_kbd(s, slot, true, value),
                 |queue|::PopByteOutcome::None -> check_to(s, slot, now)
-            }
+            };
         }
+
         machine check_to(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -1034,17 +1133,18 @@ public machine session_keyboard_poll(
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            let has_keyboard_deadline: bool = s.tasks[slot].has_keyboard_deadline;
+            let has_keyboard_deadline: bool8 = s.tasks[slot].has_keyboard_deadline;
             let keyboard_deadline: u64 = s.tasks[slot].keyboard_deadline;
-            transition |clock|::deadline_timed_out(now, has_keyboard_deadline, keyboard_deadline, false) {
+            match |clock|::deadline_timed_out(now, has_keyboard_deadline, keyboard_deadline, false) {
                 true -> complete_kbd(s, slot, false, |user|::TIMED_OUT),
                 _ -> done()
-            }
+            };
         }
+
         machine complete_kbd(
             s: @mutable |sess|::Session,
             slot: u64,
-            ok: bool,
+            ok: bool8,
             val: u64
         )
             requires slot < |sess|::MAX_TASKS
@@ -1056,6 +1156,7 @@ public machine session_keyboard_poll(
             |sch|::scheduler_unblock(@mutable s.scheduler, slot);
         }
     }
+
     machine done()
         reaches none
     {
@@ -1071,10 +1172,11 @@ public machine session_device_interrupts(
     reaches none
 {
     let owners: u32 = |devices|::devices_owners(@s.devices);
-    transition device_mask != 0 && owners != 0 {
+    match device_mask != 0 && owners != 0 {
         true -> scan(s, owners, device_mask, 0),
         false -> {}
-    }
+    };
+
     machine scan(
         s: @mutable |sess|::Session,
         owners: u32,
@@ -1085,19 +1187,20 @@ public machine session_device_interrupts(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
     {
-        transition i < |sess|::MAX_TASKS {
+        match i < |sess|::MAX_TASKS {
             true -> {
                 let id: u64 = s.devices.grants[i].device_id;
-                let own: bool = (owners & (1u32 << (i as u32))) != 0;
+                let own: bool8 = (owners & (1u32 << (i as u32))) != 0;
                 fire_if(s, i, own && id < 32 && (device_mask & (1u32 << (id as u32))) != 0);
                 scan(s, owners, device_mask, i + 1)
             },
             false -> done()
-        }
+        };
+
         machine fire_if(
             s: @mutable |sess|::Session,
             i: u64,
-            selected: bool
+            selected: bool8
         )
             requires i < |sess|::MAX_TASKS
             reaches none
@@ -1107,6 +1210,7 @@ public machine session_device_interrupts(
                 false -> done()
             }
         }
+
         machine fire(
             s: @mutable |sess|::Session,
             i: u64
@@ -1115,13 +1219,14 @@ public machine session_device_interrupts(
             reaches none
         {
             s.tasks[i].report.device_interrupts = s.tasks[i].report.device_interrupts +% 1u64;
-            let woke: bool = |devices|::devices_interrupt(@mutable s.devices, i);
+            let woke: bool8 = |devices|::devices_interrupt(@mutable s.devices, i);
             maybe_unblock(s, i, woke);
         }
+
         machine maybe_unblock(
             s: @mutable |sess|::Session,
             i: u64,
-            woke: bool
+            woke: bool8
         )
             requires i < |sess|::MAX_TASKS
             reaches none
@@ -1130,6 +1235,7 @@ public machine session_device_interrupts(
                 true -> do_u(s, i),
                 _ -> done()
             }
+
             machine do_u(
                 s: @mutable |sess|::Session,
                 i: u64
@@ -1141,6 +1247,7 @@ public machine session_device_interrupts(
                 |sch|::scheduler_unblock(@mutable s.scheduler, i);
             }
         }
+
         machine done()
             reaches none
         {

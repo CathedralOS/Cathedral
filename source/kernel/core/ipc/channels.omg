@@ -8,80 +8,148 @@ use {cathedral_core_notifications}/grants.omg as ngrants;
 use table.omg;
 use budget.omg;
 
-public machine ipc_take_changed_receivers(ipc: @mutable |table|::Ipc) -> u32 reaches none {
+public machine ipc_take_changed_receivers(
+    ipc: @mutable |table|::Ipc
+) -> u32
+    reaches none
+{
     let out: u32 = ipc.changed_receivers & ipc.alive;
     ipc.changed_receivers = 0u32;
     out
 }
 
-public machine ipc_create(ipc: @mutable |table|::Ipc, caller: u64) -> |table|::PairOutcome reaches none {
-    transition |table|::ipc_live(ipc, caller) && caller < |table|::MAX_TASKS {
+public machine ipc_create(
+    ipc: @mutable |table|::Ipc,
+    caller: u64
+) -> |table|::PairOutcome
+    reaches none
+{
+    let outcome: |table|::PairOutcome = match |table|::ipc_live(ipc, caller) && caller < |table|::MAX_TASKS {
         true -> check_quota(ipc, caller),
         _ -> (|table|::PairOutcome::Err { code: |user|::BAD_HANDLE })
-    }
-    machine check_quota(ipc: @mutable |table|::Ipc, caller: u64) -> |table|::PairOutcome
-    requires caller < |table|::MAX_TASKS
-    reaches none {
-        transition |budget|::ipc_charged_channels(ipc, caller) >= ipc.reservations[caller] {
+    };
+    outcome
+
+    machine check_quota(
+        ipc: @mutable |table|::Ipc,
+        caller: u64
+    ) -> |table|::PairOutcome
+        requires caller < |table|::MAX_TASKS
+        reaches none
+    {
+        let outcome: |table|::PairOutcome = match |budget|::ipc_charged_channels(ipc, caller) >= ipc.reservations[caller] {
             true -> (|table|::PairOutcome::Err { code: |user|::NO_MEMORY }),
             _ -> check_slots(ipc, caller)
-        }
+        };
+        outcome
     }
-    machine check_slots(ipc: @mutable |table|::Ipc, caller: u64) -> |table|::PairOutcome
-    requires caller < |table|::MAX_TASKS
-    reaches none {
-        transition |table|::grant_vacant(ipc, caller, 2u64) {
+
+    machine check_slots(
+        ipc: @mutable |table|::Ipc,
+        caller: u64
+    ) -> |table|::PairOutcome
+        requires caller < |table|::MAX_TASKS
+        reaches none
+    {
+        let outcome: |table|::PairOutcome = match |table|::grant_vacant(ipc, caller, 2u64) {
             |table|::VacantSlotsOutcome::Err { code } -> (|table|::PairOutcome::Err { code: code }),
             |table|::VacantSlotsOutcome::Ok { slots } -> check_mint(ipc, caller, slots[0], slots[1])
-        }
+        };
+        outcome
     }
-    machine check_mint(ipc: @mutable |table|::Ipc, caller: u64, s0: u64, s1: u64) -> |table|::PairOutcome
-    requires caller < |table|::MAX_TASKS
-    reaches none {
-        transition |table|::grant_can_mint(ipc, caller, 2u64) {
+
+    machine check_mint(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        s0: u64,
+        s1: u64
+    ) -> |table|::PairOutcome
+        requires caller < |table|::MAX_TASKS
+        reaches none
+    {
+        let outcome: |table|::PairOutcome = match |table|::grant_can_mint(ipc, caller, 2u64) {
             |table|::StatusOutcome::Err { code } -> (|table|::PairOutcome::Err { code: code }),
             |table|::StatusOutcome::Ok -> find_ep(ipc, caller, s0, s1, |table|::MAX_ENDPOINTS)
-        }
+        };
+        outcome
     }
-    machine find_ep(ipc: @mutable |table|::Ipc, caller: u64, s0: u64, s1: u64, i: u64) -> |table|::PairOutcome
-    requires caller < |table|::MAX_TASKS && i >= |table|::MAX_ENDPOINTS && i <= |table|::TOTAL_ENDPOINTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(|table|::TOTAL_ENDPOINTS) {
+
+    machine find_ep(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        s0: u64,
+        s1: u64,
+        i: u64
+    ) -> |table|::PairOutcome
+        requires caller < |table|::MAX_TASKS && i >= |table|::MAX_ENDPOINTS && i <= |table|::TOTAL_ENDPOINTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|table|::TOTAL_ENDPOINTS)
+    {
         transition i < |table|::TOTAL_ENDPOINTS {
             true -> probe_ep(ipc, caller, s0, s1, i),
             _ -> (|table|::PairOutcome::Err { code: |user|::NO_MEMORY })
         }
     }
-    machine probe_ep(ipc: @mutable |table|::Ipc, caller: u64, s0: u64, s1: u64, i: u64) -> |table|::PairOutcome
-    requires caller < |table|::MAX_TASKS && i >= |table|::MAX_ENDPOINTS && i < |table|::TOTAL_ENDPOINTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(|table|::TOTAL_ENDPOINTS) {
+
+    machine probe_ep(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        s0: u64,
+        s1: u64,
+        i: u64
+    ) -> |table|::PairOutcome
+        requires caller < |table|::MAX_TASKS && i >= |table|::MAX_ENDPOINTS && i < |table|::TOTAL_ENDPOINTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|table|::TOTAL_ENDPOINTS)
+    {
         transition !ipc.endpoints[i].active {
             true -> check_bounds(ipc, caller, s0, s1, i),
             _ -> find_ep(ipc, caller, s0, s1, i + 1u64)
         }
     }
-    machine check_bounds(ipc: @mutable |table|::Ipc, caller: u64, s0: u64, s1: u64, ep: u64) -> |table|::PairOutcome
-    requires caller < |table|::MAX_TASKS && ep < |table|::TOTAL_ENDPOINTS
-    reaches none {
-        transition {
+
+    machine check_bounds(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        s0: u64,
+        s1: u64,
+        ep: u64
+    ) -> |table|::PairOutcome
+        requires caller < |table|::MAX_TASKS && ep < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
+        let outcome: |table|::PairOutcome = match {
             s0 < |table|::MAX_DYNAMIC_HANDLES && s1 < |table|::MAX_DYNAMIC_HANDLES -> commit(ipc, caller, s0, s1, ep),
             _ -> (|table|::PairOutcome::Err { code: |user|::NO_MEMORY })
-        }
+        };
+        outcome
     }
-    machine commit(ipc: @mutable |table|::Ipc, caller: u64, s0: u64, s1: u64, ep: u64) -> |table|::PairOutcome
-    requires caller < |table|::MAX_TASKS && s0 < |table|::MAX_DYNAMIC_HANDLES && s1 < |table|::MAX_DYNAMIC_HANDLES && ep < |table|::TOTAL_ENDPOINTS
-    reaches none {
+
+    machine commit(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        s0: u64,
+        s1: u64,
+        ep: u64
+    ) -> |table|::PairOutcome
+        requires caller < |table|::MAX_TASKS && s0 < |table|::MAX_DYNAMIC_HANDLES && s1 < |table|::MAX_DYNAMIC_HANDLES && ep < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
         ipc.endpoints[ep] = |table|::Endpoint {
             active: true,
             epoch: 0u64,
-            spec: |table|::EndpointSpec { sender: caller, receiver: caller, has_revoker: false, revoker: 0u64 },
+            spec: |table|::EndpointSpec {
+                sender: caller,
+                receiver: caller,
+                has_revoker: false,
+                revoker: 0u64
+            },
             message: |table|::empty_queued(),
             sender_alive: true,
             receiver_alive: true,
             revoked: false,
             has_account: true,
-            account: caller,
+            account: caller
         };
         let send_t: u64 = |table|::grant_install_dyn(ipc, caller, s0, ep, |table|::Right::Send, true);
         let recv_t: u64 = |table|::grant_install_dyn(ipc, caller, s1, ep, |table|::Right::Receive, true);
@@ -94,7 +162,9 @@ public machine ipc_send(
     caller: u64,
     ticket: u64,
     bytes: @[u8]
-) -> |table|::StatusOutcome reaches none {
+) -> |table|::StatusOutcome
+    reaches none
+{
     ipc_send_cap(ipc, caller, ticket, bytes, false, 0u64)
 }
 
@@ -103,45 +173,56 @@ public machine ipc_send_cap(
     caller: u64,
     ticket: u64,
     bytes: @[u8],
-    has_attachment: bool,
+    has_attachment: bool8,
     attachment: u64
-) -> |table|::StatusOutcome reaches none {
-    transition |table|::ipc_check(ipc, caller, ticket, |table|::Right::Send) {
+) -> |table|::StatusOutcome
+    reaches none
+{
+    let outcome: |table|::StatusOutcome = match |table|::ipc_check(ipc, caller, ticket, |table|::Right::Send) {
         |table|::IndexOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
         |table|::IndexOutcome::Ok { index } -> validate_send(ipc, caller, index, bytes, has_attachment, attachment)
-    }
+    };
+    outcome
+
     machine validate_send(
         ipc: @mutable |table|::Ipc,
         caller: u64,
         index: u64,
         bytes: @[u8],
-        has_attachment: bool,
+        has_attachment: bool8,
         attachment: u64
-    ) -> |table|::StatusOutcome reaches none {
-        transition {
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match {
             bytes.length > |table|::MAX_MESSAGE -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT }),
             index < |table|::TOTAL_ENDPOINTS -> check_ep(ipc, caller, index, bytes, has_attachment, attachment),
             _ -> (|table|::StatusOutcome::Err { code: |user|::BAD_HANDLE })
-        }
+        };
+        outcome
     }
+
     machine check_ep(
         ipc: @mutable |table|::Ipc,
         caller: u64,
         index: u64,
         bytes: @[u8],
-        has_attachment: bool,
+        has_attachment: bool8,
         attachment: u64
     ) -> |table|::StatusOutcome
-    requires index < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
-    reaches none {
+        requires index < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
+        reaches none
+    {
         let ep: |table|::Endpoint = ipc.endpoints[index];
-        transition {
+        let outcome: |table|::StatusOutcome = match {
             !ep.receiver_alive -> (|table|::StatusOutcome::Err { code: |user|::PEER_CLOSED }),
             ep.message.active -> (|table|::StatusOutcome::Err { code: |user|::WOULD_BLOCK }),
             has_attachment -> prep_transfer(ipc, caller, index, ep.spec.receiver, bytes, attachment),
             _ -> commit_plain(ipc, index, ep.spec.receiver, bytes)
-        }
+        };
+        outcome
     }
+
     machine prep_transfer(
         ipc: @mutable |table|::Ipc,
         caller: u64,
@@ -150,13 +231,16 @@ public machine ipc_send_cap(
         bytes: @[u8],
         attachment: u64
     ) -> |table|::StatusOutcome
-    requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
-    reaches none {
-        transition |table|::ipc_movable(ipc, caller, attachment) {
+        requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match |table|::ipc_movable(ipc, caller, attachment) {
             |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
             |table|::LookupOutcome::Ok { loc, grant } -> check_self(ipc, caller, transport, receiver, bytes, loc.slot, grant)
-        }
+        };
+        outcome
     }
+
     machine check_self(
         ipc: @mutable |table|::Ipc,
         caller: u64,
@@ -166,13 +250,15 @@ public machine ipc_send_cap(
         src_slot: u64,
         grant: |table|::Grant
     ) -> |table|::StatusOutcome
-    requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
-    reaches none {
+        requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
+        reaches none
+    {
         transition grant.endpoint == transport {
             true -> (|table|::StatusOutcome::Err { code: |user|::DENIED }),
             _ -> check_dest(ipc, caller, transport, receiver, bytes, src_slot, grant)
         }
     }
+
     machine check_dest(
         ipc: @mutable |table|::Ipc,
         caller: u64,
@@ -182,13 +268,16 @@ public machine ipc_send_cap(
         src_slot: u64,
         grant: |table|::Grant
     ) -> |table|::StatusOutcome
-    requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
-    reaches none {
-        transition |table|::grant_vacant(ipc, receiver, 1u64) {
+        requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match |table|::grant_vacant(ipc, receiver, 1u64) {
             |table|::VacantSlotsOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
             |table|::VacantSlotsOutcome::Ok { slots } -> check_dest_mint(ipc, caller, transport, receiver, bytes, src_slot, slots[0], grant)
-        }
+        };
+        outcome
     }
+
     machine check_dest_mint(
         ipc: @mutable |table|::Ipc,
         caller: u64,
@@ -199,13 +288,16 @@ public machine ipc_send_cap(
         dst_slot: u64,
         grant: |table|::Grant
     ) -> |table|::StatusOutcome
-    requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
-    reaches none {
-        transition |table|::grant_can_mint(ipc, receiver, 1u64) {
+        requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match |table|::grant_can_mint(ipc, receiver, 1u64) {
             |table|::StatusOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
             |table|::StatusOutcome::Ok -> check_move_bounds(ipc, caller, transport, receiver, bytes, src_slot, dst_slot, grant)
-        }
+        };
+        outcome
     }
+
     machine check_move_bounds(
         ipc: @mutable |table|::Ipc,
         caller: u64,
@@ -216,15 +308,17 @@ public machine ipc_send_cap(
         dst_slot: u64,
         grant: |table|::Grant
     ) -> |table|::StatusOutcome
-    requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
-    reaches none {
-        transition {
-            caller < |table|::MAX_TASKS && receiver < |table|::MAX_TASKS
-                && src_slot < |table|::MAX_DYNAMIC_HANDLES && dst_slot < |table|::MAX_DYNAMIC_HANDLES
-                && grant.endpoint < |table|::TOTAL_ENDPOINTS -> commit_with_att(ipc, caller, transport, receiver, bytes, src_slot, dst_slot, grant),
+        requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match {
+            caller < |table|::MAX_TASKS && receiver < |table|::MAX_TASKS && src_slot < |table|::MAX_DYNAMIC_HANDLES && dst_slot < |table|::MAX_DYNAMIC_HANDLES && grant.endpoint < |table|::TOTAL_ENDPOINTS ->
+                commit_with_att(ipc, caller, transport, receiver, bytes, src_slot, dst_slot, grant),
             _ -> (|table|::StatusOutcome::Err { code: |user|::NO_MEMORY })
-        }
+        };
+        outcome
     }
+
     machine commit_with_att(
         ipc: @mutable |table|::Ipc,
         caller: u64,
@@ -235,16 +329,20 @@ public machine ipc_send_cap(
         dst_slot: u64,
         grant: |table|::Grant
     ) -> |table|::StatusOutcome
-    requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
-        && caller < |table|::MAX_TASKS && receiver < |table|::MAX_TASKS
-        && src_slot < |table|::MAX_DYNAMIC_HANDLES && dst_slot < |table|::MAX_DYNAMIC_HANDLES
-        && grant.endpoint < |table|::TOTAL_ENDPOINTS
-    reaches none {
+        requires transport < |table|::TOTAL_ENDPOINTS
+            && bytes.length <= |table|::MAX_MESSAGE
+            && caller < |table|::MAX_TASKS
+            && receiver < |table|::MAX_TASKS
+            && src_slot < |table|::MAX_DYNAMIC_HANDLES
+            && dst_slot < |table|::MAX_DYNAMIC_HANDLES
+            && grant.endpoint < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
         let tr: |table|::Transfer = |table|::Transfer {
             source_slot: src_slot,
             target_slot: dst_slot,
             endpoint: grant.endpoint,
-            right: grant.right,
+            right: grant.right
         };
         let reserved: u64 = |table|::ipc_commit_transfer(ipc, caller, receiver, tr);
         let payload: [u8; 64] = |table|::copy_payload(bytes);
@@ -260,19 +358,21 @@ public machine ipc_send_cap(
             mutable_memory: false,
             has_notification: false,
             notif_task: 0u64,
-            notif_slot: 0u64,
+            notif_slot: 0u64
         };
         |table|::mark_changed_receiver(ipc, receiver);
         |table|::StatusOutcome::Ok
     }
+
     machine commit_plain(
         ipc: @mutable |table|::Ipc,
         transport: u64,
         receiver: u64,
         bytes: @[u8]
     ) -> |table|::StatusOutcome
-    requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
-    reaches none {
+        requires transport < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
+        reaches none
+    {
         let payload: [u8; 64] = |table|::copy_payload(bytes);
         ipc.endpoints[transport].message = |table|::Queued {
             active: true,
@@ -286,7 +386,7 @@ public machine ipc_send_cap(
             mutable_memory: false,
             has_notification: false,
             notif_task: 0u64,
-            notif_slot: 0u64,
+            notif_slot: 0u64
         };
         |table|::mark_changed_receiver(ipc, receiver);
         |table|::StatusOutcome::Ok
@@ -301,27 +401,50 @@ machine receive_kind(
     ticket: u64,
     capacity: u64,
     kind: u64
-) -> |table|::ReceiveOutcome reaches none {
-    transition |table|::ipc_check(ipc, caller, ticket, |table|::Right::Receive) {
+) -> |table|::ReceiveOutcome
+    reaches none
+{
+    let outcome: |table|::ReceiveOutcome = match |table|::ipc_check(ipc, caller, ticket, |table|::Right::Receive) {
         |table|::IndexOutcome::Err { code } -> (|table|::ReceiveOutcome::Err { code: code }),
         |table|::IndexOutcome::Ok { index } -> check_bounds(ipc, caller, index, capacity, kind)
-    }
-    machine check_bounds(ipc: @mutable |table|::Ipc, caller: u64, index: u64, capacity: u64, kind: u64) -> |table|::ReceiveOutcome reaches none {
-        transition {
+    };
+    outcome
+
+    machine check_bounds(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        index: u64,
+        capacity: u64,
+        kind: u64
+    ) -> |table|::ReceiveOutcome
+        reaches none
+    {
+        let outcome: |table|::ReceiveOutcome = match {
             index < |table|::TOTAL_ENDPOINTS && caller < |table|::MAX_TASKS -> read_ep(ipc, caller, index, capacity, kind),
             _ -> (|table|::ReceiveOutcome::Err { code: |user|::BAD_HANDLE })
-        }
+        };
+        outcome
     }
-    machine read_ep(ipc: @mutable |table|::Ipc, caller: u64, index: u64, capacity: u64, kind: u64) -> |table|::ReceiveOutcome
-    requires index < |table|::TOTAL_ENDPOINTS && caller < |table|::MAX_TASKS
-    reaches none {
+
+    machine read_ep(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        index: u64,
+        capacity: u64,
+        kind: u64
+    ) -> |table|::ReceiveOutcome
+        requires index < |table|::TOTAL_ENDPOINTS && caller < |table|::MAX_TASKS
+        reaches none
+    {
         let ep: |table|::Endpoint = ipc.endpoints[index];
-        transition {
+        let outcome: |table|::ReceiveOutcome = match {
             ep.message.active -> try_deliver(ipc, caller, index, ep.message, capacity, kind),
             !ep.sender_alive -> (|table|::ReceiveOutcome::Err { code: |user|::PEER_CLOSED }),
             _ -> (|table|::ReceiveOutcome::Empty)
-        }
+        };
+        outcome
     }
+
     machine try_deliver(
         ipc: @mutable |table|::Ipc,
         caller: u64,
@@ -330,29 +453,38 @@ machine receive_kind(
         capacity: u64,
         kind: u64
     ) -> |table|::ReceiveOutcome
-    requires index < |table|::TOTAL_ENDPOINTS && caller < |table|::MAX_TASKS
-    reaches none {
+        requires index < |table|::TOTAL_ENDPOINTS && caller < |table|::MAX_TASKS
+        reaches none
+    {
         let mem_kind: u64 = mem_expected_kind(q.mutable_memory);
-        let mismatch: bool = q.len > capacity
-            || (q.has_attachment && kind != 1u64)
-            || (q.has_memory && kind != mem_kind)
-            || (q.has_notification && kind != 3u64);
+        let mismatch: bool8 = q.len > capacity || (q.has_attachment && kind != 1u64) || (q.has_memory && kind != mem_kind) || (q.has_notification
+            && kind != 3u64);
         transition mismatch {
             true -> (|table|::ReceiveOutcome::Err { code: |user|::TOO_SMALL }),
             _ -> deliver(ipc, caller, index, q)
         }
     }
-    machine mem_expected_kind(is_mut: bool) -> u64 reaches none {
-        transition is_mut { true -> (4u64), _ -> (2u64) }
+
+    machine mem_expected_kind(
+        is_mut: bool8
+    ) -> u64
+        reaches none
+    {
+        transition is_mut {
+            true -> (4u64),
+            _ -> (2u64)
+        }
     }
+
     machine deliver(
         ipc: @mutable |table|::Ipc,
         caller: u64,
         index: u64,
         q: |table|::Queued
     ) -> |table|::ReceiveOutcome
-    requires index < |table|::TOTAL_ENDPOINTS && caller < |table|::MAX_TASKS
-    reaches none {
+        requires index < |table|::TOTAL_ENDPOINTS && caller < |table|::MAX_TASKS
+        reaches none
+    {
         ipc.endpoints[index].message = |table|::empty_queued();
         let att: u64 = maybe_pub_att(ipc, caller, q.has_attachment, q.attach_slot);
         let notif: u64 = maybe_pub_notif(ipc, caller, q.has_notification, q.notif_slot);
@@ -365,78 +497,159 @@ machine receive_kind(
                 has_memory: q.has_memory,
                 memory: q.memory,
                 has_notification: q.has_notification,
-                notification: notif,
+                notification: notif
             }
         }
     }
-    machine maybe_pub_att(ipc: @mutable |table|::Ipc, caller: u64, has_att: bool, slot: u64) -> u64
-    requires caller < |table|::MAX_TASKS
-    reaches none {
+
+    machine maybe_pub_att(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        has_att: bool8,
+        slot: u64
+    ) -> u64
+        requires caller < |table|::MAX_TASKS
+        reaches none
+    {
         transition has_att && slot < |table|::MAX_DYNAMIC_HANDLES {
             true -> do_pub_att(ipc, caller, slot),
             _ -> (0u64)
         }
     }
-    machine do_pub_att(ipc: @mutable |table|::Ipc, caller: u64, slot: u64) -> u64
-    requires caller < |table|::MAX_TASKS && slot < |table|::MAX_DYNAMIC_HANDLES
-    reaches none {
+
+    machine do_pub_att(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        slot: u64
+    ) -> u64
+        requires caller < |table|::MAX_TASKS && slot < |table|::MAX_DYNAMIC_HANDLES
+        reaches none
+    {
         |table|::grant_publish_dyn(ipc, caller, slot)
     }
-    machine maybe_pub_notif(ipc: @mutable |table|::Ipc, caller: u64, has_n: bool, slot: u64) -> u64
-    requires caller < |table|::MAX_TASKS
-    reaches none {
+
+    machine maybe_pub_notif(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        has_n: bool8,
+        slot: u64
+    ) -> u64
+        requires caller < |table|::MAX_TASKS
+        reaches none
+    {
         transition has_n {
             true -> do_pub_notif(ipc, caller, slot),
             _ -> (0u64)
         }
     }
-    machine do_pub_notif(ipc: @mutable |table|::Ipc, caller: u64, slot: u64) -> u64
-    requires caller < |table|::MAX_TASKS
-    reaches none {
-        transition |ngrants|::notifications_publish(@mutable ipc.notifications, caller, slot) {
+
+    machine do_pub_notif(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        slot: u64
+    ) -> u64
+        requires caller < |table|::MAX_TASKS
+        reaches none
+    {
+        let outcome: u64 = match |ngrants|::notifications_publish(@mutable ipc.notifications, caller, slot) {
             |ntable|::PublishOutcome::Ok { name } -> (name),
             _ -> (0u64)
-        }
+        };
+        outcome
     }
 }
 
-public machine ipc_receive(ipc: @mutable |table|::Ipc, caller: u64, ticket: u64, capacity: u64) -> |table|::ReceiveOutcome reaches none {
+public machine ipc_receive(
+    ipc: @mutable |table|::Ipc,
+    caller: u64,
+    ticket: u64,
+    capacity: u64
+) -> |table|::ReceiveOutcome
+    reaches none
+{
     receive_kind(ipc, caller, ticket, capacity, 0u64)
 }
 
-public machine ipc_receive_cap(ipc: @mutable |table|::Ipc, caller: u64, ticket: u64, capacity: u64, accept: bool) -> |table|::ReceiveOutcome reaches none {
+public machine ipc_receive_cap(
+    ipc: @mutable |table|::Ipc,
+    caller: u64,
+    ticket: u64,
+    capacity: u64,
+    accept: bool8
+) -> |table|::ReceiveOutcome
+    reaches none
+{
     transition accept {
         true -> receive_kind(ipc, caller, ticket, capacity, 1u64),
         _ -> receive_kind(ipc, caller, ticket, capacity, 0u64)
     }
 }
 
-public machine ipc_receive_memory(ipc: @mutable |table|::Ipc, caller: u64, ticket: u64, capacity: u64) -> |table|::ReceiveOutcome reaches none {
+public machine ipc_receive_memory(
+    ipc: @mutable |table|::Ipc,
+    caller: u64,
+    ticket: u64,
+    capacity: u64
+) -> |table|::ReceiveOutcome
+    reaches none
+{
     receive_kind(ipc, caller, ticket, capacity, 2u64)
 }
 
-public machine ipc_receive_notification(ipc: @mutable |table|::Ipc, caller: u64, ticket: u64, capacity: u64) -> |table|::ReceiveOutcome reaches none {
+public machine ipc_receive_notification(
+    ipc: @mutable |table|::Ipc,
+    caller: u64,
+    ticket: u64,
+    capacity: u64
+) -> |table|::ReceiveOutcome
+    reaches none
+{
     receive_kind(ipc, caller, ticket, capacity, 3u64)
 }
 
-public machine ipc_receive_shared(ipc: @mutable |table|::Ipc, caller: u64, ticket: u64, capacity: u64) -> |table|::ReceiveOutcome reaches none {
+public machine ipc_receive_shared(
+    ipc: @mutable |table|::Ipc,
+    caller: u64,
+    ticket: u64,
+    capacity: u64
+) -> |table|::ReceiveOutcome
+    reaches none
+{
     receive_kind(ipc, caller, ticket, capacity, 4u64)
 }
 
-public machine ipc_revoke(ipc: @mutable |table|::Ipc, caller: u64, ticket: u64) -> |table|::StatusOutcome reaches none {
-    transition |table|::ipc_check(ipc, caller, ticket, |table|::Right::Revoke) {
+public machine ipc_revoke(
+    ipc: @mutable |table|::Ipc,
+    caller: u64,
+    ticket: u64
+) -> |table|::StatusOutcome
+    reaches none
+{
+    let outcome: |table|::StatusOutcome = match |table|::ipc_check(ipc, caller, ticket, |table|::Right::Revoke) {
         |table|::IndexOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
         |table|::IndexOutcome::Ok { index } -> apply_revoke(ipc, index)
-    }
-    machine apply_revoke(ipc: @mutable |table|::Ipc, index: u64) -> |table|::StatusOutcome reaches none {
+    };
+    outcome
+
+    machine apply_revoke(
+        ipc: @mutable |table|::Ipc,
+        index: u64
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
         transition index < |table|::TOTAL_ENDPOINTS {
             true -> do_rev(ipc, index),
             _ -> (|table|::StatusOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine do_rev(ipc: @mutable |table|::Ipc, index: u64) -> |table|::StatusOutcome
-    requires index < |table|::TOTAL_ENDPOINTS
-    reaches none {
+
+    machine do_rev(
+        ipc: @mutable |table|::Ipc,
+        index: u64
+    ) -> |table|::StatusOutcome
+        requires index < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
         ipc.endpoints[index].revoked = true;
         let recv: u64 = ipc.endpoints[index].spec.receiver;
         |table|::mark_changed_receiver(ipc, recv);
@@ -445,71 +658,133 @@ public machine ipc_revoke(ipc: @mutable |table|::Ipc, caller: u64, ticket: u64) 
     }
 }
 
-public machine ipc_ready(ipc: @|table|::Ipc, caller: u64, ticket: u64) -> |table|::ReadyOutcome reaches none {
-    transition |table|::ipc_check(ipc, caller, ticket, |table|::Right::Receive) {
+public machine ipc_ready(
+    ipc: @|table|::Ipc,
+    caller: u64,
+    ticket: u64
+) -> |table|::ReadyOutcome
+    reaches none
+{
+    let outcome: |table|::ReadyOutcome = match |table|::ipc_check(ipc, caller, ticket, |table|::Right::Receive) {
         |table|::IndexOutcome::Err { code } -> (|table|::ReadyOutcome::Err { code: code }),
         |table|::IndexOutcome::Ok { index } -> check_r(ipc, index)
-    }
-    machine check_r(ipc: @|table|::Ipc, index: u64) -> |table|::ReadyOutcome reaches none {
+    };
+    outcome
+
+    machine check_r(
+        ipc: @|table|::Ipc,
+        index: u64
+    ) -> |table|::ReadyOutcome
+        reaches none
+    {
         transition index < |table|::TOTAL_ENDPOINTS {
             true -> read_ep(ipc, index),
             _ -> (|table|::ReadyOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine read_ep(ipc: @|table|::Ipc, index: u64) -> |table|::ReadyOutcome
-    requires index < |table|::TOTAL_ENDPOINTS
-    reaches none {
+
+    machine read_ep(
+        ipc: @|table|::Ipc,
+        index: u64
+    ) -> |table|::ReadyOutcome
+        requires index < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
         let ep: |table|::Endpoint = ipc.endpoints[index];
         |table|::ReadyOutcome::Ok { ready: ep.message.active || !ep.sender_alive }
     }
 }
 
 // Validate the entire receive set before reporting its first ready entry.
-public machine ipc_ready_any(ipc: @|table|::Ipc, caller: u64, handles: @[u64]) -> |table|::ReadyAnyOutcome reaches none {
+public machine ipc_ready_any(
+    ipc: @|table|::Ipc,
+    caller: u64,
+    handles: @[u64]
+) -> |table|::ReadyAnyOutcome
+    reaches none
+{
     transition handles.length == 0u64 || handles.length > |table|::MAX_WAIT_HANDLES {
         true -> (|table|::ReadyAnyOutcome::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> validate_all(ipc, caller, handles, 0u64)
     }
-    machine validate_all(ipc: @|table|::Ipc, caller: u64, handles: @[u64], i: u64) -> |table|::ReadyAnyOutcome
-    requires i <= handles.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(handles.length) {
+
+    machine validate_all(
+        ipc: @|table|::Ipc,
+        caller: u64,
+        handles: @[u64],
+        i: u64
+    ) -> |table|::ReadyAnyOutcome
+        requires i <= handles.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(handles.length)
+    {
         transition i < handles.length {
             true -> check_one(ipc, caller, handles, i),
             _ -> find_ready(ipc, caller, handles, 0u64)
         }
     }
-    machine check_one(ipc: @|table|::Ipc, caller: u64, handles: @[u64], i: u64) -> |table|::ReadyAnyOutcome
-    requires i < handles.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(handles.length) {
-        transition |table|::ipc_check(ipc, caller, handles[i], |table|::Right::Receive) {
+
+    machine check_one(
+        ipc: @|table|::Ipc,
+        caller: u64,
+        handles: @[u64],
+        i: u64
+    ) -> |table|::ReadyAnyOutcome
+        requires i < handles.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(handles.length)
+    {
+        let outcome: |table|::ReadyAnyOutcome = match |table|::ipc_check(ipc, caller, handles[i], |table|::Right::Receive) {
             |table|::IndexOutcome::Err { code } -> (|table|::ReadyAnyOutcome::Err { code: code }),
             |table|::IndexOutcome::Ok { index } -> validate_all(ipc, caller, handles, i + 1u64)
-        }
+        };
+        outcome
     }
-    machine find_ready(ipc: @|table|::Ipc, caller: u64, handles: @[u64], i: u64) -> |table|::ReadyAnyOutcome
-    requires i <= handles.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(handles.length) {
+
+    machine find_ready(
+        ipc: @|table|::Ipc,
+        caller: u64,
+        handles: @[u64],
+        i: u64
+    ) -> |table|::ReadyAnyOutcome
+        requires i <= handles.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(handles.length)
+    {
         transition i < handles.length {
             true -> probe_one(ipc, caller, handles, i),
             _ -> (|table|::ReadyAnyOutcome::None)
         }
     }
-    machine probe_one(ipc: @|table|::Ipc, caller: u64, handles: @[u64], i: u64) -> |table|::ReadyAnyOutcome
-    requires i < handles.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(handles.length) {
-        transition ipc_ready(ipc, caller, handles[i]) {
+
+    machine probe_one(
+        ipc: @|table|::Ipc,
+        caller: u64,
+        handles: @[u64],
+        i: u64
+    ) -> |table|::ReadyAnyOutcome
+        requires i < handles.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(handles.length)
+    {
+        let outcome: |table|::ReadyAnyOutcome = match ipc_ready(ipc, caller, handles[i]) {
             |table|::ReadyOutcome::Err { code } -> (|table|::ReadyAnyOutcome::Err { code: code }),
             |table|::ReadyOutcome::Ok { ready } -> maybe_hit(ipc, caller, handles, i, ready)
-        }
+        };
+        outcome
     }
-    machine maybe_hit(ipc: @|table|::Ipc, caller: u64, handles: @[u64], i: u64, ready: bool) -> |table|::ReadyAnyOutcome
-    requires i < handles.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(handles.length) {
+
+    machine maybe_hit(
+        ipc: @|table|::Ipc,
+        caller: u64,
+        handles: @[u64],
+        i: u64,
+        ready: bool8
+    ) -> |table|::ReadyAnyOutcome
+        requires i < handles.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(handles.length)
+    {
         transition ready {
             true -> (|table|::ReadyAnyOutcome::Some { index: i }),
             _ -> find_ready(ipc, caller, handles, i + 1u64)
@@ -531,20 +806,32 @@ public machine ipc_move_pair_to_launch(
     child: u64,
     h0: u64,
     h1: u64
-) -> MovePairOutcome reaches none {
-    transition {
+) -> MovePairOutcome
+    reaches none
+{
+    let outcome: MovePairOutcome = match {
         h0 == 0u64 && h1 == 0u64 -> (MovePairOutcome::Ok { first: 0u64, second: 0u64 }),
         h0 == 0u64 || h1 == 0u64 || h0 == h1 -> (MovePairOutcome::Err { code: |user|::INVALID_ARGUMENT }),
         !|table|::ipc_live(ipc, caller) || child >= ipc.tasks || |table|::ipc_live(ipc, child) || caller == child ->
             (MovePairOutcome::Err { code: |user|::BAD_HANDLE }),
         _ -> check_both(ipc, caller, child, h0, h1)
-    }
+    };
+    outcome
 
-    machine check_both(ipc: @mutable |table|::Ipc, caller: u64, child: u64, h0: u64, h1: u64) -> MovePairOutcome reaches none {
-        transition |table|::ipc_movable(ipc, caller, h0) {
+    machine check_both(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        child: u64,
+        h0: u64,
+        h1: u64
+    ) -> MovePairOutcome
+        reaches none
+    {
+        let outcome: MovePairOutcome = match |table|::ipc_movable(ipc, caller, h0) {
             |table|::LookupOutcome::Err { code } -> (MovePairOutcome::Err { code: code }),
             |table|::LookupOutcome::Ok { loc, grant } -> check_second(ipc, caller, child, loc.slot, grant, h1)
-        }
+        };
+        outcome
     }
 
     machine check_second(
@@ -554,11 +841,14 @@ public machine ipc_move_pair_to_launch(
         s0: u64,
         g0: |table|::Grant,
         h1: u64
-    ) -> MovePairOutcome reaches none {
-        transition |table|::ipc_movable(ipc, caller, h1) {
+    ) -> MovePairOutcome
+        reaches none
+    {
+        let outcome: MovePairOutcome = match |table|::ipc_movable(ipc, caller, h1) {
             |table|::LookupOutcome::Err { code } -> (MovePairOutcome::Err { code: code }),
             |table|::LookupOutcome::Ok { loc, grant } -> check_vacant(ipc, caller, child, s0, g0, loc.slot, grant)
-        }
+        };
+        outcome
     }
 
     machine check_vacant(
@@ -569,7 +859,9 @@ public machine ipc_move_pair_to_launch(
         g0: |table|::Grant,
         s1: u64,
         g1: |table|::Grant
-    ) -> MovePairOutcome reaches none {
+    ) -> MovePairOutcome
+        reaches none
+    {
         transition s0 == s1 {
             true -> (MovePairOutcome::Err { code: |user|::INVALID_ARGUMENT }),
             _ -> alloc_slots(ipc, caller, child, s0, g0, s1, g1)
@@ -584,11 +876,14 @@ public machine ipc_move_pair_to_launch(
         g0: |table|::Grant,
         s1: u64,
         g1: |table|::Grant
-    ) -> MovePairOutcome reaches none {
-        transition |table|::grant_vacant(ipc, child, 2u64) {
+    ) -> MovePairOutcome
+        reaches none
+    {
+        let outcome: MovePairOutcome = match |table|::grant_vacant(ipc, child, 2u64) {
             |table|::VacantSlotsOutcome::Err { code } -> (MovePairOutcome::Err { code: code }),
             |table|::VacantSlotsOutcome::Ok { slots } -> check_mint(ipc, caller, child, s0, g0, s1, g1, slots[0u64], slots[1u64])
-        }
+        };
+        outcome
     }
 
     machine check_mint(
@@ -601,11 +896,14 @@ public machine ipc_move_pair_to_launch(
         g1: |table|::Grant,
         d0: u64,
         d1: u64
-    ) -> MovePairOutcome reaches none {
-        transition |table|::grant_can_mint(ipc, child, 2u64) {
+    ) -> MovePairOutcome
+        reaches none
+    {
+        let outcome: MovePairOutcome = match |table|::grant_can_mint(ipc, child, 2u64) {
             |table|::StatusOutcome::Err { code } -> (MovePairOutcome::Err { code: code }),
             |table|::StatusOutcome::Ok -> check_bounds(ipc, caller, child, s0, g0, s1, g1, d0, d1)
-        }
+        };
+        outcome
     }
 
     machine check_bounds(
@@ -618,15 +916,15 @@ public machine ipc_move_pair_to_launch(
         g1: |table|::Grant,
         d0: u64,
         d1: u64
-    ) -> MovePairOutcome reaches none {
-        transition {
-            caller < |table|::MAX_TASKS && child < |table|::MAX_TASKS
-                && s0 < |table|::MAX_DYNAMIC_HANDLES && s1 < |table|::MAX_DYNAMIC_HANDLES
-                && d0 < |table|::MAX_DYNAMIC_HANDLES && d1 < |table|::MAX_DYNAMIC_HANDLES
-                && g0.endpoint < |table|::TOTAL_ENDPOINTS && g1.endpoint < |table|::TOTAL_ENDPOINTS ->
-                    commit_pair(ipc, caller, child, s0, g0, s1, g1, d0, d1),
+    ) -> MovePairOutcome
+        reaches none
+    {
+        let outcome: MovePairOutcome = match {
+            caller < |table|::MAX_TASKS && child < |table|::MAX_TASKS && s0 < |table|::MAX_DYNAMIC_HANDLES && s1 < |table|::MAX_DYNAMIC_HANDLES && d0 < |table|::MAX_DYNAMIC_HANDLES && d1 < |table|::MAX_DYNAMIC_HANDLES && g0.endpoint < |table|::TOTAL_ENDPOINTS && g1.endpoint < |table|::TOTAL_ENDPOINTS ->
+                commit_pair(ipc, caller, child, s0, g0, s1, g1, d0, d1),
             _ -> (MovePairOutcome::Err { code: |user|::NO_MEMORY })
-        }
+        };
+        outcome
     }
 
     machine commit_pair(
@@ -640,13 +938,28 @@ public machine ipc_move_pair_to_launch(
         d0: u64,
         d1: u64
     ) -> MovePairOutcome
-    requires caller < |table|::MAX_TASKS && child < |table|::MAX_TASKS
-        && s0 < |table|::MAX_DYNAMIC_HANDLES && s1 < |table|::MAX_DYNAMIC_HANDLES
-        && d0 < |table|::MAX_DYNAMIC_HANDLES && d1 < |table|::MAX_DYNAMIC_HANDLES
-        && g0.endpoint < |table|::TOTAL_ENDPOINTS && g1.endpoint < |table|::TOTAL_ENDPOINTS
-    reaches none {
-        let t0: |table|::Transfer = |table|::Transfer { source_slot: s0, target_slot: d0, endpoint: g0.endpoint, right: g0.right };
-        let t1: |table|::Transfer = |table|::Transfer { source_slot: s1, target_slot: d1, endpoint: g1.endpoint, right: g1.right };
+        requires caller < |table|::MAX_TASKS
+            && child < |table|::MAX_TASKS
+            && s0 < |table|::MAX_DYNAMIC_HANDLES
+            && s1 < |table|::MAX_DYNAMIC_HANDLES
+            && d0 < |table|::MAX_DYNAMIC_HANDLES
+            && d1 < |table|::MAX_DYNAMIC_HANDLES
+            && g0.endpoint < |table|::TOTAL_ENDPOINTS
+            && g1.endpoint < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
+        let t0: |table|::Transfer = |table|::Transfer {
+            source_slot: s0,
+            target_slot: d0,
+            endpoint: g0.endpoint,
+            right: g0.right
+        };
+        let t1: |table|::Transfer = |table|::Transfer {
+            source_slot: s1,
+            target_slot: d1,
+            endpoint: g1.endpoint,
+            right: g1.right
+        };
         _ = |table|::ipc_commit_transfer(ipc, caller, child, t0);
         _ = |table|::ipc_commit_transfer(ipc, caller, child, t1);
         ipc.dyn_grants[child].slots[d0].visible = true;
@@ -664,41 +977,74 @@ public machine ipc_can_move_pair_to_launch(
     child: u64,
     h0: u64,
     h1: u64
-) -> |table|::StatusOutcome reaches none {
-    transition {
+) -> |table|::StatusOutcome
+    reaches none
+{
+    let outcome: |table|::StatusOutcome = match {
         h0 == 0u64 && h1 == 0u64 -> (|table|::StatusOutcome::Ok),
         h0 == 0u64 || h1 == 0u64 || h0 == h1 -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT }),
         !|table|::ipc_live(ipc, caller) || child >= ipc.tasks || |table|::ipc_live(ipc, child) || caller == child ->
             (|table|::StatusOutcome::Err { code: |user|::BAD_HANDLE }),
         _ -> check_both(ipc, caller, child, h0, h1)
-    }
+    };
+    outcome
 
-    machine check_both(ipc: @|table|::Ipc, caller: u64, child: u64, h0: u64, h1: u64) -> |table|::StatusOutcome reaches none {
-        transition |table|::ipc_movable(ipc, caller, h0) {
+    machine check_both(
+        ipc: @|table|::Ipc,
+        caller: u64,
+        child: u64,
+        h0: u64,
+        h1: u64
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match |table|::ipc_movable(ipc, caller, h0) {
             |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
             |table|::LookupOutcome::Ok { loc, grant } -> check_second(ipc, caller, child, loc.slot, h1)
-        }
+        };
+        outcome
     }
 
-    machine check_second(ipc: @|table|::Ipc, caller: u64, child: u64, s0: u64, h1: u64) -> |table|::StatusOutcome reaches none {
-        transition |table|::ipc_movable(ipc, caller, h1) {
+    machine check_second(
+        ipc: @|table|::Ipc,
+        caller: u64,
+        child: u64,
+        s0: u64,
+        h1: u64
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match |table|::ipc_movable(ipc, caller, h1) {
             |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
             |table|::LookupOutcome::Ok { loc, grant } -> check_slots(ipc, child, s0, loc.slot)
-        }
+        };
+        outcome
     }
 
-    machine check_slots(ipc: @|table|::Ipc, child: u64, s0: u64, s1: u64) -> |table|::StatusOutcome reaches none {
+    machine check_slots(
+        ipc: @|table|::Ipc,
+        child: u64,
+        s0: u64,
+        s1: u64
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
         transition s0 == s1 {
             true -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT }),
             _ -> check_vac(ipc, child)
         }
     }
 
-    machine check_vac(ipc: @|table|::Ipc, child: u64) -> |table|::StatusOutcome reaches none {
-        transition |table|::grant_vacant(ipc, child, 2u64) {
+    machine check_vac(
+        ipc: @|table|::Ipc,
+        child: u64
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match |table|::grant_vacant(ipc, child, 2u64) {
             |table|::VacantSlotsOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
             |table|::VacantSlotsOutcome::Ok { slots } -> |table|::grant_can_mint(ipc, child, 2u64)
-        }
+        };
+        outcome
     }
 }
-

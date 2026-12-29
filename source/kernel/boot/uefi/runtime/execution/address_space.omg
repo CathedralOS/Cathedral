@@ -150,6 +150,7 @@ public machine zero_frame(
             _ -> done()
         }
     }
+
     machine step(
         pool: @mutable [u8],
         p: u64,
@@ -193,6 +194,7 @@ public machine zero_frame(
         pool[p + 31u64] = 0u8;
         loop_zero(pool, p + 32u64, rem - 32u64)
     }
+
     machine done()
         reaches none
     {
@@ -224,6 +226,7 @@ public machine reserve_prefix_frames(
             _ -> done()
         }
     }
+
     machine mark_one(
         bitmap: @mutable [u64; 256],
         count: u64,
@@ -238,6 +241,7 @@ public machine reserve_prefix_frames(
         bitmap[word] = bitmap[word] | (1u64 << bit);
         mark_loop(bitmap, count, i + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -269,6 +273,7 @@ public machine alloc_frame(
             _ -> (NO_FRAME)
         }
     }
+
     machine check_word(
         pool: @mutable [u8],
         bitmap: @mutable [u64; 256],
@@ -285,6 +290,7 @@ public machine alloc_frame(
             _ -> scan_words(pool, bitmap, w + 1u64)
         }
     }
+
     machine find_bit(
         pool: @mutable [u8],
         bitmap: @mutable [u64; 256],
@@ -302,6 +308,7 @@ public machine alloc_frame(
             _ -> (NO_FRAME)
         }
     }
+
     machine test_bit(
         pool: @mutable [u8],
         bitmap: @mutable [u64; 256],
@@ -315,11 +322,13 @@ public machine alloc_frame(
         terminates by b -> |nat|::Nat::IncreasingTo(64u64)
     {
         let mask: u64 = 1u64 << b;
-        transition (bits & mask) == 0u64 {
+        let outcome: u64 = match (bits & mask) == 0u64 {
             true -> claim(pool, bitmap, w, b, mask),
             _ -> find_bit(pool, bitmap, w, bits, b + 1u64)
-        }
+        };
+        outcome
     }
+
     machine claim(
         pool: @mutable [u8],
         bitmap: @mutable [u64; 256],
@@ -414,10 +423,11 @@ public machine bitmap_allocated_frames(
         reaches none
         terminates by b -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition ((v >> b) & 1u64) != 0u64 {
+        let outcome: u64 = match ((v >> b) & 1u64) != 0u64 {
             true -> count_bits(v, b + 1u64, acc + 1u64),
             _ -> count_bits(v, b + 1u64, acc)
-        }
+        };
+        outcome
     }
 }
 
@@ -435,6 +445,7 @@ machine phys_to_frame(
         true -> check_bound(phys - pool_base),
         _ -> (NO_FRAME)
     }
+
     machine check_bound(
         rel: u64
     ) -> u64
@@ -560,10 +571,12 @@ machine resolve_pd_frame(
     reaches none
 {
     let pml4e: u64 = read_pt_entry(pool, pml4_frame, 1u64);
-    transition (pml4e & FLAG_PRESENT) != 0u64 {
+    let outcome: u64 = match (pml4e & FLAG_PRESENT) != 0u64 {
         true -> step_pdpt(pool, pool_base, pml4e & PTE_ADDR_MASK),
         _ -> (NO_FRAME)
-    }
+    };
+    outcome
+
     machine step_pdpt(
         pool: @[u8],
         pool_base: u64,
@@ -579,6 +592,7 @@ machine resolve_pd_frame(
             _ -> (NO_FRAME)
         }
     }
+
     machine step_pd(
         pool: @[u8],
         pool_base: u64,
@@ -589,10 +603,11 @@ machine resolve_pd_frame(
         reaches none
     {
         let pdpte: u64 = read_pt_entry(pool, pdpt, 0u64);
-        transition (pdpte & FLAG_PRESENT) != 0u64 {
+        let outcome: u64 = match (pdpte & FLAG_PRESENT) != 0u64 {
             true -> phys_to_frame(pool_base, pdpte & PTE_ADDR_MASK),
             _ -> (NO_FRAME)
-        }
+        };
+        outcome
     }
 }
 
@@ -604,7 +619,7 @@ public machine space_map_page(
     va: u64,
     phys: u64,
     flags: u64
-) -> bool
+) -> bool8
     requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES
     reaches none
 {
@@ -621,7 +636,7 @@ public machine space_map_page(
         rel_va: u64,
         phys: u64,
         flags: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES && rel_va < 0x40000000u64
         reaches none
     {
@@ -641,15 +656,16 @@ public machine space_map_page(
         pt_idx: u64,
         phys: u64,
         flags: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pd < RAM_POOL_FRAMES && pd_idx < 512u64 && pt_idx < 512u64
         reaches none
     {
         let pde: u64 = read_pt_entry(@pool[..], pd, pd_idx);
-        transition (pde & FLAG_PRESENT) != 0u64 {
+        let outcome: bool8 = match (pde & FLAG_PRESENT) != 0u64 {
             true -> use_existing_pt(pool, pool_base, pde & PTE_ADDR_MASK, pt_idx, phys, flags),
             _ -> alloc_new_pt(pool, bitmap, pool_base, pd, pd_idx, pt_idx, phys, flags)
-        }
+        };
+        outcome
     }
 
     machine use_existing_pt(
@@ -659,7 +675,7 @@ public machine space_map_page(
         pt_idx: u64,
         phys: u64,
         flags: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pt_idx < 512u64
         reaches none
     {
@@ -679,7 +695,7 @@ public machine space_map_page(
         pt_idx: u64,
         phys: u64,
         flags: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pd < RAM_POOL_FRAMES && pd_idx < 512u64 && pt_idx < 512u64
         reaches none
     {
@@ -699,7 +715,7 @@ public machine space_map_page(
         pt_idx: u64,
         phys: u64,
         flags: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pd < RAM_POOL_FRAMES
@@ -718,7 +734,7 @@ public machine space_map_page(
         pt_idx: u64,
         phys: u64,
         flags: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pt < RAM_POOL_FRAMES && pt_idx < 512u64
         reaches none
     {
@@ -768,10 +784,11 @@ public machine space_unmap_page(
         reaches none
     {
         let pde: u64 = read_pt_entry(@pool[..], pd, pd_idx);
-        transition (pde & FLAG_PRESENT) != 0u64 {
+        let outcome: u64 = match (pde & FLAG_PRESENT) != 0u64 {
             true -> clear_leaf(pool, pool_base, pde & PTE_ADDR_MASK, pt_idx),
             _ -> (0u64)
-        }
+        };
+        outcome
     }
 
     machine clear_leaf(
@@ -810,15 +827,16 @@ public machine space_map_framebuffer(
     pool_base: u64,
     pml4_frame: u64,
     fb: @|kfb|::Framebuffer
-) -> bool
+) -> bool8
     requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES
     reaches none
 {
     let pages: u64 = fb.bytes / PAGE_SIZE;
-    transition |kfb|::is_valid(fb) && pages <= 4096u64 {
+    let outcome: bool8 = match |kfb|::is_valid(fb) && pages <= 4096u64 {
         true -> map_pages(pool, bitmap, pool_base, pml4_frame, fb.physical, pages, 0u64),
         _ -> (false)
-    }
+    };
+    outcome
 
     machine map_pages(
         pool: @mutable [u8],
@@ -828,7 +846,7 @@ public machine space_map_framebuffer(
         phys_base: u64,
         pages: u64,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES && pages <= 4096u64 && i <= pages
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(pages)
@@ -847,7 +865,7 @@ public machine space_map_framebuffer(
         phys_base: u64,
         pages: u64,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES && pages <= 4096u64 && i < pages
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(pages)
@@ -868,7 +886,7 @@ public machine space_map_framebuffer(
         pages: u64,
         i: u64,
         off: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -879,7 +897,7 @@ public machine space_map_framebuffer(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(pages)
     {
-        let ok: bool = space_map_page(pool, bitmap, pool_base, pml4_frame, |kfb|::USER_ADDRESS + off, phys_base + off, USER_FB_FLAGS);
+        let ok: bool8 = space_map_page(pool, bitmap, pool_base, pml4_frame, |kfb|::USER_ADDRESS + off, phys_base + off, USER_FB_FLAGS);
         transition ok {
             true -> map_pages(pool, bitmap, pool_base, pml4_frame, phys_base, pages, i + 1u64),
             _ -> (false)
@@ -892,7 +910,7 @@ public machine space_translate(
     pool_base: u64,
     pml4_frame: u64,
     va: u64,
-    require_write: bool
+    require_write: bool8
 ) -> TranslateResult
     requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES
     reaches none
@@ -907,7 +925,7 @@ public machine space_translate(
         pool_base: u64,
         pml4_frame: u64,
         rel_va: u64,
-        require_write: bool
+        require_write: bool8
     ) -> TranslateResult
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES && rel_va < 0x40000000u64
         reaches none
@@ -926,7 +944,7 @@ public machine space_translate(
         pd_idx: u64,
         pt_idx: u64,
         page_off: u64,
-        require_write: bool
+        require_write: bool8
     ) -> TranslateResult
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
@@ -937,10 +955,11 @@ public machine space_translate(
         reaches none
     {
         let pde: u64 = read_pt_entry(pool, pd, pd_idx);
-        transition (pde & (FLAG_PRESENT | FLAG_USER)) == (FLAG_PRESENT | FLAG_USER) {
+        let outcome: TranslateResult = match (pde & (FLAG_PRESENT | FLAG_USER)) == (FLAG_PRESENT | FLAG_USER) {
             true -> check_leaf(pool, pool_base, pde & PTE_ADDR_MASK, pt_idx, page_off, require_write),
             _ -> (TranslateResult::Unmapped)
-        }
+        };
+        outcome
     }
 
     machine check_leaf(
@@ -949,7 +968,7 @@ public machine space_translate(
         pt_phys: u64,
         pt_idx: u64,
         page_off: u64,
-        require_write: bool
+        require_write: bool8
     ) -> TranslateResult
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pt_idx < 512u64 && page_off < PAGE_SIZE
         reaches none
@@ -967,7 +986,7 @@ public machine space_translate(
         pt: u64,
         pt_idx: u64,
         page_off: u64,
-        require_write: bool
+        require_write: bool8
     ) -> TranslateResult
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pt < RAM_POOL_FRAMES && pt_idx < 512u64 && page_off < PAGE_SIZE
         reaches none
@@ -977,10 +996,11 @@ public machine space_translate(
             true -> (FLAG_PRESENT | FLAG_USER | FLAG_WRITABLE),
             _ -> (FLAG_PRESENT | FLAG_USER)
         };
-        transition (pte & need_flags) == need_flags {
+        let outcome: TranslateResult = match (pte & need_flags) == need_flags {
             true -> resolve_target(pool_base, pte & PTE_ADDR_MASK, page_off),
             _ -> (TranslateResult::Unmapped)
-        }
+        };
+        outcome
     }
 
     machine resolve_target(
@@ -1005,15 +1025,16 @@ public machine space_writable_range(
     pml4_frame: u64,
     va: u64,
     len: u64
-) -> bool
+) -> bool8
     requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES
     reaches none
 {
-    transition {
+    let outcome: bool8 = match {
         len == 0u64 -> (true),
         va < USER_VA_BASE || va >= USER_VA_END || len > USER_VA_END - va -> (false),
         _ -> check_pages(pool, pool_base, pml4_frame, va, va + len)
-    }
+    };
+    outcome
 
     machine check_pages(
         pool: @[u8],
@@ -1021,7 +1042,7 @@ public machine space_writable_range(
         pml4_frame: u64,
         cur: u64,
         end: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1043,7 +1064,7 @@ public machine space_writable_range(
         pml4_frame: u64,
         cur: u64,
         end: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1053,10 +1074,11 @@ public machine space_writable_range(
         reaches none
         terminates by cur -> |nat|::Nat::IncreasingTo(end)
     {
-        transition space_translate(pool, pool_base, pml4_frame, cur, true) {
+        let outcome: bool8 = match space_translate(pool, pool_base, pml4_frame, cur, true) {
             TranslateResult::Unmapped -> (false),
             TranslateResult::Ok { frame, page_off } -> advance(pool, pool_base, pml4_frame, cur, end, page_off)
-        }
+        };
+        outcome
     }
 
     machine advance(
@@ -1066,7 +1088,7 @@ public machine space_writable_range(
         cur: u64,
         end: u64,
         page_off: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1094,15 +1116,16 @@ public machine space_readable_range(
     pml4_frame: u64,
     va: u64,
     len: u64
-) -> bool
+) -> bool8
     requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES
     reaches none
 {
-    transition {
+    let outcome: bool8 = match {
         len == 0u64 -> (true),
         va < USER_VA_BASE || va >= USER_VA_END || len > USER_VA_END - va -> (false),
         _ -> check_pages(pool, pool_base, pml4_frame, va, va + len)
-    }
+    };
+    outcome
 
     machine check_pages(
         pool: @[u8],
@@ -1110,7 +1133,7 @@ public machine space_readable_range(
         pml4_frame: u64,
         cur: u64,
         end: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1132,7 +1155,7 @@ public machine space_readable_range(
         pml4_frame: u64,
         cur: u64,
         end: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1142,10 +1165,11 @@ public machine space_readable_range(
         reaches none
         terminates by cur -> |nat|::Nat::IncreasingTo(end)
     {
-        transition space_translate(pool, pool_base, pml4_frame, cur, false) {
+        let outcome: bool8 = match space_translate(pool, pool_base, pml4_frame, cur, false) {
             TranslateResult::Unmapped -> (false),
             TranslateResult::Ok { frame, page_off } -> advance(pool, pool_base, pml4_frame, cur, end, page_off)
-        }
+        };
+        outcome
     }
 
     machine advance(
@@ -1155,7 +1179,7 @@ public machine space_readable_range(
         cur: u64,
         end: u64,
         page_off: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1184,7 +1208,7 @@ public machine space_copy_from_user(
     va: u64,
     dst: @mutable [u8],
     len: u64
-) -> bool
+) -> bool8
     requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES && len <= dst.length
     reaches none
 {
@@ -1200,7 +1224,7 @@ public machine space_copy_from_user(
         va: u64,
         dst: @mutable [u8],
         len: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES && len <= dst.length
         reaches none
     {
@@ -1217,7 +1241,7 @@ public machine space_copy_from_user(
         va: u64,
         dst: @mutable [u8],
         len: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1240,7 +1264,7 @@ public machine space_copy_from_user(
         dst: @mutable [u8],
         len: u64,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1266,7 +1290,7 @@ public machine space_copy_from_user(
         dst: @mutable [u8],
         len: u64,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1278,10 +1302,11 @@ public machine space_copy_from_user(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(len)
     {
-        transition space_translate(pool, pool_base, pml4_frame, va + i, false) {
+        let outcome: bool8 = match space_translate(pool, pool_base, pml4_frame, va + i, false) {
             TranslateResult::Ok { frame, page_off } -> read_and_next(pool, pool_base, pml4_frame, va, dst, len, i, frame, page_off),
             TranslateResult::Unmapped -> (false)
-        }
+        };
+        outcome
     }
 
     machine read_and_next(
@@ -1294,7 +1319,7 @@ public machine space_copy_from_user(
         i: u64,
         frame: u64,
         page_off: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1322,7 +1347,7 @@ public machine space_copy_from_user(
         i: u64,
         frame: u64,
         page_off: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1359,7 +1384,7 @@ public machine space_copy_from_user(
         frame: u64,
         page_off: u64,
         chunk: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1389,12 +1414,12 @@ public machine space_copy_from_user(
         reaches none
         terminates by rem -> |nat|::Nat::Descending
     {
-        transition {
+        match {
             rem >= 8u64 && pool.length >= 8u64 && dst.length >= 8u64 && pool_off <= pool.length - 8u64 && dst_off <= dst.length - 8u64 ->
                 copy_eight(pool, pool_off, dst, dst_off, rem),
             rem > 0u64 && pool_off < pool.length && dst_off < dst.length -> copy_one(pool, pool_off, dst, dst_off, rem),
             _ -> done_cb()
-        }
+        };
     }
 
     machine copy_eight(
@@ -1447,7 +1472,7 @@ public machine space_copy_to_user(
     va: u64,
     src: @[u8],
     len: u64
-) -> bool
+) -> bool8
     requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES && len <= src.length
     reaches none
 {
@@ -1463,7 +1488,7 @@ public machine space_copy_to_user(
         va: u64,
         src: @[u8],
         len: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES && len <= src.length
         reaches none
     {
@@ -1480,7 +1505,7 @@ public machine space_copy_to_user(
         va: u64,
         src: @[u8],
         len: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1503,7 +1528,7 @@ public machine space_copy_to_user(
         va: u64,
         src: @[u8],
         len: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1513,10 +1538,11 @@ public machine space_copy_to_user(
             && len <= USER_VA_END - va
         reaches none
     {
-        transition space_writable_range(@pool[..], pool_base, pml4_frame, va, len) {
+        let outcome: bool8 = match space_writable_range(@pool[..], pool_base, pml4_frame, va, len) {
             true -> write_loop(pool, pool_base, pml4_frame, va, src, len, 0u64),
             _ -> (false)
-        }
+        };
+        outcome
     }
 
     machine write_loop(
@@ -1527,7 +1553,7 @@ public machine space_copy_to_user(
         src: @[u8],
         len: u64,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1553,7 +1579,7 @@ public machine space_copy_to_user(
         src: @[u8],
         len: u64,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1565,10 +1591,11 @@ public machine space_copy_to_user(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(len)
     {
-        transition space_translate(@pool[..], pool_base, pml4_frame, va + i, true) {
+        let outcome: bool8 = match space_translate(@pool[..], pool_base, pml4_frame, va + i, true) {
             TranslateResult::Ok { frame, page_off } -> do_write(pool, pool_base, pml4_frame, va, src, len, i, frame, page_off),
             TranslateResult::Unmapped -> (false)
-        }
+        };
+        outcome
     }
 
     machine do_write(
@@ -1581,7 +1608,7 @@ public machine space_copy_to_user(
         i: u64,
         frame: u64,
         page_off: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1609,7 +1636,7 @@ public machine space_copy_to_user(
         i: u64,
         frame: u64,
         page_off: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1646,7 +1673,7 @@ public machine space_copy_to_user(
         frame: u64,
         page_off: u64,
         chunk: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -1676,12 +1703,12 @@ public machine space_copy_to_user(
         reaches none
         terminates by rem -> |nat|::Nat::Descending
     {
-        transition {
+        match {
             rem >= 8u64 && pool.length >= 8u64 && src.length >= 8u64 && pool_off <= pool.length - 8u64 && src_off <= src.length - 8u64 ->
                 write_eight(pool, pool_off, src, src_off, rem),
             rem > 0u64 && pool_off < pool.length && src_off < src.length -> write_byte(pool, pool_off, src, src_off, rem),
             _ -> done_wb()
-        }
+        };
     }
 
     machine write_eight(
@@ -1749,10 +1776,10 @@ public machine space_destroy(
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE
         reaches none
     {
-        transition (pml4e & FLAG_PRESENT) != 0u64 {
+        match (pml4e & FLAG_PRESENT) != 0u64 {
             true -> walk_pdpt(pool, bitmap, pool_base, pml4e & PTE_ADDR_MASK),
             _ -> done()
-        }
+        };
     }
 
     machine walk_pdpt(
@@ -1794,10 +1821,10 @@ public machine space_destroy(
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE
         reaches none
     {
-        transition (pdpte & FLAG_PRESENT) != 0u64 {
+        match (pdpte & FLAG_PRESENT) != 0u64 {
             true -> walk_pd(pool, bitmap, pool_base, pdpte & PTE_ADDR_MASK),
             _ -> done()
-        }
+        };
     }
 
     machine walk_pd(
@@ -1871,10 +1898,10 @@ public machine space_destroy(
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE
         reaches none
     {
-        transition (pde & FLAG_PRESENT) != 0u64 {
+        match (pde & FLAG_PRESENT) != 0u64 {
             true -> free_pt_subtree(pool, bitmap, pool_base, pde & PTE_ADDR_MASK),
             _ -> done()
-        }
+        };
     }
 
     machine free_pt_subtree(
@@ -1947,10 +1974,10 @@ public machine space_destroy(
         requires pool_base <= MAX_RAM_POOL_BASE
         reaches none
     {
-        transition (pte & (FLAG_PRESENT | FLAG_TASK_OWNED)) == (FLAG_PRESENT | FLAG_TASK_OWNED) {
+        match (pte & (FLAG_PRESENT | FLAG_TASK_OWNED)) == (FLAG_PRESENT | FLAG_TASK_OWNED) {
             true -> release_owned(bitmap, pool_base, pte & PTE_ADDR_MASK),
             _ -> done()
-        }
+        };
     }
 
     machine release_owned(
@@ -1993,7 +2020,7 @@ public machine space_prepare_regions(
     bitmap: @mutable [u64; 256],
     pool_base: u64,
     pml4_frame: u64
-) -> bool
+) -> bool8
     requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pml4_frame < RAM_POOL_FRAMES
     reaches none
 {
@@ -2009,7 +2036,7 @@ public machine space_prepare_regions(
         pool_base: u64,
         pd: u64,
         pd_idx: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pd < RAM_POOL_FRAMES && pd_idx <= 75u64
         reaches none
         terminates by pd_idx -> |nat|::Nat::IncreasingTo(75u64)
@@ -2026,16 +2053,17 @@ public machine space_prepare_regions(
         pool_base: u64,
         pd: u64,
         pd_idx: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pd < RAM_POOL_FRAMES && pd_idx < 75u64
         reaches none
         terminates by pd_idx -> |nat|::Nat::IncreasingTo(75u64)
     {
         let pde: u64 = read_pt_entry(@pool[..], pd, pd_idx);
-        transition (pde & FLAG_PRESENT) != 0u64 {
+        let outcome: bool8 = match (pde & FLAG_PRESENT) != 0u64 {
             true -> reserve_pds(pool, bitmap, pool_base, pd, pd_idx + 1u64),
             _ -> alloc_pd(pool, bitmap, pool_base, pd, pd_idx)
-        }
+        };
+        outcome
     }
 
     machine alloc_pd(
@@ -2044,7 +2072,7 @@ public machine space_prepare_regions(
         pool_base: u64,
         pd: u64,
         pd_idx: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pd < RAM_POOL_FRAMES && pd_idx < 75u64
         reaches none
         terminates by pd_idx -> |nat|::Nat::IncreasingTo(75u64)
@@ -2063,7 +2091,7 @@ public machine space_prepare_regions(
         pd: u64,
         pd_idx: u64,
         pt: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && pd < RAM_POOL_FRAMES && pd_idx < 75u64 && pt < RAM_POOL_FRAMES
         reaches none
         terminates by pd_idx -> |nat|::Nat::IncreasingTo(75u64)
@@ -2076,16 +2104,17 @@ public machine space_prepare_regions(
 // --- ELF64 loader directly from bundle slice inside `pool` ------------------
 
 machine segment_flags(
-    writable: bool,
-    executable: bool
+    writable: bool8,
+    executable: bool8
 ) -> u64
     reaches none
 {
-    transition {
+    let outcome: u64 = match {
         writable -> (USER_RW_NX_FLAGS | FLAG_TASK_OWNED),
         executable -> (USER_RX_FLAGS | FLAG_TASK_OWNED),
         _ -> (USER_RO_NX_FLAGS | FLAG_TASK_OWNED)
-    }
+    };
+    outcome
 }
 
 public machine space_load_elf(
@@ -2132,10 +2161,11 @@ public machine space_load_elf(
         requires pool.length == RAM_POOL_BYTES && pool_base <= MAX_RAM_POOL_BASE && elf_off <= RAM_POOL_BYTES && elf_len <= RAM_POOL_BYTES - elf_off
         reaches none
     {
-        transition |decoder|::parse(@pool[elf_off..elf_off + elf_len], true) {
+        let outcome: ElfLoad = match |decoder|::parse(@pool[elf_off..elf_off + elf_len], true) {
             |geometry|::ImageOutcome::Ok { image } -> build_space(pool, bitmap, pool_base, kernel_pml4_entry0, elf_off, elf_len, image),
             |geometry|::ImageOutcome::Err { err } -> (ElfLoad::Failed)
-        }
+        };
+        outcome
     }
 
     machine build_space(
@@ -2175,10 +2205,11 @@ public machine space_load_elf(
         reaches none
     {
         let pml4_frame: u64 = space_create(pool, bitmap, pool_base, kernel_pml4_entry0);
-        transition pml4_frame < RAM_POOL_FRAMES {
+        let outcome: ElfLoad = match pml4_frame < RAM_POOL_FRAMES {
             true -> load_all(pool, bitmap, pool_base, elf_off, elf_len, image, pml4_frame, frame_phys(pool_base, pml4_frame)),
             _ -> (ElfLoad::Failed)
-        }
+        };
+        outcome
     }
 
     machine load_all(
@@ -2201,7 +2232,7 @@ public machine space_load_elf(
             && pml4_frame < RAM_POOL_FRAMES
         reaches none
     {
-        let segs_ok: bool = load_segments(pool, bitmap, pool_base, pml4_frame, elf_off, elf_len, @image, 0u64);
+        let segs_ok: bool8 = load_segments(pool, bitmap, pool_base, pml4_frame, elf_off, elf_len, @image, 0u64);
         transition segs_ok {
             true -> load_stack(pool, bitmap, pool_base, pml4_frame, cr3, image),
             _ -> fail_destroy(pool, bitmap, pool_base, pml4_frame)
@@ -2217,7 +2248,7 @@ public machine space_load_elf(
         elf_len: u64,
         image: @|geometry|::ProgramImage,
         idx: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
@@ -2243,7 +2274,7 @@ public machine space_load_elf(
         elf_len: u64,
         image: @|geometry|::ProgramImage,
         idx: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
@@ -2273,7 +2304,7 @@ public machine space_load_elf(
         idx: u64,
         seg: |geometry|::UserSegment,
         pages: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
@@ -2290,7 +2321,7 @@ public machine space_load_elf(
         reaches none
         terminates by idx -> |nat|::Nat::IncreasingTo(image.count)
     {
-        let ok: bool = map_seg_pages(pool, bitmap, pool_base, pml4_frame, elf_off, elf_len, seg, pages, 0u64);
+        let ok: bool8 = map_seg_pages(pool, bitmap, pool_base, pml4_frame, elf_off, elf_len, seg, pages, 0u64);
         transition ok {
             true -> load_segments(pool, bitmap, pool_base, pml4_frame, elf_off, elf_len, image, idx + 1u64),
             _ -> (false)
@@ -2307,7 +2338,7 @@ public machine space_load_elf(
         seg: |geometry|::UserSegment,
         pages: u64,
         p: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
@@ -2339,7 +2370,7 @@ public machine space_load_elf(
         seg: |geometry|::UserSegment,
         pages: u64,
         p: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
@@ -2373,7 +2404,7 @@ public machine space_load_elf(
         pages: u64,
         p: u64,
         frame: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && elf_off <= RAM_POOL_BYTES
@@ -2392,8 +2423,8 @@ public machine space_load_elf(
     {
         let seg_byte_off: u64 = p * PAGE_SIZE;
         let copy_len: u64 = compute_copy_len(seg.file_size, seg_byte_off);
-        let copied: bool = copy_file_chunk(pool, elf_off, elf_len, seg.file_offset, seg_byte_off, frame, copy_len);
-        let mapped: bool = match copied {
+        let copied: bool8 = copy_file_chunk(pool, elf_off, elf_len, seg.file_offset, seg_byte_off, frame, copy_len);
+        let mapped: bool8 = match copied {
             true ->
                 space_map_page(
                     pool,
@@ -2443,7 +2474,7 @@ public machine space_load_elf(
         seg_byte_off: u64,
         dst_frame: u64,
         copy_len: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
@@ -2465,7 +2496,7 @@ public machine space_load_elf(
         seg_byte_off: u64,
         dst_frame: u64,
         copy_len: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
@@ -2486,7 +2517,7 @@ public machine space_load_elf(
         rel_src: u64,
         dst_frame: u64,
         copy_len: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && elf_off <= RAM_POOL_BYTES
             && elf_len <= RAM_POOL_BYTES - elf_off
@@ -2508,16 +2539,17 @@ public machine space_load_elf(
         s: u64,
         d: u64,
         rem: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
         reaches none
         terminates by rem -> |nat|::Nat::Descending
     {
-        transition {
+        let outcome: bool8 = match {
             rem >= 8u64 && s <= RAM_POOL_BYTES - 8u64 && d <= RAM_POOL_BYTES - 8u64 -> copy_eight(pool, s, d, rem),
             rem > 0u64 && s < RAM_POOL_BYTES && d < RAM_POOL_BYTES -> copy_one(pool, s, d, rem),
             _ -> (true)
-        }
+        };
+        outcome
     }
 
     machine copy_eight(
@@ -2525,7 +2557,7 @@ public machine space_load_elf(
         s: u64,
         d: u64,
         rem: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && rem >= 8u64 && s <= RAM_POOL_BYTES - 8u64 && d <= RAM_POOL_BYTES - 8u64
         reaches none
         terminates by rem -> |nat|::Nat::Descending
@@ -2554,7 +2586,7 @@ public machine space_load_elf(
         s: u64,
         d: u64,
         rem: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES && rem > 0u64 && s < RAM_POOL_BYTES && d < RAM_POOL_BYTES
         reaches none
         terminates by rem -> |nat|::Nat::Descending
@@ -2580,7 +2612,7 @@ public machine space_load_elf(
         reaches none
     {
         let stack_base: u64 = |geometry|::USER_STACK_TOP - image.stack_pages * PAGE_SIZE;
-        let ok: bool = map_stack_pages(pool, bitmap, pool_base, pml4_frame, stack_base, image.stack_pages, 0u64);
+        let ok: bool8 = map_stack_pages(pool, bitmap, pool_base, pml4_frame, stack_base, image.stack_pages, 0u64);
         transition ok {
             true -> (ElfLoad::Ok { pml4_frame: pml4_frame, cr3: cr3, entry_rip: image.entry, stack_rsp: |geometry|::USER_STACK_TOP - 8u64, }),
             _ -> fail_destroy(pool, bitmap, pool_base, pml4_frame)
@@ -2595,7 +2627,7 @@ public machine space_load_elf(
         stack_base: u64,
         pages: u64,
         p: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -2620,7 +2652,7 @@ public machine space_load_elf(
         stack_base: u64,
         pages: u64,
         p: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -2647,7 +2679,7 @@ public machine space_load_elf(
         pages: u64,
         p: u64,
         frame: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == RAM_POOL_BYTES
             && pool_base <= MAX_RAM_POOL_BASE
             && pml4_frame < RAM_POOL_FRAMES
@@ -2659,7 +2691,7 @@ public machine space_load_elf(
         reaches none
         terminates by p -> |nat|::Nat::IncreasingTo(pages)
     {
-        let ok: bool = space_map_page(
+        let ok: bool8 = space_map_page(
             pool,
             bitmap,
             pool_base,
@@ -2677,7 +2709,7 @@ public machine space_load_elf(
     machine free_and_fail(
         bitmap: @mutable [u64; 256],
         frame: u64
-    ) -> bool
+    ) -> bool8
         requires frame < RAM_POOL_FRAMES
         reaches none
     {

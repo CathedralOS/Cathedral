@@ -18,22 +18,22 @@ public data Right [copy] {
 }
 
 public data NotifyObject [copy] {
-    active: bool;
+    active: bool8;
     account: u64;
     references: u64;
-    pending: bool;
-    closed: bool;
-    withdrawn: bool;
+    pending: bool8;
+    closed: bool8;
+    withdrawn: bool8;
     waiters: u32;
     observers: u32;
 }
 
 public data Grant [copy] {
-    active: bool;
+    active: bool8;
     name: u64;
     object: u64;
     right: Right;
-    visible: bool;
+    visible: bool8;
 }
 
 public data TaskGrants [copy] {
@@ -41,12 +41,12 @@ public data TaskGrants [copy] {
 }
 
 public data Wait [copy] {
-    active: bool;
+    active: bool8;
     grant_slot: u64;
     object: u64;
-    has_deadline: bool;
+    has_deadline: bool8;
     deadline: u64;
-    has_result: bool;
+    has_result: bool8;
     result: u64;
 }
 
@@ -87,7 +87,7 @@ public data DeadlineOutcome [copy] {
 }
 
 public data ReadyOutcome [copy] {
-    case Ok(pending: bool);
+    case Ok(pending: bool8);
     case Err(code: u64);
 }
 
@@ -119,7 +119,7 @@ public data VacantOneOutcome [copy] {
 public machine right_eq(
     a: Right,
     b: Right
-) -> bool
+) -> bool8
     reaches none
 {
     transition a {
@@ -127,9 +127,10 @@ public machine right_eq(
         Right::Signal -> is_signal(b),
         Right::Control -> is_control(b)
     }
+
     machine is_wait(
         r: Right
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition r {
@@ -137,9 +138,10 @@ public machine right_eq(
             _ -> (false)
         }
     }
+
     machine is_signal(
         r: Right
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition r {
@@ -147,9 +149,10 @@ public machine right_eq(
             _ -> (false)
         }
     }
+
     machine is_control(
         r: Right
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition r {
@@ -178,31 +181,33 @@ public machine bit_not_u32(
 
 public machine expired(
     now: u64,
-    has_deadline: bool,
+    has_deadline: bool8,
     deadline: u64
-) -> bool
+) -> bool8
     reaches none
 {
-    transition has_deadline {
+    let outcome: bool8 = match has_deadline {
         true -> (|wide|::wrapping_sub_u64(now, deadline) < HALF_CLOCK),
         _ -> (false)
-    }
+    };
+    outcome
 }
 
 public machine notifications_init(
     n: @mutable Notifications,
     tasks: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition tasks <= MAX_TASKS {
         true -> do_init(n, tasks),
         _ -> (false)
     }
+
     machine do_init(
         n: @mutable Notifications,
         tasks: u64
-    ) -> bool
+    ) -> bool8
         requires tasks <= MAX_TASKS
         reaches none
     {
@@ -213,6 +218,7 @@ public machine notifications_init(
         n.changed = 0u32;
         true
     }
+
     machine clear_objects(
         n: @mutable Notifications,
         i: u64
@@ -226,6 +232,7 @@ public machine notifications_init(
             _ -> done()
         }
     }
+
     machine step_obj(
         n: @mutable Notifications,
         i: u64
@@ -246,6 +253,7 @@ public machine notifications_init(
         };
         clear_objects(n, i + 1u64)
     }
+
     machine clear_tasks(
         n: @mutable Notifications,
         t: u64
@@ -259,6 +267,7 @@ public machine notifications_init(
             _ -> done()
         }
     }
+
     machine step_task(
         n: @mutable Notifications,
         t: u64
@@ -280,6 +289,7 @@ public machine notifications_init(
         clear_grants(n, t, 0u64);
         clear_tasks(n, t + 1u64)
     }
+
     machine clear_grants(
         n: @mutable Notifications,
         t: u64,
@@ -294,6 +304,7 @@ public machine notifications_init(
             _ -> done()
         }
     }
+
     machine step_grant(
         n: @mutable Notifications,
         t: u64,
@@ -312,6 +323,7 @@ public machine notifications_init(
         };
         clear_grants(n, t, s + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -329,6 +341,7 @@ public machine lookup_visible(
         true -> scan(n, task, handle, 0u64),
         _ -> (LookupOutcome::Err { code: |user|::BAD_HANDLE })
     }
+
     machine scan(
         n: @Notifications,
         task: u64,
@@ -344,6 +357,7 @@ public machine lookup_visible(
             _ -> (LookupOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
+
     machine check_slot(
         n: @Notifications,
         task: u64,
@@ -370,10 +384,12 @@ public machine check_right(
 ) -> LookupOutcome
     reaches none
 {
-    transition lookup_visible(n, task, handle) {
+    let outcome: LookupOutcome = match lookup_visible(n, task, handle) {
         LookupOutcome::Err { code } -> (LookupOutcome::Err { code: code }),
         LookupOutcome::Ok { slot, grant } -> validate(n, slot, grant, right)
-    }
+    };
+    outcome
+
     machine validate(
         n: @Notifications,
         slot: u64,
@@ -382,12 +398,14 @@ public machine check_right(
     ) -> LookupOutcome
         reaches none
     {
-        transition {
+        let outcome: LookupOutcome = match {
             !right_eq(grant_entry.right, right) -> (LookupOutcome::Err { code: |user|::DENIED }),
             grant_entry.object < MAX_OBJECTS -> check_grant_object(n, slot, grant_entry, right, grant_entry.object),
             _ -> (LookupOutcome::Err { code: |user|::BAD_HANDLE })
-        }
+        };
+        outcome
     }
+
     machine check_grant_object(
         n: @Notifications,
         slot: u64,
@@ -399,12 +417,13 @@ public machine check_right(
         reaches none
     {
         let obj: NotifyObject = n.objects[object_index];
-        transition {
+        let outcome: LookupOutcome = match {
             !obj.active -> (LookupOutcome::Err { code: |user|::BAD_HANDLE }),
             obj.closed -> (LookupOutcome::Err { code: |user|::PEER_CLOSED }),
             right_eq(right, Right::Wait) && obj.withdrawn -> (LookupOutcome::Err { code: |user|::REVOKED }),
             _ -> (LookupOutcome::Ok { slot: slot, grant: grant_entry })
-        }
+        };
+        outcome
     }
 }
 
@@ -418,6 +437,7 @@ public machine vacant_one(
         true -> scan(n, task, 0u64),
         _ -> (VacantOneOutcome::Err { code: |user|::NO_MEMORY })
     }
+
     machine scan(
         n: @Notifications,
         task: u64,
@@ -432,6 +452,7 @@ public machine vacant_one(
             _ -> (VacantOneOutcome::Err { code: |user|::NO_MEMORY })
         }
     }
+
     machine step(
         n: @Notifications,
         task: u64,
@@ -458,6 +479,7 @@ public machine vacant_three(
         true -> scan(n, task, 0u64, 0u64, 0u64, 0u64),
         _ -> (VacantThreeOutcome::Err { code: |user|::NO_MEMORY })
     }
+
     machine scan(
         n: @Notifications,
         task: u64,
@@ -475,6 +497,7 @@ public machine vacant_three(
             _ -> (VacantThreeOutcome::Err { code: |user|::NO_MEMORY })
         }
     }
+
     machine step(
         n: @Notifications,
         task: u64,
@@ -492,6 +515,7 @@ public machine vacant_three(
             _ -> scan(n, task, s + 1u64, found, s0, s1)
         }
     }
+
     machine take_slot(
         n: @Notifications,
         task: u64,
@@ -504,11 +528,12 @@ public machine vacant_three(
         reaches none
         terminates by s -> |nat|::Nat::IncreasingTo(NOTIFY_HANDLES)
     {
-        transition {
+        let outcome: VacantThreeOutcome = match {
             found == 0u64 -> scan(n, task, s + 1u64, 1u64, s, s1),
             found == 1u64 -> scan(n, task, s + 1u64, 2u64, s0, s),
             _ -> (VacantThreeOutcome::Ok { s0: s0, s1: s1, s2: s })
-        }
+        };
+        outcome
     }
 }
 
@@ -522,6 +547,7 @@ public machine unref_object(
         true -> do_unref(n, object_index),
         _ -> done()
     }
+
     machine do_unref(
         n: @mutable Notifications,
         object_index: u64
@@ -535,6 +561,7 @@ public machine unref_object(
             _ -> done()
         }
     }
+
     machine dec_ref(
         n: @mutable Notifications,
         object_index: u64,
@@ -550,6 +577,7 @@ public machine unref_object(
             _ -> done()
         }
     }
+
     machine release_obj(
         n: @mutable Notifications,
         object_index: u64,
@@ -566,6 +594,7 @@ public machine unref_object(
         n.objects[object_index].waiters = 0u32;
         n.objects[object_index].observers = 0u32;
     }
+
     machine dec_charge(
         n: @mutable Notifications,
         account: u64
@@ -577,6 +606,7 @@ public machine unref_object(
             _ -> done()
         }
     }
+
     machine sub_charge(
         n: @mutable Notifications,
         account: u64
@@ -590,6 +620,7 @@ public machine unref_object(
             _ -> done()
         }
     }
+
     machine write_charge(
         n: @mutable Notifications,
         account: u64,
@@ -600,6 +631,7 @@ public machine unref_object(
     {
         n.charges[account] = val;
     }
+
     machine done()
         reaches none
     {
@@ -618,6 +650,7 @@ public machine finish_set(
         true -> do_finish(n, object_index, tasks, outcome),
         _ -> done()
     }
+
     machine do_finish(
         n: @mutable Notifications,
         object_index: u64,
@@ -631,6 +664,7 @@ public machine finish_set(
         n.changed = n.changed | tasks;
         walk(n, object_index, tasks, outcome, 0u64);
     }
+
     machine walk(
         n: @mutable Notifications,
         object_index: u64,
@@ -647,6 +681,7 @@ public machine finish_set(
             _ -> done()
         }
     }
+
     machine step(
         n: @mutable Notifications,
         object_index: u64,
@@ -659,11 +694,12 @@ public machine finish_set(
         terminates by t -> |nat|::Nat::IncreasingTo(MAX_TASKS)
     {
         let bit: u32 = task_bit(t);
-        transition (tasks & bit) != 0u32 && n.waits[t].active && n.waits[t].object == object_index && !n.waits[t].has_result {
+        match (tasks & bit) != 0u32 && n.waits[t].active && n.waits[t].object == object_index && !n.waits[t].has_result {
             true -> record_res(n, object_index, tasks, outcome, t),
             _ -> walk(n, object_index, tasks, outcome, t + 1u64)
-        }
+        };
     }
+
     machine record_res(
         n: @mutable Notifications,
         object_index: u64,
@@ -679,6 +715,7 @@ public machine finish_set(
         n.waits[t].result = outcome;
         walk(n, object_index, tasks, outcome, t + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -691,6 +728,7 @@ public machine lowest_task_mask(
     reaches none
 {
     scan(mask, 0u64)
+
     machine scan(
         mask: u32,
         t: u64
@@ -704,6 +742,7 @@ public machine lowest_task_mask(
             _ -> (0u32)
         }
     }
+
     machine step(
         mask: u32,
         t: u64
@@ -713,17 +752,18 @@ public machine lowest_task_mask(
         terminates by t -> |nat|::Nat::IncreasingTo(MAX_TASKS)
     {
         let bit: u32 = task_bit(t);
-        transition (mask & bit) != 0u32 {
+        let outcome: u32 = match (mask & bit) != 0u32 {
             true -> (bit),
             _ -> scan(mask, t + 1u64)
-        }
+        };
+        outcome
     }
 }
 
 public machine signal_object(
     n: @mutable Notifications,
     object_index: u64,
-    all: bool
+    all: bool8
 )
     reaches none
 {
@@ -731,10 +771,11 @@ public machine signal_object(
         true -> do_signal(n, object_index, all),
         _ -> done()
     }
+
     machine do_signal(
         n: @mutable Notifications,
         object_index: u64,
-        all: bool
+        all: bool8
     )
         requires object_index < MAX_OBJECTS
         reaches none
@@ -747,6 +788,7 @@ public machine signal_object(
             _ -> wake_waiters(n, object_index, waiters, all)
         }
     }
+
     machine mark_pending(
         n: @mutable Notifications,
         object_index: u64
@@ -756,11 +798,12 @@ public machine signal_object(
     {
         n.objects[object_index].pending = true;
     }
+
     machine wake_waiters(
         n: @mutable Notifications,
         object_index: u64,
         waiters: u32,
-        all: bool
+        all: bool8
     )
         requires object_index < MAX_OBJECTS
         reaches none
@@ -768,9 +811,10 @@ public machine signal_object(
         let target: u32 = pick_mask(waiters, all);
         finish_set(n, object_index, target, |user|::NOTIFY_SIGNALED);
     }
+
     machine pick_mask(
         waiters: u32,
-        all: bool
+        all: bool8
     ) -> u32
         reaches none
     {
@@ -779,6 +823,7 @@ public machine signal_object(
             _ -> lowest_task_mask(waiters)
         }
     }
+
     machine done()
         reaches none
     {
@@ -791,10 +836,11 @@ public machine unobserve_task(
 )
     reaches none
 {
-    transition task < MAX_TASKS {
+    match task < MAX_TASKS {
         true -> clear_all(n, bit_not_u32(task_bit(task)), 0u64),
         _ -> done()
-    }
+    };
+
     machine clear_all(
         n: @mutable Notifications,
         keep_mask: u32,
@@ -809,6 +855,7 @@ public machine unobserve_task(
             _ -> done()
         }
     }
+
     machine step(
         n: @mutable Notifications,
         keep_mask: u32,
@@ -823,6 +870,7 @@ public machine unobserve_task(
             _ -> clear_all(n, keep_mask, i + 1u64)
         }
     }
+
     machine mask_obj(
         n: @mutable Notifications,
         keep_mask: u32,
@@ -835,6 +883,7 @@ public machine unobserve_task(
         n.objects[i].observers = n.objects[i].observers & keep_mask;
         clear_all(n, keep_mask, i + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -848,10 +897,11 @@ public machine drop_grant_slot(
 )
     reaches none
 {
-    transition {
+    match {
         task < MAX_TASKS && slot < NOTIFY_HANDLES -> do_drop(n, task, slot),
         _ -> done()
-    }
+    };
+
     machine do_drop(
         n: @mutable Notifications,
         task: u64,
@@ -866,6 +916,7 @@ public machine drop_grant_slot(
             _ -> done()
         }
     }
+
     machine release_grant(
         n: @mutable Notifications,
         task: u64,
@@ -880,6 +931,7 @@ public machine drop_grant_slot(
         maybe_revoke_wait(n, task, slot, object_index);
         unref_object(n, object_index);
     }
+
     machine maybe_revoke_wait(
         n: @mutable Notifications,
         task: u64,
@@ -890,11 +942,12 @@ public machine drop_grant_slot(
         reaches none
     {
         let wait_state: Wait = n.waits[task];
-        transition wait_state.active && wait_state.grant_slot == slot && !wait_state.has_result {
+        match wait_state.active && wait_state.grant_slot == slot && !wait_state.has_result {
             true -> finish_set(n, object_index, task_bit(task), |user|::NOTIFY_REVOKED),
             _ -> done()
-        }
+        };
     }
+
     machine done()
         reaches none
     {

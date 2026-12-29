@@ -6,12 +6,12 @@ use {omega}/language/core/memory/c_layout.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
-use {system}/calling.omg as abi;
-use {system}/targets/uefi_x86_64/calling.omg as uefi_calling;
-use {system}/targets/uefi_x86_64/handoff.omg as boot;
-use {system}/targets/uefi_x86_64/session.omg;
-use {system}/targets/uefi_x86_64/table_views.omg;
-use {system}/targets/uefi_x86_64/tables.omg;
+use {system}/calling/calling.omg as abi;
+use {system}/calling/platforms/uefi/x86_64/calling.omg as uefi_calling;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
 use {uefi_raw}/tables.omg as raw;
 use {configuration_tables}/configuration.omg;
 
@@ -43,6 +43,7 @@ ReadAccess satisfies |layout|::AccessPolicy {
         plan
     }
 }
+
 machine readable<'t>(
     field: |reflect|::FieldInfo<'t>
 ) -> |layout|::AccessFieldEntry<'t> {
@@ -80,7 +81,7 @@ public machine query(
     crashes? Trap
     crashes? Abort
 {
-    transition |configuration|::find(active, system_table, |raw|::DXE_SERVICES_GUID) {
+    let outcome: |descriptor|::Cache = match |configuration|::find(active, system_table, |raw|::DXE_SERVICES_GUID) {
         |configuration|::Candidate::Found { physical } ->
             match (page & 4095) == 0 && (physical & 7) == 0 && physical <= 0xffffffffffffffbf {
                 true -> {
@@ -96,17 +97,20 @@ public machine query(
                 false -> |descriptor|::Cache::Unavailable
             },
         _ -> |descriptor|::Cache::Unavailable
-    }
+    };
+    outcome
 }
 
 machine view_table<'storage>(
     storage: @'storage |extent|::Extent in |extent|::Extent::Granted & DxeStorage
 ) -> |layout|::AccessOutcome<@'storage |c_layout|::CLayout<TableFields> in Readable & Discovered, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
-    transition |access|::view_extent::<|c_layout|::CLayout<TableFields> in Readable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - DxeStorage) {
+    let outcome: |layout|::AccessOutcome<@'storage |c_layout|::CLayout<TableFields> in Readable & Discovered, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_extent::<|c_layout|::CLayout<TableFields> in Readable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - DxeStorage) {
         |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready { view: view as = Readable + Discovered },
         |layout|::AccessOutcome::Rejected { returned, reason } -> |layout|::AccessOutcome::Rejected { returned: returned, reason: reason }
-    }
+    };
+    outcome
 }
+
 machine inspect(
     storage: @|extent|::Extent in |extent|::Extent::Granted & DxeStorage,
     page: u64
@@ -115,10 +119,11 @@ machine inspect(
     invokes DescribeSpace
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
 {
-    transition view_table(storage) {
+    let outcome: |descriptor|::Cache = match view_table(storage) {
         |layout|::AccessOutcome::Ready { view } -> describe_discovered(view, page),
         |layout|::AccessOutcome::Rejected { returned, reason } -> |descriptor|::Cache::Unavailable
-    }
+    };
+    outcome
 }
 
 machine describe_discovered(
@@ -128,7 +133,8 @@ machine describe_discovered(
     reaches |boot|::UefiBootServices
     invokes DescribeSpace
 {
-    transition view.signature == 0x565245535f455844 && (view.revision >> 16) == 1 && view.header_size >= 64 && view.reserved == 0 && view.get_memory_space_descriptor != 0 {
+    let outcome: |descriptor|::Cache = match view.signature == 0x565245535f455844 && (view.revision >> 16) == 1 && view.header_size >= 64 && view.reserved == 0
+            && view.get_memory_space_descriptor != 0 {
         true -> {
             mutable descriptor: [u64; 7];
             let status: u64 = DescribeSpace::describe(view, page, @mutable descriptor);
@@ -138,5 +144,6 @@ machine describe_discovered(
             }
         },
         false -> |descriptor|::Cache::Unavailable
-    }
+    };
+    outcome
 }

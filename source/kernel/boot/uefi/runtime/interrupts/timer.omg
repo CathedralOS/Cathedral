@@ -40,6 +40,7 @@ public BootstrapTimerHandler satisfies |entry|::CathedralTimerRoot {
             TimerAction::ResumeKernel { target } -> |traps|::execute_resume_kernel(target),
             TimerAction::ReturnNormal -> done()
         }
+
         machine done()
             reaches none
         {
@@ -64,6 +65,7 @@ machine publish_tick(
         true -> advance(context, arrival, previous),
         _ -> exhausted()
     }
+
     machine advance(
         context: @|context|::BootstrapInterruptContext,
         arrival: @[u64; 21],
@@ -74,13 +76,15 @@ machine publish_tick(
         let current: u64 = previous + 1;
         context.state.ticks.store(current, NoOrdering);
         |wake|::record_and_publish(@context.state.wake, current);
-        transition (arrival[17] & 3u64) == 3u64 {
+        let outcome: TimerAction = match (arrival[17] & 3u64) == 3u64 {
             true -> TimerAction::ResumeKernel {
                     target: |traps|::capture_user_trap(context, arrival, 32u64, 0u64)
                 },
             _ -> TimerAction::ReturnNormal
-        }
+        };
+        outcome
     }
+
     machine exhausted(
     ) -> TimerAction
         reaches |assembly|::MachineControl + |assembly|::InterruptControl
@@ -195,7 +199,7 @@ machine run_user_once(
 
 machine is_hardware_irq(
     vec: u64
-) -> bool
+) -> bool8
     reaches none
 {
     vec == 32u64 || vec == 33u64 || vec == 35u64
@@ -212,42 +216,49 @@ machine run_user_until_trap(
     reaches |assembly|::MachineControl + |assembly|::InterruptControl
 {
     let r0: UserTrapResult = run_user_once(context, user_cr3, rip, rflags, rsp, gprs);
-    transition is_hardware_irq(r0.vec) {
+    let outcome: UserTrapResult = match is_hardware_irq(r0.vec) {
         true -> retry1(context, user_cr3, r0),
         _ -> r0
-    }
+    };
+    outcome
+
     machine retry1(
         context: @|context|::BootstrapInterruptContext,
         user_cr3: u64,
         prev: UserTrapResult
     ) -> UserTrapResult {
         let r1: UserTrapResult = run_user_once(context, user_cr3, prev.rip, prev.rflags, prev.rsp, prev.gprs);
-        transition is_hardware_irq(r1.vec) {
+        let outcome: UserTrapResult = match is_hardware_irq(r1.vec) {
             true -> retry2(context, user_cr3, r1),
             _ -> r1
-        }
+        };
+        outcome
     }
+
     machine retry2(
         context: @|context|::BootstrapInterruptContext,
         user_cr3: u64,
         prev: UserTrapResult
     ) -> UserTrapResult {
         let r2: UserTrapResult = run_user_once(context, user_cr3, prev.rip, prev.rflags, prev.rsp, prev.gprs);
-        transition is_hardware_irq(r2.vec) {
+        let outcome: UserTrapResult = match is_hardware_irq(r2.vec) {
             true -> retry3(context, user_cr3, r2),
             _ -> r2
-        }
+        };
+        outcome
     }
+
     machine retry3(
         context: @|context|::BootstrapInterruptContext,
         user_cr3: u64,
         prev: UserTrapResult
     ) -> UserTrapResult {
         let r3: UserTrapResult = run_user_once(context, user_cr3, prev.rip, prev.rflags, prev.rsp, prev.gprs);
-        transition is_hardware_irq(r3.vec) {
+        let outcome: UserTrapResult = match is_hardware_irq(r3.vec) {
             true -> run_user_once(context, user_cr3, r3.rip, r3.rflags, r3.rsp, r3.gprs),
             _ -> r3
-        }
+        };
+        outcome
     }
 }
 
@@ -258,7 +269,7 @@ machine run_user_until_trap(
 machine run_ring3_smoke(
     context: @|context|::BootstrapInterruptContext,
     user_cr3: u64
-) -> bool
+) -> bool8
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 {
     transition user_cr3 != 0u64 {
@@ -269,23 +280,9 @@ machine run_ring3_smoke(
     machine phase0(
         context: @|context|::BootstrapInterruptContext,
         user_cr3: u64
-    ) -> bool {
+    ) -> bool8 {
         let zero_gprs: [u64; 15] = [
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64
+            0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64
         ];
         let t0: UserTrapResult = run_user_until_trap(context, user_cr3, USER_SMOKE_RIP, USER_INITIAL_RFLAGS, USER_SMOKE_RSP, zero_gprs);
         transition t0.vec == 128u64 && t0.gprs[0] == 1u64 && t0.gprs[5] == 0x1234u64 {
@@ -298,7 +295,7 @@ machine run_ring3_smoke(
         context: @|context|::BootstrapInterruptContext,
         user_cr3: u64,
         t0: UserTrapResult
-    ) -> bool {
+    ) -> bool8 {
         mutable reply: [u64; 15] = t0.gprs;
         reply[0] = 0x5678u64;
         let t1: UserTrapResult = run_user_until_trap(context, user_cr3, t0.rip, t0.rflags, t0.rsp, reply);
@@ -312,7 +309,7 @@ machine run_ring3_smoke(
         context: @|context|::BootstrapInterruptContext,
         user_cr3: u64,
         t1: UserTrapResult
-    ) -> bool {
+    ) -> bool8 {
         |serial|::ring3_syscall_ok();
         let t2: UserTrapResult = run_user_until_trap(context, user_cr3, t1.rip, t1.rflags, t1.rsp, t1.gprs);
         let cr2: u64 = context.state.trap_cr2.load(NoOrdering);
@@ -324,7 +321,7 @@ machine run_ring3_smoke(
     }
 
     machine report_fault(
-    ) -> bool {
+    ) -> bool8 {
         |serial|::ring3_fault_ok();
         true
     }
@@ -332,7 +329,7 @@ machine run_ring3_smoke(
 
 data TimerWakeStep [copy] {
     case Retry(previous: u64, observed: u64);
-    case Done(ok: bool);
+    case Done(ok: bool8);
 }
 
 const MAX_TIMER_WAKE_POLLS: u64 = 1000000u64;
@@ -347,10 +344,11 @@ machine wait_one_timer_step(
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 {
     disable_interrupts();
-    transition |wake|::claim_pending(@context.state.wake) {
+    let outcome: TimerWakeStep = match |wake|::claim_pending(@context.state.wake) {
         |wake|::TimerRootWakeClaim::Idle -> sleep(previous, observed),
         |wake|::TimerRootWakeClaim::Claimed { observed_time } -> received(context, state, previous, observed, observed_time)
-    }
+    };
+    outcome
 
     machine sleep(
         previous: u64,
@@ -428,6 +426,7 @@ machine wait_one_timer_step(
             true -> mark_origin(state),
             _ -> maybe_finish_cal(state, tick_num)
         }
+
         machine mark_origin(
             state: @mutable |rstate|::KernelWorkState
         )
@@ -435,6 +434,7 @@ machine wait_one_timer_step(
         {
             state.tsc_origin = |hw|::read_tsc();
         }
+
         machine maybe_finish_cal(
             state: @mutable |rstate|::KernelWorkState,
             tick_num: u64
@@ -446,6 +446,7 @@ machine wait_one_timer_step(
                 _ -> noop()
             }
         }
+
         machine finish_cal(
             state: @mutable |rstate|::KernelWorkState
         )
@@ -458,6 +459,7 @@ machine wait_one_timer_step(
                 _ -> noop()
             }
         }
+
         machine store_hz(
             state: @mutable |rstate|::KernelWorkState,
             elapsed: u64
@@ -471,6 +473,7 @@ machine wait_one_timer_step(
                 _ -> noop()
             }
         }
+
         machine set_hz(
             state: @mutable |rstate|::KernelWorkState,
             hz: u64
@@ -479,6 +482,7 @@ machine wait_one_timer_step(
         {
             state.tsc_hz = hz;
         }
+
         machine noop()
             reaches none
         {
@@ -492,7 +496,7 @@ machine step_timer_wake(
     previous: u64,
     observed: u64,
     remaining: u64
-) -> bool
+) -> bool8
     requires observed <= 8
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
     terminates by remaining -> |nat|::Nat::Descending
@@ -509,15 +513,16 @@ machine continue_timer_wake(
     previous: u64,
     observed: u64,
     remaining: u64
-) -> bool
+) -> bool8
     requires observed <= 8
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
     terminates by remaining -> |nat|::Nat::Descending
 {
-    transition wait_one_timer_step(context, state, previous, observed) {
+    let outcome: bool8 = match wait_one_timer_step(context, state, previous, observed) {
         TimerWakeStep::Retry { previous as next_prev, observed as next_obs } -> retry_if_valid(context, state, next_prev, next_obs, remaining),
         TimerWakeStep::Done { ok } -> (ok)
-    }
+    };
+    outcome
 
     machine retry_if_valid(
         context: @|context|::BootstrapInterruptContext,
@@ -525,7 +530,7 @@ machine continue_timer_wake(
         next_prev: u64,
         next_obs: u64,
         remaining: u64
-    ) -> bool
+    ) -> bool8
         terminates by remaining -> |nat|::Nat::Descending
     {
         transition next_obs <= 8 {
@@ -556,10 +561,11 @@ machine timer_work(
     mutable provider: |timer|::LegacyPicPitTimerProvider;
     |timer|::prepare_masked(@mutable provider);
     |pic|::unmask_timer(@mutable provider.pic);
-    transition step_timer_wake(context, state, 0u64, 0u64, MAX_TIMER_WAKE_POLLS) {
+    let outcome: |never|::Never = match step_timer_wake(context, state, 0u64, 0u64, MAX_TIMER_WAKE_POLLS) {
         true -> after_timer_wakes(context, state),
         _ -> |serial|::timer_failed()
-    }
+    };
+    outcome
 
     machine after_timer_wakes(
         context: @|context|::BootstrapInterruptContext,
@@ -580,10 +586,11 @@ machine timer_work(
     ) -> |never|::Never
         terminates?
     {
-        transition |sloop|::run_bundle_session(context, state) {
+        let outcome: |never|::Never = match |sloop|::run_bundle_session(context, state) {
             true -> finish_bundle(),
             _ -> fail_bundle()
-        }
+        };
+        outcome
     }
 
     machine finish_bundle(
@@ -609,10 +616,11 @@ machine timer_work(
     ) -> |never|::Never
         terminates?
     {
-        transition run_ring3_smoke(context, smoke_cr3) {
+        let outcome: |never|::Never = match run_ring3_smoke(context, smoke_cr3) {
             true -> finish_smoke(),
             _ -> fail_bundle()
-        }
+        };
+        outcome
     }
 
     machine finish_smoke(

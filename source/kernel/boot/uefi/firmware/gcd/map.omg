@@ -5,13 +5,13 @@ use {omega}/language/core/memory/c_layout.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
-use {system}/calling.omg as abi;
-use {system}/targets/uefi_x86_64/calling.omg as uefi_calling;
-use {system}/targets/uefi_x86_64/handoff.omg as boot;
-use {system}/targets/uefi_x86_64/handoff_session.omg as handoff;
-use {system}/targets/uefi_x86_64/session.omg;
-use {system}/targets/uefi_x86_64/table_views.omg;
-use {system}/targets/uefi_x86_64/tables.omg;
+use {system}/calling/calling.omg as abi;
+use {system}/calling/platforms/uefi/x86_64/calling.omg as uefi_calling;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
+use {system}/firmware/platforms/uefi/x86_64/handoff_session.omg as handoff;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
 use {uefi_memory}/gcd_inventory.omg as ranges;
 use {uefi_raw}/tables.omg as raw;
 use {configuration_tables}/configuration.omg;
@@ -70,6 +70,7 @@ RowAccess satisfies |layout|::AccessPolicy {
         plan
     }
 }
+
 machine readable<'t>(
     field: |reflect|::FieldInfo<'t>
 ) -> |layout|::AccessFieldEntry<'t>
@@ -86,6 +87,7 @@ machine readable<'t>(
         }
     }
 }
+
 public boundary trait GetMap: |abi|::Calling<|uefi_calling|::UefiBootServicesCalling> {
     machine get(
         this: @|c_layout|::CLayout<MapTable> in Readable & Discovered,
@@ -109,7 +111,7 @@ public machine capture(
     crashes? Trap
 {
     let empty: [u64; 32];
-    transition |configuration|::find(active, st, |raw|::DXE_SERVICES_GUID) {
+    let outcome: [u64; 32] = match |configuration|::find(active, st, |raw|::DXE_SERVICES_GUID) {
         |configuration|::Candidate::Found { physical } ->
             match (physical & 7) == 0 && physical <= 0xffffffffffffffaf {
                 true -> {
@@ -128,16 +130,20 @@ public machine capture(
                 false -> empty
             },
         _ -> empty
-    }
+    };
+    outcome
 }
+
 machine view_table<'a>(
     storage: @'a |extent|::Extent in |extent|::Extent::Granted & MapTableStorage
 ) -> |layout|::AccessOutcome<@'a |c_layout|::CLayout<MapTable> in Readable & Discovered, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
-    transition |access|::view_extent::<|c_layout|::CLayout<MapTable> in Readable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - MapTableStorage) {
+    let outcome: |layout|::AccessOutcome<@'a |c_layout|::CLayout<MapTable> in Readable & Discovered, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_extent::<|c_layout|::CLayout<MapTable> in Readable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - MapTableStorage) {
         |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready { view: view as = Readable + Discovered },
         |layout|::AccessOutcome::Rejected { returned, reason } -> |layout|::AccessOutcome::Rejected { returned: returned, reason: reason }
-    }
+    };
+    outcome
 }
+
 machine enumerate(
     active: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
     bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
@@ -148,15 +154,16 @@ machine enumerate(
     crashes? Trap
 {
     let empty: [u64; 32];
-    transition table.signature == 0x565245535f455844 && table.reserved == 0 && (table.revision >> 16) == 1 && table.header_size >= 80 && table.get_memory_space_map != 0 {
+    let outcome: [u64; 32] = match table.signature == 0x565245535f455844 && table.reserved == 0 && (table.revision >> 16) == 1 && table.header_size >= 80
+            && table.get_memory_space_map != 0 {
         true -> {
             mutable count: u64 = 0;
             mutable ptr: u64 = 0;
             let status: u64 = GetMap::get(table, @mutable count, @mutable ptr);
-            transition status == |boot|::EFI_SUCCESS && ptr != 0 {
+            match status == |boot|::EFI_SUCCESS && ptr != 0 {
                 true -> {
                     mutable observed: |ranges|::Inventory;
-                    let valid: bool = match (ptr & 7) == 0 && count > 0 && count <= 512 {
+                    let valid: bool8 = match (ptr & 7) == 0 && count > 0 && count <= 512 {
                         true -> scan(ptr, count, @mutable observed),
                         false -> false
                     };
@@ -170,19 +177,21 @@ machine enumerate(
             }
         },
         false -> empty
-    }
+    };
+    outcome
 }
+
 machine scan(
     ptr: u64,
     left: u64,
     map: @mutable |ranges|::Inventory
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000 && left <= 512
     terminates by left
     crashes? Abort
     crashes? Trap
 {
-    transition {
+    let outcome: bool8 = match {
         left == 0 -> true,
         ptr > 0xffffffffffffffc7 -> false,
         _ -> {
@@ -190,24 +199,25 @@ machine scan(
                 base: ptr as address,
                 length: 56
             }) as + |extent|::Extent::Granted;
-            let valid: bool = match |access|::view_extent::<|c_layout|::CLayout<Descriptor> in Descriptor::ReadableRow, |table_views|::EfiFirmwareTableRole>(@storage) {
+            let valid: bool8 = match |access|::view_extent::<|c_layout|::CLayout<Descriptor> in Descriptor::ReadableRow, |table_views|::EfiFirmwareTableRole>(@storage) {
                 |layout|::AccessOutcome::Ready { view } -> observe_descriptor(map, view),
                 _ -> false
             };
             let raw_storage: |extent|::Extent = storage as - |extent|::Extent::Granted;
             let { base, length } = raw_storage;
-            transition valid {
+            match valid {
                 true -> scan(ptr + 56, left - 1, map),
                 false -> false
             }
         }
-    }
+    };
+    outcome
 }
 
 machine observe_descriptor(
     map: @mutable |ranges|::Inventory,
     row: @|c_layout|::CLayout<Descriptor> in Descriptor::ReadableRow
-) -> bool {
+) -> bool8 {
     let physical: u64 = row.base_address;
     let bytes: u64 = row.byte_count;
     let kind: u32 = row.kind;

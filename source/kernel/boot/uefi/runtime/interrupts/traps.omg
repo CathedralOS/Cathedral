@@ -182,11 +182,12 @@ machine execute_switch_to_user(
     let rip: u64 = target.rip;
     let rflags: u64 = target.rflags;
     let rsp: u64 = target.rsp;
-    transition (cr3 & CR3_ALIGN_MASK) == 0u64 && cr3 <= CR3_MAX_PHYS && rip <= |priv_exit|::CANONICAL_LOW_MAX && rsp <= |priv_exit|::CANONICAL_LOW_MAX
+    match (cr3 & CR3_ALIGN_MASK) == 0u64 && cr3 <= CR3_MAX_PHYS && rip <= |priv_exit|::CANONICAL_LOW_MAX && rsp <= |priv_exit|::CANONICAL_LOW_MAX
             && (rflags & 2u64) == 2u64 && (rflags & |priv_exit|::SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64 {
         true -> go(cr3, rip, rflags, rsp, @target.gprs),
         _ -> invalid()
-    }
+    };
+
     machine go(
         cr3: u64,
         rip: u64,
@@ -206,6 +207,7 @@ machine execute_switch_to_user(
         install_root(cr3);
         |priv_exit|::enter_user_full_context_iretq(rip, rflags, rsp, gprs);
     }
+
     machine invalid()
         reaches |assembly|::MachineControl + |assembly|::InterruptControl
         crashes Trap
@@ -227,11 +229,12 @@ public machine execute_resume_kernel(
     let rip: u64 = target.rip;
     let rflags: u64 = target.rflags;
     let rsp: u64 = target.rsp;
-    transition (cr3 & CR3_ALIGN_MASK) == 0u64 && cr3 <= CR3_MAX_PHYS && (rip <= |priv_exit|::CANONICAL_LOW_MAX || rip >= |priv_exit|::CANONICAL_HIGH_MIN)
+    match (cr3 & CR3_ALIGN_MASK) == 0u64 && cr3 <= CR3_MAX_PHYS && (rip <= |priv_exit|::CANONICAL_LOW_MAX || rip >= |priv_exit|::CANONICAL_HIGH_MIN)
             && (rsp <= |priv_exit|::CANONICAL_LOW_MAX || rsp >= |priv_exit|::CANONICAL_HIGH_MIN) && (rflags & 2u64) == 2u64 && (rflags & |priv_exit|::SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64 {
         true -> go(cr3, rip, rflags, rsp, @target.gprs),
         _ -> invalid()
-    }
+    };
+
     machine go(
         cr3: u64,
         rip: u64,
@@ -251,6 +254,7 @@ public machine execute_resume_kernel(
         install_root(cr3);
         |priv_exit|::resume_kernel_full_context_iretq(rip, rflags, rsp, gprs);
     }
+
     machine invalid()
         reaches |assembly|::MachineControl + |assembly|::InterruptControl
         crashes Trap
@@ -279,29 +283,33 @@ public machine capture_user_trap(
 machine prepare_exception_trap(
     acknowledgement: @|interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending,
     vector: u64,
-    read_cr2: bool
+    read_cr2: bool8
 ) -> TrapDispatch
     reaches |assembly|::MachineControl
 {
     let ctx: @|context|::BootstrapInterruptContext = view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
     let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
-    transition (arrival[17] & 3u64) == 3u64 {
+    let outcome: TrapDispatch = match (arrival[17] & 3u64) == 3u64 {
         true -> from_user(ctx, arrival, vector, read_cr2),
         _ -> TrapDispatch::FatalRing0
-    }
+    };
+    outcome
+
     machine from_user(
         ctx: @|context|::BootstrapInterruptContext,
         arrival: @[u64; 21],
         vector: u64,
-        read_cr2: bool
+        read_cr2: bool8
     ) -> TrapDispatch
         reaches |assembly|::MachineControl
     {
-        transition read_cr2 {
+        let outcome: TrapDispatch = match read_cr2 {
             true -> with_cr2(ctx, arrival, vector),
             _ -> TrapDispatch::ResumeKernel { target: capture_user_trap(ctx, arrival, vector, 0u64) }
-        }
+        };
+        outcome
     }
+
     machine with_cr2(
         ctx: @|context|::BootstrapInterruptContext,
         arrival: @[u64; 21],
@@ -318,7 +326,7 @@ machine prepare_exception_trap(
 machine handle_exception(
     acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending,
     vector: u64,
-    read_cr2: bool
+    read_cr2: bool8
 )
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
     crashes? Trap
@@ -329,6 +337,7 @@ machine handle_exception(
         TrapDispatch::ResumeKernel { target } -> execute_resume_kernel(target),
         _ -> fatal_ring0()
     }
+
     machine fatal_ring0()
         reaches |assembly|::MachineControl + |assembly|::InterruptControl
         crashes Trap
@@ -348,10 +357,12 @@ machine prepare_irq_trap(
     let ctx: @|context|::BootstrapInterruptContext = view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
     let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
     record_irq(ctx, vector);
-    transition (arrival[17] & 3u64) == 3u64 {
+    let outcome: TrapDispatch = match (arrival[17] & 3u64) == 3u64 {
         true -> TrapDispatch::ResumeKernel { target: capture_user_trap(ctx, arrival, vector, 0u64) },
         _ -> TrapDispatch::ReturnNormal
-    }
+    };
+    outcome
+
     machine record_irq(
         ctx: @|context|::BootstrapInterruptContext,
         vector: u64
@@ -363,6 +374,7 @@ machine prepare_irq_trap(
             _ -> handle_com2(ctx)
         }
     }
+
     machine handle_com2(
         ctx: @|context|::BootstrapInterruptContext
     )
@@ -371,11 +383,12 @@ machine prepare_irq_trap(
         // COM2 IIR = 0x2FA (762). Ignore stale latched edges when bit 0 is set.
         mutable iir: u8 = 0u8;
         read_interrupt_id(@write iir);
-        transition (iir & 1u8) != 0u8 {
+        match (iir & 1u8) != 0u8 {
             true -> done(),
             _ -> mask_and_latch(ctx)
-        }
+        };
     }
+
     machine mask_and_latch(
         ctx: @|context|::BootstrapInterruptContext
     )
@@ -389,6 +402,7 @@ machine prepare_irq_trap(
         write_pic_mask(next_mask);
         ctx.state.irq_serial_pending.store(1u64, NoOrdering);
     }
+
     machine inc(
         counter: @AtomicU64
     )
@@ -400,6 +414,7 @@ machine prepare_irq_trap(
             _ -> done()
         }
     }
+
     machine store_next(
         counter: @AtomicU64,
         prev: u64
@@ -409,6 +424,7 @@ machine prepare_irq_trap(
     {
         counter.store(prev + 1u64, NoOrdering);
     }
+
     machine done()
         reaches none
     {
@@ -429,6 +445,7 @@ machine handle_pic_irq(
         TrapDispatch::ResumeKernel { target } -> execute_resume_kernel(target),
         _ -> done()
     }
+
     machine done()
         reaches none
     {

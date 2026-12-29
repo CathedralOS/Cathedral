@@ -19,10 +19,12 @@ public machine handle(
     requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
     reaches |assembly|::PortIo
 {
-    transition len > |user|::MAX_WRITE {
+    let dispatch_result: |result_ops|::SyscallDispatchResult = match len > |user|::MAX_WRITE {
         true -> |result_ops|::from_outcome(|mdev|::session_write_op(s, slot, len, false, true), 0u64),
         _ -> copy_and_emit(s, pool, pool_base, pml4, slot, addr, len)
-    }
+    };
+    dispatch_result
+
     machine copy_and_emit(
         s: @mutable |sess|::Session,
         pool: @[u8],
@@ -39,15 +41,16 @@ public machine handle(
         reaches |assembly|::PortIo
     {
         mutable buf: [u8; 256];
-        let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable buf[0u64..len], len);
+        let ok: bool8 = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable buf[0u64..len], len);
         let plan: |mdev|::WritePlan = |mdev|::route_write(s, slot, @buf[0u64..len], ok);
         maybe_emit(@buf[0u64..len], len, plan.serial);
         |result_ops|::from_outcome(plan.outcome, 0u64)
     }
+
     machine maybe_emit(
         buf: @[u8],
         len: u64,
-        ok: bool
+        ok: bool8
     )
         requires len <= buf.length
         reaches |assembly|::PortIo
@@ -56,6 +59,7 @@ public machine handle(
             true -> write_com1_slice(buf, len),
             _ -> done_io()
         }
+
         machine done_io()
             reaches none
         {

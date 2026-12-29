@@ -72,16 +72,16 @@ const GLOB_CNT_COLD_RESET: u32 = 0x00000002u32;
 const GLOB_STA_PRIMARY_READY: u32 = 0x00000100u32;
 
 public data Ac97Driver [copy] {
-    present: bool;
-    codec_ready: bool;
+    present: bool8;
+    codec_ready: bool8;
     pci_bus: u8;
     pci_dev: u8;
     pci_func: u8;
     nambar: u16;
     nabmbar: u16;
     bdl_frame: u64;
-    has_bdl: bool;
-    dma_attached: bool;
+    has_bdl: bool8;
+    dma_attached: bool8;
     dma_region: u64;
     dma_owner_slot: u64;
     dma_pages: u64;
@@ -133,7 +133,7 @@ public machine ac97_probe(
     pool: @mutable [u8],
     bitmap: @mutable [u64; 256],
     pool_base: u64
-) -> bool
+) -> bool8
     requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
     reaches |assembly|::PortIo
 {
@@ -145,7 +145,7 @@ public machine ac97_probe(
         bitmap: @mutable [u64; 256],
         pool_base: u64,
         dev: u8
-    ) -> bool
+    ) -> bool8
         requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev <= 32u8
         reaches |assembly|::PortIo
         terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
@@ -162,7 +162,7 @@ public machine ac97_probe(
         bitmap: @mutable [u64; 256],
         pool_base: u64,
         dev: u8
-    ) -> bool
+    ) -> bool8
         requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8
         reaches |assembly|::PortIo
         terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
@@ -181,7 +181,7 @@ public machine ac97_probe(
         bitmap: @mutable [u64; 256],
         pool_base: u64,
         dev: u8
-    ) -> bool
+    ) -> bool8
         requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8
         reaches |assembly|::PortIo
     {
@@ -189,10 +189,11 @@ public machine ac97_probe(
         let bar1: u32 = |config|::read32(0u8, dev, 0u8, 0x14u8);
         let nambar: u16 = (bar0 & 0x0000FFFCu32) as u16;
         let nabmbar: u16 = (bar1 & 0x0000FFFCu32) as u16;
-        transition (bar0 & 1u32) != 0u32 && (bar1 & 1u32) != 0u32 && nambar != 0u16 && nabmbar != 0u16 {
+        let outcome: bool8 = match (bar0 & 1u32) != 0u32 && (bar1 & 1u32) != 0u32 && nambar != 0u16 && nabmbar != 0u16 {
             true -> alloc_bdl(drv, pool, bitmap, pool_base, dev, nambar, nabmbar),
             _ -> (false)
-        }
+        };
+        outcome
     }
 
     machine alloc_bdl(
@@ -203,7 +204,7 @@ public machine ac97_probe(
         dev: u8,
         nambar: u16,
         nabmbar: u16
-    ) -> bool
+    ) -> bool8
         requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8
         reaches |assembly|::PortIo
     {
@@ -223,7 +224,7 @@ public machine ac97_probe(
         nambar: u16,
         nabmbar: u16,
         frame: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8 && frame < |aspace|::RAM_POOL_FRAMES
         reaches |assembly|::PortIo
     {
@@ -237,7 +238,7 @@ public machine ac97_probe(
     machine release_bdl(
         bitmap: @mutable [u64; 256],
         frame: u64
-    ) -> bool
+    ) -> bool8
         requires frame < |aspace|::RAM_POOL_FRAMES
         reaches none
     {
@@ -252,7 +253,7 @@ public machine ac97_probe(
         nambar: u16,
         nabmbar: u16,
         frame: u64
-    ) -> bool
+    ) -> bool8
         requires pool.length == |aspace|::RAM_POOL_BYTES && dev < 32u8 && frame < |aspace|::RAM_POOL_FRAMES
         reaches |assembly|::PortIo
     {
@@ -314,10 +315,10 @@ machine hw_halt_po(
     {
         let cr: u8 = |hw|::port_in8(safe_port(nabmbar, PO_CR));
         let sr: u16 = |hw|::port_in16(safe_port(nabmbar, PO_SR));
-        transition (cr & PO_CR_RR) == 0u8 && (sr & PO_SR_DCH) != 0u16 {
+        match (cr & PO_CR_RR) == 0u8 && (sr & PO_SR_DCH) != 0u16 {
             true -> done(),
             _ -> wait_rr(nabmbar, i + 1u64)
-        }
+        };
     }
 
     machine done()
@@ -328,7 +329,7 @@ machine hw_halt_po(
 
 machine hw_cold_reset(
     drv: @mutable Ac97Driver
-) -> bool
+) -> bool8
     reaches |assembly|::PortIo
 {
     transition !drv.present {
@@ -338,14 +339,14 @@ machine hw_cold_reset(
 
     machine do_reset(
         drv: @mutable Ac97Driver
-    ) -> bool
+    ) -> bool8
         reaches |assembly|::PortIo
     {
         let nabm: u16 = drv.nabmbar;
         let nam: u16 = drv.nambar;
         hw_halt_po(nabm);
         |hw|::port_out32(safe_port(nabm, GLOB_CNT), GLOB_CNT_COLD_RESET);
-        let ready: bool = wait_codec(nabm, 0u64);
+        let ready: bool8 = wait_codec(nabm, 0u64);
         |hw|::port_out16(safe_port(nam, NAM_RESET), 0u16);
         |hw|::port_out16(safe_port(nam, NAM_MASTER_VOL), 0x0000u16);
         |hw|::port_out16(safe_port(nam, NAM_AUX_OUT_VOL), 0x0000u16);
@@ -359,7 +360,7 @@ machine hw_cold_reset(
 
     machine maybe_set_rate(
         nam: u16,
-        has_vra: bool
+        has_vra: bool8
     )
         reaches |assembly|::PortIo
     {
@@ -367,6 +368,7 @@ machine hw_cold_reset(
             true -> set_48k(nam),
             _ -> done()
         }
+
         machine set_48k(
             nam: u16
         )
@@ -376,6 +378,7 @@ machine hw_cold_reset(
             |hw|::port_out16(safe_port(nam, NAM_EXT_AUDIO_CTRL), ctrl | 1u16);
             |hw|::port_out16(safe_port(nam, NAM_PCM_FRONT_DAC_RATE), 48000u16);
         }
+
         machine done()
             reaches none
         {
@@ -385,7 +388,7 @@ machine hw_cold_reset(
     machine wait_codec(
         nabm: u16,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires i <= 4096u64
         reaches |assembly|::PortIo
         terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
@@ -399,16 +402,17 @@ machine hw_cold_reset(
     machine check_codec(
         nabm: u16,
         i: u64
-    ) -> bool
+    ) -> bool8
         requires i < 4096u64
         reaches |assembly|::PortIo
         terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
     {
         let sta: u32 = |hw|::port_in32(safe_port(nabm, GLOB_STA));
-        transition (sta & GLOB_STA_PRIMARY_READY) != 0u32 {
+        let outcome: bool8 = match (sta & GLOB_STA_PRIMARY_READY) != 0u32 {
             true -> (true),
             _ -> wait_codec(nabm, i + 1u64)
-        }
+        };
+        outcome
     }
 }
 
@@ -453,6 +457,7 @@ public machine ac97_detach_dma(
             true -> do_zero(pool, drv.bdl_frame),
             _ -> done()
         }
+
         machine do_zero(
             pool: @mutable [u8],
             f: u64
@@ -471,7 +476,7 @@ public machine ac97_detach_dma(
         reaches none
     {
         let reg: u64 = drv.dma_region;
-        let was: bool = drv.dma_attached;
+        let was: bool8 = drv.dma_attached;
         drv.dma_attached = false;
         drv.dma_region = 0u64;
         drv.dma_owner_slot = 0u64;
@@ -494,6 +499,7 @@ public machine ac97_detach_dma(
             true -> dec_pin(s, reg, refs),
             _ -> done()
         }
+
         machine dec_pin(
             s: @mutable |sess|::Session,
             reg: u64,
@@ -539,11 +545,12 @@ machine ac97_attach_dma(
         && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
     reaches |assembly|::PortIo
 {
-    transition {
+    let outcome: |hw|::RegReadResult = match {
         !drv.present || !drv.has_bdl || drv.bdl_frame >= |aspace|::RAM_POOL_FRAMES -> (|hw|::RegReadResult::Err { code: |uabi|::IO_ERROR }),
         drv.dma_attached -> (|hw|::RegReadResult::Err { code: |uabi|::BUSY }),
         _ -> check_owner(drv, s, pool, pool_base, region_table_frame, slot)
-    }
+    };
+    outcome
 
     machine check_owner(
         drv: @mutable Ac97Driver,
@@ -559,10 +566,11 @@ machine ac97_attach_dma(
             && drv.bdl_frame < |aspace|::RAM_POOL_FRAMES
         reaches |assembly|::PortIo
     {
-        transition |page_objects|::regions_access(@s.regions, slot, drv.staged_handle) {
+        let outcome: |hw|::RegReadResult = match |page_objects|::regions_access(@s.regions, slot, drv.staged_handle) {
             |regions|::RegionIndexOutcome::Err { code } -> (|hw|::RegReadResult::Err { code: code }),
             |regions|::RegionIndexOutcome::Ok { index } -> validate_region(drv, s, pool, pool_base, region_table_frame, slot, index)
-        }
+        };
+        outcome
     }
 
     machine validate_region(
@@ -753,7 +761,7 @@ public machine ac97_read(
     ) -> |hw|::RegReadResult
         reaches |assembly|::PortIo
     {
-        transition {
+        let outcome: |hw|::RegReadResult = match {
             off <= REG_DMA_HANDLE_7 -> read_handle_byte(drv.staged_handle, off),
             off == REG_LVI -> (|hw|::RegReadResult::Ok { value: |hw|::port_in8(safe_port(drv.nabmbar, PO_LVI)) as u64 }),
             off == REG_CR -> (|hw|::RegReadResult::Ok { value: |hw|::port_in8(safe_port(drv.nabmbar, PO_CR)) as u64 }),
@@ -765,7 +773,8 @@ public machine ac97_read(
             off == REG_DMA_PINNED_PAGES -> (|hw|::RegReadResult::Ok { value: drv.dma_pages }),
             off < AC97_REGISTER_BYTES -> (|hw|::RegReadResult::Ok { value: 0u64 }),
             _ -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
-        }
+        };
+        outcome
     }
 
     machine read_handle_byte(
@@ -840,14 +849,15 @@ public machine ac97_write(
             && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
         reaches |assembly|::PortIo
     {
-        transition {
+        let outcome: |hw|::RegReadResult = match {
             off <= REG_DMA_HANDLE_7 -> write_handle_byte(drv, off, val),
             off == REG_CMD -> run_cmd(drv, s, pool, pool_base, region_table_frame, slot, val),
             off == REG_LVI -> write_lvi(drv, val),
             off == REG_CR -> write_cr(drv, val),
             off == REG_SR -> write_sr(drv, val),
             _ -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
-        }
+        };
+        outcome
     }
 
     machine write_handle_byte(
@@ -879,12 +889,13 @@ public machine ac97_write(
             && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
         reaches |assembly|::PortIo
     {
-        transition {
+        let outcome: |hw|::RegReadResult = match {
             cmd == CMD_RESET -> do_cmd_reset(drv, s, pool),
             cmd == CMD_ATTACH_DMA -> ac97_attach_dma(drv, s, pool, pool_base, region_table_frame, slot),
             cmd == CMD_DETACH_DMA -> do_cmd_detach(drv, s, pool),
             _ -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
-        }
+        };
+        outcome
     }
 
     machine do_cmd_reset(
@@ -896,7 +907,7 @@ public machine ac97_write(
         reaches |assembly|::PortIo
     {
         ac97_detach_dma(drv, s, pool);
-        let ok: bool = hw_cold_reset(drv);
+        let ok: bool8 = hw_cold_reset(drv);
         transition ok {
             true -> (|hw|::RegReadResult::Ok { value: 0u64 }),
             _ -> (|hw|::RegReadResult::Err { code: |uabi|::IO_ERROR })
@@ -925,6 +936,7 @@ public machine ac97_write(
             true -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT }),
             _ -> do_lvi(drv.nabmbar, val)
         }
+
         machine do_lvi(
             nabm: u16,
             val: u8
@@ -943,11 +955,12 @@ public machine ac97_write(
     ) -> |hw|::RegReadResult
         reaches |assembly|::PortIo
     {
-        let wants_run: bool = (val & PO_CR_RPBM) != 0u8;
+        let wants_run: bool8 = (val & PO_CR_RPBM) != 0u8;
         transition wants_run && !drv.dma_attached {
             true -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT }),
             _ -> do_cr(drv.nabmbar, val & 0x1Fu8)
         }
+
         machine do_cr(
             nabm: u16,
             masked: u8

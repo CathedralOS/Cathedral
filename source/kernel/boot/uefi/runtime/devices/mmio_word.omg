@@ -2,6 +2,8 @@
 // its value independently and requires one aligned 32-bit external transfer.
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
@@ -54,8 +56,8 @@ WriteAccess satisfies |layout|::AccessPolicy {
 public data ReadRole {}
 public data WriteRole {}
 public ReadProfile satisfies |layout|::ResourceProfileSupply<ReadRole> {
-    machine profile(
-        storage: @|extent|::Extent in |extent|::Extent::Granted
+    machine profile<const Mode: |region|::Access>(
+        storage: @|backing|::BackedRange<Mode>
     ) -> |layout|::ResourceProfile
         reaches none
     {
@@ -63,8 +65,8 @@ public ReadProfile satisfies |layout|::ResourceProfileSupply<ReadRole> {
     }
 }
 public WriteProfile satisfies |layout|::ResourceProfileSupply<WriteRole> {
-    machine profile(
-        storage: @|extent|::Extent in |extent|::Extent::Granted
+    machine profile<const Mode: |region|::Access>(
+        storage: @|backing|::BackedRange<Mode>
     ) -> |layout|::ResourceProfile
         reaches none
     {
@@ -75,7 +77,7 @@ public WriteProfile satisfies |layout|::ResourceProfileSupply<WriteRole> {
 machine region(
     length: u64,
     read: |layout|::ExternalReadBehavior,
-    write: bool
+    write: bool8
 ) -> |layout|::ResourceProfile
     reaches none
 {
@@ -112,27 +114,29 @@ machine load(
 ) -> Read
     invokes |layout|::ResourceProfileSupply<ReadRole>
 {
-    transition |access|::view_extent::<|c_layout|::CLayout<Word> in Input, ReadRole>(storage) {
+    let outcome: Read = match |access|::view_extent::<|c_layout|::CLayout<Word> in Input, ReadRole>(storage) {
         |layout|::AccessOutcome::Ready { view } -> Read::Value {
                 bits: |layout|::read::<|layout|::Accessor<u32>, u32>(@view.value)
             },
         |layout|::AccessOutcome::Rejected { returned, reason } -> Read::Unavailable
-    }
+    };
+    outcome
 }
 
 machine store(
     storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
     bits: u32
-) -> bool
+) -> bool8
     invokes |layout|::ResourceProfileSupply<WriteRole>
 {
-    transition |access|::view_extent_mut::<|c_layout|::CLayout<Word> in Output, WriteRole>(storage) {
+    let outcome: bool8 = match |access|::view_extent_mut::<|c_layout|::CLayout<Word> in Output, WriteRole>(storage) {
         |layout|::AccessOutcome::Ready { view } -> {
             |layout|::write::<|layout|::Accessor<u32>, u32>(@mutable view.value, bits);
             true
         },
         |layout|::AccessOutcome::Rejected { returned, reason } -> false
-    }
+    };
+    outcome
 }
 
 // The privileged caller owns the mapping and has selected an allowed register.
@@ -146,7 +150,7 @@ public machine read_at(
     crashes? Trap
     crashes? Abort
 {
-    transition mapped != 0 && (mapped & 3) == 0 && mapped <= 0xfffffffffffffffb {
+    let outcome: Read = match mapped != 0 && (mapped & 3) == 0 && mapped <= 0xfffffffffffffffb {
         true -> {
             let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
                 base: mapped as address,
@@ -157,31 +161,33 @@ public machine read_at(
             result
         },
         false -> Read::Unavailable
-    }
+    };
+    outcome
 }
 
 public machine write_at(
     mapped: u64,
     bits: u32
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<WriteRole>
     crashes? Trap
     crashes? Abort
 {
-    transition mapped != 0 && (mapped & 3) == 0 && mapped <= 0xfffffffffffffffb {
+    let outcome: bool8 = match mapped != 0 && (mapped & 3) == 0 && mapped <= 0xfffffffffffffffb {
         true -> {
             mutable storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
                 base: mapped as address,
                 length: 4
             }) as + |extent|::Extent::Granted;
-            let result: bool = store(@mutable storage, bits);
+            let result: bool8 = store(@mutable storage, bits);
             release(storage);
             result
         },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine release(

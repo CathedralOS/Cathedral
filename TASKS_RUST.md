@@ -6,6 +6,36 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Omega 763233449cc on Linux x86-64
+
+The UEFI build now selects the bundled `allocation` package. The host
+harness uses declared product names. Rebuild with the matching Omega library
+and use `build/host/harness/cathedral_harness`. Old `omega-program` files
+can survive in the same build directory.
+
+The [kernel smoke command](wiki/tools/boot/harness.md) still fails during
+`--emit-psi`, before QEMU launches. The first missing import is
+`{omega}/language/core/memory/extent.omg` in
+[the physical entry](source/kernel/boot/uefi/main.omg). The allocator’s
+`Extent` carries vacant writable backing. It cannot replace the old grant
+for a firmware table, device register, loaded image or live resident.
+The remaining consumers need separate mappings and ownership transfers.
+Use [the final-map admission](source/kernel/boot/uefi/firmware/post_exit/admission.omg)
+for the image and storage pair, then [transfer the selected storage](source/kernel/boot/policy/allocation/storage.omg)
+into the allocator. The active kernel still uses the retired grant and
+placement interfaces. Kernel-wide type checking and boot remain outstanding.
+
+The harness, kernel builder, QEMU runner and component packager self-tests
+passed. Source layout passed with 949 Omega package edges. The extent-root
+canary passed in Psi and native execution, including all five expected
+compiler rejections in the companion check. The UEFI post-exit package
+passed its target check. All eight hosted boot policies passed in Psi and
+native execution. The [physical entry fixture](wiki/tools/hosted/boot.md#firmware-physical-entry)
+returned the expected `EFI_NOT_READY` in QEMU/OVMF. That fixture returns
+before ExitBootServices. No kernel smoke markers were observed.
+
+### Earlier migration baseline
+
 The [boot root canaries](wiki/tools/checks/canaries.md) exercise the replacement
 for the retired core extent grant. On Omega `f4935e5f837`, the combined UEFI
 provider check, hosted geometry and map checks, Linux native and interpreted

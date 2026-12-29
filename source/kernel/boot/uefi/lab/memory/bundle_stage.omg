@@ -94,9 +94,10 @@ machine read_phys_page_words(
         {
             mutable copied: [u64; 512] = words;
             copied[next] = view.words[next];
-            transition {
+            let outcome: PageWordsSnapshot = match {
                 _ -> copy(view, next + 1u64, copied)
-            }
+            };
+            outcome
         }
     }
 }
@@ -112,10 +113,11 @@ public machine read_table_word(
     crashes? Trap
     crashes? Abort
 {
-    transition read_phys_page_words(table) {
+    let outcome: u64 = match read_phys_page_words(table) {
         PageWordsSnapshot::Ready { words } -> (words[index]),
         PageWordsSnapshot::Unavailable -> (0u64)
-    }
+    };
+    outcome
 }
 
 // Copy `BUNDLE.BIN` (if present in `bundle_info`) into frames `0..bundle_pages`
@@ -140,7 +142,7 @@ public machine stage_bundle_into_pool(
     let b_phys: u64 = bundle_info[0];
     let b_len: u64 = bundle_info[1];
     let pages: u64 = calc_pages(b_phys, b_len);
-    let copied: bool = copy_bundle_pages(pool, b_phys, 0u64, pages);
+    let copied: bool8 = copy_bundle_pages(pool, b_phys, 0u64, pages);
     let fx_f: u64 = pages;
     let reg_f: u64 = fx_f + |rstate|::FX_POOL_FRAMES;
     let stg_f: u64 = reg_f + |rstate|::REGION_TABLE_FRAMES;
@@ -172,7 +174,7 @@ public machine stage_bundle_into_pool(
         reaches none
     {
         mutable parsed: |bv2|::ParsedBundle = |bv2|::empty_bundle();
-        let _ok: bool = |bv2|::parse_bundle(pool, b_len, entry_count, version, @mutable parsed);
+        let _ok: bool8 = |bv2|::parse_bundle(pool, b_len, entry_count, version, @mutable parsed);
         parsed
     }
 
@@ -194,17 +196,18 @@ public machine stage_bundle_into_pool(
         base_phys: u64,
         p: u64,
         n: u64
-    ) -> bool
+    ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000 && pool.length == |aspace|::RAM_POOL_BYTES && p <= n && n <= MAX_BUNDLE_COPY_PAGES
         crashes? Trap
         crashes? Abort
         terminates by p -> |nat|::Nat::IncreasingTo(n)
     {
-        transition {
+        let outcome: bool8 = match {
             n == 0u64 -> (false),
             p < n -> copy_one(pool, base_phys, p, n),
             _ -> (true)
-        }
+        };
+        outcome
     }
 
     machine copy_one(
@@ -212,7 +215,7 @@ public machine stage_bundle_into_pool(
         base_phys: u64,
         p: u64,
         n: u64
-    ) -> bool
+    ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000 && pool.length == |aspace|::RAM_POOL_BYTES && p < n && n <= MAX_BUNDLE_COPY_PAGES
         crashes? Trap
         crashes? Abort
@@ -229,7 +232,7 @@ public machine stage_bundle_into_pool(
         base_phys: u64,
         p: u64,
         n: u64
-    ) -> bool
+    ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000
             && pool.length == |aspace|::RAM_POOL_BYTES
             && p < n
@@ -239,10 +242,11 @@ public machine stage_bundle_into_pool(
         crashes? Abort
         terminates by p -> |nat|::Nat::IncreasingTo(n)
     {
-        transition read_phys_page_words(base_phys + p * 4096u64) {
+        let outcome: bool8 = match read_phys_page_words(base_phys + p * 4096u64) {
             PageWordsSnapshot::Ready { words } -> store_page(pool, base_phys, p, n, words),
             PageWordsSnapshot::Unavailable -> (false)
-        }
+        };
+        outcome
     }
 
     machine store_page(
@@ -251,16 +255,17 @@ public machine stage_bundle_into_pool(
         p: u64,
         n: u64,
         words: [u64; 512]
-    ) -> bool
+    ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000 && pool.length == |aspace|::RAM_POOL_BYTES && p < n && n <= MAX_BUNDLE_COPY_PAGES
         crashes? Trap
         crashes? Abort
         terminates by p -> |nat|::Nat::IncreasingTo(n)
     {
         write_words(pool, p * 4096u64, @words, 0u64);
-        transition {
+        let outcome: bool8 = match {
             _ -> copy_bundle_pages(pool, base_phys, p + 1u64, n)
-        }
+        };
+        outcome
     }
 
     machine write_words(
@@ -290,9 +295,9 @@ public machine stage_bundle_into_pool(
         terminates by w -> |nat|::Nat::IncreasingTo(512u64)
     {
         |aspace|::write_u64_le(pool, base_off + w * 8u64, words[w]);
-        transition {
+        match {
             _ -> write_words(pool, base_off, words, w + 1u64)
-        }
+        };
     }
 
     machine done_w()

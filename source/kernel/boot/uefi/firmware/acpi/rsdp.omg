@@ -3,15 +3,15 @@
 use {configuration_tables}/configuration.omg;
 use {uefi_raw}/tables.omg as raw_tables;
 use ranges.omg;
-use {system}/targets/uefi_x86_64/handoff_session.omg as handoff;
+use {system}/firmware/platforms/uefi/x86_64/handoff_session.omg as handoff;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/c_layout.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
-use {system}/targets/uefi_x86_64/session.omg;
-use {system}/targets/uefi_x86_64/tables.omg;
-use {system}/targets/uefi_x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
 
 data Prefix {
     bytes: [u8; 36];
@@ -45,7 +45,7 @@ public machine snapshot(
     map_snapshot: @|handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Acquired,
     map: @[u8; 65536],
     output: @mutable [u8]
-) -> bool
+) -> bool8
     requires output.length == 36 && address::Bound == 0x1_0000_0000_0000_0000
     reaches |extent|::ExtentRootProvider
     invokes |extent|::ExtentRootProvider
@@ -53,10 +53,11 @@ public machine snapshot(
     crashes? Trap
     crashes? Abort
 {
-    transition |configuration|::find(boot, system_table, |raw_tables|::ACPI2_GUID) {
+    let outcome: bool8 = match |configuration|::find(boot, system_table, |raw_tables|::ACPI2_GUID) {
         |configuration|::Candidate::Found { physical } -> snapshot_table(boot, map_snapshot, map, physical, output),
         _ -> false
-    }
+    };
+    outcome
 }
 
 // Copy only bytes covered by the exact acquired map buffer. A trailing
@@ -67,7 +68,7 @@ public machine snapshot_table(
     map: @[u8; 65536],
     physical: u64,
     output: @mutable [u8]
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     reaches |extent|::ExtentRootProvider
     invokes |extent|::ExtentRootProvider
@@ -75,25 +76,26 @@ public machine snapshot_table(
     crashes? Trap
     crashes? Abort
 {
-    transition {
+    let outcome: bool8 = match {
         snapshot.buffer_base != address_of(map) || snapshot.buffer_capacity != 65536 || output.length < 36 || physical > 0xffffffffffffffff - output.length ->
             false,
         !|ranges|::readable(map, snapshot.map_size, snapshot.descriptor_size, snapshot.descriptor_version, physical, output.length) -> false,
         _ -> windows(physical, output, 0)
-    }
+    };
+    outcome
 }
 
 machine windows(
     physical: u64,
     output: @mutable [u8],
     offset: u64
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000 && output.length >= 36 && physical <= 0xffffffffffffffff - output.length && offset <= output.length
     terminates by output.length - offset
     crashes? Trap
     crashes? Abort
 {
-    transition {
+    let outcome: bool8 = match {
         offset == output.length -> true,
         output.length - offset <= 36 -> snapshot_at(physical + (output.length - 36), @mutable output[output.length - 36..output.length]),
         offset > 0xffffffffffffffdb || offset > output.length - 36 || physical > 0xffffffffffffffdb - offset -> false,
@@ -102,19 +104,20 @@ machine windows(
                 true -> windows(physical, output, offset + 36),
                 false -> false
             }
-    }
+    };
+    outcome
 }
 
 machine snapshot_at(
     physical: u64,
     output: @mutable [u8]
-) -> bool
+) -> bool8
     requires output.length == 36 && address::Bound == 0x1_0000_0000_0000_0000 && physical <= 0xffffffffffffffdb
     crashes? Trap
     crashes? Abort
 {
     let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: physical as address, length: 36 }) as + |extent|::Extent::Granted;
-    let copied: bool = copy_prefix(@storage, output);
+    let copied: bool8 = copy_prefix(@storage, output);
     let raw: |extent|::Extent = storage as - |extent|::Extent::Granted;
     let { base, length } = raw;
     let _base: address = base;
@@ -125,29 +128,31 @@ machine snapshot_at(
 machine copy_prefix(
     storage: @|extent|::Extent in |extent|::Extent::Granted,
     output: @mutable [u8]
-) -> bool
+) -> bool8
     requires output.length == 36
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
 {
-    transition |access|::view_extent::<|c_layout|::CLayout<Prefix> in Readable, |table_views|::EfiFirmwareTableRole>(storage) {
+    let outcome: bool8 = match |access|::view_extent::<|c_layout|::CLayout<Prefix> in Readable, |table_views|::EfiFirmwareTableRole>(storage) {
         |layout|::AccessOutcome::Ready { view } -> copy(view, output, 0),
         |layout|::AccessOutcome::Rejected { returned, reason } -> false
-    }
+    };
+    outcome
 }
 
 machine copy(
     view: @|c_layout|::CLayout<Prefix> in Readable,
     output: @mutable [u8],
     index: u64
-) -> bool
+) -> bool8
     requires index <= 36 && output.length == 36
     terminates by 36 - index
 {
-    transition index < 36 {
+    let outcome: bool8 = match index < 36 {
         true -> {
             output[index] = view.bytes[index];
             copy(view, output, index + 1)
         },
         false -> true
-    }
+    };
+    outcome
 }

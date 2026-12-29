@@ -36,7 +36,7 @@ public machine root_bus(
 ) -> Endpoint
     reaches |assembly|::PortIo
 {
-    match selected_endpoint() {
+    let outcome: Endpoint = match selected_endpoint() {
         InterruptSource::Absent -> Endpoint::Absent,
         InterruptSource::Ambiguous -> Endpoint::Ambiguous,
         InterruptSource::Unavailable -> Endpoint::Unavailable,
@@ -49,7 +49,8 @@ public machine root_bus(
                     },
                 false -> Endpoint::Unavailable
             }
-    }
+    };
+    outcome
 }
 
 public machine interrupt_source(
@@ -57,14 +58,15 @@ public machine interrupt_source(
     reaches |assembly|::PortIo
 {
     let endpoint: InterruptSource = selected_endpoint();
-    match endpoint {
+    let outcome: InterruptSource = match endpoint {
         InterruptSource::Found { device, function, pin } ->
             match |pci_interrupt_mode|::on_pin(device, function, pin) {
                 true -> InterruptSource::Found { device: device, function: function, pin: pin },
                 false -> InterruptSource::Unavailable
             },
         _ -> endpoint
-    }
+    };
+    outcome
 }
 
 machine selected_endpoint(
@@ -72,7 +74,7 @@ machine selected_endpoint(
     reaches |assembly|::PortIo
 {
     let match_result: Location = devices(0, Location::None);
-    transition match_result {
+    let outcome: InterruptSource = match match_result {
         Location::None -> InterruptSource::Absent,
         Location::Many -> InterruptSource::Ambiguous,
         Location::One { device, function } ->
@@ -80,7 +82,8 @@ machine selected_endpoint(
                 true -> read_pin(device, function),
                 false -> InterruptSource::Unavailable
             }
-    }
+    };
+    outcome
 }
 
 machine devices(
@@ -91,10 +94,10 @@ machine devices(
     terminates by 32u8 - device
     reaches |assembly|::PortIo
 {
-    transition device < 32 && !(found in Location::Many) {
+    let outcome: Location = match device < 32 && !(found in Location::Many) {
         true -> {
             let id: u32 = |config|::read32(0, device, 0, |pci|::REG_VENDOR_DEVICE);
-            transition |pci|::vendor_id(id) == |pci|::VENDOR_NONE {
+            match |pci|::vendor_id(id) == |pci|::VENDOR_NONE {
                 true -> devices(device + 1, found),
                 false -> {
                     let first: Location = remember(found, id, device, 0);
@@ -108,7 +111,8 @@ machine devices(
             }
         },
         false -> found
-    }
+    };
+    outcome
 }
 
 machine functions(
@@ -120,13 +124,14 @@ machine functions(
     terminates by 8u8 - function
     reaches |assembly|::PortIo
 {
-    transition function < 8 && !(found in Location::Many) {
+    let outcome: Location = match function < 8 && !(found in Location::Many) {
         true -> {
             let id: u32 = |config|::read32(0, device, function, |pci|::REG_VENDOR_DEVICE);
             functions(device, function + 1, remember(found, id, device, function))
         },
         false -> found
-    }
+    };
+    outcome
 }
 
 machine remember(
@@ -135,14 +140,15 @@ machine remember(
     device: u8,
     function: u8
 ) -> Location {
-    transition |edu|::is_edu(id) {
+    let outcome: Location = match |edu|::is_edu(id) {
         true ->
             match found {
                 Location::None -> Location::One { device: device, function: function },
                 _ -> Location::Many
             },
         false -> found
-    }
+    };
+    outcome
 }
 
 machine read_pin(
@@ -154,8 +160,9 @@ machine read_pin(
 {
     let header: u8 = |config|::read8(0, device, function, |pci|::REG_HEADER_TYPE + 2);
     let pin: u8 = |config|::read8(0, device, function, INTERRUPT_PIN_REGISTER);
-    transition (header & 0x7f) == 0 && pin >= 1 && pin <= 4 {
+    let outcome: InterruptSource = match (header & 0x7f) == 0 && pin >= 1 && pin <= 4 {
         true -> InterruptSource::Found { device: device, function: function, pin: pin - 1 },
         false -> InterruptSource::Unavailable
-    }
+    };
+    outcome
 }

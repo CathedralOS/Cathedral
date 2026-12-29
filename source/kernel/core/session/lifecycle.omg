@@ -75,7 +75,7 @@ machine clamp_tasks(
 // =========================================================================
 
 public data LoanEntry [copy] {
-    active: bool;
+    active: bool8;
     index: u64;
     names: [u64; 2];
     returned: [u64; 2];
@@ -103,6 +103,7 @@ public machine delegation_prepare(
         true -> (DelegationPlanOutcome::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> validate_all(s, owner, child, handles)
     }
+
     machine validate_all(
         s: @mutable |sess|::Session,
         owner: u64,
@@ -113,11 +114,13 @@ public machine delegation_prepare(
         reaches none
     {
         mutable indices: [u64; 30];
-        transition collect_idx(s, owner, child, handles, @mutable indices, 0u64) {
+        let outcome: DelegationPlanOutcome = match collect_idx(s, owner, child, handles, @mutable indices, 0u64) {
             |sess|::SessionStatus::Err { code } -> (DelegationPlanOutcome::Err { code: code }),
             |sess|::SessionStatus::Ok -> reserve_pairs(s, owner, child, indices, handles.length)
-        }
+        };
+        outcome
     }
+
     machine collect_idx(
         s: @|sess|::Session,
         owner: u64,
@@ -134,6 +137,7 @@ public machine delegation_prepare(
             true -> resolve_delegated_grant(s, owner, child, handles, indices, pos),
             _ -> (|sess|::SessionStatus::Ok)
         }
+
         machine resolve_delegated_grant(
             s: @|sess|::Session,
             owner: u64,
@@ -147,11 +151,13 @@ public machine delegation_prepare(
             terminates by pos -> |nat|::Nat::IncreasingTo(handles.length)
         {
             let grant_handle: u64 = handles[pos];
-            transition |adm|::find_launch_by_grant(s, owner, grant_handle) {
+            let outcome: |sess|::SessionStatus = match |adm|::find_launch_by_grant(s, owner, grant_handle) {
                 |adm|::FindLaunchOutcome::None -> (|sess|::SessionStatus::Err { code: |user|::BAD_HANDLE }),
                 |adm|::FindLaunchOutcome::Some { index } -> check_one(s, owner, child, handles, indices, pos, grant_handle, index)
-            }
+            };
+            outcome
         }
+
         machine check_one(
             s: @|sess|::Session,
             owner: u64,
@@ -166,12 +172,14 @@ public machine delegation_prepare(
             reaches none
             terminates by pos -> |nat|::Nat::IncreasingTo(handles.length)
         {
-            transition {
+            let outcome: |sess|::SessionStatus = match {
                 has_dup(indices, idx, pos, 0u64) -> (|sess|::SessionStatus::Err { code: |user|::INVALID_ARGUMENT }),
                 idx >= |sess|::MAX_LAUNCHES -> (|sess|::SessionStatus::Err { code: |user|::BAD_HANDLE }),
                 _ -> check_lend(s, owner, child, handles, indices, pos, grant_handle, idx)
-            }
+            };
+            outcome
         }
+
         machine check_lend(
             s: @|sess|::Session,
             owner: u64,
@@ -186,11 +194,13 @@ public machine delegation_prepare(
             reaches none
             terminates by pos -> |nat|::Nat::IncreasingTo(handles.length)
         {
-            transition |sup|::supervisor_can_lend(@s.launches[idx].model, owner, grant_handle, child) {
+            let outcome: |sess|::SessionStatus = match |sup|::supervisor_can_lend(@s.launches[idx].model, owner, grant_handle, child) {
                 |sup|::SupStatus::Err { code } -> (|sess|::SessionStatus::Err { code: code }),
                 |sup|::SupStatus::Ok -> store_ci(s, owner, child, handles, indices, pos, idx)
-            }
+            };
+            outcome
         }
+
         machine store_ci(
             s: @|sess|::Session,
             owner: u64,
@@ -208,12 +218,13 @@ public machine delegation_prepare(
             collect_idx(s, owner, child, handles, indices, pos + 1u64)
         }
     }
+
     machine has_dup(
         indices: @[u64; 30],
         idx: u64,
         lim: u64,
         j: u64
-    ) -> bool
+    ) -> bool8
         requires lim <= 30u64 && j <= lim
         reaches none
         terminates by j -> |nat|::Nat::IncreasingTo(lim)
@@ -222,12 +233,13 @@ public machine delegation_prepare(
             true -> cmp_d(indices, idx, lim, j),
             _ -> (false)
         }
+
         machine cmp_d(
             indices: @[u64; 30],
             idx: u64,
             lim: u64,
             j: u64
-        ) -> bool
+        ) -> bool8
             requires lim <= 30u64 && j < lim
             reaches none
             terminates by j -> |nat|::Nat::IncreasingTo(lim)
@@ -238,6 +250,7 @@ public machine delegation_prepare(
             }
         }
     }
+
     machine reserve_pairs(
         s: @mutable |sess|::Session,
         owner: u64,
@@ -249,11 +262,13 @@ public machine delegation_prepare(
         reaches none
     {
         mutable loans: [LoanEntry; 30];
-        transition fill_loans(s, owner, child, indices, @mutable loans, 0u64, n) {
+        let outcome: DelegationPlanOutcome = match fill_loans(s, owner, child, indices, @mutable loans, 0u64, n) {
             |sess|::SessionStatus::Err { code } -> (DelegationPlanOutcome::Err { code: code }),
             |sess|::SessionStatus::Ok -> (DelegationPlanOutcome::Ok { plan: DelegationPlan { count: n, loans: loans } })
-        }
+        };
+        outcome
     }
+
     machine fill_loans(
         s: @mutable |sess|::Session,
         owner: u64,
@@ -271,6 +286,7 @@ public machine delegation_prepare(
             true -> mint_child_p(s, owner, child, indices, loans, i, n),
             _ -> (|sess|::SessionStatus::Ok)
         }
+
         machine mint_child_p(
             s: @mutable |sess|::Session,
             orig_owner: u64,
@@ -284,11 +300,13 @@ public machine delegation_prepare(
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(n)
         {
-            transition |names|::names_pair(@mutable s.names, child, child) {
+            let outcome: |sess|::SessionStatus = match |names|::names_pair(@mutable s.names, child, child) {
                 |names|::PairOutcome::Err { code } -> (|sess|::SessionStatus::Err { code: code }),
                 |names|::PairOutcome::Ok { owner, peer } -> mint_owner_p(s, orig_owner, child, indices, loans, i, n, [owner, peer])
-            }
+            };
+            outcome
         }
+
         machine mint_owner_p(
             s: @mutable |sess|::Session,
             orig_owner: u64,
@@ -303,11 +321,13 @@ public machine delegation_prepare(
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(n)
         {
-            transition |names|::names_pair(@mutable s.names, orig_owner, orig_owner) {
+            let outcome: |sess|::SessionStatus = match |names|::names_pair(@mutable s.names, orig_owner, orig_owner) {
                 |names|::PairOutcome::Err { code } -> (|sess|::SessionStatus::Err { code: code }),
                 |names|::PairOutcome::Ok { owner, peer } -> write_loan(s, orig_owner, child, indices, loans, i, n, fresh, [owner, peer])
-            }
+            };
+            outcome
         }
+
         machine write_loan(
             s: @mutable |sess|::Session,
             owner: u64,
@@ -343,6 +363,7 @@ public machine delegation_commit(
 {
     let loan_count: u64 = clamp_launches(plan.count);
     apply(s, plan, child, 0u64, loan_count)
+
     machine apply(
         s: @mutable |sess|::Session,
         plan: DelegationPlan,
@@ -358,6 +379,7 @@ public machine delegation_commit(
             true -> step(s, plan, child, loan_index, loan_count),
             _ -> done()
         }
+
         machine step(
             s: @mutable |sess|::Session,
             plan: DelegationPlan,
@@ -373,6 +395,7 @@ public machine delegation_commit(
             apply_one(s, child, entry);
             apply(s, plan, child, loan_index + 1u64, loan_count)
         }
+
         machine apply_one(
             s: @mutable |sess|::Session,
             child: u64,
@@ -380,11 +403,12 @@ public machine delegation_commit(
         )
             reaches none
         {
-            transition {
+            match {
                 entry.active && entry.index < |sess|::MAX_LAUNCHES -> commit_one(s, child, entry.index, entry.names, entry.returned),
                 _ -> done()
-            }
+            };
         }
+
         machine commit_one(
             s: @mutable |sess|::Session,
             child: u64,
@@ -401,6 +425,7 @@ public machine delegation_commit(
             |pool|::pool_reattach(@mutable s.pool, lent_child, child);
             _ = |sch|::scheduler_set_parent(@mutable s.scheduler, lent_child, child);
         }
+
         machine clear_img(
             s: @mutable |sess|::Session,
             launch_index: u64,
@@ -414,6 +439,7 @@ public machine delegation_commit(
                 true -> step_ci(s, launch_index, k),
                 _ -> done()
             }
+
             machine step_ci(
                 s: @mutable |sess|::Session,
                 launch_index: u64,
@@ -429,6 +455,7 @@ public machine delegation_commit(
             }
         }
     }
+
     machine done()
         reaches none
     {
@@ -466,10 +493,12 @@ public machine grants_prepare(
 ) -> GrantPlanOutcome
     reaches none
 {
-    transition |names|::names_mint(@mutable s.names, owner) {
+    let outcome: GrantPlanOutcome = match |names|::names_mint(@mutable s.names, owner) {
         |names|::MintOutcome::Err { code } -> (GrantPlanOutcome::Err { code: code }),
         |names|::MintOutcome::Ok { name } -> prep_clock(s, child, name)
-    }
+    };
+    outcome
+
     machine prep_clock(
         s: @mutable |sess|::Session,
         child: u64,
@@ -477,10 +506,12 @@ public machine grants_prepare(
     ) -> GrantPlanOutcome
         reaches none
     {
-        transition |clock|::clock_allowed(@s.clock, child) {
+        let outcome: GrantPlanOutcome = match |clock|::clock_allowed(@s.clock, child) {
             true -> mint_clk(s, child, child_t),
             _ -> prep_launch(s, child, child_t, 0u64)
-        }
+        };
+        outcome
+
         machine mint_clk(
             s: @mutable |sess|::Session,
             child: u64,
@@ -488,12 +519,14 @@ public machine grants_prepare(
         ) -> GrantPlanOutcome
             reaches none
         {
-            transition |names|::names_mint(@mutable s.names, child) {
+            let outcome: GrantPlanOutcome = match |names|::names_mint(@mutable s.names, child) {
                 |names|::MintOutcome::Err { code } -> (GrantPlanOutcome::Err { code: code }),
                 |names|::MintOutcome::Ok { name } -> prep_launch(s, child, child_t, name)
-            }
+            };
+            outcome
         }
     }
+
     machine prep_launch(
         s: @mutable |sess|::Session,
         child: u64,
@@ -502,11 +535,13 @@ public machine grants_prepare(
     ) -> GrantPlanOutcome
         reaches none
     {
-        transition find_child(s, child, 0u64, clamp_launches(s.launches_count)) {
+        let outcome: GrantPlanOutcome = match find_child(s, child, 0u64, clamp_launches(s.launches_count)) {
             FindChild::None -> (GrantPlanOutcome::Err { code: |user|::BAD_HANDLE }),
             FindChild::Some { launch_index } -> prep_dev(s, child, child_t, clk_h, launch_index)
-        }
+        };
+        outcome
     }
+
     machine find_child(
         s: @|sess|::Session,
         child: u64,
@@ -521,6 +556,7 @@ public machine grants_prepare(
             true -> cmp_c(s, child, i, n),
             _ -> (FindChild::None)
         }
+
         machine cmp_c(
             s: @|sess|::Session,
             child: u64,
@@ -537,6 +573,7 @@ public machine grants_prepare(
             }
         }
     }
+
     machine prep_dev(
         s: @mutable |sess|::Session,
         child: u64,
@@ -550,6 +587,7 @@ public machine grants_prepare(
             true -> check_dev(s, child, child_t, clk_h, lidx),
             _ -> (GrantPlanOutcome::Err { code: |user|::BAD_HANDLE })
         }
+
         machine check_dev(
             s: @mutable |sess|::Session,
             child: u64,
@@ -565,6 +603,7 @@ public machine grants_prepare(
                 _ -> prep_templates(s, child, child_t, clk_h, 0u64, lidx)
             }
         }
+
         machine mint_dev(
             s: @mutable |sess|::Session,
             child: u64,
@@ -575,12 +614,14 @@ public machine grants_prepare(
             requires lidx < |sess|::MAX_LAUNCHES
             reaches none
         {
-            transition |names|::names_mint(@mutable s.names, child) {
+            let outcome: GrantPlanOutcome = match |names|::names_mint(@mutable s.names, child) {
                 |names|::MintOutcome::Err { code } -> (GrantPlanOutcome::Err { code: code }),
                 |names|::MintOutcome::Ok { name } -> prep_templates(s, child, child_t, clk_h, name, lidx)
-            }
+            };
+            outcome
         }
     }
+
     machine prep_templates(
         s: @mutable |sess|::Session,
         child: u64,
@@ -595,27 +636,29 @@ public machine grants_prepare(
         let ls: |sess|::LaunchState = s.launches[lidx];
         mutable tpls: [u64; 30];
         mutable cnt: [u64; 1];
-        let ok_stage: bool = stage_templates(ls, @mutable tpls, @mutable cnt);
+        let ok_stage: bool8 = stage_templates(ls, @mutable tpls, @mutable cnt);
         transition !ok_stage {
             true -> (GrantPlanOutcome::Err { code: |user|::NO_MEMORY }),
             _ -> mint_execs(s, child, child_t, clk_h, dev_h, tpls, cnt[0])
         }
     }
+
     machine stage_templates(
         ls: |sess|::LaunchState,
         tpls: @mutable [u64; 30],
         cnt: @mutable [u64; 1]
-    ) -> bool
+    ) -> bool8
         reaches none
     {
-        let has_sel: bool = ls.dynamic && ls.has_code && is_tpl(ls.code);
+        let has_sel: bool8 = ls.dynamic && ls.has_code && is_tpl(ls.code);
         let sel: u64 = tpl_of(ls.code);
         let start_c: u64 = maybe_put_sel(tpls, has_sel, sel);
         cnt[0] = start_c;
         copy_rest(ls, tpls, cnt, has_sel, sel, 0u64)
+
         machine is_tpl(
             c: |pool|::Code
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition c {
@@ -623,6 +666,7 @@ public machine grants_prepare(
                 _ -> (false)
             }
         }
+
         machine tpl_of(
             c: |pool|::Code
         ) -> u64
@@ -633,9 +677,10 @@ public machine grants_prepare(
                 _ -> (0u64)
             }
         }
+
         machine maybe_put_sel(
             tpls: @mutable [u64; 30],
-            has_sel: bool,
+            has_sel: bool8,
             sel: u64
         ) -> u64
             reaches none
@@ -644,6 +689,7 @@ public machine grants_prepare(
                 true -> put0(tpls, sel),
                 _ -> (0u64)
             }
+
             machine put0(
                 tpls: @mutable [u64; 30],
                 sel: u64
@@ -654,14 +700,15 @@ public machine grants_prepare(
                 1u64
             }
         }
+
         machine copy_rest(
             launch_state: |sess|::LaunchState,
             templates: @mutable [u64; 30],
             template_count: @mutable [u64; 1],
-            has_sel: bool,
+            has_sel: bool8,
             sel: u64,
             image_index: u64
-        ) -> bool
+        ) -> bool8
             requires image_index <= 30u64
             reaches none
             terminates by image_index -> |nat|::Nat::IncreasingTo(30u64)
@@ -670,34 +717,36 @@ public machine grants_prepare(
                 true -> check_image_template(launch_state, templates, template_count, has_sel, sel, image_index),
                 _ -> (true)
             }
+
             machine check_image_template(
                 launch_state: |sess|::LaunchState,
                 templates: @mutable [u64; 30],
                 template_count: @mutable [u64; 1],
-                has_sel: bool,
+                has_sel: bool8,
                 sel: u64,
                 image_index: u64
-            ) -> bool
+            ) -> bool8
                 requires image_index < 30u64
                 reaches none
                 terminates by image_index -> |nat|::Nat::IncreasingTo(30u64)
             {
-                let image_present: bool = launch_state.images_present[image_index];
+                let image_present: bool8 = launch_state.images_present[image_index];
                 let template_id: u64 = launch_state.images[image_index];
                 transition !image_present || (has_sel && template_id == sel) {
                     true -> copy_rest(launch_state, templates, template_count, has_sel, sel, image_index + 1u64),
                     _ -> append_t(launch_state, templates, template_count, has_sel, sel, image_index, template_id)
                 }
             }
+
             machine append_t(
                 launch_state: |sess|::LaunchState,
                 templates: @mutable [u64; 30],
                 template_count: @mutable [u64; 1],
-                has_sel: bool,
+                has_sel: bool8,
                 sel: u64,
                 image_index: u64,
                 template_id: u64
-            ) -> bool
+            ) -> bool8
                 requires image_index < 30u64
                 reaches none
                 terminates by image_index -> |nat|::Nat::IncreasingTo(30u64)
@@ -708,16 +757,17 @@ public machine grants_prepare(
                     _ -> write_t(launch_state, templates, template_count, has_sel, sel, image_index, template_index, template_id)
                 }
             }
+
             machine write_t(
                 launch_state: |sess|::LaunchState,
                 templates: @mutable [u64; 30],
                 template_count: @mutable [u64; 1],
-                has_sel: bool,
+                has_sel: bool8,
                 sel: u64,
                 image_index: u64,
                 template_index: u64,
                 template_id: u64
-            ) -> bool
+            ) -> bool8
                 requires image_index < 30u64 && template_index < 30u64
                 reaches none
                 terminates by image_index -> |nat|::Nat::IncreasingTo(30u64)
@@ -728,6 +778,7 @@ public machine grants_prepare(
             }
         }
     }
+
     machine mint_execs(
         s: @mutable |sess|::Session,
         child: u64,
@@ -742,11 +793,13 @@ public machine grants_prepare(
         let executable_count: u64 = clamp_launches(template_count);
         mutable executable_names: [u64; 30];
         mutable link_names: [u64; 32];
-        transition mint_executable_names(s, child, @mutable executable_names, 0u64, executable_count) {
+        let outcome: GrantPlanOutcome = match mint_executable_names(s, child, @mutable executable_names, 0u64, executable_count) {
             |sess|::SessionStatus::Err { code } -> (GrantPlanOutcome::Err { code: code }),
             |sess|::SessionStatus::Ok -> fill_links(s, child, child_t, clk_h, dev_h, tpls, executable_names, executable_count, @mutable link_names)
-        }
+        };
+        outcome
     }
+
     machine mint_executable_names(
         s: @mutable |sess|::Session,
         child: u64,
@@ -762,6 +815,7 @@ public machine grants_prepare(
             true -> mint_executable_name(s, child, executable_names, executable_index, executable_count),
             _ -> (|sess|::SessionStatus::Ok)
         }
+
         machine mint_executable_name(
             s: @mutable |sess|::Session,
             child: u64,
@@ -773,11 +827,13 @@ public machine grants_prepare(
             reaches none
             terminates by executable_index -> |nat|::Nat::IncreasingTo(executable_count)
         {
-            transition |names|::names_mint(@mutable s.names, child) {
+            let outcome: |sess|::SessionStatus = match |names|::names_mint(@mutable s.names, child) {
                 |names|::MintOutcome::Err { code } -> (|sess|::SessionStatus::Err { code: code }),
                 |names|::MintOutcome::Ok { name } -> store_executable_name(s, child, executable_names, executable_index, executable_count, name)
-            }
+            };
+            outcome
         }
+
         machine store_executable_name(
             s: @mutable |sess|::Session,
             child: u64,
@@ -794,6 +850,7 @@ public machine grants_prepare(
             mint_executable_names(s, child, executable_names, executable_index + 1u64, executable_count)
         }
     }
+
     machine fill_links(
         s: @mutable |sess|::Session,
         child: u64,
@@ -808,7 +865,7 @@ public machine grants_prepare(
         reaches none
     {
         let ln: u64 = clamp_links(s.links_count);
-        transition scan_lk(s, child, lnames, 0u64, ln) {
+        let outcome: GrantPlanOutcome = match scan_lk(s, child, lnames, 0u64, ln) {
             |sess|::SessionStatus::Err { code } -> (GrantPlanOutcome::Err { code: code }),
             |sess|::SessionStatus::Ok ->
                 (GrantPlanOutcome::Ok {
@@ -822,8 +879,10 @@ public machine grants_prepare(
                         link_names: lnames
                     }
                 })
-        }
+        };
+        outcome
     }
+
     machine scan_lk(
         s: @mutable |sess|::Session,
         child: u64,
@@ -839,6 +898,7 @@ public machine grants_prepare(
             true -> step_lk(s, child, lnames, i, ln),
             _ -> (|sess|::SessionStatus::Ok)
         }
+
         machine step_lk(
             s: @mutable |sess|::Session,
             child: u64,
@@ -856,6 +916,7 @@ public machine grants_prepare(
                 _ -> scan_lk(s, child, lnames, i + 1u64, ln)
             }
         }
+
         machine mint_lk(
             s: @mutable |sess|::Session,
             child: u64,
@@ -867,11 +928,13 @@ public machine grants_prepare(
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(ln)
         {
-            transition |names|::names_mint(@mutable s.names, child) {
+            let outcome: |sess|::SessionStatus = match |names|::names_mint(@mutable s.names, child) {
                 |names|::MintOutcome::Err { code } -> (|sess|::SessionStatus::Err { code: code }),
                 |names|::MintOutcome::Ok { name } -> put_lk(s, child, lnames, i, ln, name)
-            }
+            };
+            outcome
         }
+
         machine put_lk(
             s: @mutable |sess|::Session,
             child: u64,
@@ -894,7 +957,7 @@ public machine grants_commit(
     s: @mutable |sess|::Session,
     plan: GrantPlan,
     child: u64
-) -> bool
+) -> bool8
     reaches none
 {
     |clock|::clock_install(@mutable s.clock, child, plan.clock_handle);
@@ -903,6 +966,7 @@ public machine grants_commit(
     install_execs(s, child, plan, 0u64, clamp_launches(plan.exec_count));
     let lk_cnt: u64 = clamp_links(s.links_count);
     admit_links(s, child, plan.link_names, 0u64, lk_cnt)
+
     machine install_dev(
         s: @mutable |sess|::Session,
         child: u64,
@@ -918,6 +982,7 @@ public machine grants_commit(
             true -> step_d(s, child, dev_h, i, n),
             _ -> done()
         }
+
         machine step_d(
             s: @mutable |sess|::Session,
             child: u64,
@@ -935,6 +1000,7 @@ public machine grants_commit(
                 _ -> install_dev(s, child, dev_h, i + 1u64, n)
             }
         }
+
         machine do_id(
             s: @mutable |sess|::Session,
             child: u64,
@@ -947,6 +1013,7 @@ public machine grants_commit(
             _ = |devices|::devices_install(@mutable s.devices, child, dev_h, reg_bytes, device_id);
         }
     }
+
     machine install_execs(
         s: @mutable |sess|::Session,
         child: u64,
@@ -962,6 +1029,7 @@ public machine grants_commit(
             true -> step_ie(s, child, plan, i, n),
             _ -> done()
         }
+
         machine step_ie(
             s: @mutable |sess|::Session,
             child: u64,
@@ -977,13 +1045,14 @@ public machine grants_commit(
             install_execs(s, child, plan, i + 1u64, n)
         }
     }
+
     machine admit_links(
         s: @mutable |sess|::Session,
         child: u64,
         lnames: [u64; 32],
         i: u64,
         ln: u64
-    ) -> bool
+    ) -> bool8
         requires i <= ln && ln <= |sess|::MAX_LINKS
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(ln)
@@ -992,30 +1061,32 @@ public machine grants_commit(
             true -> step_al(s, child, lnames, i, ln),
             _ -> (true)
         }
+
         machine step_al(
             s: @mutable |sess|::Session,
             child: u64,
             lnames: [u64; 32],
             i: u64,
             ln: u64
-        ) -> bool
+        ) -> bool8
             requires i < ln && ln <= |sess|::MAX_LINKS
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(ln)
         {
-            let ready: bool = |ilink|::link_admit(@mutable s.links[i].model, child, lnames[i]);
+            let ready: bool8 = |ilink|::link_admit(@mutable s.links[i].model, child, lnames[i]);
             transition ready {
                 true -> prep_pair(s, child, lnames, i, ln),
                 _ -> admit_links(s, child, lnames, i + 1u64, ln)
             }
         }
+
         machine prep_pair(
             s: @mutable |sess|::Session,
             child: u64,
             lnames: [u64; 32],
             i: u64,
             ln: u64
-        ) -> bool
+        ) -> bool8
             requires i < ln && ln <= |sess|::MAX_LINKS
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(ln)
@@ -1023,11 +1094,13 @@ public machine grants_commit(
             let ep_base: u64 = s.links[i].endpoint_base;
             let cli: u64 = s.links[i].model.spec.client;
             let svc: u64 = s.links[i].model.spec.service;
-            transition |sess|::session_next_epoch(s) {
+            let outcome: bool8 = match |sess|::session_next_epoch(s) {
                 |sess|::EpochOutcome::Exhausted -> (false),
                 |sess|::EpochOutcome::Ok { epoch } -> bind_pair(s, child, lnames, i, ln, ep_base, cli, svc, epoch)
-            }
+            };
+            outcome
         }
+
         machine bind_pair(
             s: @mutable |sess|::Session,
             child: u64,
@@ -1038,7 +1111,7 @@ public machine grants_commit(
             cli: u64,
             svc: u64,
             epoch: u64
-        ) -> bool
+        ) -> bool8
             requires i < ln && ln <= |sess|::MAX_LINKS
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(ln)
@@ -1047,6 +1120,7 @@ public machine grants_commit(
             admit_links(s, child, lnames, i + 1u64, ln)
         }
     }
+
     machine done()
         reaches none
     {
@@ -1067,6 +1141,7 @@ public machine lifecycle_withdraw_task(
         true -> run(s, slot),
         _ -> done()
     }
+
     machine run(
         s: @mutable |sess|::Session,
         slot: u64
@@ -1080,7 +1155,7 @@ public machine lifecycle_withdraw_task(
         |pend|::pending_remove(@mutable s.deferred, |pend|::Work::Memory, slot);
         |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Retire, slot);
         let device_id: u64 = s.devices.grants[slot].device_id;
-        let closed_device: bool = |devices|::devices_close(@mutable s.devices, slot);
+        let closed_device: bool8 = |devices|::devices_close(@mutable s.devices, slot);
         s.tasks[slot].retired_device = match closed_device {
             true -> |sess|::RetiredDevice::Reset { device_id: device_id },
             false -> s.tasks[slot].retired_device
@@ -1101,6 +1176,7 @@ public machine lifecycle_withdraw_task(
         let ln_cnt: u64 = clamp_launches(s.launches_count);
         close_launches(s, slot, 0u64, ln_cnt);
     }
+
     machine unref_closed(
         s: @mutable |sess|::Session,
         c: |pool|::ClosedRegions,
@@ -1114,6 +1190,7 @@ public machine lifecycle_withdraw_task(
             true -> step_uc(s, c, i),
             _ -> done()
         }
+
         machine step_uc(
             s: @mutable |sess|::Session,
             c: |pool|::ClosedRegions,
@@ -1126,9 +1203,10 @@ public machine lifecycle_withdraw_task(
             maybe_u(s, c.present[i], c.regions[i]);
             unref_closed(s, c, i + 1u64)
         }
+
         machine maybe_u(
             s: @mutable |sess|::Session,
-            p: bool,
+            p: bool8,
             r: u64
         )
             reaches none
@@ -1138,6 +1216,7 @@ public machine lifecycle_withdraw_task(
                 _ -> done()
             }
         }
+
         machine do_u(
             s: @mutable |sess|::Session,
             r: u64
@@ -1147,6 +1226,7 @@ public machine lifecycle_withdraw_task(
             |ret|::retirement_unref_later(@mutable s.retirement, r);
         }
     }
+
     machine close_links(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -1161,6 +1241,7 @@ public machine lifecycle_withdraw_task(
             true -> step_cl(s, slot, i, ln),
             _ -> done()
         }
+
         machine step_cl(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -1175,6 +1256,7 @@ public machine lifecycle_withdraw_task(
             close_links(s, slot, i + 1u64, ln)
         }
     }
+
     machine maybe_reset_kbd(
         s: @mutable |sess|::Session,
         slot: u64
@@ -1185,6 +1267,7 @@ public machine lifecycle_withdraw_task(
             true -> do_rk(s),
             _ -> done()
         }
+
         machine do_rk(
             s: @mutable |sess|::Session
         )
@@ -1194,6 +1277,7 @@ public machine lifecycle_withdraw_task(
             |queue|::queue_reset(@mutable s.keyboard);
         }
     }
+
     machine close_launches(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -1208,6 +1292,7 @@ public machine lifecycle_withdraw_task(
             true -> step_ln(s, slot, i, n),
             _ -> done()
         }
+
         machine step_ln(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -1222,6 +1307,7 @@ public machine lifecycle_withdraw_task(
             maybe_owner_cleanup(s, slot, i);
             close_launches(s, slot, i + 1u64, n)
         }
+
         machine maybe_owner_cleanup(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -1235,6 +1321,7 @@ public machine lifecycle_withdraw_task(
                 _ -> done()
             }
         }
+
         machine owner_cleanup(
             s: @mutable |sess|::Session,
             i: u64
@@ -1243,8 +1330,8 @@ public machine lifecycle_withdraw_task(
             reaches none
         {
             s.launches[i].has_refusal = false;
-            let cc: bool = |sup|::supervisor_cancel_child(@s.launches[i].model);
-            let hd: bool = s.launches[i].has_draft;
+            let cc: bool8 = |sup|::supervisor_cancel_child(@s.launches[i].model);
+            let hd: bool8 = s.launches[i].has_draft;
             maybe_enqueue_cancel(s, i, cc);
             |pend|::pending_remove(@mutable s.deferred, |pend|::Work::Admission, i);
             |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Return, i);
@@ -1253,10 +1340,11 @@ public machine lifecycle_withdraw_task(
             s.launches[i].initial_count = 0u64;
             s.launches[i].delegated_count = 0u64;
         }
+
         machine maybe_enqueue_cancel(
             s: @mutable |sess|::Session,
             i: u64,
-            hit: bool
+            hit: bool8
         )
             reaches none
         {
@@ -1264,6 +1352,7 @@ public machine lifecycle_withdraw_task(
                 true -> ins_c(s, i),
                 _ -> done()
             }
+
             machine ins_c(
                 s: @mutable |sess|::Session,
                 i: u64
@@ -1273,10 +1362,11 @@ public machine lifecycle_withdraw_task(
                 |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Cancel, i);
             }
         }
+
         machine maybe_enqueue_abandon(
             s: @mutable |sess|::Session,
             i: u64,
-            hit: bool
+            hit: bool8
         )
             reaches none
         {
@@ -1284,6 +1374,7 @@ public machine lifecycle_withdraw_task(
                 true -> ins_a(s, i),
                 _ -> done()
             }
+
             machine ins_a(
                 s: @mutable |sess|::Session,
                 i: u64
@@ -1293,6 +1384,7 @@ public machine lifecycle_withdraw_task(
                 |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Abandon, i);
             }
         }
+
         machine clear_launch_lists(
             s: @mutable |sess|::Session,
             idx: u64,
@@ -1306,6 +1398,7 @@ public machine lifecycle_withdraw_task(
                 true -> step_cll(s, idx, k),
                 _ -> done()
             }
+
             machine step_cll(
                 s: @mutable |sess|::Session,
                 idx: u64,
@@ -1322,6 +1415,7 @@ public machine lifecycle_withdraw_task(
             }
         }
     }
+
     machine done()
         reaches none
     {
@@ -1332,15 +1426,16 @@ public machine lifecycle_withdraw_task(
 // entire lent subtrees in one pass (`reclamation.rs::withdraw`).
 public machine lifecycle_withdraw_canceled(
     s: @mutable |sess|::Session
-) -> bool
+) -> bool8
     reaches none
 {
     loop (s, false, 0u64)
+
     machine loop(
         s: @mutable |sess|::Session,
-        changed: bool,
+        changed: bool8,
         steps: u64
-    ) -> bool
+    ) -> bool8
         requires steps <= |sess|::MAX_LAUNCHES
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_LAUNCHES)
@@ -1350,26 +1445,29 @@ public machine lifecycle_withdraw_canceled(
             _ -> (changed)
         }
     }
+
     machine pop(
         s: @mutable |sess|::Session,
-        changed: bool,
+        changed: bool8,
         steps: u64
-    ) -> bool
+    ) -> bool8
         requires steps < |sess|::MAX_LAUNCHES
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_LAUNCHES)
     {
-        transition |pend|::pending_first(@mutable s.deferred, |pend|::Work::Cancel) {
+        let outcome: bool8 = match |pend|::pending_first(@mutable s.deferred, |pend|::Work::Cancel) {
             |pend|::SlotOutcome::None -> (changed),
             |pend|::SlotOutcome::Some { slot } -> check_idx(s, changed, steps, slot)
-        }
+        };
+        outcome
     }
+
     machine check_idx(
         s: @mutable |sess|::Session,
-        changed: bool,
+        changed: bool8,
         steps: u64,
         idx: u64
-    ) -> bool
+    ) -> bool8
         requires steps < |sess|::MAX_LAUNCHES
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_LAUNCHES)
@@ -1379,31 +1477,34 @@ public machine lifecycle_withdraw_canceled(
             _ -> loop (s, changed, steps + 1u64)
         }
     }
+
     machine handle_cancel(
         s: @mutable |sess|::Session,
-        changed: bool,
+        changed: bool8,
         steps: u64,
         idx: u64
-    ) -> bool
+    ) -> bool8
         requires steps < |sess|::MAX_LAUNCHES && idx < |sess|::MAX_LAUNCHES
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_LAUNCHES)
     {
         let child: u64 = s.launches[idx].model.child;
         let owner: u64 = s.launches[idx].model.owner;
-        let do_cancel: bool = |sup|::supervisor_cancel_child(@s.launches[idx].model);
-        transition {
+        let do_cancel: bool8 = |sup|::supervisor_cancel_child(@s.launches[idx].model);
+        let outcome: bool8 = match {
             do_cancel && child < |sess|::MAX_TASKS && owner < |sess|::MAX_TASKS -> check_state(s, changed, steps, child, owner),
             _ -> loop (s, changed, steps + 1u64)
-        }
+        };
+        outcome
     }
+
     machine check_state(
         s: @mutable |sess|::Session,
-        changed: bool,
+        changed: bool8,
         steps: u64,
         child: u64,
         owner: u64
-    ) -> bool
+    ) -> bool8
         requires steps < |sess|::MAX_LAUNCHES && child < |sess|::MAX_TASKS && owner < |sess|::MAX_TASKS
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_LAUNCHES)
@@ -1414,13 +1515,14 @@ public machine lifecycle_withdraw_canceled(
             _ -> apply_cancel(s, steps, child, owner, child_state)
         }
     }
+
     machine apply_cancel(
         s: @mutable |sess|::Session,
         steps: u64,
         child: u64,
         owner: u64,
         child_state: |sch|::TaskState
-    ) -> bool
+    ) -> bool8
         requires steps < |sess|::MAX_LAUNCHES && child < |sess|::MAX_TASKS && owner < |sess|::MAX_TASKS
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_LAUNCHES)
@@ -1434,6 +1536,7 @@ public machine lifecycle_withdraw_canceled(
         lifecycle_withdraw_task(s, child);
         loop (s, true, steps + 1u64)
     }
+
     machine bump_state_stat(
         s: @mutable |sess|::Session,
         owner: u64,
@@ -1447,6 +1550,7 @@ public machine lifecycle_withdraw_canceled(
             |sch|::TaskState::Blocked -> inc_b(s, owner),
             _ -> done()
         }
+
         machine inc_r(
             s: @mutable |sess|::Session,
             owner: u64
@@ -1456,6 +1560,7 @@ public machine lifecycle_withdraw_canceled(
         {
             s.tasks[owner].report.cancelled_ready = s.tasks[owner].report.cancelled_ready +% 1u64;
         }
+
         machine inc_b(
             s: @mutable |sess|::Session,
             owner: u64
@@ -1465,6 +1570,7 @@ public machine lifecycle_withdraw_canceled(
         {
             s.tasks[owner].report.cancelled_blocked = s.tasks[owner].report.cancelled_blocked +% 1u64;
         }
+
         machine done()
             reaches none
         {
@@ -1487,6 +1593,7 @@ public machine lifecycle_collect(
     let task_count: u64 = clamp_tasks(s.tasks_count);
     unblock_waiters(s, cancel_waiter_mask, 0u64, task_count);
     cancel_waiter_mask
+
     machine drain_collect(
         s: @mutable |sess|::Session,
         now_us: u64,
@@ -1500,6 +1607,7 @@ public machine lifecycle_collect(
             true -> pop_c(s, now_us, steps),
             _ -> done()
         }
+
         machine pop_c(
             s: @mutable |sess|::Session,
             now_us: u64,
@@ -1509,11 +1617,12 @@ public machine lifecycle_collect(
             reaches none
             terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
         {
-            transition |pend|::pending_first(@mutable s.deferred, |pend|::Work::Collect) {
+            match |pend|::pending_first(@mutable s.deferred, |pend|::Work::Collect) {
                 |pend|::SlotOutcome::None -> done(),
                 |pend|::SlotOutcome::Some { slot } -> do_col(s, now_us, steps, slot)
-            }
+            };
         }
+
         machine do_col(
             s: @mutable |sess|::Session,
             now_us: u64,
@@ -1529,6 +1638,7 @@ public machine lifecycle_collect(
                 _ -> drain_collect(s, now_us, steps + 1u64)
             }
         }
+
         machine exec_col(
             s: @mutable |sess|::Session,
             now_us: u64,
@@ -1547,17 +1657,20 @@ public machine lifecycle_collect(
             _ = |sch|::scheduler_charge_cpu(@mutable s.scheduler, slot, now_us);
             drain_collect(s, now_us, steps + 1u64)
         }
+
         machine parent_or_zero(
             sch_ref: @|sch|::Scheduler,
             task: u64
         ) -> u64
             reaches none
         {
-            transition |sch|::scheduler_parent(sch_ref, task) {
+            let outcome: u64 = match |sch|::scheduler_parent(sch_ref, task) {
                 |shares|::SlotOutcome::Some { slot } -> (slot),
                 _ -> (0u64)
-            }
+            };
+            outcome
         }
+
         machine find_live_ancestor(
             s: @|sess|::Session,
             anc: u64,
@@ -1567,10 +1680,12 @@ public machine lifecycle_collect(
             reaches none
             terminates by k -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
         {
-            transition {
+            let outcome: u64 = match {
                 k < |sess|::MAX_TASKS && anc != 0u64 && anc < |sess|::MAX_TASKS -> check_anc(s, anc, k),
                 _ -> (anc)
-            }
+            };
+            outcome
+
             machine check_anc(
                 s: @|sess|::Session,
                 anc: u64,
@@ -1580,15 +1695,17 @@ public machine lifecycle_collect(
                 reaches none
                 terminates by k -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
             {
-                let dead: bool = !s.tasks[anc].active_space || is_exited(s.scheduler.states[anc]);
-                transition dead {
+                let dead: bool8 = !s.tasks[anc].active_space || is_exited(s.scheduler.states[anc]);
+                let outcome: u64 = match dead {
                     true -> find_live_ancestor(s, parent_or_zero(@s.scheduler, anc), k + 1u64),
                     _ -> (anc)
-                }
+                };
+                outcome
             }
+
             machine is_exited(
                 st: |sch|::TaskState
-            ) -> bool
+            ) -> bool8
                 reaches none
             {
                 transition st {
@@ -1597,6 +1714,7 @@ public machine lifecycle_collect(
                 }
             }
         }
+
         machine maybe_publish_reap(
             s: @mutable |sess|::Session,
             slot: u64
@@ -1604,13 +1722,14 @@ public machine lifecycle_collect(
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            let has_l: bool = s.child_launch_present[slot];
+            let has_l: bool8 = s.child_launch_present[slot];
             let lidx: u64 = s.child_launch[slot];
-            transition {
+            match {
                 has_l && lidx < |sess|::MAX_LAUNCHES -> pub_reap(s, slot, lidx),
                 _ -> done()
-            }
+            };
         }
+
         machine pub_reap(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -1625,6 +1744,7 @@ public machine lifecycle_collect(
             bump_reaped(s, owner);
             |waits|::registry_child_changed(@mutable s.waits, lidx);
         }
+
         machine bump_reaped(
             s: @mutable |sess|::Session,
             owner: u64
@@ -1635,6 +1755,7 @@ public machine lifecycle_collect(
                 true -> inc(s, owner),
                 _ -> done()
             }
+
             machine inc(
                 s: @mutable |sess|::Session,
                 owner: u64
@@ -1646,6 +1767,7 @@ public machine lifecycle_collect(
             }
         }
     }
+
     machine drain_return(
         s: @mutable |sess|::Session,
         steps: u64
@@ -1658,6 +1780,7 @@ public machine lifecycle_collect(
             true -> pop_r(s, steps),
             _ -> done()
         }
+
         machine pop_r(
             s: @mutable |sess|::Session,
             steps: u64
@@ -1666,11 +1789,12 @@ public machine lifecycle_collect(
             reaches none
             terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_LAUNCHES)
         {
-            transition |pend|::pending_first(@mutable s.deferred, |pend|::Work::Return) {
+            match |pend|::pending_first(@mutable s.deferred, |pend|::Work::Return) {
                 |pend|::SlotOutcome::None -> done(),
                 |pend|::SlotOutcome::Some { slot } -> do_ret(s, steps, slot)
-            }
+            };
         }
+
         machine do_ret(
             s: @mutable |sess|::Session,
             steps: u64,
@@ -1685,6 +1809,7 @@ public machine lifecycle_collect(
                 _ -> drain_return(s, steps + 1u64)
             }
         }
+
         machine exec_ret(
             s: @mutable |sess|::Session,
             steps: u64,
@@ -1698,14 +1823,15 @@ public machine lifecycle_collect(
             |sup|::supervisor_reclaim(@mutable s.launches[idx].model);
             let new_owner: u64 = s.launches[idx].model.owner;
             let child: u64 = s.launches[idx].model.child;
-            let dead_launch: bool = launch_is_err(|sup|::supervisor_launch(@s.launches[idx].model, new_owner));
+            let dead_launch: bool8 = launch_is_err(|sup|::supervisor_launch(@s.launches[idx].model, new_owner));
             maybe_drop_orphan_obj(s, idx, dead_launch);
             maybe_reattach(s, prev_owner != new_owner, child, new_owner);
             drain_return(s, steps + 1u64)
         }
+
         machine launch_is_err(
             o: |sup|::SupHandleOutcome
-        ) -> bool
+        ) -> bool8
             reaches none
         {
             transition o {
@@ -1713,20 +1839,22 @@ public machine lifecycle_collect(
                 _ -> (false)
             }
         }
+
         machine maybe_drop_orphan_obj(
             s: @mutable |sess|::Session,
             idx: u64,
-            dead_launch: bool
+            dead_launch: bool8
         )
             requires idx < |sess|::MAX_LAUNCHES
             reaches none
         {
-            let has_c: bool = s.launches[idx].has_code;
+            let has_c: bool8 = s.launches[idx].has_code;
             let code: |pool|::Code = s.launches[idx].code;
             transition dead_launch && has_c {
                 true -> check_obj(s, idx, code),
                 _ -> done()
             }
+
             machine check_obj(
                 s: @mutable |sess|::Session,
                 idx: u64,
@@ -1740,6 +1868,7 @@ public machine lifecycle_collect(
                     _ -> done()
                 }
             }
+
             machine drop_it(
                 s: @mutable |sess|::Session,
                 idx: u64,
@@ -1753,9 +1882,10 @@ public machine lifecycle_collect(
                 s.launches[idx].code = |pool|::Code::Admitted;
             }
         }
+
         machine maybe_reattach(
             s: @mutable |sess|::Session,
-            moved: bool,
+            moved: bool8,
             child: u64,
             owner: u64
         )
@@ -1765,6 +1895,7 @@ public machine lifecycle_collect(
                 true -> do_ra(s, child, owner),
                 _ -> done()
             }
+
             machine do_ra(
                 s: @mutable |sess|::Session,
                 child: u64,
@@ -1777,6 +1908,7 @@ public machine lifecycle_collect(
             }
         }
     }
+
     machine unblock_waiters(
         s: @mutable |sess|::Session,
         mask: u32,
@@ -1791,6 +1923,7 @@ public machine lifecycle_collect(
             true -> step_u(s, mask, i, n),
             _ -> done()
         }
+
         machine step_u(
             s: @mutable |sess|::Session,
             mask: u32,
@@ -1801,13 +1934,14 @@ public machine lifecycle_collect(
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(n)
         {
-            let hit: bool = (mask & (1u32 << (i as u32))) != 0u32 && s.tasks[i].active_space;
+            let hit: bool8 = (mask & (1u32 << (i as u32))) != 0u32 && s.tasks[i].active_space;
             maybe_unb(s, hit, i);
             unblock_waiters(s, mask, i + 1u64, n)
         }
+
         machine maybe_unb(
             s: @mutable |sess|::Session,
-            hit: bool,
+            hit: bool8,
             i: u64
         )
             reaches none
@@ -1816,6 +1950,7 @@ public machine lifecycle_collect(
                 true -> do_unb(s, i),
                 _ -> done()
             }
+
             machine do_unb(
                 s: @mutable |sess|::Session,
                 i: u64
@@ -1827,6 +1962,7 @@ public machine lifecycle_collect(
             }
         }
     }
+
     machine done()
         reaches none
     {
@@ -1850,6 +1986,7 @@ public machine session_link_op(
         true -> find_nth_port(s, slot, first, 0u64, ln, 0u64, false),
         _ -> accept_port(s, slot, first, 0u64, ln)
     }
+
     machine find_nth_port(
         s: @|sess|::Session,
         slot: u64,
@@ -1857,7 +1994,7 @@ public machine session_link_op(
         i: u64,
         ln: u64,
         seen: u64,
-        any: bool
+        any: bool8
     ) -> |sess|::ValueOutcome
         requires i <= ln && ln <= |sess|::MAX_LINKS
         reaches none
@@ -1867,6 +2004,7 @@ public machine session_link_op(
             true -> step_p(s, slot, target, i, ln, seen, any),
             _ -> not_found(any)
         }
+
         machine step_p(
             s: @|sess|::Session,
             slot: u64,
@@ -1874,17 +2012,19 @@ public machine session_link_op(
             i: u64,
             ln: u64,
             seen: u64,
-            any: bool
+            any: bool8
         ) -> |sess|::ValueOutcome
             requires i < ln && ln <= |sess|::MAX_LINKS
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(ln)
         {
-            transition |ilink|::link_port(@s.links[i].model, slot) {
+            let outcome: |sess|::ValueOutcome = match |ilink|::link_port(@s.links[i].model, slot) {
                 |ilink|::PortOutcome::Ok { port } -> hit_p(s, slot, target, i, ln, seen, port),
                 _ -> find_nth_port(s, slot, target, i + 1u64, ln, seen, any)
-            }
+            };
+            outcome
         }
+
         machine hit_p(
             s: @|sess|::Session,
             slot: u64,
@@ -1903,8 +2043,9 @@ public machine session_link_op(
                 _ -> find_nth_port(s, slot, target, i + 1u64, ln, seen +% 1u64, true)
             }
         }
+
         machine not_found(
-            any: bool
+            any: bool8
         ) -> |sess|::ValueOutcome
             reaches none
         {
@@ -1914,6 +2055,7 @@ public machine session_link_op(
             }
         }
     }
+
     machine accept_port(
         s: @mutable |sess|::Session,
         slot: u64,
@@ -1929,6 +2071,7 @@ public machine session_link_op(
             true -> step_a(s, slot, port, i, ln),
             _ -> (|sess|::ValueOutcome::Err { code: |user|::BAD_HANDLE })
         }
+
         machine step_a(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -1940,11 +2083,13 @@ public machine session_link_op(
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(ln)
         {
-            transition |ilink|::link_port(@s.links[i].model, slot) {
+            let outcome: |sess|::ValueOutcome = match |ilink|::link_port(@s.links[i].model, slot) {
                 |ilink|::PortOutcome::Ok { port } -> cmp_a(s, slot, target_port, i, ln, port),
                 _ -> accept_port(s, slot, target_port, i + 1u64, ln)
-            }
+            };
+            outcome
         }
+
         machine cmp_a(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -1962,6 +2107,7 @@ public machine session_link_op(
                 _ -> accept_port(s, slot, port, i + 1u64, ln)
             }
         }
+
         machine do_accept(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -1972,11 +2118,13 @@ public machine session_link_op(
             reaches none
         {
             let ep_base: u64 = s.links[i].endpoint_base;
-            transition |ilink|::link_accept(@mutable s.links[i].model, slot, port) {
+            let outcome: |sess|::ValueOutcome = match |ilink|::link_accept(@mutable s.links[i].model, slot, port) {
                 |ilink|::LinkStatus::Err { code } -> (|sess|::ValueOutcome::Err { code: code }),
                 |ilink|::LinkStatus::Ok -> map_idx(|iboot|::ipc_accept_child(@mutable s.ipc, ep_base, slot))
-            }
+            };
+            outcome
         }
+
         machine map_idx(
             o: |itable|::IndexOutcome
         ) -> |sess|::ValueOutcome
@@ -2011,13 +2159,14 @@ public machine readiness_select(
         true -> (ReadinessOutcome::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> scan(s, slot, wait, now, 0u64, false, 0u64)
     }
+
     machine scan(
         s: @|sess|::Session,
         slot: u64,
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        has_first: bool,
+        has_first: bool8,
         first: u64
     ) -> ReadinessOutcome
         requires wait.count <= |user|::MAX_WAIT_HANDLES && i <= wait.count
@@ -2029,13 +2178,14 @@ public machine readiness_select(
             _ -> finish(wait.deadline, now, has_first, first)
         }
     }
+
     machine check_one(
         s: @|sess|::Session,
         slot: u64,
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        has_first: bool,
+        has_first: bool8,
         first: u64
     ) -> ReadinessOutcome
         requires wait.count <= |user|::MAX_WAIT_HANDLES && i < wait.count
@@ -2044,21 +2194,23 @@ public machine readiness_select(
     {
         let kind: u64 = wait.kinds[i];
         let wait_handle: u64 = wait.handles[i];
-        transition {
+        let outcome: ReadinessOutcome = match {
             kind == |user|::WAIT_IPC -> from_ipc(s, slot, wait, now, i, has_first, first, |ichan|::ipc_ready(@s.ipc, slot, wait_handle)),
             kind == |user|::WAIT_DEVICE -> from_dev(s, slot, wait, now, i, has_first, first, |devices|::devices_ready(@s.devices, slot, wait_handle)),
             kind == |user|::WAIT_NOTIFICATION ->
                 from_notif(s, slot, wait, now, i, has_first, first, |nready|::notifications_ready(@s.ipc.notifications, slot, wait_handle)),
             _ -> (ReadinessOutcome::Err { code: |user|::INVALID_ARGUMENT })
-        }
+        };
+        outcome
     }
+
     machine from_ipc(
         s: @|sess|::Session,
         slot: u64,
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        has_ready_handle: bool,
+        has_ready_handle: bool8,
         f: u64,
         o: |itable|::ReadyOutcome
     ) -> ReadinessOutcome
@@ -2071,13 +2223,14 @@ public machine readiness_select(
             |itable|::ReadyOutcome::Ok { ready } -> step_res(s, slot, wait, now, i, has_ready_handle, f, ready)
         }
     }
+
     machine from_dev(
         s: @|sess|::Session,
         slot: u64,
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        has_ready_handle: bool,
+        has_ready_handle: bool8,
         f: u64,
         o: |devices|::DeviceBoolOutcome
     ) -> ReadinessOutcome
@@ -2090,13 +2243,14 @@ public machine readiness_select(
             |devices|::DeviceBoolOutcome::Ok { flag } -> step_res(s, slot, wait, now, i, has_ready_handle, f, flag)
         }
     }
+
     machine from_notif(
         s: @|sess|::Session,
         slot: u64,
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        has_ready_handle: bool,
+        has_ready_handle: bool8,
         f: u64,
         o: |ntable|::ReadyOutcome
     ) -> ReadinessOutcome
@@ -2109,15 +2263,16 @@ public machine readiness_select(
             |ntable|::ReadyOutcome::Ok { pending } -> step_res(s, slot, wait, now, i, has_ready_handle, f, pending)
         }
     }
+
     machine step_res(
         s: @|sess|::Session,
         slot: u64,
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        has_ready_handle: bool,
+        has_ready_handle: bool8,
         f: u64,
-        rdy: bool
+        rdy: bool8
     ) -> ReadinessOutcome
         requires wait.count <= |user|::MAX_WAIT_HANDLES && i < wait.count
         reaches none
@@ -2128,18 +2283,20 @@ public machine readiness_select(
             _ -> scan(s, slot, wait, now, i + 1u64, has_ready_handle, f)
         }
     }
+
     machine finish(
         dl: u64,
         now: u64,
-        has_ready_handle: bool,
+        has_ready_handle: bool8,
         f: u64
     ) -> ReadinessOutcome
         reaches none
     {
-        transition {
+        let outcome: ReadinessOutcome = match {
             has_ready_handle -> (ReadinessOutcome::Ready { index: f }),
             |clock|::deadline_reached(now, dl) -> (ReadinessOutcome::Err { code: |user|::TIMED_OUT }),
             _ -> (ReadinessOutcome::Pending)
-        }
+        };
+        outcome
     }
 }

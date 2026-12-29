@@ -9,18 +9,18 @@
 // If the bundle file is absent (`EFI_NOT_FOUND`), boot continues cleanly with
 // `[0, 0, 0, 0]` so standalone kernel smoke runs without a bundle.
 
-use {omega}/language/core/memory/access.omg as access;
-use {omega}/language/core/memory/extent.omg as extent;
-use {omega}/language/core/memory/layout.omg as layout;
-use {omega}/language/core/math/nat.omg as nat;
-use {omega}/language/core/types/reflect.omg as reflect;
-use {system}/calling.omg as abi;
-use {system}/targets/uefi_x86_64/calling.omg as uefi_calling;
-use {system}/targets/uefi_x86_64/session.omg as session;
-use {system}/targets/uefi_x86_64/tables.omg as tables;
-use {system}/targets/uefi_x86_64/table_views.omg as table_views;
-use {system}/targets/uefi_x86_64/handoff.omg as boot;
-use firmware/services.omg as services;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/types/reflect.omg;
+use {system}/calling/calling.omg as abi;
+use {system}/calling/platforms/uefi/x86_64/calling.omg as uefi_calling;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
+use firmware/services.omg;
 
 public const EFI_SFS_BYTES: u64 = 16;
 public const EFI_FILE_BYTES: u64 = 48;
@@ -32,8 +32,11 @@ const EFI_ALLOCATE_ANY_PAGES: u32 = 0u32;
 const EFI_LOADER_DATA: u32 = 2u32;
 const MAX_READ_CHUNKS: u64 = 4096u64;
 
-machine readonly_field<'text>(field: |reflect|::FieldInfo<'text>) -> |layout|::AccessFieldEntry<'text>
-reaches none {
+machine readonly_field<'text>(
+    field: |reflect|::FieldInfo<'text>
+) -> |layout|::AccessFieldEntry<'text>
+    reaches none
+{
     |layout|::AccessFieldEntry {
         field: field,
         access: |layout|::FieldAccess::Stable {
@@ -41,40 +44,43 @@ reaches none {
             take: false,
             write: false,
             swap: false,
-            exposure: |layout|::Exposure::Exported,
-        },
+            exposure: |layout|::Exposure::Exported
+        }
     }
 }
 
 // --- PassAll Microsoft x64 calling policy for 1..5 protocol parameters -----
 
-machine uefi_reg_place(bytes: u64, register: |abi|::MachineRegister) -> |abi|::ValuePlacement {
+machine uefi_reg_place(
+    bytes: u64,
+    register: |abi|::MachineRegister
+) -> |abi|::ValuePlacement {
     mutable place: |abi|::ValuePlacement;
     place.shape = |abi|::AbiValueShape {
         class: |abi|::AbiValueClass::Integer,
         byte_size: bytes,
-        alignment: bytes,
+        alignment: bytes
     };
     place.location_count = 1;
-    place.locations[0] = |abi|::ValueLocation::Register {
-        register: register,
-        value_byte_offset: 0,
-        byte_size: bytes,
-    };
+    place.locations[0] = |abi|::ValueLocation::Register { register: register, value_byte_offset: 0, byte_size: bytes };
     place
 }
 
-machine uefi_arg_reg(slot: u64) -> |abi|::MachineRegister {
+machine uefi_arg_reg(
+    slot: u64
+) -> |abi|::MachineRegister {
     transition slot {
         0u64 -> |abi|::MachineRegister::X86Rcx,
         1u64 -> |abi|::MachineRegister::X86Rdx,
         2u64 -> |abi|::MachineRegister::X86R8,
-        _ -> |abi|::MachineRegister::X86R9,
+        _ -> |abi|::MachineRegister::X86R9
     }
 }
 
 public UefiProtocolPassAllCalling satisfies |abi|::CallingPolicy {
-    machine plan(signature: |abi|::BoundarySignature) -> |abi|::BoundaryPlanResult {
+    machine plan(
+        signature: |abi|::BoundarySignature
+    ) -> |abi|::BoundaryPlanResult {
         mutable plan: |abi|::BoundaryEntryPlan;
         plan.call.stack_alignment = 16;
         plan.call.shadow_bytes = 32;
@@ -102,12 +108,15 @@ public UefiProtocolPassAllCalling satisfies |abi|::CallingPolicy {
         plan.state.permitted_transitive_use.control_state = true;
         plan.state.stack = |abi|::EntryStack::ProviderSelected;
         plan.state.preemption = |abi|::Preemption::NotApplicable;
-        let accepted: bool = check_pass_all_sig(@signature, @mutable plan);
+        let accepted: bool8 = check_pass_all_sig(@signature, @mutable plan);
         transition accepted {
             true -> |abi|::BoundaryPlanResult::Accepted { plan: plan },
-            _ -> |abi|::BoundaryPlanResult::Rejected { reason: |abi|::CallingPolicyRejection {
-                reason: "expected UEFI protocol PassAll receiver borrow, 0..4 scalar/reference arguments, and u64 EFI_STATUS result" as + |abi|::Utf8
-            } }
+            _ ->
+                |abi|::BoundaryPlanResult::Rejected {
+                    reason: |abi|::CallingPolicyRejection {
+                        reason: "expected UEFI protocol PassAll receiver borrow, 0..4 scalar/reference arguments, and u64 EFI_STATUS result" as + |abi|::Utf8
+                    }
+                }
         }
     }
 }
@@ -115,13 +124,9 @@ public UefiProtocolPassAllCalling satisfies |abi|::CallingPolicy {
 machine check_pass_all_sig(
     signature: @|abi|::BoundarySignature,
     plan: @mutable |abi|::BoundaryEntryPlan
-) -> bool {
-    transition signature.parameter_count >= 1
-        && signature.parameter_count <= 5
-        && signature.parameter_count == signature.native_parameter_count
-        && signature.has_result
-        && signature.callback_binder_count == 0
-        && signature.callback_demand_count == 0 {
+) -> bool8 {
+    transition signature.parameter_count >= 1 && signature.parameter_count <= 5 && signature.parameter_count == signature.native_parameter_count
+            && signature.has_result && signature.callback_binder_count == 0 && signature.callback_demand_count == 0 {
         true -> check_receiver_and_result(signature, plan),
         _ -> false
     }
@@ -129,12 +134,12 @@ machine check_pass_all_sig(
     machine check_receiver_and_result(
         signature: @|abi|::BoundarySignature,
         plan: @mutable |abi|::BoundaryEntryPlan
-    ) -> bool
-    requires signature.parameter_count >= 1 && signature.parameter_count <= 5 {
+    ) -> bool8
+        requires signature.parameter_count >= 1 && signature.parameter_count <= 5
+    {
         let p0: u64 = signature.parameters[0];
         let sr: u64 = signature.result;
-        transition p0 < signature.shape_count && p0 < 256
-            && sr < signature.shape_count && sr < 256 {
+        transition p0 < signature.shape_count && p0 < 256 && sr < signature.shape_count && sr < 256 {
             true -> check_shapes(signature, plan, @signature.shapes[p0], @signature.shapes[sr]),
             _ -> false
         }
@@ -145,10 +150,17 @@ machine check_pass_all_sig(
         plan: @mutable |abi|::BoundaryEntryPlan,
         s0: @|abi|::ValueShape,
         sr: @|abi|::ValueShape
-    ) -> bool
-    requires signature.parameter_count >= 1 && signature.parameter_count <= 5 {
-        let p0_ok: bool = match s0.class { |abi|::ValueClass::Reference -> s0.byte_size == 8 && s0.alignment == 8, _ -> false };
-        let sr_ok: bool = match sr.class { |abi|::ValueClass::Integer -> sr.byte_size == 8 && sr.alignment == 8, _ -> false };
+    ) -> bool8
+        requires signature.parameter_count >= 1 && signature.parameter_count <= 5
+    {
+        let p0_ok: bool8 = match s0.class {
+            |abi|::ValueClass::Reference -> s0.byte_size == 8 && s0.alignment == 8,
+            _ -> false
+        };
+        let sr_ok: bool8 = match sr.class {
+            |abi|::ValueClass::Integer -> sr.byte_size == 8 && sr.alignment == 8,
+            _ -> false
+        };
         transition p0_ok && sr_ok {
             true -> setup_plan(signature, plan),
             _ -> false
@@ -158,8 +170,9 @@ machine check_pass_all_sig(
     machine setup_plan(
         signature: @|abi|::BoundarySignature,
         plan: @mutable |abi|::BoundaryEntryPlan
-    ) -> bool
-    requires signature.parameter_count >= 1 && signature.parameter_count <= 5 {
+    ) -> bool8
+        requires signature.parameter_count >= 1 && signature.parameter_count <= 5
+    {
         plan.table_arguments = |abi|::TableArguments::PassAll;
         plan.call.parameter_count = signature.parameter_count;
         plan.call.parameters[0] = uefi_reg_place(8u64, |abi|::MachineRegister::X86Rcx);
@@ -173,15 +186,16 @@ machine check_pass_all_sig(
         plan: @mutable |abi|::BoundaryEntryPlan,
         ordinal: u64,
         remaining: u64
-    ) -> bool
-    requires ordinal >= 1 && signature.parameter_count <= 5
-    terminates by remaining {
-        transition {
+    ) -> bool8
+        requires ordinal >= 1 && signature.parameter_count <= 5
+        terminates by remaining
+    {
+        let outcome: bool8 = match {
             ordinal == signature.parameter_count -> true,
-            ordinal < signature.parameter_count && ordinal < 5 && remaining > 0 ->
-                check_one(signature, plan, ordinal, remaining, signature.parameters[ordinal]),
+            ordinal < signature.parameter_count && ordinal < 5 && remaining > 0 -> check_one(signature, plan, ordinal, remaining, signature.parameters[ordinal]),
             _ -> false
-        }
+        };
+        outcome
     }
 
     machine check_one(
@@ -190,9 +204,10 @@ machine check_pass_all_sig(
         ordinal: u64,
         remaining: u64,
         root: u64
-    ) -> bool
-    requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
-    terminates by remaining {
+    ) -> bool8
+        requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
+        terminates by remaining
+    {
         transition root < signature.shape_count && root < 256 {
             true -> check_kind(signature, plan, ordinal, remaining, @signature.shapes[root]),
             _ -> false
@@ -205,9 +220,10 @@ machine check_pass_all_sig(
         ordinal: u64,
         remaining: u64,
         shape: @|abi|::ValueShape
-    ) -> bool
-    requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
-    terminates by remaining {
+    ) -> bool8
+        requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
+        terminates by remaining
+    {
         transition shape.class {
             |abi|::ValueClass::Integer -> check_int(signature, plan, ordinal, remaining, shape),
             |abi|::ValueClass::Reference -> check_ref(signature, plan, ordinal, remaining, shape),
@@ -221,13 +237,15 @@ machine check_pass_all_sig(
         ordinal: u64,
         remaining: u64,
         shape: @|abi|::ValueShape
-    ) -> bool
-    requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
-    terminates by remaining {
-        transition (shape.byte_size == 4 || shape.byte_size == 8) && shape.alignment == shape.byte_size {
+    ) -> bool8
+        requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
+        terminates by remaining
+    {
+        let outcome: bool8 = match (shape.byte_size == 4 || shape.byte_size == 8) && shape.alignment == shape.byte_size {
             true -> place_slot(signature, plan, ordinal, remaining, shape.byte_size),
             _ -> false
-        }
+        };
+        outcome
     }
 
     machine check_ref(
@@ -236,9 +254,10 @@ machine check_pass_all_sig(
         ordinal: u64,
         remaining: u64,
         shape: @|abi|::ValueShape
-    ) -> bool
-    requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
-    terminates by remaining {
+    ) -> bool8
+        requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
+        terminates by remaining
+    {
         transition shape.byte_size == 8 && shape.alignment == 8 {
             true -> place_slot(signature, plan, ordinal, remaining, 8u64),
             _ -> false
@@ -251,9 +270,10 @@ machine check_pass_all_sig(
         ordinal: u64,
         remaining: u64,
         bytes: u64
-    ) -> bool
-    requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
-    terminates by remaining {
+    ) -> bool8
+        requires ordinal >= 1 && ordinal < 5 && signature.parameter_count <= 5 && remaining > 0
+        terminates by remaining
+    {
         transition ordinal < 4 {
             true -> place_reg(signature, plan, ordinal, remaining, bytes),
             _ -> place_stack(signature, plan, ordinal, remaining, bytes)
@@ -266,9 +286,10 @@ machine check_pass_all_sig(
         ordinal: u64,
         remaining: u64,
         bytes: u64
-    ) -> bool
-    requires ordinal >= 1 && ordinal < 4 && signature.parameter_count <= 5 && remaining > 0
-    terminates by remaining {
+    ) -> bool8
+        requires ordinal >= 1 && ordinal < 4 && signature.parameter_count <= 5 && remaining > 0
+        terminates by remaining
+    {
         plan.call.parameters[ordinal] = uefi_reg_place(bytes, uefi_arg_reg(ordinal));
         place_rest(signature, plan, ordinal + 1u64, remaining - 1u64)
     }
@@ -279,21 +300,22 @@ machine check_pass_all_sig(
         ordinal: u64,
         remaining: u64,
         bytes: u64
-    ) -> bool
-    requires ordinal == 4 && signature.parameter_count <= 5 && remaining > 0
-    terminates by remaining {
+    ) -> bool8
+        requires ordinal == 4 && signature.parameter_count <= 5 && remaining > 0
+        terminates by remaining
+    {
         mutable stack_place: |abi|::ValuePlacement;
         stack_place.shape = |abi|::AbiValueShape {
             class: |abi|::AbiValueClass::Integer,
             byte_size: bytes,
-            alignment: bytes,
+            alignment: bytes
         };
         stack_place.location_count = 1;
         stack_place.locations[0] = |abi|::ValueLocation::Stack {
             stack_byte_offset: 32,
             value_byte_offset: 0,
             byte_size: bytes,
-            alignment: 8,
+            alignment: 8
         };
         plan.call.parameters[ordinal] = stack_place;
         place_rest(signature, plan, ordinal + 1u64, remaining - 1u64)
@@ -310,8 +332,7 @@ public boundary trait UefiHandleFileSystemProtocol: |abi|::Calling<|uefi_calling
         interface_out: @mutable u64
     ) -> u64
         requires protocol in |services|::EfiGuid::SimpleFileSystemGuid
-        reaches |boot|::UefiBootServices
-        stack 4096 bytes;
+        reaches |boot|::UefiBootServices stack 4096 bytes;
 }
 
 public boundary trait UefiBootServicesPages: |abi|::Calling<|uefi_calling|::UefiBootServicesCalling> {
@@ -322,16 +343,14 @@ public boundary trait UefiBootServicesPages: |abi|::Calling<|uefi_calling|::Uefi
         pages: u64,
         memory_out: @mutable u64
     ) -> u64
-        reaches |boot|::UefiBootServices
-        stack 4096 bytes;
+        reaches |boot|::UefiBootServices stack 4096 bytes;
 
     machine free_pages(
         this: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
         memory: u64,
         pages: u64
     ) -> u64
-        reaches |boot|::UefiBootServices
-        stack 4096 bytes;
+        reaches |boot|::UefiBootServices stack 4096 bytes;
 }
 
 // --- EFI_SIMPLE_FILE_SYSTEM_PROTOCOL & EFI_FILE_PROTOCOL layouts -----------
@@ -341,13 +360,29 @@ public data EfiSimpleFileSystemFields {
     open_volume: address;
 }
 
-public EfiSimpleFileSystemLayout satisfies |layout|::FixedLayout<EfiSimpleFileSystemFields> {
-    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
-    reaches none {
+public EfiSimpleFileSystemLayout satisfies |layout|::Layout<EfiSimpleFileSystemFields> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
         mutable entries: [|layout|::FieldEntry; 64];
-        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
-        entries[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
-        |layout|::LayoutPlan { entries: entries, entry_count: 2, size_fixed: EFI_SFS_BYTES, size_is_dynamic: false, align: 8 }
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        entries[1] = |layout|::FieldEntry {
+            key: schema.fields[1].key,
+            representation: |layout|::FieldPlan::At { offset: 8 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 2,
+            size_fixed: EFI_SFS_BYTES,
+            size_is_dynamic: false,
+            align: 8
+        }
     }
 }
 
@@ -362,17 +397,45 @@ public data EfiFileFields {
     write: address;
 }
 
-public EfiFileLayout satisfies |layout|::FixedLayout<EfiFileFields> {
-    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
-    reaches none {
+public EfiFileLayout satisfies |layout|::Layout<EfiFileFields> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
         mutable entries: [|layout|::FieldEntry; 64];
-        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
-        entries[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
-        entries[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 16 } };
-        entries[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 24 } };
-        entries[4] = |layout|::FieldEntry { key: schema.fields[4].key, representation: |layout|::FieldPlan::At { offset: 32 } };
-        entries[5] = |layout|::FieldEntry { key: schema.fields[5].key, representation: |layout|::FieldPlan::At { offset: 40 } };
-        |layout|::LayoutPlan { entries: entries, entry_count: 6, size_fixed: EFI_FILE_BYTES, size_is_dynamic: false, align: 8 }
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        entries[1] = |layout|::FieldEntry {
+            key: schema.fields[1].key,
+            representation: |layout|::FieldPlan::At { offset: 8 }
+        };
+        entries[2] = |layout|::FieldEntry {
+            key: schema.fields[2].key,
+            representation: |layout|::FieldPlan::At { offset: 16 }
+        };
+        entries[3] = |layout|::FieldEntry {
+            key: schema.fields[3].key,
+            representation: |layout|::FieldPlan::At { offset: 24 }
+        };
+        entries[4] = |layout|::FieldEntry {
+            key: schema.fields[4].key,
+            representation: |layout|::FieldPlan::At { offset: 32 }
+        };
+        entries[5] = |layout|::FieldEntry {
+            key: schema.fields[5].key,
+            representation: |layout|::FieldPlan::At { offset: 40 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 6,
+            size_fixed: EFI_FILE_BYTES,
+            size_is_dynamic: false,
+            align: 8
+        }
     }
 }
 
@@ -380,11 +443,9 @@ public data EfiFileTable = |layout|::LayoutStorage<EfiFileFields, EfiFileLayout>
 
 // --- Domain-gated freestanding extents for SFS and File tables -------------
 
-public domain |extent|::Extent::EfiSfsTableExtent
-access |layout|::IssuedBy<|reflect|::callable(EfiFileSystemExtents::sfs_extent)>;
+public domain |extent|::Extent::EfiSfsTableExtent access |layout|::IssuedBy<|reflect|::callable(EfiFileSystemExtents::sfs_extent)>;
 
-public domain |extent|::Extent::EfiFileTableExtent
-access |layout|::IssuedBy<|reflect|::callable(EfiFileSystemExtents::file_extent)>;
+public domain |extent|::Extent::EfiFileTableExtent access |layout|::IssuedBy<|reflect|::callable(EfiFileSystemExtents::file_extent)>;
 
 public boundary trait EfiFileSystemExtents {
     machine sfs_extent<'s>(
@@ -392,37 +453,38 @@ public boundary trait EfiFileSystemExtents {
         ptr: u64
     ) -> |extent|::Extent
         requires ptr != 0u64
-        ensures
-            result in |extent|::Extent::Granted & EfiSfsTableExtent,
-            embed(result.base) == embed(ptr),
-            result.length >= EFI_SFS_BYTES
+        ensures result in |extent|::Extent::Granted & EfiSfsTableExtent, embed(result.base) == embed(ptr), result.length >= EFI_SFS_BYTES
         reaches none
-        crashes? Trap crashes? Abort;
+        crashes? Trap
+        crashes? Abort;
 
     machine release_sfs_extent(
         storage: |extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent
-    ) reaches none;
+    )
+        reaches none;
 
     machine file_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
     ) -> |extent|::Extent
         requires ptr != 0u64
-        ensures
-            result in |extent|::Extent::Granted & EfiFileTableExtent,
-            embed(result.base) == embed(ptr),
-            result.length >= EFI_FILE_BYTES
+        ensures result in |extent|::Extent::Granted & EfiFileTableExtent, embed(result.base) == embed(ptr), result.length >= EFI_FILE_BYTES
         reaches none
-        crashes? Trap crashes? Abort;
+        crashes? Trap
+        crashes? Abort;
 
     machine release_file_extent(
         storage: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
-    ) reaches none;
+    )
+        reaches none;
 }
 
 public EfiSimpleFileSystemAccess satisfies |layout|::AccessPolicy {
-    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
-    reaches none {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
         mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
         plan.fields[0] = readonly_field(|reflect|::field(EfiSimpleFileSystemFields::revision));
         plan.fields[1] = readonly_field(|reflect|::field(EfiSimpleFileSystemFields::open_volume));
@@ -432,12 +494,14 @@ public EfiSimpleFileSystemAccess satisfies |layout|::AccessPolicy {
 }
 
 public domain EfiSimpleFileSystemFields::EfiSfsFirmwareTable access EfiSimpleFileSystemAccess;
-public domain EfiSimpleFileSystemFields::EfiSfsTableProvenance
-access |layout|::IssuedBy<|reflect|::callable(view_sfs_table)>;
+public domain EfiSimpleFileSystemFields::EfiSfsTableProvenance access |layout|::IssuedBy<|reflect|::callable(view_sfs_table)>;
 
 public EfiFileAccess satisfies |layout|::AccessPolicy {
-    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
-    reaches none {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
         mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
         plan.fields[0] = readonly_field(|reflect|::field(EfiFileFields::revision));
         plan.fields[1] = readonly_field(|reflect|::field(EfiFileFields::open));
@@ -451,45 +515,28 @@ public EfiFileAccess satisfies |layout|::AccessPolicy {
 }
 
 public domain EfiFileFields::EfiFileFirmwareTable access EfiFileAccess;
-public domain EfiFileFields::EfiFileTableProvenance
-access |layout|::IssuedBy<|reflect|::callable(view_file_table)>;
+public domain EfiFileFields::EfiFileTableProvenance access |layout|::IssuedBy<|reflect|::callable(view_file_table)>;
 
 public machine view_sfs_table<'storage>(
     storage: @'storage |extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent
-) -> |layout|::AccessOutcome<
-    @'storage EfiSimpleFileSystemTable in EfiSfsFirmwareTable & EfiSfsTableProvenance,
-    |layout|::AccessBorrowReturn,
-    |layout|::AccessInitializationFailure
->
-{
-    transition |access|::view_extent::<
-        EfiSimpleFileSystemTable in EfiSfsFirmwareTable,
-        |table_views|::EfiFirmwareTableRole
-    >(storage as = |extent|::Extent::Granted - EfiSfsTableExtent) {
-        |layout|::AccessOutcome::Ready { view } ->
-            |layout|::AccessOutcome::Ready { view: view as = EfiSfsFirmwareTable + EfiSfsTableProvenance },
-        |layout|::AccessOutcome::Rejected { returned, reason } ->
-            |layout|::AccessOutcome::Rejected { returned: returned, reason: reason },
-    }
+) -> |layout|::AccessOutcome<@'storage EfiSimpleFileSystemTable in EfiSfsFirmwareTable & EfiSfsTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
+    let outcome: |layout|::AccessOutcome<@'storage EfiSimpleFileSystemTable in EfiSfsFirmwareTable & EfiSfsTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_extent::<EfiSimpleFileSystemTable in EfiSfsFirmwareTable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - EfiSfsTableExtent) {
+        |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready { view: view as = EfiSfsFirmwareTable + EfiSfsTableProvenance },
+        |layout|::AccessOutcome::Rejected { returned, reason } -> |layout|::AccessOutcome::Rejected { returned: returned, reason: reason }
+    };
+    outcome
 }
 
 public machine view_file_table<'storage>(
     storage: @'storage |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
-) -> |layout|::AccessOutcome<
-    @'storage EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance,
-    |layout|::AccessBorrowReturn,
-    |layout|::AccessInitializationFailure
->
-{
-    transition |access|::view_extent::<
-        EfiFileTable in EfiFileFirmwareTable,
-        |table_views|::EfiFirmwareTableRole
-    >(storage as = |extent|::Extent::Granted - EfiFileTableExtent) {
-        |layout|::AccessOutcome::Ready { view } ->
-            |layout|::AccessOutcome::Ready { view: view as = EfiFileFirmwareTable + EfiFileTableProvenance },
-        |layout|::AccessOutcome::Rejected { returned, reason } ->
-            |layout|::AccessOutcome::Rejected { returned: returned, reason: reason },
-    }
+) -> |layout|::AccessOutcome<@'storage EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
+    let outcome: |layout|::AccessOutcome<@'storage EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_extent::<EfiFileTable in EfiFileFirmwareTable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - EfiFileTableExtent) {
+        |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready {
+                view: view as = EfiFileFirmwareTable + EfiFileTableProvenance
+            },
+        |layout|::AccessOutcome::Rejected { returned, reason } -> |layout|::AccessOutcome::Rejected { returned: returned, reason: reason }
+    };
+    outcome
 }
 
 public boundary trait UefiSimpleFileSystem: |abi|::Calling<UefiProtocolPassAllCalling> {
@@ -497,8 +544,7 @@ public boundary trait UefiSimpleFileSystem: |abi|::Calling<UefiProtocolPassAllCa
         this: @EfiSimpleFileSystemTable in EfiSfsFirmwareTable & EfiSfsTableProvenance,
         root_out: @mutable u64
     ) -> u64
-        reaches |boot|::UefiBootServices
-        stack 4096 bytes;
+        reaches |boot|::UefiBootServices stack 4096 bytes;
 }
 
 public boundary trait UefiFileProtocol: |abi|::Calling<UefiProtocolPassAllCalling> {
@@ -509,30 +555,26 @@ public boundary trait UefiFileProtocol: |abi|::Calling<UefiProtocolPassAllCallin
         open_mode: u64,
         attributes: u64
     ) -> u64
-        reaches |boot|::UefiBootServices
-        stack 4096 bytes;
+        reaches |boot|::UefiBootServices stack 4096 bytes;
 
     machine close(
         this: @EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance
     ) -> u64
-        reaches |boot|::UefiBootServices
-        stack 4096 bytes;
+        reaches |boot|::UefiBootServices stack 4096 bytes;
 
     machine read_header(
         this: @EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance,
         buffer_size: @mutable u64,
         header_out: @mutable [u64; 8]
     ) -> u64
-        reaches |boot|::UefiBootServices
-        stack 4096 bytes;
+        reaches |boot|::UefiBootServices stack 4096 bytes;
 
     machine read_raw(
         this: @EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance,
         buffer_size: @mutable u64,
         buffer_addr: u64
     ) -> u64
-        reaches |boot|::UefiBootServices
-        stack 4096 bytes;
+        reaches |boot|::UefiBootServices stack 4096 bytes;
 }
 
 // --- Selected provider for SFS/File extents --------------------------------
@@ -543,26 +585,25 @@ public CathedralFileSystemExtents satisfies EfiFileSystemExtents {
         ptr: u64
     ) -> |extent|::Extent
         requires ptr != 0u64
-        ensures
-            result in |extent|::Extent::Granted,
-            embed(result.base) == embed(ptr),
-            result.length >= EFI_SFS_BYTES
+        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(ptr), result.length >= EFI_SFS_BYTES
         reaches none
-        crashes? Trap crashes? Abort
+        crashes? Trap
+        crashes? Abort
     {
         let _h: u64 = session.image_handle;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent =
-            |extent|::ExtentRootProvider::grant(|extent|::Extent {
-                base: expected_base,
-                length: EFI_SFS_BYTES,
-            });
-        match granted.base == expected_base && granted.length >= EFI_SFS_BYTES {
+        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: expected_base, length: EFI_SFS_BYTES, });
+        transition granted.base == expected_base && granted.length >= EFI_SFS_BYTES {
             true -> granted,
-            false -> bad(granted),
+            false -> bad(granted)
         }
-        machine bad(granted: |extent|::Extent) -> |extent|::Extent
-        crashes Trap ensures false {
+
+        machine bad(
+            granted: |extent|::Extent
+        ) -> |extent|::Extent
+            crashes Trap
+            ensures false
+        {
             let { base, length } = granted;
             let _b: address = base;
             let _l: u64 = length;
@@ -572,7 +613,9 @@ public CathedralFileSystemExtents satisfies EfiFileSystemExtents {
 
     machine release_sfs_extent(
         storage: |extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent
-    ) reaches none {
+    )
+        reaches none
+    {
         let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - EfiSfsTableExtent;
         let { base, length } = raw;
         let _b: address = base;
@@ -584,26 +627,25 @@ public CathedralFileSystemExtents satisfies EfiFileSystemExtents {
         ptr: u64
     ) -> |extent|::Extent
         requires ptr != 0u64
-        ensures
-            result in |extent|::Extent::Granted,
-            embed(result.base) == embed(ptr),
-            result.length >= EFI_FILE_BYTES
+        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(ptr), result.length >= EFI_FILE_BYTES
         reaches none
-        crashes? Trap crashes? Abort
+        crashes? Trap
+        crashes? Abort
     {
         let _h: u64 = session.image_handle;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent =
-            |extent|::ExtentRootProvider::grant(|extent|::Extent {
-                base: expected_base,
-                length: EFI_FILE_BYTES,
-            });
-        match granted.base == expected_base && granted.length >= EFI_FILE_BYTES {
+        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: expected_base, length: EFI_FILE_BYTES, });
+        transition granted.base == expected_base && granted.length >= EFI_FILE_BYTES {
             true -> granted,
-            false -> bad(granted),
+            false -> bad(granted)
         }
-        machine bad(granted: |extent|::Extent) -> |extent|::Extent
-        crashes Trap ensures false {
+
+        machine bad(
+            granted: |extent|::Extent
+        ) -> |extent|::Extent
+            crashes Trap
+            ensures false
+        {
             let { base, length } = granted;
             let _b: address = base;
             let _l: u64 = length;
@@ -613,7 +655,9 @@ public CathedralFileSystemExtents satisfies EfiFileSystemExtents {
 
     machine release_file_extent(
         storage: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
-    ) reaches none {
+    )
+        reaches none
+    {
         let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - EfiFileTableExtent;
         let { base, length } = raw;
         let _b: address = base;
@@ -623,7 +667,10 @@ public CathedralFileSystemExtents satisfies EfiFileSystemExtents {
 
 // --- Load optional \EFI\CATHEDRAL\BUNDLE.BIN into EfiLoaderData ------------
 
-machine empty_bundle() -> [u64; 4] reaches none {
+machine empty_bundle(
+) -> [u64; 4]
+    reaches none
+{
     [0u64, 0u64, 0u64, 0u64]
 }
 
@@ -634,14 +681,15 @@ public machine discover_esp_bundle<'s, 'b>(
     bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
     device_handle: u64
 ) -> [u64; 4]
-reaches |boot|::UefiBootServices
-invokes UefiHandleFileSystemProtocol
-invokes UefiBootServicesPages
-invokes EfiFileSystemExtents
-invokes UefiSimpleFileSystem
-invokes UefiFileProtocol
-invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
-crashes? Trap crashes? Abort
+    reaches |boot|::UefiBootServices
+    invokes UefiHandleFileSystemProtocol
+    invokes UefiBootServicesPages
+    invokes EfiFileSystemExtents
+    invokes UefiSimpleFileSystem
+    invokes UefiFileProtocol
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    crashes? Trap
+    crashes? Abort
 {
     transition device_handle != 0u64 {
         true -> locate_sfs(session, bs, device_handle),
@@ -653,14 +701,11 @@ crashes? Trap crashes? Abort
         bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
         device_handle: u64
     ) -> [u64; 4]
-    crashes? Trap crashes? Abort {
+        crashes? Trap
+        crashes? Abort
+    {
         mutable sfs_ptr: u64 = 0u64;
-        let st: u64 = UefiHandleFileSystemProtocol::handle_protocol(
-            bs,
-            device_handle,
-            @|services|::SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
-            @mutable sfs_ptr
-        );
+        let st: u64 = UefiHandleFileSystemProtocol::handle_protocol(bs, device_handle, @|services|::SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, @mutable sfs_ptr);
         transition st == |boot|::EFI_SUCCESS && sfs_ptr != 0u64 {
             true -> open_root(session, bs, sfs_ptr),
             _ -> empty_bundle()
@@ -672,10 +717,11 @@ crashes? Trap crashes? Abort
         bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
         sfs_ptr: u64
     ) -> [u64; 4]
-    requires sfs_ptr != 0u64
-    crashes? Trap crashes? Abort {
-        let sfs_ext: |extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent =
-            EfiFileSystemExtents::sfs_extent(session, sfs_ptr) as + |extent|::Extent::Granted + EfiSfsTableExtent;
+        requires sfs_ptr != 0u64
+        crashes? Trap
+        crashes? Abort
+    {
+        let sfs_ext: |extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent = EfiFileSystemExtents::sfs_extent(session, sfs_ptr) as + |extent|::Extent::Granted + EfiSfsTableExtent;
         let root_ptr: u64 = call_open_volume(@sfs_ext);
         EfiFileSystemExtents::release_sfs_extent(sfs_ext);
         transition root_ptr != 0u64 {
@@ -687,10 +733,12 @@ crashes? Trap crashes? Abort
     machine call_open_volume(
         sfs_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent
     ) -> u64 {
-        transition view_sfs_table(sfs_ext) {
+        let outcome: u64 = match view_sfs_table(sfs_ext) {
             |layout|::AccessOutcome::Ready { view } -> invoke_open_vol(view),
             |layout|::AccessOutcome::Rejected { returned, reason } -> (0u64)
-        }
+        };
+        outcome
+
         machine invoke_open_vol(
             view: @EfiSimpleFileSystemTable in EfiSfsFirmwareTable & EfiSfsTableProvenance
         ) -> u64 {
@@ -708,10 +756,11 @@ crashes? Trap crashes? Abort
         bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
         root_ptr: u64
     ) -> [u64; 4]
-    requires root_ptr != 0u64
-    crashes? Trap crashes? Abort {
-        let root_ext: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent =
-            EfiFileSystemExtents::file_extent(session, root_ptr) as + |extent|::Extent::Granted + EfiFileTableExtent;
+        requires root_ptr != 0u64
+        crashes? Trap
+        crashes? Abort
+    {
+        let root_ext: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent = EfiFileSystemExtents::file_extent(session, root_ptr) as + |extent|::Extent::Granted + EfiFileTableExtent;
         let file_ptr: u64 = open_path_and_close_root(@root_ext);
         EfiFileSystemExtents::release_file_extent(root_ext);
         transition file_ptr != 0u64 {
@@ -723,14 +772,16 @@ crashes? Trap crashes? Abort
     machine open_path_and_close_root(
         root_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
     ) -> u64 {
-        transition view_file_table(root_ext) {
+        let outcome: u64 = match view_file_table(root_ext) {
             |layout|::AccessOutcome::Ready { view } -> invoke_open(view),
             |layout|::AccessOutcome::Rejected { returned, reason } -> (0u64)
-        }
+        };
+        outcome
+
         machine invoke_open(
             root: @EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance
         ) -> u64 {
-            let path: [u16; 26] = utf16"\\EFI\\CATHEDRAL\\BUNDLE.BIN\0";
+            let path: [u16; 26] = utf16 "\\EFI\\CATHEDRAL\\BUNDLE.BIN\0";
             mutable file_ptr: u64 = 0u64;
             let st: u64 = UefiFileProtocol::open(root, @mutable file_ptr, @path, EFI_FILE_MODE_READ, 0u64);
             let _closed: u64 = UefiFileProtocol::close(root);
@@ -746,10 +797,11 @@ crashes? Trap crashes? Abort
         bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
         file_ptr: u64
     ) -> [u64; 4]
-    requires file_ptr != 0u64
-    crashes? Trap crashes? Abort {
-        let file_ext: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent =
-            EfiFileSystemExtents::file_extent(session, file_ptr) as + |extent|::Extent::Granted + EfiFileTableExtent;
+        requires file_ptr != 0u64
+        crashes? Trap
+        crashes? Abort
+    {
+        let file_ext: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent = EfiFileSystemExtents::file_extent(session, file_ptr) as + |extent|::Extent::Granted + EfiFileTableExtent;
         let result: [u64; 4] = load_from_file(bs, @file_ext);
         EfiFileSystemExtents::release_file_extent(file_ext);
         result
@@ -759,10 +811,11 @@ crashes? Trap crashes? Abort
         bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
         file_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
     ) -> [u64; 4] {
-        transition view_file_table(file_ext) {
+        let outcome: [u64; 4] = match view_file_table(file_ext) {
             |layout|::AccessOutcome::Ready { view } -> read_hdr_and_payload(bs, view),
             |layout|::AccessOutcome::Rejected { returned, reason } -> empty_bundle()
-        }
+        };
+        outcome
     }
 
     machine read_hdr_and_payload<'b>(
@@ -772,13 +825,8 @@ crashes? Trap crashes? Abort
         mutable hdr: [u64; 8];
         mutable hdr_len: u64 = 64u64;
         let st: u64 = UefiFileProtocol::read_header(file, @mutable hdr_len, @mutable hdr);
-        let magic_ok: bool = st == |boot|::EFI_SUCCESS
-            && hdr_len == 64u64
-            && hdr[0] == BUNDLE_MAGIC
-            && (hdr[1] == 1u64 || hdr[1] == 2u64)
-            && hdr[2] >= 1u64
-            && hdr[2] <= MAX_BUNDLE_PAYLOAD_BYTES
-            && hdr[3] >= 1u64;
+        let magic_ok: bool8 = st == |boot|::EFI_SUCCESS && hdr_len == 64u64 && hdr[0] == BUNDLE_MAGIC && (hdr[1] == 1u64 || hdr[1] == 2u64) && hdr[2] >= 1u64
+            && hdr[2] <= MAX_BUNDLE_PAYLOAD_BYTES && hdr[3] >= 1u64;
         transition magic_ok {
             true -> alloc_and_read(bs, file, hdr[2], hdr[3], hdr[1]),
             _ -> close_and_empty(file)
@@ -799,16 +847,11 @@ crashes? Trap crashes? Abort
         entry_count: u64,
         flags: u64
     ) -> [u64; 4]
-    requires payload_size >= 1u64 && payload_size <= MAX_BUNDLE_PAYLOAD_BYTES {
+        requires payload_size >= 1u64 && payload_size <= MAX_BUNDLE_PAYLOAD_BYTES
+    {
         let pages: u64 = (payload_size + 4095u64) / 4096u64;
         mutable alloc_base: u64 = 0u64;
-        let st: u64 = UefiBootServicesPages::allocate_pages(
-            bs,
-            EFI_ALLOCATE_ANY_PAGES,
-            EFI_LOADER_DATA,
-            pages,
-            @mutable alloc_base
-        );
+        let st: u64 = UefiBootServicesPages::allocate_pages(bs, EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages, @mutable alloc_base);
         transition st == |boot|::EFI_SUCCESS && alloc_base != 0u64 && alloc_base <= 0x000FFFFFFFFFF000u64 - MAX_BUNDLE_PAYLOAD_BYTES {
             true -> read_loop(bs, file, alloc_base, pages, payload_size, entry_count, flags, 0u64, 0u64),
             _ -> close_and_empty(file)
@@ -826,16 +869,18 @@ crashes? Trap crashes? Abort
         done: u64,
         iter: u64
     ) -> [u64; 4]
-    requires payload_size <= MAX_BUNDLE_PAYLOAD_BYTES
-        && alloc_base <= 0x000FFFFFFFFFF000u64 - MAX_BUNDLE_PAYLOAD_BYTES
-        && done <= payload_size
-        && iter <= MAX_READ_CHUNKS
-    terminates by iter -> |nat|::Nat::IncreasingTo(MAX_READ_CHUNKS) {
-        transition {
+        requires payload_size <= MAX_BUNDLE_PAYLOAD_BYTES
+            && alloc_base <= 0x000FFFFFFFFFF000u64 - MAX_BUNDLE_PAYLOAD_BYTES
+            && done <= payload_size
+            && iter <= MAX_READ_CHUNKS
+        terminates by iter -> |nat|::Nat::IncreasingTo(MAX_READ_CHUNKS)
+    {
+        let outcome: [u64; 4] = match {
             done == payload_size -> finish_ok(file, alloc_base, payload_size, entry_count, flags),
             iter < MAX_READ_CHUNKS -> read_chunk(bs, file, alloc_base, pages, payload_size, entry_count, flags, done, iter),
             _ -> fail_free(bs, file, alloc_base, pages)
-        }
+        };
+        outcome
     }
 
     machine read_chunk<'b>(
@@ -849,11 +894,12 @@ crashes? Trap crashes? Abort
         done: u64,
         iter: u64
     ) -> [u64; 4]
-    requires payload_size <= MAX_BUNDLE_PAYLOAD_BYTES
-        && alloc_base <= 0x000FFFFFFFFFF000u64 - MAX_BUNDLE_PAYLOAD_BYTES
-        && done < payload_size
-        && iter < MAX_READ_CHUNKS
-    terminates by iter -> |nat|::Nat::IncreasingTo(MAX_READ_CHUNKS) {
+        requires payload_size <= MAX_BUNDLE_PAYLOAD_BYTES
+            && alloc_base <= 0x000FFFFFFFFFF000u64 - MAX_BUNDLE_PAYLOAD_BYTES
+            && done < payload_size
+            && iter < MAX_READ_CHUNKS
+        terminates by iter -> |nat|::Nat::IncreasingTo(MAX_READ_CHUNKS)
+    {
         let remaining: u64 = payload_size - done;
         mutable chunk: u64 = remaining;
         let st: u64 = UefiFileProtocol::read_raw(file, @mutable chunk, alloc_base + done);

@@ -1,6 +1,8 @@
 // Mediated EDU accesses share one supervisor mapping. The view describes
 // exactly five registers. Its last byte precedes the DMA register group.
 use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/memory/c_layout.omg;
@@ -34,9 +36,10 @@ Policy satisfies |layout|::AccessPolicy {
         plan
     }
 }
+
 machine field(
-    readable: bool,
-    writable: bool
+    readable: bool8,
+    writable: bool8
 ) -> |layout|::FieldAccess {
     |layout|::FieldAccess::External {
         read: match readable {
@@ -50,8 +53,8 @@ machine field(
 
 public data Role {}
 public Profile satisfies |layout|::ResourceProfileSupply<Role> {
-    machine profile(
-        storage: @|extent|::Extent in |extent|::Extent::Granted
+    machine profile<const Mode: |region|::Access>(
+        storage: @|backing|::BackedRange<Mode>
     ) -> |layout|::ResourceProfile
         reaches none
     {
@@ -70,10 +73,11 @@ public Profile satisfies |layout|::ResourceProfileSupply<Role> {
         }
     }
 }
+
 machine region(
     offset: u64,
-    readable: bool,
-    writable: bool
+    readable: bool8,
+    writable: bool8
 ) -> |layout|::ResourceRegion {
     mutable rules: [|layout|::TransferRule; 16];
     rules[0] = |layout|::TransferRule { width_bits: 32, alignment_bytes: 4 };
@@ -107,7 +111,7 @@ public machine read(
 ) -> Read
     reaches none
 {
-    transition {
+    let outcome: Read = match {
         width != 4 -> Read::Unavailable,
         offset == |edu|::IDENTIFICATION -> Read::Value {
                 bits: |layout|::read::<|layout|::Accessor<u32>, u32>(@view.identification)
@@ -119,17 +123,19 @@ public machine read(
                 bits: |layout|::read::<|layout|::Accessor<u32>, u32>(@view.status)
             },
         _ -> Read::Unavailable
-    }
+    };
+    outcome
 }
+
 public machine write(
     view: @mutable |c_layout|::CLayout<Registers> in Mediated,
     offset: u64,
     width: u64,
     bits: u32
-) -> bool
+) -> bool8
     reaches none
 {
-    transition {
+    let outcome: bool8 = match {
         width != 4 -> false,
         offset == |edu|::LIVENESS -> {
             |layout|::write::<|layout|::Accessor<u32>, u32>(@mutable view.liveness, bits);
@@ -144,8 +150,10 @@ public machine write(
             true
         },
         _ -> false
-    }
+    };
+    outcome
 }
+
 public machine open<'a>(
     storage: @'a mutable |extent|::Extent in |extent|::Extent::Granted
 ) -> |layout|::AccessOutcome<@'a mutable |c_layout|::CLayout<Registers> in Mediated, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure>

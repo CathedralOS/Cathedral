@@ -3,7 +3,7 @@
 use {omega}/language/core/math/nat.omg;
 use {cathedral_core_scheduler}/scheduler.omg as sched;
 use {cathedral_kernel_memory}/allocator.omg as alloc;
-use {cathedral_arch}/events.omg as events;
+use {cathedral_arch}/events.omg;
 use {cathedral_arch}/isa/x86_64/stacks.omg as arch_stacks;
 use {cathedral_arch}/isa/x86_64/context.omg as ctx;
 
@@ -15,7 +15,7 @@ public const UNBOUNDED_LIMIT: u64 = 0xffffffffffffffffu64;
 
 public data Config [copy] {
     task_limit: u64;
-    preempt: bool;
+    preempt: bool8;
     // Bounds simultaneous stack backing plus paging-structure frames.
     frame_limit: u64;
 }
@@ -56,7 +56,7 @@ public data ConfigOutcome [copy] {
 }
 
 public data TaskSlot [copy] {
-    occupied: bool;
+    occupied: bool8;
     entry: u64;
     context: |ctx|::Context;
     reply: SpawnReply;
@@ -83,25 +83,34 @@ public data KernelTaskSession {
     heap_live: u64;
 }
 
-public machine config_default() -> Config reaches none {
+public machine config_default(
+) -> Config
+    reaches none
+{
     Config {
         task_limit: DEFAULT_TASK_LIMIT,
         preempt: true,
-        frame_limit: UNBOUNDED_LIMIT,
+        frame_limit: UNBOUNDED_LIMIT
     }
 }
 
-public machine run_stats_zero() -> RunStats reaches none {
+public machine run_stats_zero(
+) -> RunStats
+    reaches none
+{
     let preemptions: [u64; 32];
     RunStats {
         switches: 0u64,
         preemptions: preemptions,
         spawned: 0u64,
-        exits: 0u64,
+        exits: 0u64
     }
 }
 
-public machine task_slot_empty() -> TaskSlot reaches none {
+public machine task_slot_empty(
+) -> TaskSlot
+    reaches none
+{
     let stack_frames: [u64; 16];
     let table_frames: [u64; 3];
     TaskSlot {
@@ -113,17 +122,23 @@ public machine task_slot_empty() -> TaskSlot reaches none {
         stack_frames: stack_frames,
         stack_frame_count: 0u64,
         table_frames: table_frames,
-        table_frame_count: 0u64,
+        table_frame_count: 0u64
     }
 }
 
 // Validate session capacity before preparing state, matching kernel_tasks.rs::run.
-public machine session_validate_config(config: Config, initial_count: u64) -> ConfigOutcome reaches none {
-    transition {
+public machine session_validate_config(
+    config: Config,
+    initial_count: u64
+) -> ConfigOutcome
+    reaches none
+{
+    let outcome: ConfigOutcome = match {
         config.task_limit == 0u64 || config.task_limit > MAX_KERNEL_TASK_SLOTS -> (ConfigOutcome::Err { err: SpawnError::InvalidLimit }),
         initial_count > config.task_limit -> (ConfigOutcome::Err { err: SpawnError::TaskLimit }),
         _ -> (ConfigOutcome::Ok)
-    }
+    };
+    outcome
 }
 
 public machine session_init(
@@ -134,11 +149,14 @@ public machine session_init(
     kernel_data: u16,
     trampoline: u64,
     heap_limit: u64
-) -> ConfigOutcome reaches none {
+) -> ConfigOutcome
+    reaches none
+{
     transition config.task_limit == 0u64 || config.task_limit > MAX_KERNEL_TASK_SLOTS {
         true -> (ConfigOutcome::Err { err: SpawnError::InvalidLimit }),
         _ -> build(s, frames, config, kernel_code, kernel_data, trampoline, heap_limit)
     }
+
     machine build(
         s: @mutable KernelTaskSession,
         frames: @|alloc|::FrameAllocator,
@@ -148,8 +166,9 @@ public machine session_init(
         trampoline: u64,
         heap_limit: u64
     ) -> ConfigOutcome
-    requires config.task_limit >= 1u64 && config.task_limit <= MAX_KERNEL_TASK_SLOTS
-    reaches none {
+        requires config.task_limit >= 1u64 && config.task_limit <= MAX_KERNEL_TASK_SLOTS
+        reaches none
+    {
         s.scheduler = |sched|::scheduler_new(config.task_limit);
         clear_slots(s, 0u64);
         s.pending = Request::Schedule { event: |sched|::Event::Yield };
@@ -165,21 +184,35 @@ public machine session_init(
         s.heap_live = 0u64;
         ConfigOutcome::Ok
     }
-    machine clear_slots(s: @mutable KernelTaskSession, i: u64)
-    requires i <= MAX_KERNEL_TASK_SLOTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_KERNEL_TASK_SLOTS) {
+
+    machine clear_slots(
+        s: @mutable KernelTaskSession,
+        i: u64
+    )
+        requires i <= MAX_KERNEL_TASK_SLOTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_KERNEL_TASK_SLOTS)
+    {
         transition i < MAX_KERNEL_TASK_SLOTS {
             true -> clear_one(s, i),
             _ -> done()
         }
     }
-    machine clear_one(s: @mutable KernelTaskSession, i: u64)
-    requires i < MAX_KERNEL_TASK_SLOTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_KERNEL_TASK_SLOTS) {
+
+    machine clear_one(
+        s: @mutable KernelTaskSession,
+        i: u64
+    )
+        requires i < MAX_KERNEL_TASK_SLOTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_KERNEL_TASK_SLOTS)
+    {
         s.tasks[i] = task_slot_empty();
         clear_slots(s, i + 1u64)
     }
-    machine done() reaches none {}
+
+    machine done()
+        reaches none
+    {
+    }
 }

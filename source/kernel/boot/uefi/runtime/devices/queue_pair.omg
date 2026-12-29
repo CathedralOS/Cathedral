@@ -31,7 +31,7 @@ machine port(
 }
 
 public machine present(
-) -> bool
+) -> bool8
     reaches |assembly|::PortIo
 {
     port() != 0
@@ -41,7 +41,7 @@ public machine reset()
     reaches |assembly|::PortIo
 {
     let p: u16 = port();
-    transition {
+    match {
         p == 0 || p > 0xffe0 -> {},
         _ -> {
             |hw|::port_out8(p + 18, 0);
@@ -49,7 +49,7 @@ public machine reset()
             let command: u16 = |pci|::read16(0, SLOT, 0, 4);
             |pci|::write16(0, SLOT, 0, 4, command & 0xfffb);
         }
-    }
+    };
 }
 
 machine done(
@@ -57,6 +57,7 @@ machine done(
 ) -> |hw|::RegReadResult {
     |hw|::RegReadResult::Ok { value: n }
 }
+
 machine denied(
 ) -> |hw|::RegReadResult {
     |hw|::RegReadResult::Err { code: |abi|::DENIED }
@@ -71,12 +72,13 @@ public machine read(
     reaches |assembly|::PortIo
 {
     let p: u16 = port();
-    transition {
+    let outcome: |hw|::RegReadResult = match {
         p == 0 || p > 0xffe0 || frame >= 16368 -> denied(),
         |hw|::port_in8(p + 18) != 7 -> denied(),
         off >= 4 && off < 10 -> done(|hw|::port_in8(p + 16 + (off as u16)) as u64),
         _ -> inspect(pool, (frame + 1) * 4096, off)
-    }
+    };
+    outcome
 }
 
 machine inspect(
@@ -93,25 +95,27 @@ machine inspect(
     let used: u64 = |ring|::used(rx);
     let send: u64 = |ring|::available(tx);
     let completed: u64 = |ring|::used(tx);
-    transition |ring|::supported(rx) && |ring|::supported(tx) && avail <= 16384 && used <= 20480 && send <= 16384 && completed <= 20480 {
+    let outcome: |hw|::RegReadResult = match |ring|::supported(rx) && |ring|::supported(tx) && avail <= 16384 && used <= 20480 && send <= 16384
+            && completed <= 20480 {
         false -> denied(),
         true -> {
             let sequence: u16 = word(pool, base + used + 2);
-            let ready: bool = sequence == word(pool, base + avail + 2);
+            let ready: bool8 = sequence == word(pool, base + avail + 2);
             let index: u64 = |ring|::previous(rx, sequence);
-            transition index <= 1023 {
+            match index <= 1023 {
                 false -> denied(),
                 true -> result(pool, base, off, ready, base + used + 4 + index * 8, base + TX + completed + 2, base + TX + send + 2)
             }
         }
-    }
+    };
+    outcome
 }
 
 machine result(
     pool: @[u8],
     base: u64,
     off: u64,
-    ready: bool,
+    ready: bool8,
     used: u64,
     completed: u64,
     send: u64
@@ -120,7 +124,7 @@ machine result(
 {
     load_fence();
     let size: u64 = word(pool, used + 4) as u64;
-    transition {
+    let outcome: |hw|::RegReadResult = match {
         off == 3 ->
             done(
                 match word(pool, completed) == word(pool, send) {
@@ -134,7 +138,8 @@ machine result(
         off == 2 -> done(size >> 8),
         off >= 16 && off < 2064 && off - 16 < size -> done(pool[base + BUFFER + off - 16] as u64),
         _ -> denied()
-    }
+    };
+    outcome
 }
 
 public machine write(
@@ -148,12 +153,13 @@ public machine write(
     reaches |assembly|::PortIo
 {
     let p: u16 = port();
-    transition {
+    let outcome: |hw|::RegReadResult = match {
         p == 0 || p > 0xffe0 || frame >= 16368 || physical > 0xfc000000 || (physical & 4095) != 0 -> denied(),
         off == 0 && val == 1 -> start(pool, physical, (frame + 1) * 4096, p),
         |hw|::port_in8(p + 18) != 7 -> denied(),
         _ -> stage(pool, (frame + 1) * 4096, p, off, val)
-    }
+    };
+    outcome
 }
 
 machine start(
@@ -168,7 +174,7 @@ machine start(
     let command: u16 = |pci|::read16(0, SLOT, 0, 4);
     |pci|::write16(0, SLOT, 0, 4, (command | 0x401) & 0xfffb);
     |hw|::port_out8(p + 18, 0);
-    transition {
+    let outcome: |hw|::RegReadResult = match {
         |hw|::port_in8(p + 18) != 0 -> denied(),
         _ -> {
             clear(pool, base, 0);
@@ -176,7 +182,7 @@ machine start(
             |hw|::port_out8(p + 18, 3);
             let features: u32 = |hw|::port_in32(p);
             |hw|::port_out32(p + 4, features & 32);
-            transition {
+            match {
                 (features & 32) == 0 || !configure(pool, physical, base, p, 0) || !configure(pool, physical, base + TX, p, 1) -> {
                     reset();
                     denied()
@@ -189,7 +195,8 @@ machine start(
                 }
             }
         }
-    }
+    };
+    outcome
 }
 
 machine clear(
@@ -200,13 +207,13 @@ machine clear(
     requires pool.length == |ram|::RAM_POOL_BYTES && base <= LAST
     terminates by (i, 65536u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    match {
         i >= 65536 -> {},
         _ -> {
             pool[base + i] = 0;
             clear(pool, base, i + 1)
         }
-    }
+    };
 }
 
 machine configure(
@@ -215,14 +222,14 @@ machine configure(
     q: u64,
     p: u16,
     index: u16
-) -> bool
+) -> bool8
     requires pool.length == |ram|::RAM_POOL_BYTES && physical <= 0xfc000000 && q <= LAST + TX && p <= 0xffe0
     reaches |assembly|::PortIo
 {
     |hw|::port_out16(p + 14, index);
     let count: u16 = |hw|::port_in16(p + 12);
     let avail: u64 = |ring|::available(count);
-    transition {
+    let outcome: bool8 = match {
         !|ring|::supported(count) || avail > 16384 || |hw|::port_in32(p + 8) != 0 -> false,
         _ -> {
             let address_bytes: u64 = physical + q + BUFFER;
@@ -243,7 +250,8 @@ machine configure(
             |hw|::port_out32(p + 8, ((physical + q) >> 12) as u32);
             true
         }
-    }
+    };
+    outcome
 }
 
 machine stage(
@@ -265,7 +273,7 @@ machine stage(
     let used: u64 = |ring|::used(rx);
     let send: u64 = |ring|::available(tx);
     let completed: u64 = |ring|::used(tx);
-    transition {
+    let outcome: |hw|::RegReadResult = match {
         !|ring|::supported(rx) || !|ring|::supported(tx) || avail > 16384 || used > 20480 || send > 16384 || completed > 20480 -> denied(),
         off == 0 && val == 2 && word(pool, base + used + 2) == word(pool, base + avail + 2) -> {
             offer(pool, base, p, 0);
@@ -285,7 +293,8 @@ machine stage(
             done(0)
         },
         _ -> denied()
-    }
+    };
+    outcome
 }
 
 asm machine fence()
@@ -307,10 +316,10 @@ machine offer(
     // All available entries are descriptor zero. Reuse only after completion.
     let count: u16 = word(pool, q + |ring|::COUNT);
     let avail: u64 = |ring|::available(count);
-    transition |ring|::supported(count) && avail <= 16384 {
+    match |ring|::supported(count) && avail <= 16384 {
         true -> publish(pool, q + avail + 2, p, index),
         false -> {}
-    }
+    };
 }
 
 machine publish(
@@ -337,6 +346,7 @@ machine word(
 {
     (pool[at] as u16) | ((pool[at + 1] as u16) << 8)
 }
+
 machine put(
     pool: @mutable [u8],
     at: u64,

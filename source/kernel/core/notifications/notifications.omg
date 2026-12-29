@@ -16,6 +16,7 @@ public machine notifications_create(
         true -> alloc_slots(n, task),
         _ -> (|table|::CreateOutcome::Err { code: |user|::INVALID_ARGUMENT })
     }
+
     machine alloc_slots(
         n: @mutable |table|::Notifications,
         task: u64
@@ -23,11 +24,13 @@ public machine notifications_create(
         requires task < |table|::MAX_TASKS
         reaches none
     {
-        transition |table|::vacant_three(n, task) {
+        let outcome: |table|::CreateOutcome = match |table|::vacant_three(n, task) {
             |table|::VacantThreeOutcome::Err { code } -> (|table|::CreateOutcome::Err { code: code }),
             |table|::VacantThreeOutcome::Ok { s0, s1, s2 } -> alloc_obj(n, task, s0, s1, s2, 0u64)
-        }
+        };
+        outcome
     }
+
     machine alloc_obj(
         n: @mutable |table|::Notifications,
         task: u64,
@@ -45,6 +48,7 @@ public machine notifications_create(
             _ -> (|table|::CreateOutcome::Err { code: |user|::NO_MEMORY })
         }
     }
+
     machine check_obj(
         n: @mutable |table|::Notifications,
         task: u64,
@@ -62,6 +66,7 @@ public machine notifications_create(
             _ -> alloc_obj(n, task, s0, s1, s2, i + 1u64)
         }
     }
+
     machine mint_three(
         n: @mutable |table|::Notifications,
         task: u64,
@@ -74,11 +79,13 @@ public machine notifications_create(
         reaches none
     {
         mutable staged: |names|::Names = |names|::Names { next: n.names.next };
-        transition |names|::names_mint(@mutable staged, task) {
+        let outcome: |table|::CreateOutcome = match |names|::names_mint(@mutable staged, task) {
             |names|::MintOutcome::Err { code } -> (|table|::CreateOutcome::Err { code: code }),
             |names|::MintOutcome::Ok { name } -> mint_second(n, @mutable staged, task, s0, s1, s2, obj_idx, name)
-        }
+        };
+        outcome
     }
+
     machine mint_second(
         n: @mutable |table|::Notifications,
         staged: @mutable |names|::Names,
@@ -92,11 +99,13 @@ public machine notifications_create(
         requires task < |table|::MAX_TASKS && obj_idx < |table|::MAX_OBJECTS
         reaches none
     {
-        transition |names|::names_mint(staged, task) {
+        let outcome: |table|::CreateOutcome = match |names|::names_mint(staged, task) {
             |names|::MintOutcome::Err { code } -> (|table|::CreateOutcome::Err { code: code }),
             |names|::MintOutcome::Ok { name } -> mint_third(n, staged, task, s0, s1, s2, obj_idx, w_name, name)
-        }
+        };
+        outcome
     }
+
     machine mint_third(
         n: @mutable |table|::Notifications,
         staged: @mutable |names|::Names,
@@ -111,11 +120,13 @@ public machine notifications_create(
         requires task < |table|::MAX_TASKS && obj_idx < |table|::MAX_OBJECTS
         reaches none
     {
-        transition |names|::names_mint(staged, task) {
+        let outcome: |table|::CreateOutcome = match |names|::names_mint(staged, task) {
             |names|::MintOutcome::Err { code } -> (|table|::CreateOutcome::Err { code: code }),
             |names|::MintOutcome::Ok { name } -> check_slots(n, staged, task, s0, s1, s2, obj_idx, w_name, s_name, name)
-        }
+        };
+        outcome
     }
+
     machine check_slots(
         n: @mutable |table|::Notifications,
         staged: @|names|::Names,
@@ -131,12 +142,14 @@ public machine notifications_create(
         requires task < |table|::MAX_TASKS && obj_idx < |table|::MAX_OBJECTS
         reaches none
     {
-        transition {
+        let outcome: |table|::CreateOutcome = match {
             s0 < |table|::NOTIFY_HANDLES && s1 < |table|::NOTIFY_HANDLES && s2 < |table|::NOTIFY_HANDLES ->
                 commit(n, staged, task, s0, s1, s2, obj_idx, w_name, s_name, c_name),
             _ -> (|table|::CreateOutcome::Err { code: |user|::NO_MEMORY })
-        }
+        };
+        outcome
     }
+
     machine commit(
         n: @mutable |table|::Notifications,
         staged: @|names|::Names,
@@ -197,18 +210,20 @@ public machine notifications_signal(
     n: @mutable |table|::Notifications,
     task: u64,
     handle: u64,
-    all: bool
+    all: bool8
 ) -> |table|::StatusOutcome
     reaches none
 {
-    transition |table|::check_right(n, task, handle, |table|::Right::Signal) {
+    let outcome: |table|::StatusOutcome = match |table|::check_right(n, task, handle, |table|::Right::Signal) {
         |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
         |table|::LookupOutcome::Ok { slot, grant } -> do_sig(n, grant.object, all)
-    }
+    };
+    outcome
+
     machine do_sig(
         n: @mutable |table|::Notifications,
         obj_idx: u64,
-        all: bool
+        all: bool8
     ) -> |table|::StatusOutcome
         reaches none
     {
@@ -222,34 +237,38 @@ machine register_wait(
     task: u64,
     grant_slot: u64,
     obj_idx: u64,
-    has_deadline: bool,
+    has_deadline: bool8,
     deadline: u64,
     now: u64
 ) -> |table|::WaitOutcome
     reaches none
 {
-    transition {
+    let dispatch_result: |table|::WaitOutcome = match {
         task < |table|::MAX_TASKS && obj_idx < |table|::MAX_OBJECTS -> do_reg(n, task, grant_slot, obj_idx, has_deadline, deadline, now),
         _ -> (|table|::WaitOutcome::Err { code: |user|::BAD_HANDLE })
-    }
+    };
+    dispatch_result
+
     machine do_reg(
         n: @mutable |table|::Notifications,
         task: u64,
         grant_slot: u64,
         obj_idx: u64,
-        has_deadline: bool,
+        has_deadline: bool8,
         deadline: u64,
         now: u64
     ) -> |table|::WaitOutcome
         requires task < |table|::MAX_TASKS && obj_idx < |table|::MAX_OBJECTS
         reaches none
     {
-        transition {
+        let dispatch_result: |table|::WaitOutcome = match {
             n.objects[obj_idx].pending -> consume_pending(n, obj_idx),
             |table|::expired(now, has_deadline, deadline) -> (|table|::WaitOutcome::Immediate { outcome: |user|::NOTIFY_TIMED_OUT }),
             _ -> park_waiter(n, task, grant_slot, obj_idx, has_deadline, deadline)
-        }
+        };
+        dispatch_result
     }
+
     machine consume_pending(
         n: @mutable |table|::Notifications,
         obj_idx: u64
@@ -260,12 +279,13 @@ machine register_wait(
         n.objects[obj_idx].pending = false;
         |table|::WaitOutcome::Immediate { outcome: |user|::NOTIFY_SIGNALED }
     }
+
     machine park_waiter(
         n: @mutable |table|::Notifications,
         task: u64,
         grant_slot: u64,
         obj_idx: u64,
-        has_deadline: bool,
+        has_deadline: bool8,
         deadline: u64
     ) -> |table|::WaitOutcome
         requires task < |table|::MAX_TASKS && obj_idx < |table|::MAX_OBJECTS
@@ -290,7 +310,7 @@ public machine notifications_wait(
     n: @mutable |table|::Notifications,
     task: u64,
     handle: u64,
-    has_deadline: bool,
+    has_deadline: bool8,
     deadline: u64,
     now: u64
 ) -> |table|::WaitOutcome
@@ -300,11 +320,12 @@ public machine notifications_wait(
         true -> check_busy(n, task, handle, has_deadline, deadline, now),
         _ -> (|table|::WaitOutcome::Err { code: |user|::BAD_HANDLE })
     }
+
     machine check_busy(
         n: @mutable |table|::Notifications,
         task: u64,
         handle: u64,
-        has_deadline: bool,
+        has_deadline: bool8,
         deadline: u64,
         now: u64
     ) -> |table|::WaitOutcome
@@ -316,21 +337,23 @@ public machine notifications_wait(
             _ -> check_handle(n, task, handle, has_deadline, deadline, now)
         }
     }
+
     machine check_handle(
         n: @mutable |table|::Notifications,
         task: u64,
         handle: u64,
-        has_deadline: bool,
+        has_deadline: bool8,
         deadline: u64,
         now: u64
     ) -> |table|::WaitOutcome
         requires task < |table|::MAX_TASKS
         reaches none
     {
-        transition |table|::check_right(n, task, handle, |table|::Right::Wait) {
+        let outcome: |table|::WaitOutcome = match |table|::check_right(n, task, handle, |table|::Right::Wait) {
             |table|::LookupOutcome::Err { code } -> (|table|::WaitOutcome::Err { code: code }),
             |table|::LookupOutcome::Ok { slot, grant } -> register_wait(n, task, slot, grant.object, has_deadline, deadline, now)
-        }
+        };
+        outcome
     }
 }
 
@@ -341,7 +364,7 @@ public machine notifications_signal_and_wait(
     task: u64,
     signal_handle: u64,
     wait_handle: u64,
-    has_deadline: bool,
+    has_deadline: bool8,
     deadline: u64,
     now: u64
 ) -> |table|::WaitOutcome
@@ -351,12 +374,13 @@ public machine notifications_signal_and_wait(
         true -> check_busy(n, task, signal_handle, wait_handle, has_deadline, deadline, now),
         _ -> (|table|::WaitOutcome::Err { code: |user|::BAD_HANDLE })
     }
+
     machine check_busy(
         n: @mutable |table|::Notifications,
         task: u64,
         signal_handle: u64,
         wait_handle: u64,
-        has_deadline: bool,
+        has_deadline: bool8,
         deadline: u64,
         now: u64
     ) -> |table|::WaitOutcome
@@ -368,47 +392,52 @@ public machine notifications_signal_and_wait(
             _ -> check_sig(n, task, signal_handle, wait_handle, has_deadline, deadline, now)
         }
     }
+
     machine check_sig(
         n: @mutable |table|::Notifications,
         task: u64,
         signal_handle: u64,
         wait_handle: u64,
-        has_deadline: bool,
+        has_deadline: bool8,
         deadline: u64,
         now: u64
     ) -> |table|::WaitOutcome
         requires task < |table|::MAX_TASKS
         reaches none
     {
-        transition |table|::check_right(n, task, signal_handle, |table|::Right::Signal) {
+        let outcome: |table|::WaitOutcome = match |table|::check_right(n, task, signal_handle, |table|::Right::Signal) {
             |table|::LookupOutcome::Err { code } -> (|table|::WaitOutcome::Err { code: code }),
             |table|::LookupOutcome::Ok { slot, grant } -> check_wait(n, task, grant.object, wait_handle, has_deadline, deadline, now)
-        }
+        };
+        outcome
     }
+
     machine check_wait(
         n: @mutable |table|::Notifications,
         task: u64,
         peer_obj: u64,
         wait_handle: u64,
-        has_deadline: bool,
+        has_deadline: bool8,
         deadline: u64,
         now: u64
     ) -> |table|::WaitOutcome
         requires task < |table|::MAX_TASKS
         reaches none
     {
-        transition |table|::check_right(n, task, wait_handle, |table|::Right::Wait) {
+        let outcome: |table|::WaitOutcome = match |table|::check_right(n, task, wait_handle, |table|::Right::Wait) {
             |table|::LookupOutcome::Err { code } -> (|table|::WaitOutcome::Err { code: code }),
             |table|::LookupOutcome::Ok { slot, grant } -> commit_both(n, task, peer_obj, slot, grant.object, has_deadline, deadline, now)
-        }
+        };
+        outcome
     }
+
     machine commit_both(
         n: @mutable |table|::Notifications,
         task: u64,
         peer_obj: u64,
         wait_slot: u64,
         own_obj: u64,
-        has_deadline: bool,
+        has_deadline: bool8,
         deadline: u64,
         now: u64
     ) -> |table|::WaitOutcome
@@ -440,6 +469,7 @@ public machine notifications_wait_deadline(
         true -> read_dl(n, task),
         _ -> (|table|::DeadlineOutcome::None)
     }
+
     machine read_dl(
         n: @|table|::Notifications,
         task: u64
@@ -466,6 +496,7 @@ public machine notifications_complete(
         true -> check_wait(n, task, now),
         _ -> (|table|::CompleteOutcome::None)
     }
+
     machine check_wait(
         n: @mutable |table|::Notifications,
         task: u64,
@@ -475,13 +506,15 @@ public machine notifications_complete(
         reaches none
     {
         let wait_state: |table|::Wait = n.waits[task];
-        transition {
+        let outcome: |table|::CompleteOutcome = match {
             !wait_state.active -> (|table|::CompleteOutcome::None),
             wait_state.has_result -> finish(n, task, wait_state.object, wait_state.result),
             |table|::expired(now, wait_state.has_deadline, wait_state.deadline) -> finish(n, task, wait_state.object, |user|::NOTIFY_TIMED_OUT),
             _ -> (|table|::CompleteOutcome::None)
-        }
+        };
+        outcome
     }
+
     machine finish(
         n: @mutable |table|::Notifications,
         task: u64,
@@ -496,6 +529,7 @@ public machine notifications_complete(
         |table|::unref_object(n, obj_idx);
         |table|::CompleteOutcome::Some { outcome: outcome }
     }
+
     machine clear_bit(
         n: @mutable |table|::Notifications,
         task: u64,
@@ -509,6 +543,7 @@ public machine notifications_complete(
             _ -> done()
         }
     }
+
     machine write_mask(
         n: @mutable |table|::Notifications,
         task: u64,
@@ -519,6 +554,7 @@ public machine notifications_complete(
     {
         n.objects[obj_idx].waiters = n.objects[obj_idx].waiters & |table|::bit_not_u32(|table|::task_bit(task));
     }
+
     machine done()
         reaches none
     {

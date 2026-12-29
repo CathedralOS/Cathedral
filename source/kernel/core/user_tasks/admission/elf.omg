@@ -15,7 +15,8 @@ machine u16_at(
     off: u64
 ) -> u16
     requires bytes.length <= 4096u64 && off <= 4094u64 && off + 2u64 <= bytes.length
-    reaches none {
+    reaches none
+{
     let b0: u16 = bytes[off] as u16;
     let b1: u16 = bytes[off + 1u64] as u16;
     b0 | (b1 << 8u16)
@@ -26,7 +27,8 @@ machine u32_at(
     off: u64
 ) -> u32
     requires bytes.length <= 4096u64 && off <= 4092u64 && off + 4u64 <= bytes.length
-    reaches none {
+    reaches none
+{
     let b0: u32 = bytes[off] as u32;
     let b1: u32 = bytes[off + 1u64] as u32;
     let b2: u32 = bytes[off + 2u64] as u32;
@@ -39,7 +41,8 @@ machine u64_at(
     off: u64
 ) -> u64
     requires bytes.length <= 4096u64 && off <= 4088u64 && off + 8u64 <= bytes.length
-    reaches none {
+    reaches none
+{
     let lo: u64 = u32_at(bytes, off) as u64;
     let hi: u64 = u32_at(bytes, off + 4u64) as u64;
     lo | (hi << 32u64)
@@ -49,7 +52,8 @@ public machine elf_parse(
     bytes: @[u8],
     machine_id: u16
 ) -> |geometry|::ImageOutcome
-    reaches none {
+    reaches none
+{
     let pref_len: u64 = min_page(bytes.length);
     elf_parse_with(@bytes[0..pref_len], bytes.length, machine_id)
 
@@ -57,7 +61,8 @@ public machine elf_parse(
         n: u64
     ) -> u64
         ensures result <= n && result <= |geometry|::PAGE
-        reaches none {
+        reaches none
+    {
         transition n <= |geometry|::PAGE {
             true -> (n),
             _ -> (|geometry|::PAGE)
@@ -70,12 +75,14 @@ public machine elf_parse_with(
     file_len: u64,
     machine_id: u16
 ) -> |geometry|::ImageOutcome
-    reaches none {
-    transition {
+    reaches none
+{
+    let outcome: |geometry|::ImageOutcome = match {
         file_len < 64u64 || file_len > |geometry|::MAX_FILE -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Bounds }),
         first_page.length < 64u64 || first_page.length > |geometry|::PAGE -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Header }),
         _ -> check_header(first_page, file_len, machine_id)
-    }
+    };
+    outcome
 
     machine check_header(
         bytes: @[u8],
@@ -83,7 +90,8 @@ public machine elf_parse_with(
         machine_id: u16
     ) -> |geometry|::ImageOutcome
         requires bytes.length >= 64u64 && bytes.length <= |geometry|::PAGE && file_len >= 64u64 && file_len <= |geometry|::MAX_FILE
-        reaches none {
+        reaches none
+    {
         let magic_ok: bool8 = bytes[0] == 0x7fu8 && bytes[1] == 0x45u8 && bytes[2] == 0x4cu8 && bytes[3] == 0x46u8 && bytes[4] == 2u8 && bytes[5] == 1u8
             && bytes[6] == 1u8;
         let pad_zero: bool8 = bytes[7] == 0u8 && bytes[8] == 0u8 && bytes[9] == 0u8 && bytes[10] == 0u8 && bytes[11] == 0u8 && bytes[12] == 0u8
@@ -92,11 +100,12 @@ public machine elf_parse_with(
             && u16_at(bytes, 52u64) == 64u16 && u16_at(bytes, 54u64) == 56u16;
         let ph_count: u64 = u16_at(bytes, 56u64) as u64;
         let ph_off: u64 = u64_at(bytes, 32u64);
-        transition {
+        let outcome: |geometry|::ImageOutcome = match {
             magic_ok && pad_zero && fields_ok && ph_count >= 1u64 && ph_count <= MAX_PHDRS && ph_off >= 64u64 ->
                 check_ph_bounds(bytes, file_len, u64_at(bytes, 24u64), ph_off, ph_count),
             _ -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Header })
-        }
+        };
+        outcome
     }
 
     machine check_ph_bounds(
@@ -112,12 +121,14 @@ public machine elf_parse_with(
             && file_len <= |geometry|::MAX_FILE
             && ph_count >= 1u64
             && ph_count <= MAX_PHDRS
-        reaches none {
+        reaches none
+    {
         let total_ph: u64 = ph_count * 56u64;
-        transition {
+        let outcome: |geometry|::ImageOutcome = match {
             ph_off <= bytes.length && total_ph <= bytes.length - ph_off -> parse_phdrs(bytes, file_len, entry, ph_off, ph_count),
             _ -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Header })
-        }
+        };
+        outcome
     }
 
     machine parse_phdrs(
@@ -128,7 +139,8 @@ public machine elf_parse_with(
         ph_count: u64
     ) -> |geometry|::ImageOutcome
         requires bytes.length <= |geometry|::PAGE && file_len <= |geometry|::MAX_FILE && ph_count >= 1u64 && ph_count <= MAX_PHDRS
-        reaches none {
+        reaches none
+    {
         mutable segs: [|geometry|::UserSegment; 8];
         walk_ph(bytes, file_len, entry, ph_off, ph_count, 0u64, @mutable segs, 0u64, false, |geometry|::DEFAULT_STACK_PAGES)
     }
@@ -151,13 +163,15 @@ public machine elf_parse_with(
             && idx <= ph_count
             && seg_count <= |geometry|::MAX_SEGMENTS
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
-        transition {
+        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count)
+    {
+        let outcome: |geometry|::ImageOutcome = match {
             idx < ph_count && cur_off <= 4040u64 && cur_off + 56u64 <= bytes.length ->
                 parse_one(bytes, file_len, entry, cur_off, ph_count, idx, segs, seg_count, seen_stack, stack_pages),
             idx < ph_count -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Header }),
             _ -> |geometry|::finalize(file_len, entry, segs, seg_count, stack_pages)
-        }
+        };
+        outcome
     }
 
     machine parse_one(
@@ -180,7 +194,8 @@ public machine elf_parse_with(
             && cur_off + 56u64 <= bytes.length
             && seg_count <= |geometry|::MAX_SEGMENTS
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
+        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count)
+    {
         let kind: u32 = u32_at(bytes, cur_off);
         let flags: u32 = u32_at(bytes, cur_off + 4u64);
         let p_off: u64 = u64_at(bytes, cur_off + 8u64);
@@ -188,14 +203,15 @@ public machine elf_parse_with(
         let fsize: u64 = u64_at(bytes, cur_off + 32u64);
         let msize: u64 = u64_at(bytes, cur_off + 40u64);
         let align: u64 = u64_at(bytes, cur_off + 48u64);
-        transition {
+        let outcome: |geometry|::ImageOutcome = match {
             kind == PT_NULL -> walk_ph(bytes, file_len, entry, cur_off + 56u64, ph_count, idx + 1u64, segs, seg_count, seen_stack, stack_pages),
             kind == PT_GNU_STACK && !seen_stack && flags == 6u32 && fsize == 0u64 ->
                 handle_stack(bytes, file_len, entry, cur_off, ph_count, idx, segs, seg_count, msize, stack_pages),
             kind == PT_LOAD ->
                 handle_load(bytes, file_len, entry, cur_off, ph_count, idx, segs, seg_count, seen_stack, stack_pages, flags, p_off, vaddr, fsize, msize, align),
             _ -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Unsupported })
-        }
+        };
+        outcome
     }
 
     machine handle_stack(
@@ -217,13 +233,15 @@ public machine elf_parse_with(
             && cur_off <= 4040u64
             && seg_count <= |geometry|::MAX_SEGMENTS
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
+        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count)
+    {
         let max_stack_bytes: u64 = |geometry|::MAX_STACK_PAGES * |geometry|::PAGE;
-        transition {
+        let outcome: |geometry|::ImageOutcome = match {
             msize == 0u64 -> walk_ph(bytes, file_len, entry, cur_off + 56u64, ph_count, idx + 1u64, segs, seg_count, true, cur_stack),
             msize > max_stack_bytes -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Segments }),
             _ -> walk_ph(bytes, file_len, entry, cur_off + 56u64, ph_count, idx + 1u64, segs, seg_count, true, (msize + 4095u64) / |geometry|::PAGE)
-        }
+        };
+        outcome
     }
 
     machine handle_load(
@@ -251,15 +269,17 @@ public machine elf_parse_with(
             && cur_off <= 4040u64
             && seg_count <= |geometry|::MAX_SEGMENTS
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
+        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count)
+    {
         let bad_seg: bool8 = seg_count >= |geometry|::MAX_SEGMENTS || (flags & 0xfffffff8u32) != 0u32 || (flags & 4u32) == 0u32 || (flags & 3u32) == 3u32
             || align != |geometry|::PAGE || (p_off % |geometry|::PAGE) != 0u64 || (vaddr % |geometry|::PAGE) != 0u64 || fsize > msize;
         let bad_bounds: bool8 = fsize > file_len || p_off > file_len - fsize;
-        transition {
+        let outcome: |geometry|::ImageOutcome = match {
             bad_seg -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Segments }),
             bad_bounds -> (|geometry|::ImageOutcome::Err { err: |geometry|::ImageError::Bounds }),
             _ -> push_load(bytes, file_len, entry, cur_off, ph_count, idx, segs, seg_count, seen_stack, stack_pages, flags, p_off, vaddr, fsize, msize)
-        }
+        };
+        outcome
     }
 
     machine push_load(
@@ -286,7 +306,8 @@ public machine elf_parse_with(
             && cur_off <= 4040u64
             && seg_count < |geometry|::MAX_SEGMENTS
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
+        terminates by idx -> |nat|::Nat::IncreasingTo(ph_count)
+    {
         segs[seg_count] = |geometry|::UserSegment {
             address: vaddr,
             file_offset: p_off,

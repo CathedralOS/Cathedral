@@ -23,7 +23,7 @@ public machine handle(
     reaches none
 {
     let empty_pay: [u8; 1];
-    transition {
+    let outcome: |result_ops|::SyscallDispatchResult = match {
         num == |user|::IPC_BUDGET ->
             |result_ops|::from_outcome(
                 |iops|::session_ipc_op(
@@ -99,7 +99,9 @@ public machine handle(
         num == |user|::IPC_WAIT_MANY -> do_wait_many(s, pool, pool_base, pml4, slot, a0, a1, a2, now),
         num == |user|::EVENT_WAIT -> do_event_wait(s, pool, pool_base, pml4, slot, a0, a1, a2, now),
         _ -> |result_ops|::from_outcome(|iops|::session_ipc_op(s, slot, num, a0, a1, a2, @empty_pay[0u64..0u64], 0u64, empty_w, true, now), 0u64)
-    }
+    };
+    outcome
+
     machine clamp_64(
         v: u64
     ) -> u64
@@ -111,6 +113,7 @@ public machine handle(
             _ -> (64u64)
         }
     }
+
     machine do_ipc_send(
         s: @mutable |sess|::Session,
         pool: @[u8],
@@ -128,12 +131,13 @@ public machine handle(
     {
         let clen: u64 = clamp_64(a2);
         mutable buf: [u8; 64];
-        let ok: bool = match a2 <= 64u64 {
+        let ok: bool8 = match a2 <= 64u64 {
             true -> |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable buf[0u64..clen], clen),
             _ -> (false)
         };
         |result_ops|::from_outcome(|iops|::session_ipc_op(s, slot, |user|::IPC_SEND, a0, a1, a2, @buf[0u64..clen], 0u64, empty_w, ok, now), 0u64)
     }
+
     machine do_ipc_send_cap(
         s: @mutable |sess|::Session,
         pool: @[u8],
@@ -151,13 +155,15 @@ public machine handle(
         reaches none
     {
         mutable pkt: [u8; 80];
-        let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable pkt[0u64..80u64], 80u64);
+        let ok: bool8 = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable pkt[0u64..80u64], 80u64);
         let len: u64 = |words_ops|::read_u64_80(@pkt, 0u64);
         let att: u64 = |words_ops|::read_u64_80(@pkt, 8u64);
-        transition ok && len > |user|::MAX_MESSAGE {
+        let outcome: |result_ops|::SyscallDispatchResult = match ok && len > |user|::MAX_MESSAGE {
             true -> |result_ops|::dispatch_err(|user|::INVALID_ARGUMENT),
             _ -> run_sc(s, slot, num, a0, a1, a2, @pkt, clamp_64(len), att, empty_w, ok, now)
-        }
+        };
+        outcome
+
         machine run_sc(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -169,7 +175,7 @@ public machine handle(
             len: u64,
             att: u64,
             empty_w: @|sess|::ReadinessWait,
-            ok: bool,
+            ok: bool8,
             now: u64
         ) -> |result_ops|::SyscallDispatchResult
             requires len <= 64u64
@@ -178,6 +184,7 @@ public machine handle(
             |result_ops|::from_outcome(|iops|::session_ipc_op(s, slot, num, a0, a1, a2, @pkt[16u64..16u64 + len], att, empty_w, ok, now), 0u64)
         }
     }
+
     machine do_ipc_recv(
         s: @mutable |sess|::Session,
         pool: @[u8],
@@ -194,9 +201,10 @@ public machine handle(
         reaches none
     {
         let empty_pay: [u8; 1];
-        let ok: bool = |aspace|::space_writable_range(pool, pool_base, pml4, a1, a2);
+        let ok: bool8 = |aspace|::space_writable_range(pool, pool_base, pml4, a1, a2);
         |result_ops|::from_outcome(|iops|::session_ipc_op(s, slot, |user|::IPC_RECEIVE, a0, a1, a2, @empty_pay[0u64..0u64], 0u64, empty_w, ok, now), a1)
     }
+
     machine do_wait_many(
         s: @mutable |sess|::Session,
         pool: @[u8],
@@ -215,6 +223,7 @@ public machine handle(
             true -> |result_ops|::dispatch_err(|user|::INVALID_ARGUMENT),
             _ -> load_many(s, pool, pool_base, pml4, slot, addr, cnt, dl, now)
         }
+
         machine load_many(
             s: @mutable |sess|::Session,
             pool: @[u8],
@@ -234,7 +243,7 @@ public machine handle(
             reaches none
         {
             mutable raw: [u8; 384];
-            let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable raw[0u64..cnt * 8u64], cnt * 8u64);
+            let ok: bool8 = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable raw[0u64..cnt * 8u64], cnt * 8u64);
             mutable w: |sess|::ReadinessWait;
             w.count = cnt;
             w.deadline = dl;
@@ -242,6 +251,7 @@ public machine handle(
             let empty_pay: [u8; 1];
             |result_ops|::from_outcome(|iops|::session_ipc_op(s, slot, |user|::IPC_WAIT_MANY, addr, cnt, dl, @empty_pay[0u64..0u64], 0u64, @w, ok, now), 0u64)
         }
+
         machine fill_m(
             raw: @[u8],
             w: @mutable |sess|::ReadinessWait,
@@ -256,6 +266,7 @@ public machine handle(
                 true -> step_m(raw, w, i, cnt),
                 _ -> done_m()
             }
+
             machine step_m(
                 raw: @[u8],
                 w: @mutable |sess|::ReadinessWait,
@@ -270,12 +281,14 @@ public machine handle(
                 w.kinds[i] = |user|::WAIT_IPC;
                 fill_m(raw, w, i + 1u64, cnt)
             }
+
             machine done_m()
                 reaches none
             {
             }
         }
     }
+
     machine do_event_wait(
         s: @mutable |sess|::Session,
         pool: @[u8],
@@ -294,6 +307,7 @@ public machine handle(
             true -> |result_ops|::dispatch_err(|user|::INVALID_ARGUMENT),
             _ -> load_ev(s, pool, pool_base, pml4, slot, addr, cnt, dl, now)
         }
+
         machine load_ev(
             s: @mutable |sess|::Session,
             pool: @[u8],
@@ -309,7 +323,7 @@ public machine handle(
             reaches none
         {
             mutable raw: [u8; 768];
-            let ok: bool = match cnt == 0u64 {
+            let ok: bool8 = match cnt == 0u64 {
                 true -> (true),
                 _ -> |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable raw[0u64..cnt * 16u64], cnt * 16u64)
             };
@@ -320,6 +334,7 @@ public machine handle(
             let empty_pay: [u8; 1];
             |result_ops|::from_outcome(|iops|::session_ipc_op(s, slot, |user|::EVENT_WAIT, addr, cnt, dl, @empty_pay[0u64..0u64], 0u64, @w, ok, now), 0u64)
         }
+
         machine fill_e(
             raw: @[u8],
             w: @mutable |sess|::ReadinessWait,
@@ -334,6 +349,7 @@ public machine handle(
                 true -> step_e(raw, w, i, cnt),
                 _ -> done_e()
             }
+
             machine step_e(
                 raw: @[u8],
                 w: @mutable |sess|::ReadinessWait,
@@ -348,6 +364,7 @@ public machine handle(
                 w.handles[i] = |words_ops|::read_u64_slice(raw, i * 16u64 + 8u64);
                 fill_e(raw, w, i + 1u64, cnt)
             }
+
             machine done_e()
                 reaches none
             {

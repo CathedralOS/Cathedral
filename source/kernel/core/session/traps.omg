@@ -33,7 +33,7 @@ public machine classify_syscall(
 ) -> SyscallFamily
     reaches none
 {
-    transition {
+    let outcome: SyscallFamily = match {
         (number >= |user|::TASK_EXECUTABLE && number <= |user|::TASK_CPU_ASSIGN) || number == |user|::TASK_IMAGE_FROM_OBJECT || number == |user|::TASK_IMAGE_RELEASE || number == |user|::TASK_MATRIX_INSTALL ->
             (SyscallFamily::Admission),
         number == |user|::RESOURCE_BUDGET || number == |user|::RESOURCE_GROW || number == |user|::RESOURCE_ASSIGN || number == |user|::PHYSICAL_BUDGET || number == |user|::PHYSICAL_ASSIGN ->
@@ -50,7 +50,8 @@ public machine classify_syscall(
         (number >= |user|::MEMORY_ALLOCATE && number <= |user|::MEMORY_PAGES) || number == |user|::MEMORY_SHARE_MUTABLE || number == |user|::MEMORY_MAP_SHARED || number == |user|::MEMORY_PRIVATE_ADDRESS || (number >= |user|::MEMORY_FREEZE && number <= |user|::MEMORY_UNMAP_OBJECT) ->
             (SyscallFamily::Memory),
         _ -> (SyscallFamily::Unknown)
-    }
+    };
+    outcome
 }
 
 public data SwitchCause [copy] {
@@ -62,15 +63,15 @@ public data SwitchCause [copy] {
 }
 
 public data TrapDecision [copy] {
-    has_next: bool;
+    has_next: bool8;
     next: u64;
-    return_to_boot: bool;
-    exited: bool;
+    return_to_boot: bool8;
+    exited: bool8;
 }
 
 public machine session_deferred_pending(
     s: @|sess|::Session
-) -> bool
+) -> bool8
     reaches none
 {
     |pend|::pending_any(@s.deferred) || |ret|::retirement_pending(@s.retirement) || |imem|::ipc_memory_retirement_pending(@s.ipc) || |waits|::registry_pending(@s.waits)
@@ -78,7 +79,7 @@ public machine session_deferred_pending(
 
 machine cause_is_timer(
     c: SwitchCause
-) -> bool
+) -> bool8
     reaches none
 {
     transition c {
@@ -89,7 +90,7 @@ machine cause_is_timer(
 
 machine cause_is_yield(
     c: SwitchCause
-) -> bool
+) -> bool8
     reaches none
 {
     transition c {
@@ -100,7 +101,7 @@ machine cause_is_yield(
 
 machine event_is_exit(
     scheduler_event: |sch|::Event
-) -> bool
+) -> bool8
     reaches none
 {
     transition scheduler_event {
@@ -121,14 +122,14 @@ public machine session_trap_schedule(
     now: u64,
     cpu_time_us: u64,
     irq_mask: u32,
-    keyboard_input_lost: bool,
+    keyboard_input_lost: bool8,
     keyboard_bytes: @[u16],
     writable_mask: u32
 ) -> TrapDecision
     reaches none
 {
     let previous_slot_outcome: |shares|::SlotOutcome = |sch|::scheduler_current(@s.scheduler);
-    let has_previous_slot: bool = slot_has(previous_slot_outcome);
+    let has_previous_slot: bool8 = slot_has(previous_slot_outcome);
     let previous_slot: u64 = slot_get(previous_slot_outcome);
     let scheduler_event: |sch|::Event = handle_previous_task(s, has_previous_slot, previous_slot, cause, syscall_event);
     maybe_irq_work(s, cause, now, irq_mask, keyboard_input_lost, keyboard_bytes, writable_mask);
@@ -136,7 +137,7 @@ public machine session_trap_schedule(
 
     machine slot_has(
         o: |shares|::SlotOutcome
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition o {
@@ -144,6 +145,7 @@ public machine session_trap_schedule(
             _ -> (false)
         }
     }
+
     machine slot_get(
         o: |shares|::SlotOutcome
     ) -> u64
@@ -154,6 +156,7 @@ public machine session_trap_schedule(
             _ -> (0u64)
         }
     }
+
     machine base_event(
         cause: SwitchCause
     ) -> |sch|::Event
@@ -165,20 +168,23 @@ public machine session_trap_schedule(
             _ -> (|sch|::Event::Yield)
         }
     }
+
     machine handle_previous_task(
         s: @mutable |sess|::Session,
-        has_previous_slot: bool,
+        has_previous_slot: bool8,
         previous_slot: u64,
         cause: SwitchCause,
         syscall_event: |sch|::Event
     ) -> |sch|::Event
         reaches none
     {
-        transition {
+        let outcome: |sch|::Event = match {
             !has_previous_slot -> base_event(cause),
             previous_slot >= |sess|::MAX_TASKS -> base_event(cause),
             _ -> match_cause(s, previous_slot, cause, syscall_event)
-        }
+        };
+        outcome
+
         machine match_cause(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -194,6 +200,7 @@ public machine session_trap_schedule(
                 _ -> base_event(cause)
             }
         }
+
         machine set_fault(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -209,12 +216,13 @@ public machine session_trap_schedule(
             |sch|::Event::Exit
         }
     }
+
     machine maybe_irq_work(
         s: @mutable |sess|::Session,
         cause: SwitchCause,
         now: u64,
         irq_mask: u32,
-        keyboard_input_lost: bool,
+        keyboard_input_lost: bool8,
         keyboard_bytes: @[u16],
         writable_slot_mask: u32
     )
@@ -226,11 +234,12 @@ public machine session_trap_schedule(
             SwitchCause::Syscall -> |iops|::session_wake_waits(s, now, writable_slot_mask),
             _ -> done()
         }
+
         machine do_irq(
             s: @mutable |sess|::Session,
             now: u64,
             irq_mask: u32,
-            keyboard_input_lost: bool,
+            keyboard_input_lost: bool8,
             keyboard_bytes: @[u16],
             writable_slot_mask: u32
         )
@@ -241,9 +250,10 @@ public machine session_trap_schedule(
             |iops|::session_wake_waits(s, now, writable_slot_mask);
         }
     }
+
     machine choose_next(
         s: @mutable |sess|::Session,
-        has_previous_slot: bool,
+        has_previous_slot: bool8,
         previous_slot: u64,
         cause: SwitchCause,
         scheduler_event: |sch|::Event,
@@ -252,13 +262,15 @@ public machine session_trap_schedule(
     ) -> TrapDecision
         reaches none
     {
-        let pending_work: bool = session_deferred_pending(s);
-        transition {
+        let pending_work: bool8 = session_deferred_pending(s);
+        let outcome: TrapDecision = match {
             event_is_exit(scheduler_event) && has_previous_slot && previous_slot < |sess|::MAX_TASKS ->
                 do_exit(s, previous_slot, scheduler_event, now, accounted_cpu_time_us),
             |pend|::return_to_boot(pending_work, has_previous_slot, cause_is_yield(cause)) -> do_boot(s, scheduler_event, now, accounted_cpu_time_us),
             _ -> do_advance(s, has_previous_slot, previous_slot, cause, scheduler_event, now, accounted_cpu_time_us)
-        }
+        };
+        outcome
+
         machine do_exit(
             s: @mutable |sess|::Session,
             slot: u64,
@@ -281,6 +293,7 @@ public machine session_trap_schedule(
                 exited: true
             }
         }
+
         machine do_boot(
             s: @mutable |sess|::Session,
             scheduler_event: |sch|::Event,
@@ -298,9 +311,10 @@ public machine session_trap_schedule(
                 exited: false
             }
         }
+
         machine do_advance(
             s: @mutable |sess|::Session,
-            has_previous_slot: bool,
+            has_previous_slot: bool8,
             previous_slot: u64,
             cause: SwitchCause,
             scheduler_event: |sch|::Event,
@@ -311,9 +325,9 @@ public machine session_trap_schedule(
         {
             _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, accounted_cpu_time_us);
             let selected_slot_outcome: |shares|::SlotOutcome = |sch|::scheduler_advance(@mutable s.scheduler, scheduler_event, now, true);
-            let has_selected_slot: bool = slot_has(selected_slot_outcome);
+            let has_selected_slot: bool8 = slot_has(selected_slot_outcome);
             let selected_slot: u64 = slot_get(selected_slot_outcome);
-            let preempted: bool = cause_is_timer(cause) && has_previous_slot && previous_slot < |sess|::MAX_TASKS && (!has_selected_slot || selected_slot != previous_slot);
+            let preempted: bool8 = cause_is_timer(cause) && has_previous_slot && previous_slot < |sess|::MAX_TASKS && (!has_selected_slot || selected_slot != previous_slot);
             maybe_preempt(s, preempted, previous_slot);
             maybe_record_selection_timing(s, has_selected_slot, selected_slot, accounted_cpu_time_us);
             TrapDecision {
@@ -323,17 +337,19 @@ public machine session_trap_schedule(
                 exited: false
             }
         }
+
         machine maybe_preempt(
             s: @mutable |sess|::Session,
-            hit: bool,
+            hit: bool8,
             slot: u64
         )
             reaches none
         {
-            transition {
+            match {
                 hit && slot < |sess|::MAX_TASKS -> increment_preemptions(s, slot),
                 _ -> done()
-            }
+            };
+
             machine increment_preemptions(
                 s: @mutable |sess|::Session,
                 slot: u64
@@ -344,9 +360,10 @@ public machine session_trap_schedule(
                 s.tasks[slot].report.preemptions = s.tasks[slot].report.preemptions +% 1u64;
             }
         }
+
         machine maybe_record_selection_timing(
             s: @mutable |sess|::Session,
-            has_selected_slot: bool,
+            has_selected_slot: bool8,
             selected_slot: u64,
             accounted_cpu_time_us: u64
         )
@@ -356,6 +373,7 @@ public machine session_trap_schedule(
                 true -> record_selection_timing(s, selected_slot, accounted_cpu_time_us),
                 _ -> done()
             }
+
             machine record_selection_timing(
                 s: @mutable |sess|::Session,
                 selected_slot: u64,
@@ -367,6 +385,7 @@ public machine session_trap_schedule(
             }
         }
     }
+
     machine done()
         reaches none
     {

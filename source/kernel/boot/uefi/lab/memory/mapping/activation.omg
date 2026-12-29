@@ -13,6 +13,8 @@ use {omega}/language/core/math/nat.omg;
 
 use {paging}/profile.omg;
 use {omega}/language/core/hardware/assembly.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
@@ -61,7 +63,7 @@ data BootMapping {
 boundary trait BootTranslation {
     machine exercise(
         mapping: @mutable BootMapping
-    ) -> bool
+    ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000
         reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
         crashes? Abort;
@@ -70,7 +72,7 @@ boundary trait BootTranslation {
 BootstrapTranslationProvider satisfies BootTranslation {
     machine exercise(
         mapping: @mutable BootMapping
-    ) -> bool
+    ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000
         reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
         crashes? Abort
@@ -81,7 +83,7 @@ BootstrapTranslationProvider satisfies BootTranslation {
 
 machine exercise_native(
     mapping: @mutable BootMapping
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
     crashes? Abort
@@ -105,11 +107,11 @@ machine exercise_native(
         control4: control4,
         extended_features: extended_features
     };
-    let supported: bool = |profile|::supported(@profile);
+    let supported: bool8 = |profile|::supported(@profile);
     // The new page-table entries select PAT entry 0. This check verifies PAT[0] is
     // WB, but build admission still guarantees the effective cache type (MTRR/platform)
     // and identity-alias compatibility of the physical pages.
-    let write_back: bool = (page_attributes & 255) == 6;
+    let write_back: bool8 = (page_attributes & 255) == 6;
     // Check alignment and lengths after `requires` establishes the 64-bit address
     // bound, because a single `requires` clause cannot rely on an earlier conjunct
     // to justify calling `offset_of` later in the same clause.
@@ -119,11 +121,12 @@ machine exercise_native(
         true -> install(mapping, root, control3),
         _ -> wrong()
     }
+
     machine install(
         mapping: @mutable BootMapping,
         root: u64,
         previous: u64
-    ) -> bool
+    ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000
             && (root & 4095u64) == 0u64
             && root <= 0xF_FFFF_FFFF_F000u64
@@ -141,16 +144,17 @@ machine exercise_native(
             _ -> wrong()
         }
     }
+
     machine probe_mapped(
         mapping: @mutable BootMapping,
         previous: u64
-    ) -> bool
+    ) -> bool8
         requires (previous & 4095u64) == 0u64 && previous <= 0xF_FFFF_FFFF_F000u64
         crashes? Abort
     {
         // Only call `probe` right after installing the replacement CR3 above. The
         // mapped view ends when `probe` returns, even if a readback check fails.
-        let verified: bool = probe((@mutable mapping.destination) as @mutable |extent|::Extent in |extent|::Extent::Granted);
+        let verified: bool8 = probe((@mutable mapping.destination) as @mutable |extent|::Extent in |extent|::Extent::Granted);
         install_root(previous);
         mutable restored: u64 = 0;
         read_cr3_value(@write restored);
@@ -159,8 +163,9 @@ machine exercise_native(
             _ -> wrong()
         }
     }
+
     machine wrong(
-    ) -> bool
+    ) -> bool8
         crashes Abort
         ensures false
     {
@@ -176,8 +181,8 @@ public boundary trait MappedRegionSupply: |layout|::ResourceProfileSupply<Mapped
 // BootMapping. No physical Stable view exists while the alias is active, and
 // every mapped view ends before CR3 is restored.
 MappedRegionProfileProvider satisfies MappedRegionSupply {
-    machine profile(
-        storage: @|extent|::Extent in |extent|::Extent::Granted
+    machine profile<const Mode: |region|::Access>(
+        storage: @|backing|::BackedRange<Mode>
     ) -> |layout|::ResourceProfile {
         let services: [u64; 32];
         mutable transfers: [|layout|::TransferRule; 16];
@@ -203,19 +208,21 @@ MappedRegionProfileProvider satisfies MappedRegionSupply {
 // while the replacement CR3 is active, and never returns a mapped reference.
 machine probe(
     destination: @mutable |extent|::Extent in |extent|::Extent::Granted
-) -> bool
+) -> bool8
     requires destination in BootVirtualDestination
     ensures destination in BootVirtualDestination
     reaches |layout|::ResourceProfileSupply<MappedRegionMemory>
 {
-    transition |access|::view_extent_mut::<|mapped_access|::MappedRegionView, MappedRegionMemory>(destination) {
+    let outcome: bool8 = match |access|::view_extent_mut::<|mapped_access|::MappedRegionView, MappedRegionMemory>(destination) {
         |layout|::AccessOutcome::Ready { view } -> page(view, 0),
         |layout|::AccessOutcome::Rejected { returned, reason } -> false
-    }
+    };
+    outcome
+
     machine page(
         view: @mutable |mapped_access|::MappedRegionView,
         next: u64
-    ) -> bool
+    ) -> bool8
         requires next <= |region_storage|::MAPPING_PAGE_COUNT
         terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
     {
@@ -224,10 +231,11 @@ machine probe(
             _ -> true
         }
     }
+
     machine observe(
         view: @mutable |mapped_access|::MappedRegionView,
         next: u64
-    ) -> bool
+    ) -> bool8
         requires next < |region_storage|::MAPPING_PAGE_COUNT
         terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
     {
@@ -238,10 +246,11 @@ machine probe(
             _ -> false
         }
     }
+
     machine write(
         view: @mutable |mapped_access|::MappedRegionView,
         next: u64
-    ) -> bool
+    ) -> bool8
         requires next < |region_storage|::MAPPING_PAGE_COUNT
         terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
     {

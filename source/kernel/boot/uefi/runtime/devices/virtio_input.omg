@@ -12,7 +12,7 @@ use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/math/nat.omg;
 
 public data VirtioInputDriver [copy] {
-    active: bool;
+    active: bool8;
     pci_bus: u8;
     pci_dev: u8;
     pci_func: u8;
@@ -216,7 +216,7 @@ machine write_u32_le(
 // --- PCI Bus 0 Discovery for VirtIO-Tablet ----------------------------------
 
 data AbsQuery [copy] {
-    ok: bool;
+    ok: bool8;
     max_val: u32;
 }
 
@@ -406,10 +406,11 @@ machine discover_virtio_tablet(
         terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
     {
         let vd0: u32 = |config|::read32(0u8, dev, 0u8, |pci|::REG_VENDOR_DEVICE);
-        transition |pci|::vendor_id(vd0) == |pci|::VENDOR_NONE {
+        let outcome: FoundTablet = match |pci|::vendor_id(vd0) == |pci|::VENDOR_NONE {
             true -> scan_dev(dev + 1u8),
             _ -> scan_funcs_of_dev(dev)
-        }
+        };
+        outcome
     }
 
     machine scan_funcs_of_dev(
@@ -424,11 +425,12 @@ machine discover_virtio_tablet(
             true -> (8u8),
             _ -> (1u8)
         };
-        transition scan_func(dev, 0u8, max_fn) {
+        let outcome: FoundTablet = match scan_func(dev, 0u8, max_fn) {
             FoundTablet::Found { bus, dev as fdev, func, caps, max_x, max_y } ->
                 (FoundTablet::Found { bus: bus, dev: fdev, func: func, caps: caps, max_x: max_x, max_y: max_y }),
             FoundTablet::None -> scan_dev(dev + 1u8)
-        }
+        };
+        outcome
     }
 
     machine scan_func(
@@ -457,10 +459,11 @@ machine discover_virtio_tablet(
     {
         let vd: u32 = |config|::read32(0u8, dev, func, |pci|::REG_VENDOR_DEVICE);
         let cs: u32 = |config|::read32(0u8, dev, func, |pci|::REG_COMMAND_STATUS);
-        transition |pci|::is_virtio_input_modern(vd) && |pci|::has_capabilities(cs) {
+        let outcome: FoundTablet = match |pci|::is_virtio_input_modern(vd) && |pci|::has_capabilities(cs) {
             true -> check_tablet(dev, func, max_fn),
             _ -> scan_func(dev, func + 1u8, max_fn)
-        }
+        };
+        outcome
     }
 
     machine check_tablet(
@@ -474,10 +477,11 @@ machine discover_virtio_tablet(
     {
         let cptr: u8 = |pci|::first_cap_offset(|config|::read32(0u8, dev, func, |pci|::REG_CAP_PTR));
         let caps: |vinput|::VirtioPciCaps = scan_pci_caps(0u8, dev, func, cptr);
-        transition |vinput|::caps_complete(@caps) && caps.pci_cfg_cap_offset <= 0xECu8 {
+        let outcome: FoundTablet = match |vinput|::caps_complete(@caps) && caps.pci_cfg_cap_offset <= 0xECu8 {
             true -> check_abs(dev, func, max_fn, caps),
             _ -> scan_func(dev, func + 1u8, max_fn)
-        }
+        };
+        outcome
     }
 
     machine check_abs(
@@ -524,6 +528,7 @@ machine reset_device(
         true -> do_reset(bus, dev, func, caps.pci_cfg_cap_offset, caps.common_bar, caps.common_offset),
         _ -> done_r()
     }
+
     machine do_reset(
         bus: u8,
         dev: u8,
@@ -538,6 +543,7 @@ machine reset_device(
         virtio_write8(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_DEVICE_STATUS, |vinput|::STATUS_RESET);
         let _st: u8 = virtio_read8(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_DEVICE_STATUS);
     }
+
     machine done_r()
         reaches none
     {
@@ -567,10 +573,11 @@ public machine open_tablet(
         requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && vq_frame < |aspace|::RAM_POOL_FRAMES
         reaches |assembly|::PortIo
     {
-        transition discover_virtio_tablet() {
+        let outcome: VptrReply = match discover_virtio_tablet() {
             FoundTablet::None -> (VptrReply::Err { code: |uabi|::DENIED }),
             FoundTablet::Found { bus, dev, func, caps, max_x, max_y } -> init_found(drv, pool, pool_base, vq_frame, bus, dev, func, caps, max_x, max_y)
-        }
+        };
+        outcome
     }
 
     machine init_found(
@@ -637,10 +644,11 @@ public machine open_tablet(
         // 3. Negotiate VIRTIO_F_VERSION_1 (feature word 1 bit 0).
         virtio_write32(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_DEVICE_FEATURE_SELECT, 1u32);
         let feat_hi: u32 = virtio_read32(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_DEVICE_FEATURE);
-        transition (feat_hi & |vinput|::FEATURE_HI_VERSION_1) != 0u32 {
+        let outcome: VptrReply = match (feat_hi & |vinput|::FEATURE_HI_VERSION_1) != 0u32 {
             true -> negotiate_features(drv, pool, pool_base, vq_frame, bus, dev, func, caps, max_x, max_y, st_drv),
             _ -> fail_reset(drv, bus, dev, func, @caps)
-        }
+        };
+        outcome
     }
 
     machine negotiate_features(
@@ -681,10 +689,11 @@ public machine open_tablet(
         let st_feat: u8 = st_drv | |vinput|::STATUS_FEATURES_OK;
         virtio_write8(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_DEVICE_STATUS, st_feat);
         let readback: u8 = virtio_read8(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_DEVICE_STATUS);
-        transition (readback & |vinput|::STATUS_FEATURES_OK) != 0u8 {
+        let outcome: VptrReply = match (readback & |vinput|::STATUS_FEATURES_OK) != 0u8 {
             true -> setup_eventq(drv, pool, pool_base, vq_frame, bus, dev, func, caps, max_x, max_y, st_feat),
             _ -> fail_reset(drv, bus, dev, func, @caps)
-        }
+        };
+        outcome
     }
 
     machine setup_eventq(
@@ -721,11 +730,12 @@ public machine open_tablet(
         let dev_qmax: u16 = virtio_read16(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_QUEUE_SIZE);
         let qsize: u16 = |vinput|::choose_queue_size(dev_qmax);
         let q_notify_off: u16 = virtio_read16(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_QUEUE_NOTIFY_OFF);
-        transition |vinput|::notify_bar_offset(@caps, q_notify_off) {
+        let outcome: VptrReply = match |vinput|::notify_bar_offset(@caps, q_notify_off) {
             |vinput|::NotifyOffsetOutcome::Ok { offset } ->
                 check_qsize(drv, pool, pool_base, vq_frame, bus, dev, func, caps, max_x, max_y, st_feat, qsize, offset),
             |vinput|::NotifyOffsetOutcome::Invalid -> fail_reset(drv, bus, dev, func, @caps)
-        }
+        };
+        outcome
     }
 
     machine check_qsize(
@@ -908,6 +918,7 @@ public machine close_tablet(
         true -> do_close(drv),
         _ -> ok_zero()
     }
+
     machine do_close(
         drv: @mutable VirtioInputDriver
     ) -> VptrReply
@@ -918,6 +929,7 @@ public machine close_tablet(
         reset_device(drv.pci_bus, drv.pci_dev, drv.pci_func, @drv.caps);
         ok_zero()
     }
+
     machine ok_zero(
     ) -> VptrReply
         reaches none
@@ -945,7 +957,7 @@ public machine poll_tablet(
         pool: @mutable [u8],
         vq_off: u64,
         steps: u64,
-        replenished: bool
+        replenished: bool8
     ) -> VptrReply
         requires pool.length == |aspace|::RAM_POOL_BYTES
             && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
@@ -969,7 +981,7 @@ public machine poll_tablet(
         pool: @mutable [u8],
         vq_off: u64,
         steps: u64,
-        replenished: bool
+        replenished: bool8
     ) -> VptrReply
         requires pool.length == |aspace|::RAM_POOL_BYTES
             && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
@@ -1052,10 +1064,11 @@ public machine poll_tablet(
         drv.avail_idx = drv.avail_idx +% 1u16;
         write_u16_le(pool, vq_off + |vinput|::VQ_AVAIL_OFFSET + 2u64, drv.avail_idx);
 
-        transition |vinput|::feed_event(@mutable drv.tablet, ev_type, ev_code, ev_value) {
+        let outcome: VptrReply = match |vinput|::feed_event(@mutable drv.tablet, ev_type, ev_code, ev_value) {
             |vinput|::TabletEventOutcome::Sample { sample } -> finish_sample(drv, sample),
             |vinput|::TabletEventOutcome::Pending -> drain_used(drv, pool, vq_off, steps + 1u64, true)
-        }
+        };
+        outcome
     }
 
     machine finish_sample(
@@ -1071,7 +1084,7 @@ public machine poll_tablet(
 
     machine finish_empty(
         drv: @VirtioInputDriver,
-        replenished: bool
+        replenished: bool8
     ) -> VptrReply
         requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
         reaches |assembly|::PortIo
@@ -1082,7 +1095,7 @@ public machine poll_tablet(
 
     machine maybe_kick(
         drv: @VirtioInputDriver,
-        do_it: bool
+        do_it: bool8
     )
         requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
         reaches |assembly|::PortIo
@@ -1091,6 +1104,7 @@ public machine poll_tablet(
             true -> kick_eventq(drv),
             _ -> done_k()
         }
+
         machine done_k()
             reaches none
         {
@@ -1109,12 +1123,13 @@ public machine dispatch_virtual_pointer(
     requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
     reaches |assembly|::PortIo
 {
-    transition {
+    let outcome: VptrReply = match {
         command == |uabi|::VPTR_CMD_OPEN && param == 0u64 -> open_tablet(drv, pool, pool_base, vq_frame),
         command == |uabi|::VPTR_CMD_POLL && param == 0u64 -> poll_tablet(drv, pool, vq_frame),
         command == |uabi|::VPTR_CMD_CLOSE && param == 0u64 -> close_tablet(drv),
         _ -> (VptrReply::Err { code: |uabi|::INVALID_ARGUMENT })
-    }
+    };
+    outcome
 }
 
 asm machine memory_fence()

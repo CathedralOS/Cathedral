@@ -9,27 +9,44 @@ public machine ipc_memory_receiver(
     caller: u64,
     ticket: u64,
     length: u64
-) -> |table|::IndexOutcome reaches none {
-    transition |table|::ipc_check(ipc, caller, ticket, |table|::Right::Send) {
+) -> |table|::IndexOutcome
+    reaches none
+{
+    let outcome: |table|::IndexOutcome = match |table|::ipc_check(ipc, caller, ticket, |table|::Right::Send) {
         |table|::IndexOutcome::Err { code } -> (|table|::IndexOutcome::Err { code: code }),
         |table|::IndexOutcome::Ok { index } -> validate(ipc, index, length)
-    }
-    machine validate(ipc: @|table|::Ipc, index: u64, length: u64) -> |table|::IndexOutcome reaches none {
-        transition {
+    };
+    outcome
+
+    machine validate(
+        ipc: @|table|::Ipc,
+        index: u64,
+        length: u64
+    ) -> |table|::IndexOutcome
+        reaches none
+    {
+        let outcome: |table|::IndexOutcome = match {
             length > |table|::MAX_MESSAGE -> (|table|::IndexOutcome::Err { code: |user|::INVALID_ARGUMENT }),
             index < |table|::TOTAL_ENDPOINTS -> check_ep(ipc, index),
             _ -> (|table|::IndexOutcome::Err { code: |user|::BAD_HANDLE })
-        }
+        };
+        outcome
     }
-    machine check_ep(ipc: @|table|::Ipc, index: u64) -> |table|::IndexOutcome
-    requires index < |table|::TOTAL_ENDPOINTS
-    reaches none {
+
+    machine check_ep(
+        ipc: @|table|::Ipc,
+        index: u64
+    ) -> |table|::IndexOutcome
+        requires index < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
         let ep: |table|::Endpoint = ipc.endpoints[index];
-        transition {
+        let outcome: |table|::IndexOutcome = match {
             !ep.receiver_alive -> (|table|::IndexOutcome::Err { code: |user|::PEER_CLOSED }),
             ep.message.active -> (|table|::IndexOutcome::Err { code: |user|::WOULD_BLOCK }),
             _ -> (|table|::IndexOutcome::Ok { index: ep.spec.receiver })
-        }
+        };
+        outcome
     }
 }
 
@@ -39,7 +56,9 @@ public machine ipc_send_memory(
     ticket: u64,
     bytes: @[u8],
     escrow: u64
-) -> |table|::StatusOutcome reaches none {
+) -> |table|::StatusOutcome
+    reaches none
+{
     ipc_send_memory_kind(ipc, caller, ticket, bytes, escrow, false)
 }
 
@@ -49,59 +68,75 @@ public machine ipc_send_memory_kind(
     ticket: u64,
     bytes: @[u8],
     escrow: u64,
-    is_mutable: bool
-) -> |table|::StatusOutcome reaches none {
+    is_mutable: bool8
+) -> |table|::StatusOutcome
+    reaches none
+{
     transition escrow >= |kmem|::MAX_READ_HANDLES {
         true -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> check_recv(ipc, caller, ticket, bytes, escrow, is_mutable)
     }
+
     machine check_recv(
         ipc: @mutable |table|::Ipc,
         caller: u64,
         ticket: u64,
         bytes: @[u8],
         escrow: u64,
-        is_mutable: bool
-    ) -> |table|::StatusOutcome reaches none {
-        transition ipc_memory_receiver(ipc, caller, ticket, bytes.length) {
+        is_mutable: bool8
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match ipc_memory_receiver(ipc, caller, ticket, bytes.length) {
             |table|::IndexOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
             |table|::IndexOutcome::Ok { index } -> check_ep(ipc, caller, ticket, bytes, escrow, is_mutable)
-        }
+        };
+        outcome
     }
+
     machine check_ep(
         ipc: @mutable |table|::Ipc,
         caller: u64,
         ticket: u64,
         bytes: @[u8],
         escrow: u64,
-        is_mutable: bool
-    ) -> |table|::StatusOutcome reaches none {
-        transition |table|::ipc_check(ipc, caller, ticket, |table|::Right::Send) {
+        is_mutable: bool8
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match |table|::ipc_check(ipc, caller, ticket, |table|::Right::Send) {
             |table|::IndexOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
             |table|::IndexOutcome::Ok { index } -> check_bounds(ipc, index, bytes, escrow, is_mutable)
-        }
+        };
+        outcome
     }
+
     machine check_bounds(
         ipc: @mutable |table|::Ipc,
         index: u64,
         bytes: @[u8],
         escrow: u64,
-        is_mutable: bool
-    ) -> |table|::StatusOutcome reaches none {
-        transition {
+        is_mutable: bool8
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
+        let outcome: |table|::StatusOutcome = match {
             index < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE -> commit(ipc, index, bytes, escrow, is_mutable),
             _ -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
-        }
+        };
+        outcome
     }
+
     machine commit(
         ipc: @mutable |table|::Ipc,
         index: u64,
         bytes: @[u8],
         escrow: u64,
-        is_mutable: bool
+        is_mutable: bool8
     ) -> |table|::StatusOutcome
-    requires index < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
-    reaches none {
+        requires index < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
+        reaches none
+    {
         let payload: [u8; 64] = |table|::copy_payload(bytes);
         ipc.endpoints[index].message = |table|::Queued {
             active: true,
@@ -115,7 +150,7 @@ public machine ipc_send_memory_kind(
             mutable_memory: is_mutable,
             has_notification: false,
             notif_task: 0u64,
-            notif_slot: 0u64,
+            notif_slot: 0u64
         };
         let recv: u64 = ipc.endpoints[index].spec.receiver;
         |table|::mark_changed_receiver(ipc, recv);
@@ -123,23 +158,41 @@ public machine ipc_send_memory_kind(
     }
 }
 
-public machine ipc_memory_retirement_pending(ipc: @|table|::Ipc) -> bool reaches none {
+public machine ipc_memory_retirement_pending(
+    ipc: @|table|::Ipc
+) -> bool8
+    reaches none
+{
     ipc.retired_memory_pending
 }
 
-public machine ipc_memory_retiring(ipc: @|table|::Ipc, slot: u64) -> bool reaches none {
+public machine ipc_memory_retiring(
+    ipc: @|table|::Ipc,
+    slot: u64
+) -> bool8
+    reaches none
+{
     transition slot < |kmem|::MAX_READ_HANDLES {
         true -> check_bit(ipc, slot),
         _ -> (false)
     }
-    machine check_bit(ipc: @|table|::Ipc, slot: u64) -> bool
-    requires slot < |kmem|::MAX_READ_HANDLES
-    reaches none {
+
+    machine check_bit(
+        ipc: @|table|::Ipc,
+        slot: u64
+    ) -> bool8
+        requires slot < |kmem|::MAX_READ_HANDLES
+        reaches none
+    {
         (ipc.retired_memory[slot / 64u64] & (1u64 << (slot % 64u64))) != 0u64
     }
 }
 
-public machine ipc_take_retired_memory(ipc: @mutable |table|::Ipc) -> [u64; 8] reaches none {
+public machine ipc_take_retired_memory(
+    ipc: @mutable |table|::Ipc
+) -> [u64; 8]
+    reaches none
+{
     let out: [u64; 8] = [
         ipc.retired_memory[0],
         ipc.retired_memory[1],

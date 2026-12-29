@@ -44,12 +44,12 @@ public data Scheduler [copy] {
     limit: u64;
     states: [TaskState; 32];
     generations: [u64; 32];
-    has_current: bool;
+    has_current: bool8;
     current: u64;
     shares: |shares|::Shares;
     budgets: |budget|::Budgets;
     sleepers: |deadlines|::Deadlines;
-    has_last_tick: bool;
+    has_last_tick: bool8;
     last_tick: u64;
     ticks: |wide|::U128;
     alive: u64;
@@ -63,7 +63,7 @@ public data SchedulerOutcome [copy] {
 public machine task_id_eq(
     a: TaskId,
     b: TaskId
-) -> bool
+) -> bool8
     reaches none
 {
     a.slot == b.slot && a.generation == b.generation
@@ -71,7 +71,7 @@ public machine task_id_eq(
 
 machine state_is_vacant(
     st: TaskState
-) -> bool
+) -> bool8
     reaches none
 {
     transition st {
@@ -82,7 +82,7 @@ machine state_is_vacant(
 
 machine state_is_blocked(
     st: TaskState
-) -> bool
+) -> bool8
     reaches none
 {
     transition st {
@@ -93,7 +93,7 @@ machine state_is_blocked(
 
 machine state_is_exited(
     st: TaskState
-) -> bool
+) -> bool8
     reaches none
 {
     transition st {
@@ -104,7 +104,7 @@ machine state_is_exited(
 
 machine state_is_alive(
     st: TaskState
-) -> bool
+) -> bool8
     reaches none
 {
     transition st {
@@ -118,7 +118,7 @@ machine state_is_alive(
 
 machine state_is_cancellable(
     st: TaskState
-) -> bool
+) -> bool8
     reaches none
 {
     transition st {
@@ -138,6 +138,7 @@ public machine scheduler_try_new(
         true -> build(limit),
         _ -> (SchedulerOutcome::TooLarge)
     }
+
     machine build(
         limit: u64
     ) -> SchedulerOutcome
@@ -193,31 +194,34 @@ public machine scheduler_set_parent(
     sch: @mutable Scheduler,
     child: u64,
     parent: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition parent < child && child < sch.limit && sch.limit <= MAX_SLOTS {
         true -> check_vacant(sch, child, parent),
         _ -> (false)
     }
+
     machine check_vacant(
         sch: @mutable Scheduler,
         child: u64,
         parent: u64
-    ) -> bool
+    ) -> bool8
         requires parent < child && child < MAX_SLOTS
         reaches none
     {
-        transition state_is_vacant(sch.states[child]) {
+        let outcome: bool8 = match state_is_vacant(sch.states[child]) {
             true -> apply(sch, child, parent),
             _ -> (false)
-        }
+        };
+        outcome
     }
+
     machine apply(
         sch: @mutable Scheduler,
         child: u64,
         parent: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         |shares|::shares_set_parent(@mutable sch.shares, child, parent);
@@ -229,41 +233,45 @@ public machine scheduler_assign_cpu(
     sch: @mutable Scheduler,
     slot: u64,
     limit_us: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition slot < sch.limit && sch.limit <= MAX_SLOTS {
         true -> check_vacant(sch, slot, limit_us),
         _ -> (false)
     }
+
     machine check_vacant(
         sch: @mutable Scheduler,
         slot: u64,
         limit_us: u64
-    ) -> bool
+    ) -> bool8
         requires slot < MAX_SLOTS
         reaches none
     {
-        transition state_is_vacant(sch.states[slot]) {
+        let outcome: bool8 = match state_is_vacant(sch.states[slot]) {
             true -> |budget|::budgets_assign(@mutable sch.budgets, slot, limit_us, @mutable sch.shares),
             _ -> (false)
-        }
+        };
+        outcome
     }
 }
 
 public machine scheduler_configure_cpu(
     sch: @mutable Scheduler,
     limits: @[u64]
-) -> bool
+) -> bool8
     reaches none
 {
-    transition |budget|::budgets_configure(@mutable sch.budgets, limits) {
+    let outcome: bool8 = match |budget|::budgets_configure(@mutable sch.budgets, limits) {
         true -> finish_cfg(sch),
         _ -> (false)
-    }
+    };
+    outcome
+
     machine finish_cfg(
         sch: @mutable Scheduler
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         |budget|::budgets_configured_gates(@mutable sch.budgets, @mutable sch.shares);
@@ -274,7 +282,7 @@ public machine scheduler_configure_cpu(
 public machine scheduler_account_cpu(
     sch: @mutable Scheduler,
     now_us: u64
-) -> bool
+) -> bool8
     reaches none
 {
     |budget|::budgets_advance(@mutable sch.budgets, now_us, sch.has_current, sch.current, @mutable sch.shares)
@@ -284,7 +292,7 @@ public machine scheduler_charge_cpu(
     sch: @mutable Scheduler,
     owner: u64,
     now_us: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition !sch.has_current {
@@ -304,7 +312,7 @@ public machine scheduler_cpu_report(
 
 public machine scheduler_has_eligible_ready(
     sch: @Scheduler
-) -> bool
+) -> bool8
     reaches none
 {
     |shares|::shares_has_ready(@sch.shares)
@@ -332,7 +340,7 @@ public machine scheduler_parent(
 
 public machine scheduler_finished(
     sch: @Scheduler
-) -> bool
+) -> bool8
     reaches none
 {
     sch.alive == 0u64
@@ -347,6 +355,7 @@ public machine scheduler_vacancy(
         true -> scan(sch, 0u64, sch.limit),
         _ -> (|shares|::SlotOutcome::None)
     }
+
     machine scan(
         sch: @Scheduler,
         i: u64,
@@ -361,6 +370,7 @@ public machine scheduler_vacancy(
             _ -> (|shares|::SlotOutcome::None)
         }
     }
+
     machine check_slot(
         sch: @Scheduler,
         i: u64,
@@ -370,10 +380,11 @@ public machine scheduler_vacancy(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(lim)
     {
-        transition state_is_vacant(sch.states[i]) && sch.generations[i] < |wide|::MAX_U64 {
+        let outcome: |shares|::SlotOutcome = match state_is_vacant(sch.states[i]) && sch.generations[i] < |wide|::MAX_U64 {
             true -> (|shares|::SlotOutcome::Some { slot: i }),
             _ -> scan(sch, i + 1u64, lim)
-        }
+        };
+        outcome
     }
 }
 
@@ -387,6 +398,7 @@ public machine scheduler_admit(
         true -> check_admit(sch, slot),
         _ -> (AdmitOutcome::Err)
     }
+
     machine check_admit(
         sch: @mutable Scheduler,
         slot: u64
@@ -395,11 +407,13 @@ public machine scheduler_admit(
         reaches none
     {
         let g: u64 = sch.generations[slot];
-        transition state_is_vacant(sch.states[slot]) && g < |wide|::MAX_U64 {
+        let outcome: AdmitOutcome = match state_is_vacant(sch.states[slot]) && g < |wide|::MAX_U64 {
             true -> commit_admit(sch, slot, g + 1u64),
             _ -> (AdmitOutcome::Err)
-        }
+        };
+        outcome
     }
+
     machine commit_admit(
         sch: @mutable Scheduler,
         slot: u64,
@@ -427,6 +441,7 @@ public machine scheduler_id(
         true -> read_id(sch, slot),
         _ -> (AdmitOutcome::Err)
     }
+
     machine read_id(
         sch: @Scheduler,
         slot: u64
@@ -434,27 +449,29 @@ public machine scheduler_id(
         requires slot < MAX_SLOTS
         reaches none
     {
-        transition !state_is_vacant(sch.states[slot]) {
+        let outcome: AdmitOutcome = match !state_is_vacant(sch.states[slot]) {
             true -> (AdmitOutcome::Ok { id: TaskId { slot: slot, generation: sch.generations[slot] } }),
             _ -> (AdmitOutcome::Err)
-        }
+        };
+        outcome
     }
 }
 
 public machine scheduler_is_alive(
     sch: @Scheduler,
     id: TaskId
-) -> bool
+) -> bool8
     reaches none
 {
     transition id.slot < sch.limit && sch.limit <= MAX_SLOTS {
         true -> check_alive(sch, id),
         _ -> (false)
     }
+
     machine check_alive(
         sch: @Scheduler,
         id: TaskId
-    ) -> bool
+    ) -> bool8
         requires id.slot < MAX_SLOTS
         reaches none
     {
@@ -465,29 +482,32 @@ public machine scheduler_is_alive(
 public machine scheduler_reap(
     sch: @mutable Scheduler,
     slot: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition slot < sch.limit && sch.limit <= MAX_SLOTS && !(sch.has_current && sch.current == slot) {
         true -> check_reap(sch, slot),
         _ -> (false)
     }
+
     machine check_reap(
         sch: @mutable Scheduler,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot < MAX_SLOTS
         reaches none
     {
-        transition state_is_exited(sch.states[slot]) {
+        let outcome: bool8 = match state_is_exited(sch.states[slot]) {
             true -> do_reap(sch, slot),
             _ -> (false)
-        }
+        };
+        outcome
     }
+
     machine do_reap(
         sch: @mutable Scheduler,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot < MAX_SLOTS
         reaches none
     {
@@ -507,6 +527,7 @@ public machine scheduler_unblock(
         true -> check_blk(sch, slot),
         _ -> done()
     }
+
     machine check_blk(
         sch: @mutable Scheduler,
         slot: u64
@@ -514,11 +535,12 @@ public machine scheduler_unblock(
         requires slot < MAX_SLOTS
         reaches none
     {
-        transition state_is_blocked(sch.states[slot]) {
+        match state_is_blocked(sch.states[slot]) {
             true -> do_unblock(sch, slot),
             _ -> done()
-        }
+        };
     }
+
     machine do_unblock(
         sch: @mutable Scheduler,
         slot: u64
@@ -529,6 +551,7 @@ public machine scheduler_unblock(
         sch.states[slot] = TaskState::Ready;
         |shares|::shares_ready(@mutable sch.shares, slot, true);
     }
+
     machine done()
         reaches none
     {
@@ -538,29 +561,32 @@ public machine scheduler_unblock(
 public machine scheduler_cancel(
     sch: @mutable Scheduler,
     slot: u64
-) -> bool
+) -> bool8
     reaches none
 {
     transition slot < sch.limit && sch.limit <= MAX_SLOTS && !(sch.has_current && sch.current == slot) && sch.alive > 0u64 {
         true -> check_cancel(sch, slot),
         _ -> (false)
     }
+
     machine check_cancel(
         sch: @mutable Scheduler,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot < MAX_SLOTS && sch.alive > 0u64
         reaches none
     {
-        transition state_is_cancellable(sch.states[slot]) {
+        let outcome: bool8 = match state_is_cancellable(sch.states[slot]) {
             true -> do_cancel(sch, slot),
             _ -> (false)
-        }
+        };
+        outcome
     }
+
     machine do_cancel(
         sch: @mutable Scheduler,
         slot: u64
-    ) -> bool
+    ) -> bool8
         requires slot < MAX_SLOTS && sch.alive > 0u64
         reaches none
     {
@@ -576,32 +602,35 @@ public machine scheduler_cancel(
 public machine scheduler_set_suspended(
     sch: @mutable Scheduler,
     slot: u64,
-    is_suspended: bool
-) -> bool
+    is_suspended: bool8
+) -> bool8
     reaches none
 {
     transition slot < sch.limit && sch.limit <= MAX_SLOTS {
         true -> check_alive(sch, slot, is_suspended),
         _ -> (false)
     }
+
     machine check_alive(
         sch: @mutable Scheduler,
         slot: u64,
-        is_suspended: bool
-    ) -> bool
+        is_suspended: bool8
+    ) -> bool8
         requires slot < MAX_SLOTS
         reaches none
     {
-        transition state_is_alive(sch.states[slot]) {
+        let outcome: bool8 = match state_is_alive(sch.states[slot]) {
             true -> apply(sch, slot, is_suspended),
             _ -> (false)
-        }
+        };
+        outcome
     }
+
     machine apply(
         sch: @mutable Scheduler,
         slot: u64,
-        is_suspended: bool
-    ) -> bool
+        is_suspended: bool8
+    ) -> bool8
         requires slot < MAX_SLOTS
         reaches none
     {
@@ -613,7 +642,7 @@ public machine scheduler_set_suspended(
 public machine scheduler_is_suspended(
     sch: @Scheduler,
     slot: u64
-) -> bool
+) -> bool8
     reaches none
 {
     |shares|::shares_is_suspended(@sch.shares, slot)
@@ -622,18 +651,19 @@ public machine scheduler_is_suspended(
 machine wake_sleepers(
     sch: @mutable Scheduler,
     now: u64
-) -> bool
+) -> bool8
     reaches none
 {
-    let ok: bool = advance_clock(sch, now);
+    let ok: bool8 = advance_clock(sch, now);
     transition ok {
         true -> pop_all(sch, 0u64),
         _ -> (false)
     }
+
     machine advance_clock(
         sch: @mutable Scheduler,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         transition sch.has_last_tick {
@@ -641,20 +671,22 @@ machine wake_sleepers(
             _ -> init_tick(sch, now)
         }
     }
+
     machine init_tick(
         sch: @mutable Scheduler,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         sch.has_last_tick = true;
         sch.last_tick = now;
         true
     }
+
     machine step_tick(
         sch: @mutable Scheduler,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let elapsed: u64 = |wide|::wrapping_sub_u64(now, sch.last_tick);
@@ -663,21 +695,23 @@ machine wake_sleepers(
             _ -> (false)
         }
     }
+
     machine commit_tick(
         sch: @mutable Scheduler,
         now: u64,
         elapsed: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         sch.last_tick = now;
         sch.ticks = |wide|::u128_add_u64(sch.ticks, elapsed);
         true
     }
+
     machine pop_all(
         sch: @mutable Scheduler,
         steps: u64
-    ) -> bool
+    ) -> bool8
         requires steps <= MAX_SLOTS
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(MAX_SLOTS)
@@ -687,10 +721,11 @@ machine wake_sleepers(
             _ -> (true)
         }
     }
+
     machine try_pop_one(
         sch: @mutable Scheduler,
         steps: u64
-    ) -> bool
+    ) -> bool8
         requires steps < MAX_SLOTS
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(MAX_SLOTS)
@@ -701,11 +736,12 @@ machine wake_sleepers(
             |deadlines|::PopOutcome::Some { slot } -> wake_one(sch, slot, steps)
         }
     }
+
     machine wake_one(
         sch: @mutable Scheduler,
         slot: u64,
         steps: u64
-    ) -> bool
+    ) -> bool8
         requires steps < MAX_SLOTS
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(MAX_SLOTS)
@@ -715,11 +751,12 @@ machine wake_sleepers(
             _ -> (true)
         }
     }
+
     machine mark_ready(
         sch: @mutable Scheduler,
         slot: u64,
         steps: u64
-    ) -> bool
+    ) -> bool8
         requires slot < MAX_SLOTS && steps < MAX_SLOTS
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(MAX_SLOTS)
@@ -734,18 +771,20 @@ public machine scheduler_park(
     sch: @mutable Scheduler,
     ev: Event,
     now: u64
-) -> bool
+) -> bool8
     reaches none
 {
-    transition wake_sleepers(sch, now) {
+    let outcome: bool8 = match wake_sleepers(sch, now) {
         true -> park_current(sch, ev, now),
         _ -> (false)
-    }
+    };
+    outcome
+
     machine park_current(
         sch: @mutable Scheduler,
         ev: Event,
         now: u64
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         let current_slot: u64 = sch.current;
@@ -754,21 +793,23 @@ public machine scheduler_park(
             _ -> clear_current_slot(sch)
         }
     }
+
     machine clear_current_slot(
         sch: @mutable Scheduler
-    ) -> bool
+    ) -> bool8
         reaches none
     {
         sch.has_current = false;
         sch.current = 0u64;
         true
     }
+
     machine apply_event(
         sch: @mutable Scheduler,
         current_slot: u64,
         ev: Event,
         now: u64
-    ) -> bool
+    ) -> bool8
         requires current_slot < MAX_SLOTS
         reaches none
     {
@@ -781,10 +822,11 @@ public machine scheduler_park(
             Event::Sleep { delay } -> sleep_current_task(sch, current_slot, delay, now)
         }
     }
+
     machine exit_current_task(
         sch: @mutable Scheduler,
         current_slot: u64
-    ) -> bool
+    ) -> bool8
         requires current_slot < MAX_SLOTS
         reaches none
     {
@@ -793,10 +835,11 @@ public machine scheduler_park(
             _ -> (false)
         }
     }
+
     machine dec_and_exit(
         sch: @mutable Scheduler,
         current_slot: u64
-    ) -> bool
+    ) -> bool8
         requires current_slot < MAX_SLOTS && sch.alive > 0u64
         reaches none
     {
@@ -804,27 +847,30 @@ public machine scheduler_park(
         |shares|::shares_suspend(@mutable sch.shares, current_slot, false);
         finish_park(sch, current_slot, TaskState::Exited, false)
     }
+
     machine sleep_current_task(
         sch: @mutable Scheduler,
         current_slot: u64,
         delay: u64,
         now: u64
-    ) -> bool
+    ) -> bool8
         requires current_slot < MAX_SLOTS
         reaches none
     {
-        transition {
+        let outcome: bool8 = match {
             delay >= HALF_CLOCK -> (false),
             delay == 0u64 -> finish_park(sch, current_slot, TaskState::Ready, true),
             _ -> set_sleeper(sch, current_slot, delay, now)
-        }
+        };
+        outcome
     }
+
     machine set_sleeper(
         sch: @mutable Scheduler,
         current_slot: u64,
         delay: u64,
         now: u64
-    ) -> bool
+    ) -> bool8
         requires current_slot < MAX_SLOTS && delay > 0u64 && delay < HALF_CLOCK
         reaches none
     {
@@ -833,12 +879,13 @@ public machine scheduler_park(
         let dl: u64 = |wide|::wrapping_add_u64(now, delay);
         finish_park(sch, current_slot, TaskState::Sleeping { deadline: dl }, false)
     }
+
     machine finish_park(
         sch: @mutable Scheduler,
         current_slot: u64,
         st: TaskState,
-        is_ready: bool
-    ) -> bool
+        is_ready: bool8
+    ) -> bool8
         requires current_slot < MAX_SLOTS
         reaches none
     {
@@ -854,19 +901,20 @@ public machine scheduler_advance(
     sch: @mutable Scheduler,
     ev: Event,
     now: u64,
-    preempt: bool
+    preempt: bool8
 ) -> |shares|::SlotOutcome
     reaches none
 {
-    let keep_quantum: bool = is_keep_event(ev, preempt) && sch.has_current && |shares|::shares_eligible(@sch.shares, sch.current);
+    let keep_quantum: bool8 = is_keep_event(ev, preempt) && sch.has_current && |shares|::shares_eligible(@sch.shares, sch.current);
     transition keep_quantum {
         true -> retain_current(sch, now),
         _ -> park_and_pick(sch, ev, now)
     }
+
     machine is_keep_event(
         ev: Event,
-        preempt: bool
-    ) -> bool
+        preempt: bool8
+    ) -> bool8
         reaches none
     {
         transition ev {
@@ -875,6 +923,7 @@ public machine scheduler_advance(
             _ -> (false)
         }
     }
+
     machine retain_current(
         sch: @mutable Scheduler,
         now: u64
@@ -884,6 +933,7 @@ public machine scheduler_advance(
         _ = wake_sleepers(sch, now);
         scheduler_current(sch)
     }
+
     machine park_and_pick(
         sch: @mutable Scheduler,
         ev: Event,
@@ -898,6 +948,7 @@ public machine scheduler_advance(
             |shares|::SlotOutcome::Some { slot } -> start_slot(sch, slot)
         }
     }
+
     machine start_slot(
         sch: @mutable Scheduler,
         slot: u64
@@ -909,6 +960,7 @@ public machine scheduler_advance(
             _ -> (|shares|::SlotOutcome::None)
         }
     }
+
     machine commit_run(
         sch: @mutable Scheduler,
         slot: u64

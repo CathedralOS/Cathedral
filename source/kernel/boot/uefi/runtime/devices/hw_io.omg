@@ -23,7 +23,7 @@ public const QEMU_EXIT_FAILURE: u32 = 0x11u32;
 
 public data KeyboardPollResult [copy] {
     count: u64;
-    lost: bool;
+    lost: bool8;
 }
 
 public data RegReadResult [copy] {
@@ -168,7 +168,7 @@ public asm machine enter_user_interrupt()
 // --- PIC IRQ1 (keyboard) & IRQ3 (COM2) line masking -------------------------
 
 public machine pic_set_irq1_keyboard(
-    enabled: bool
+    enabled: bool8
 )
     reaches |assembly|::PortIo
 {
@@ -184,7 +184,7 @@ public machine pic_unmask_irq1()
 }
 
 public machine pic_set_irq3_com2(
-    masked: bool
+    masked: bool8
 )
     reaches |assembly|::PortIo
 {
@@ -206,7 +206,7 @@ public machine keyboard_poll_batch(
     machine drain(
         out: @mutable [u16; 64],
         count: u64,
-        lost: bool,
+        lost: bool8,
         steps: u64
     ) -> KeyboardPollResult
         requires count <= 64u64 && steps <= 64u64
@@ -223,7 +223,7 @@ public machine keyboard_poll_batch(
     machine step(
         out: @mutable [u16; 64],
         count: u64,
-        lost: bool,
+        lost: bool8,
         steps: u64
     ) -> KeyboardPollResult
         requires count < 64u64 && steps < 64u64
@@ -232,16 +232,17 @@ public machine keyboard_poll_batch(
         terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
     {
         let status: u8 = port_in8(|kbd|::COMMAND_STATUS_PORT);
-        transition (status & |kbd|::STATUS_OUTPUT_FULL) == 0u8 {
+        let outcome: KeyboardPollResult = match (status & |kbd|::STATUS_OUTPUT_FULL) == 0u8 {
             true -> (KeyboardPollResult { count: count, lost: lost }),
             _ -> read_data(out, count, lost, steps, status)
-        }
+        };
+        outcome
     }
 
     machine read_data(
         out: @mutable [u16; 64],
         count: u64,
-        lost: bool,
+        lost: bool8,
         steps: u64,
         status: u8
     ) -> KeyboardPollResult
@@ -251,16 +252,17 @@ public machine keyboard_poll_batch(
         terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
     {
         let byte: u8 = port_in8(|kbd|::DATA_PORT);
-        transition |kbd|::decode_read(status, byte) {
+        let outcome: KeyboardPollResult = match |kbd|::decode_read(status, byte) {
             |kbd|::ReadOutcome::Empty -> (KeyboardPollResult { count: count, lost: lost }),
             |kbd|::ReadOutcome::Event { event } -> record(out, count, lost, steps, event)
-        }
+        };
+        outcome
     }
 
     machine record(
         out: @mutable [u16; 64],
         count: u64,
-        lost: bool,
+        lost: bool8,
         steps: u64,
         event: |aev|::InputEvent
     ) -> KeyboardPollResult
@@ -278,7 +280,7 @@ public machine keyboard_poll_batch(
     machine push_byte(
         out: @mutable [u16; 64],
         count: u64,
-        lost: bool,
+        lost: bool8,
         steps: u64,
         code: u16
     ) -> KeyboardPollResult
@@ -299,10 +301,11 @@ public machine keyboard_write_byte(
     reaches |assembly|::PortIo
 {
     let status: u8 = port_in8(|kbd|::COMMAND_STATUS_PORT);
-    transition |kbd|::plan_write(command, byte, status) {
+    let outcome: RegReadResult = match |kbd|::plan_write(command, byte, status) {
         |kbd|::WritePlanOutcome::Ok { port, value } -> do_write(port, value),
         |kbd|::WritePlanOutcome::Err { err } -> map_err(err)
-    }
+    };
+    outcome
 
     machine do_write(
         port: u16,
@@ -333,10 +336,11 @@ public machine com2_read(
 ) -> RegReadResult
     reaches |assembly|::PortIo
 {
-    transition |kser|::port_for_offset(offset) {
+    let outcome: RegReadResult = match |kser|::port_for_offset(offset) {
         |kser|::SerialPortOutcome::Ok { port } -> (RegReadResult::Ok { value: port_in8(port) as u64 }),
         |kser|::SerialPortOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
-    }
+    };
+    outcome
 }
 
 public machine com2_write(
@@ -345,10 +349,11 @@ public machine com2_write(
 ) -> RegReadResult
     reaches |assembly|::PortIo
 {
-    transition |kser|::port_for_offset(offset) {
+    let outcome: RegReadResult = match |kser|::port_for_offset(offset) {
         |kser|::SerialPortOutcome::Ok { port } -> do_out(port, value),
         |kser|::SerialPortOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
-    }
+    };
+    outcome
 
     machine do_out(
         port: u16,
@@ -402,10 +407,10 @@ public machine com2_reset()
         terminates by i -> |nat|::Nat::IncreasingTo(16u64)
     {
         let lsr: u8 = port_in8(base + 5u16);
-        transition (lsr & 1u8) != 0u8 {
+        match (lsr & 1u8) != 0u8 {
             true -> pop_rx(base, i),
             _ -> done()
-        }
+        };
     }
 
     machine pop_rx(
@@ -439,7 +444,7 @@ public machine disk_read_reg(
 ) -> RegReadResult
     reaches |assembly|::PortIo
 {
-    transition {
+    let outcome: RegReadResult = match {
         register == |uabi|::DISK_ALT_STATUS_READ_FOUR -> {
             _ = port_in8(|kdisk|::ALT_STATUS_PORT);
             _ = port_in8(|kdisk|::ALT_STATUS_PORT);
@@ -451,7 +456,8 @@ public machine disk_read_reg(
                 |kdisk|::PortOutcome::Ok { port } -> (RegReadResult::Ok { value: port_in8(port) as u64 }),
                 |kdisk|::PortOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
             }
-    }
+    };
+    outcome
 }
 
 public machine disk_write_reg(
@@ -460,10 +466,11 @@ public machine disk_write_reg(
 ) -> RegReadResult
     reaches |assembly|::PortIo
 {
-    transition |kdisk|::validate_write(register, value) {
+    let outcome: RegReadResult = match |kdisk|::validate_write(register, value) {
         |kdisk|::PortOutcome::Ok { port } -> do_out(port, (value & 255u64) as u8),
         |kdisk|::PortOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
-    }
+    };
+    outcome
 
     machine do_out(
         port: u16,
@@ -478,19 +485,20 @@ public machine disk_write_reg(
 
 public machine disk_transfer_sector(
     sector: @mutable [u8; 512],
-    is_write: bool
+    is_write: bool8
 ) -> RegReadResult
     reaches |assembly|::PortIo
 {
     let alt_status: u8 = port_in8(|kdisk|::ALT_STATUS_PORT);
-    transition |kdisk|::check_transfer_ready(alt_status) {
+    let outcome: RegReadResult = match |kdisk|::check_transfer_ready(alt_status) {
         |kdisk|::TransferReadyOutcome::Ready -> do_words(sector, is_write, 0u64),
         |kdisk|::TransferReadyOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::WOULD_BLOCK })
-    }
+    };
+    outcome
 
     machine do_words(
         sector: @mutable [u8; 512],
-        is_write: bool,
+        is_write: bool8,
         word_idx: u64
     ) -> RegReadResult
         requires word_idx <= |kdisk|::SECTOR_WORDS
@@ -505,7 +513,7 @@ public machine disk_transfer_sector(
 
     machine step_word(
         sector: @mutable [u8; 512],
-        is_write: bool,
+        is_write: bool8,
         word_idx: u64
     ) -> RegReadResult
         requires word_idx < |kdisk|::SECTOR_WORDS

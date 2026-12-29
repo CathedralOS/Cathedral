@@ -44,7 +44,7 @@ public data BootMemory [copy] {
 
 public machine kind_is_usable(
     k: MemoryKind
-) -> bool
+) -> bool8
     reaches none
 {
     transition k {
@@ -62,6 +62,7 @@ public machine region_end(
         true -> check_add(r.base, r.page_count),
         _ -> (EndOutcome::Overflow)
     }
+
     machine check_add(
         base: u64,
         pages: u64
@@ -84,6 +85,7 @@ public machine boot_memory_init(
 {
     m.len = 0u64;
     clear(m, 0u64);
+
     machine clear(
         m: @mutable BootMemory,
         i: u64
@@ -97,6 +99,7 @@ public machine boot_memory_init(
             _ -> done()
         }
     }
+
     machine step(
         m: @mutable BootMemory,
         i: u64
@@ -108,6 +111,7 @@ public machine boot_memory_init(
         m.regions[i] = MemoryRegion { base: 0u64, page_count: 0u64, kind: MemoryKind::Reserved };
         clear(m, i + 1u64)
     }
+
     machine done()
         reaches none
     {
@@ -121,12 +125,14 @@ public machine boot_memory_push(
     reaches none
 {
     let cur_len: u64 = m.len;
-    transition {
+    let outcome: PushOutcome = match {
         cur_len >= MAX_MEMORY_REGIONS -> (PushOutcome::Err { err: MemoryMapError::Capacity }),
         region.page_count == 0u64 -> (PushOutcome::Err { err: MemoryMapError::EmptyRegion }),
         (region.base % PAGE_SIZE) != 0u64 -> (PushOutcome::Err { err: MemoryMapError::Misaligned }),
         _ -> check_end(m, region, cur_len)
-    }
+    };
+    outcome
+
     machine check_end(
         m: @mutable BootMemory,
         region: MemoryRegion,
@@ -135,11 +141,13 @@ public machine boot_memory_push(
         requires cur_len < MAX_MEMORY_REGIONS
         reaches none
     {
-        transition region_end(region) {
+        let outcome: PushOutcome = match region_end(region) {
             EndOutcome::Overflow -> (PushOutcome::Err { err: MemoryMapError::Overflow }),
             EndOutcome::Some { end } -> scan_overlap(m, region, end, 0u64, cur_len)
-        }
+        };
+        outcome
     }
+
     machine scan_overlap(
         m: @mutable BootMemory,
         region: MemoryRegion,
@@ -156,6 +164,7 @@ public machine boot_memory_push(
             _ -> commit(m, region, cur_len)
         }
     }
+
     machine check_one(
         m: @mutable BootMemory,
         region: MemoryRegion,
@@ -168,11 +177,13 @@ public machine boot_memory_push(
         terminates by i -> |nat|::Nat::IncreasingTo(cur_len)
     {
         let ex: MemoryRegion = m.regions[i];
-        transition region_end(ex) {
+        let outcome: PushOutcome = match region_end(ex) {
             EndOutcome::Some { end } -> cmp_overlap(m, region, req_end, ex.base, end, i, cur_len),
             EndOutcome::Overflow -> (PushOutcome::Err { err: MemoryMapError::Overflow })
-        }
+        };
+        outcome
     }
+
     machine cmp_overlap(
         m: @mutable BootMemory,
         region: MemoryRegion,
@@ -191,6 +202,7 @@ public machine boot_memory_push(
             _ -> scan_overlap(m, region, end, i + 1u64, cur_len)
         }
     }
+
     machine commit(
         m: @mutable BootMemory,
         region: MemoryRegion,
@@ -212,6 +224,7 @@ public machine boot_memory_usable_bytes(
 {
     let region_count: u64 = clamp_len(m.len);
     walk(m, 0u64, region_count, 0u64)
+
     machine clamp_len(
         v: u64
     ) -> u64
@@ -223,6 +236,7 @@ public machine boot_memory_usable_bytes(
             _ -> (MAX_MEMORY_REGIONS)
         }
     }
+
     machine walk(
         m: @BootMemory,
         region_index: u64,
@@ -238,6 +252,7 @@ public machine boot_memory_usable_bytes(
             _ -> (usable_byte_count)
         }
     }
+
     machine step(
         m: @BootMemory,
         region_index: u64,
@@ -252,16 +267,19 @@ public machine boot_memory_usable_bytes(
         let region_byte_count: u64 = region_usable_bytes(memory_region);
         walk(m, region_index + 1u64, region_count, sat_add(usable_byte_count, region_byte_count))
     }
+
     machine region_usable_bytes(
         memory_region: MemoryRegion
     ) -> u64
         reaches none
     {
-        transition {
+        let outcome: u64 = match {
             kind_is_usable(memory_region.kind) && memory_region.page_count <= MAX_PAGES_PER_REGION -> mul_pages(memory_region.page_count),
             _ -> (0u64)
-        }
+        };
+        outcome
     }
+
     machine mul_pages(
         pages: u64
     ) -> u64
@@ -270,6 +288,7 @@ public machine boot_memory_usable_bytes(
     {
         pages * PAGE_SIZE
     }
+
     machine sat_add(
         a: u64,
         b: u64

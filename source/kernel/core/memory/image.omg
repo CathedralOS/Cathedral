@@ -12,8 +12,8 @@ public data ImageRange [copy] {
 }
 
 public data Permissions [copy] {
-    writable: bool;
-    executable: bool;
+    writable: bool8;
+    executable: bool8;
 }
 
 public data ImageSection [copy] {
@@ -49,7 +49,7 @@ public machine empty_section(
 
 machine valid_range(
     r: ImageRange
-) -> bool
+) -> bool8
     reaches none
 {
     r.base != 0u64 && r.bytes != 0u64 && (r.base & (PAGE - 1u64)) == 0u64 && (r.bytes & (PAGE - 1u64)) == 0u64 && r.bytes <= MAX_U64 - r.base
@@ -74,11 +74,13 @@ public machine kernel_image_new(
 ) -> KernelImageOutcome
     reaches none
 {
-    transition {
+    let outcome: KernelImageOutcome = match {
         !valid_range(range) || range.bytes > MAX_U64 - range.base || sections.length == 0u64 || sections.length > MAX_IMAGE_SECTIONS ->
             (KernelImageOutcome::InvalidImage),
         _ -> build(range, sections)
-    }
+    };
+    outcome
+
     machine build(
         range: ImageRange,
         sections: @[ImageSection]
@@ -90,6 +92,7 @@ public machine kernel_image_new(
         let image_end: u64 = range.base + range.bytes;
         scan(range, image_end, sections, @mutable validated_sections, 0u64, range.base)
     }
+
     machine scan(
         range: ImageRange,
         image_end: u64,
@@ -107,6 +110,7 @@ public machine kernel_image_new(
             _ -> (KernelImageOutcome::Ok { image: KernelImage { range: range, count: sections.length, sections: validated_sections } })
         }
     }
+
     machine check_one(
         range: ImageRange,
         image_end: u64,
@@ -121,13 +125,15 @@ public machine kernel_image_new(
     {
         let section: ImageSection = sections[section_index];
         let section_range: ImageRange = section.range;
-        transition {
+        let outcome: KernelImageOutcome = match {
             !valid_range(section_range) || section_range.bytes > MAX_U64 - section_range.base -> (KernelImageOutcome::InvalidImage),
             section_range.base < previous_section_end || section_range.base + section_range.bytes > image_end -> (KernelImageOutcome::InvalidImage),
             section.permissions.writable && section.permissions.executable -> (KernelImageOutcome::InvalidImage),
             _ -> push(range, image_end, sections, validated_sections, section_index, section, section_range.base + section_range.bytes)
-        }
+        };
+        outcome
     }
+
     machine push(
         range: ImageRange,
         image_end: u64,
@@ -150,7 +156,7 @@ public machine kernel_image_overlaps(
     img: @KernelImage,
     base: u64,
     bytes: u64
-) -> bool
+) -> bool8
     reaches none
 {
     let img_end: u64 = sat_add(img.range.base, img.range.bytes);
@@ -165,10 +171,12 @@ public machine kernel_image_permissions(
 ) -> PermissionsOutcome
     reaches none
 {
-    transition !kernel_image_overlaps(img, physical, 1u64) {
+    let outcome: PermissionsOutcome = match !kernel_image_overlaps(img, physical, 1u64) {
         true -> (PermissionsOutcome::None),
         _ -> scan(img, physical, 0u64, clamp_cnt(img.count))
-    }
+    };
+    outcome
+
     machine clamp_cnt(
         v: u64
     ) -> u64
@@ -180,6 +188,7 @@ public machine kernel_image_permissions(
             _ -> (MAX_IMAGE_SECTIONS)
         }
     }
+
     machine scan(
         img: @KernelImage,
         physical: u64,
@@ -195,6 +204,7 @@ public machine kernel_image_permissions(
             _ -> (PermissionsOutcome::Some { permissions: Permissions { writable: false, executable: false } })
         }
     }
+
     machine check_section(
         img: @KernelImage,
         physical: u64,

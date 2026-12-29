@@ -6,10 +6,10 @@ use {omega}/language/core/memory/c_layout.omg;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
-use {system}/targets/uefi_x86_64/integrity.omg;
-use {system}/targets/uefi_x86_64/session.omg;
-use {system}/targets/uefi_x86_64/tables.omg;
-use {system}/targets/uefi_x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/integrity.omg;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
 use {uefi_raw}/scalars.omg;
 
 public data Candidate [copy] {
@@ -73,13 +73,14 @@ public machine find(
 {
     let count: u64 = system_table.number_of_table_entries;
     let base: u64 = system_table.configuration_table;
-    transition {
+    let outcome: Candidate = match {
         !|integrity|::validate_system_table(system_table as - |session|::FirmwareArrival, 0x00020000) -> Candidate::Invalid,
         count == 0 -> Candidate::Missing,
         count > 256 || base == 0 || (base & 7) != 0 -> Candidate::Invalid,
         base > 0xffffffffffffffff - count * 24 -> Candidate::Invalid,
         _ -> scan(base, count, 0, guid)
-    }
+    };
+    outcome
 }
 
 machine scan(
@@ -93,7 +94,7 @@ machine scan(
     crashes? Trap
     crashes? Abort
 {
-    transition {
+    let outcome: Candidate = match {
         remaining == 0 && found == 0 -> Candidate::Missing,
         remaining == 0 -> Candidate::Found { physical: found },
         base > 0xffffffffffffffe7 -> Candidate::Invalid,
@@ -104,7 +105,7 @@ machine scan(
             }) as + |extent|::Extent::Granted;
             let row: Candidate = inspect(@storage, guid);
             release(storage);
-            transition row {
+            match row {
                 Candidate::Missing -> scan(base + 24, remaining - 1, found, guid),
                 Candidate::Found { physical } ->
                     match found == 0 {
@@ -114,7 +115,8 @@ machine scan(
                 Candidate::Invalid -> Candidate::Invalid
             }
         }
-    }
+    };
+    outcome
 }
 
 machine inspect(
@@ -123,9 +125,9 @@ machine inspect(
 ) -> Candidate
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
 {
-    transition |access|::view_extent::<|c_layout|::CLayout<Entry> in Readable, |table_views|::EfiFirmwareTableRole>(storage) {
+    let outcome: Candidate = match |access|::view_extent::<|c_layout|::CLayout<Entry> in Readable, |table_views|::EfiFirmwareTableRole>(storage) {
         |layout|::AccessOutcome::Ready { view } -> {
-            transition {
+            match {
                 view.data1 != guid.data1 || view.data2 != guid.data2 || view.data3 != guid.data3 || view.data4 != guid_tail(guid.data4, 0, 0) ->
                     Candidate::Missing,
                 view.vendor_table == 0 -> Candidate::Invalid,
@@ -133,7 +135,8 @@ machine inspect(
             }
         },
         |layout|::AccessOutcome::Rejected { returned, reason } -> Candidate::Invalid
-    }
+    };
+    outcome
 }
 
 machine guid_tail(
@@ -144,10 +147,11 @@ machine guid_tail(
     requires index <= 8
     terminates by 8 - index
 {
-    transition {
+    let outcome: u64 = match {
         index >= 8 -> result_bits,
         _ -> guid_tail(bytes, index + 1, result_bits | ((bytes[index] as u64) << (index * 8)))
-    }
+    };
+    outcome
 }
 
 machine release(

@@ -21,11 +21,11 @@ use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/process/program_image.omg;
 use {omega}/language/core/hardware/static_interrupt.omg;
 use {omega}/language/core/hardware/task_register.omg;
-use {system}/targets/uefi_x86_64/handoff_session.omg as handoff;
-use {system}/targets/uefi_x86_64/session.omg;
-use {system}/targets/uefi_x86_64/tables.omg;
-use {system}/targets/uefi_x86_64/table_views.omg;
-use {system}/targets/uefi_x86_64/handoff.omg as boot;
+use {system}/firmware/platforms/uefi/x86_64/handoff_session.omg as handoff;
+use {system}/firmware/platforms/uefi/x86_64/session.omg;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
 use {arch}/isa/x86_64/interrupts/segments.omg;
 use {arch}/isa/x86_64/interrupts/selectors.omg;
 use {arch}/isa/x86_64/interrupts/task_state.omg;
@@ -174,7 +174,7 @@ machine select_and_audit_map(
     {
         let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(map_bytes, offset);
         let d: @|memory_map|::EfiMemoryDescriptor = @decoded;
-        let is_free: bool = d.kind == |memory_map|::EFI_CONVENTIONAL_MEMORY && (d.attribute & |memory_map|::efi_memory_runtime().bits) == 0 && (d.attribute & |memory_map|::efi_memory_hot_pluggable().bits) == 0
+        let is_free: bool8 = d.kind == |memory_map|::EFI_CONVENTIONAL_MEMORY && (d.attribute & |memory_map|::efi_memory_runtime().bits) == 0 && (d.attribute & |memory_map|::efi_memory_hot_pluggable().bits) == 0
             && (d.attribute & |memory_map|::efi_memory_sp().bits) == 0;
         transition is_free && d.number_of_pages > best_pages {
             true ->
@@ -353,7 +353,7 @@ machine select_and_audit_map(
         terminates?
     {
         let best_end: u64 = best_start + length;
-        transition {
+        let outcome: MapAuditResult = match {
             _ ->
                 audit_descriptor(
                     map_bytes,
@@ -370,7 +370,8 @@ machine select_and_audit_map(
                     best_index,
                     0
                 )
-        }
+        };
+        outcome
     }
 
     machine audit_descriptor(
@@ -395,7 +396,7 @@ machine select_and_audit_map(
     {
         let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(map_bytes, audit_offset);
         let d: @|memory_map|::EfiMemoryDescriptor = @decoded;
-        transition {
+        let outcome: MapAuditResult = match {
             _ ->
                 audit_geometry(
                     map_bytes,
@@ -417,7 +418,8 @@ machine select_and_audit_map(
                     d.virtual_start,
                     d.number_of_pages
                 )
-        }
+        };
+        outcome
     }
 
     machine audit_geometry(
@@ -445,8 +447,8 @@ machine select_and_audit_map(
         crashes? Abort
         terminates?
     {
-        transition (other_kind < |memory_map|::EFI_MAX_MEMORY_TYPE || other_kind >= |memory_map|::EFI_OEM_MEMORY_TYPE_MIN) && (other_attribute & |memory_map|::efi_memory_reserved_mask().bits) == 0
-                && (other_attribute & |memory_map|::efi_memory_isa_mask().bits) <= (other_attribute & |memory_map|::efi_memory_isa_valid().bits)
+        let outcome: MapAuditResult = match (other_kind < |memory_map|::EFI_MAX_MEMORY_TYPE || other_kind >= |memory_map|::EFI_OEM_MEMORY_TYPE_MIN)
+                && (other_attribute & |memory_map|::efi_memory_reserved_mask().bits) == 0 && (other_attribute & |memory_map|::efi_memory_isa_mask().bits) <= (other_attribute & |memory_map|::efi_memory_isa_valid().bits)
                 && other_pages > 0 && other_pages <= MAX_BOOTSTRAP_PAGE_COUNT && other_start % |extent|::PAGE_SIZE == 0 && other_virtual_start % |extent|::PAGE_SIZE == 0 {
             true ->
                 audit_geometry_end(
@@ -468,7 +470,8 @@ machine select_and_audit_map(
                     other_pages
                 ),
             _ -> MapAuditResult::Rejected
-        }
+        };
+        outcome
     }
 
     machine audit_geometry_end(
@@ -841,10 +844,11 @@ machine execute_boot_services(
     crashes? Abort
     terminates?
 {
-    transition |table_views|::view_boot_services_table(bs_extent) {
+    let dispatch_result: BootPhaseResult = match |table_views|::view_boot_services_table(bs_extent) {
         |layout|::AccessOutcome::Ready { view } -> discover_and_exit(context, session, system_table, view),
         |layout|::AccessOutcome::Rejected { returned, reason } -> BootPhaseResult::ActivePark { session: session }
-    }
+    };
+    dispatch_result
 
     machine discover_and_exit(
         context: @mutable |firmware|::Main,
@@ -1120,7 +1124,7 @@ machine continue_after_exit(
     terminates?
     ensures false
 {
-    let rt_ok: bool = |services|::verify_post_exit_runtime_services(@runtime, system_table);
+    let rt_ok: bool8 = |services|::verify_post_exit_runtime_services(@runtime, system_table);
     let count: u64 = |handoff|::memory_map_descriptor_count(@snapshot);
     transition rt_ok && best_index < count {
         true -> claim_and_publish(context, exited, snapshot, runtime, best_pages, best_index, geometry),
@@ -1138,9 +1142,10 @@ machine continue_after_exit(
         ensures false
     {
         |handoff|::retire_finalized_memory_map_snapshot(snapshot);
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> halt_exited(exited, runtime)
-        }
+        };
+        outcome
     }
 
     machine claim_and_publish(
@@ -1182,9 +1187,10 @@ machine continue_after_exit(
         ensures false
     {
         |handoff|::EfiPostExitRamProvider::release_ram_extent(ram);
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> halt_exited(exited, runtime)
-        }
+        };
+        outcome
     }
 
     machine publish_roots(
@@ -1207,7 +1213,7 @@ machine continue_after_exit(
         };
         let image: |core_extent|::Extent in |core_extent|::Extent::Granted = |core_extent|::ExtentRootProvider::grant(image_geometry) as + |core_extent|::Extent::Granted;
         mutable storage: |core_extent|::Extent in |core_extent|::Extent::Granted = ram as = |core_extent|::Extent::Granted - |handoff|::EfiPostExitRam;
-        let published: bool = |boot_handoff|::publish(
+        let published: bool8 = |boot_handoff|::publish(
             @mutable storage,
             @context.map_buf.bytes,
             context.final_map_size,
@@ -1242,9 +1248,10 @@ machine continue_after_exit(
         ensures false
     {
         halt_processor();
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> retain_roots(roots)
-        }
+        };
+        outcome
     }
 
     machine halt_exited(
@@ -1257,9 +1264,10 @@ machine continue_after_exit(
         ensures false
     {
         halt_processor();
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> halt_exited(exited, runtime)
-        }
+        };
+        outcome
     }
 
     // --- MILESTONE 3: the serial report ------------------------------------
@@ -1279,9 +1287,10 @@ machine continue_after_exit(
         ensures false
     {
         initialize_uart();
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> to_mib(roots, best_pages, 0)
-        }
+        };
+        outcome
     }
 
     machine to_mib(
@@ -1314,11 +1323,13 @@ machine continue_after_exit(
     {
         mutable lsr: u8 = 0;
         read_line_status(@write lsr);
-        transition (lsr & 32) == 0 {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match (lsr & 32) == 0 {
             true -> owned_wait_busy(roots, mib, remaining_polls),
             _ -> owned_send(roots, mib)
-        }
+        };
+        outcome
     }
+
     machine owned_wait_busy(
         roots: KernelRoots,
         mib: u64,
@@ -1335,6 +1346,7 @@ machine continue_after_exit(
             _ -> enter_kernel(roots)
         }
     }
+
     machine owned_send(
         roots: KernelRoots,
         mib: u64
@@ -1346,9 +1358,10 @@ machine continue_after_exit(
         ensures false
     {
         write_owned_prefix();
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> digits_wait(roots, mib, MAX_UART_STATUS_POLLS)
-        }
+        };
+        outcome
     }
 
     machine digits_wait(
@@ -1364,11 +1377,13 @@ machine continue_after_exit(
     {
         mutable lsr: u8 = 0;
         read_line_status(@write lsr);
-        transition (lsr & 32) == 0 {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match (lsr & 32) == 0 {
             true -> digits_wait_busy(roots, mib, remaining_polls),
             _ -> report_size(roots, mib)
-        }
+        };
+        outcome
     }
+
     machine digits_wait_busy(
         roots: KernelRoots,
         mib: u64,
@@ -1412,9 +1427,10 @@ machine continue_after_exit(
         ensures false
     {
         write_oversized_value();
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> tail_send(roots)
-        }
+        };
+        outcome
     }
 
     machine ten_thousands(
@@ -1433,6 +1449,7 @@ machine continue_after_exit(
             _ -> ten_thousands_emit(roots, rest, count)
         }
     }
+
     machine ten_thousands_emit(
         roots: KernelRoots,
         rest: u64,
@@ -1449,6 +1466,7 @@ machine continue_after_exit(
             _ -> oversized_mib(roots)
         }
     }
+
     machine ten_thousands_checked(
         roots: KernelRoots,
         rest: u64,
@@ -1465,6 +1483,7 @@ machine continue_after_exit(
             _ -> ten_thousands_digit(roots, rest, 48 + count)
         }
     }
+
     machine ten_thousands_digit(
         roots: KernelRoots,
         rest: u64,
@@ -1478,9 +1497,10 @@ machine continue_after_exit(
     {
         let byte: u8 = digit as u8;
         write_digit(byte);
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> thousands(roots, rest, 0, 1)
-        }
+        };
+        outcome
     }
 
     machine thousands(
@@ -1500,6 +1520,7 @@ machine continue_after_exit(
             _ -> thousands_emit(roots, rest, count, printed)
         }
     }
+
     machine thousands_emit(
         roots: KernelRoots,
         rest: u64,
@@ -1517,6 +1538,7 @@ machine continue_after_exit(
             _ -> oversized_mib(roots)
         }
     }
+
     machine thousands_checked(
         roots: KernelRoots,
         rest: u64,
@@ -1534,6 +1556,7 @@ machine continue_after_exit(
             _ -> thousands_digit(roots, rest, 48 + count)
         }
     }
+
     machine thousands_digit(
         roots: KernelRoots,
         rest: u64,
@@ -1547,9 +1570,10 @@ machine continue_after_exit(
     {
         let byte: u8 = digit as u8;
         write_digit(byte);
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> hundreds(roots, rest, 0, 1)
-        }
+        };
+        outcome
     }
 
     machine hundreds(
@@ -1569,6 +1593,7 @@ machine continue_after_exit(
             _ -> hundreds_emit(roots, rest, count, printed)
         }
     }
+
     machine hundreds_emit(
         roots: KernelRoots,
         rest: u64,
@@ -1586,6 +1611,7 @@ machine continue_after_exit(
             _ -> oversized_mib(roots)
         }
     }
+
     machine hundreds_checked(
         roots: KernelRoots,
         rest: u64,
@@ -1603,6 +1629,7 @@ machine continue_after_exit(
             _ -> hundreds_digit(roots, rest, 48 + count)
         }
     }
+
     machine hundreds_digit(
         roots: KernelRoots,
         rest: u64,
@@ -1616,9 +1643,10 @@ machine continue_after_exit(
     {
         let byte: u8 = digit as u8;
         write_digit(byte);
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> tens(roots, rest, 0, 1)
-        }
+        };
+        outcome
     }
 
     machine tens(
@@ -1638,6 +1666,7 @@ machine continue_after_exit(
             _ -> tens_emit(roots, rest, count, printed)
         }
     }
+
     machine tens_emit(
         roots: KernelRoots,
         rest: u64,
@@ -1655,6 +1684,7 @@ machine continue_after_exit(
             _ -> oversized_mib(roots)
         }
     }
+
     machine tens_checked(
         roots: KernelRoots,
         rest: u64,
@@ -1672,6 +1702,7 @@ machine continue_after_exit(
             _ -> tens_digit(roots, rest, 48 + count)
         }
     }
+
     machine tens_digit(
         roots: KernelRoots,
         rest: u64,
@@ -1685,9 +1716,10 @@ machine continue_after_exit(
     {
         let byte: u8 = digit as u8;
         write_digit(byte);
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> ones_digit(roots, 48 + rest)
-        }
+        };
+        outcome
     }
 
     machine ones_digit(
@@ -1702,9 +1734,10 @@ machine continue_after_exit(
     {
         let byte: u8 = digit as u8;
         write_digit(byte);
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> tail_send(roots)
-        }
+        };
+        outcome
     }
 
     machine tail_send(
@@ -1717,9 +1750,10 @@ machine continue_after_exit(
         ensures false
     {
         write_mib_suffix();
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> enter_kernel(roots)
-        }
+        };
+        outcome
     }
 
     // Direct typed kernel continuation after `BootServicesExited`: passes the
@@ -1736,9 +1770,10 @@ machine continue_after_exit(
     {
         let { image, initial_storage, exited, runtime } = roots;
         |kernel_memory|::start(image, initial_storage);
-        transition {
+        let outcome: |session|::EfiReturn in |session|::EfiReturn::PreExitReturn = match {
             _ -> halt_exited(exited, runtime)
-        }
+        };
+        outcome
     }
 }
 

@@ -25,7 +25,8 @@ public machine regions_install_connector_pair(
     c2m_handle: u64,
     m2c_handle: u64
 ) -> ConnectorMemOutcome
-    reaches none {
+    reaches none
+{
     transition caller >= |regions|::MAX_TASKS || child >= |regions|::MAX_TASKS || caller == child || c2m_handle == 0u64 || m2c_handle == 0u64
             || c2m_handle == m2c_handle {
         true -> (ConnectorMemOutcome::Err { code: |user|::INVALID_ARGUMENT }),
@@ -40,11 +41,13 @@ public machine regions_install_connector_pair(
         m2c_h: u64
     ) -> ConnectorMemOutcome
         requires caller < |regions|::MAX_TASKS && child < |regions|::MAX_TASKS
-        reaches none {
-        transition |page_objects|::regions_access(r, caller, c2m_h) {
+        reaches none
+    {
+        let outcome: ConnectorMemOutcome = match |page_objects|::regions_access(r, caller, c2m_h) {
             |regions|::RegionIndexOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
             |regions|::RegionIndexOutcome::Ok { index } -> lookup_m2c(r, caller, child, index, c2m_h, m2c_h)
-        }
+        };
+        outcome
     }
 
     machine lookup_m2c(
@@ -56,11 +59,13 @@ public machine regions_install_connector_pair(
         m2c_h: u64
     ) -> ConnectorMemOutcome
         requires caller < |regions|::MAX_TASKS && child < |regions|::MAX_TASKS
-        reaches none {
-        transition |page_objects|::regions_access(r, caller, m2c_h) {
+        reaches none
+    {
+        let outcome: ConnectorMemOutcome = match |page_objects|::regions_access(r, caller, m2c_h) {
             |regions|::RegionIndexOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
             |regions|::RegionIndexOutcome::Ok { index } -> validate_both(r, caller, child, c2m_obj, index, c2m_h, m2c_h)
-        }
+        };
+        outcome
     }
 
     machine validate_both(
@@ -73,7 +78,8 @@ public machine regions_install_connector_pair(
         m2c_h: u64
     ) -> ConnectorMemOutcome
         requires caller < |regions|::MAX_TASKS && child < |regions|::MAX_TASKS
-        reaches none {
+        reaches none
+    {
         transition c2m_obj < |regions|::MAX_REGIONS && m2c_obj < |regions|::MAX_REGIONS && c2m_obj != m2c_obj {
             true -> check_entries(r, caller, child, c2m_obj, m2c_obj, c2m_h, m2c_h),
             _ -> (ConnectorMemOutcome::Err { code: |user|::INVALID_ARGUMENT })
@@ -90,7 +96,8 @@ public machine regions_install_connector_pair(
         m2c_h: u64
     ) -> ConnectorMemOutcome
         requires caller < |regions|::MAX_TASKS && child < |regions|::MAX_TASKS && c2m_obj < |regions|::MAX_REGIONS && m2c_obj < |regions|::MAX_REGIONS
-        reaches none {
+        reaches none
+    {
         let e1: |regions|::Region = r.entries[c2m_obj];
         let e2: |regions|::Region = r.entries[m2c_obj];
         let c2m_ok: bool8 = |regions|::region_live(e1) && e1.shared_mutable && !e1.sealed && e1.has_owner && e1.owner == caller && e1.owner_name == c2m_h
@@ -103,14 +110,15 @@ public machine regions_install_connector_pair(
         let c_used: u64 = |regions|::regions_charged(r, child).shared_pages;
         let c_cnt: u64 = |regions|::read_count(r, child) +% |regions|::legacy_reader_count(r, child);
         let need_child: u64 = e1.pages +% e2.pages;
-        transition {
+        let outcome: ConnectorMemOutcome = match {
             !c2m_ok || !m2c_ok -> (ConnectorMemOutcome::Err { code: |user|::DENIED }),
             p_lim == 0u64 || c_lim == 0u64 -> (ConnectorMemOutcome::Err { code: |user|::DENIED }),
             p_cnt >= |regions|::MAX_SHARED_REGIONS || e1.pages > p_lim || p_used > p_lim - e1.pages -> (ConnectorMemOutcome::Err { code: |user|::NO_MEMORY }),
             c_cnt > |regions|::MAX_SHARED_REGIONS - 2u64 || need_child < e1.pages || need_child > c_lim || c_used > c_lim - need_child ->
                 (ConnectorMemOutcome::Err { code: |user|::NO_MEMORY }),
             _ -> find_three_slots(r, caller, child, c2m_obj, m2c_obj, 0u64, 0u64, 0u64, 0u64)
-        }
+        };
+        outcome
     }
 
     machine find_three_slots(
@@ -131,7 +139,8 @@ public machine regions_install_connector_pair(
             && i <= |regions|::MAX_READ_HANDLES
             && found <= 2u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|regions|::MAX_READ_HANDLES) {
+        terminates by i -> |nat|::Nat::IncreasingTo(|regions|::MAX_READ_HANDLES)
+    {
         transition i < |regions|::MAX_READ_HANDLES {
             true -> probe_s(r, caller, child, c2m_obj, m2c_obj, i, found, s0, s1),
             _ -> (ConnectorMemOutcome::Err { code: |user|::NO_MEMORY })
@@ -156,7 +165,8 @@ public machine regions_install_connector_pair(
             && i < |regions|::MAX_READ_HANDLES
             && found <= 2u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|regions|::MAX_READ_HANDLES) {
+        terminates by i -> |nat|::Nat::IncreasingTo(|regions|::MAX_READ_HANDLES)
+    {
         transition !r.reads[i].active {
             true -> take_slot(r, caller, child, c2m_obj, m2c_obj, i, found, s0, s1),
             _ -> find_three_slots(r, caller, child, c2m_obj, m2c_obj, i + 1u64, found, s0, s1)
@@ -181,12 +191,14 @@ public machine regions_install_connector_pair(
             && i < |regions|::MAX_READ_HANDLES
             && found <= 2u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|regions|::MAX_READ_HANDLES) {
-        transition {
+        terminates by i -> |nat|::Nat::IncreasingTo(|regions|::MAX_READ_HANDLES)
+    {
+        let outcome: ConnectorMemOutcome = match {
             found == 0u64 -> find_three_slots(r, caller, child, c2m_obj, m2c_obj, i + 1u64, 1u64, i, 0u64),
             found == 1u64 -> find_three_slots(r, caller, child, c2m_obj, m2c_obj, i + 1u64, 2u64, s0, i),
             _ -> mint_all(r, caller, child, c2m_obj, m2c_obj, s0, s1, i)
-        }
+        };
+        outcome
     }
 
     machine mint_all(
@@ -200,12 +212,14 @@ public machine regions_install_connector_pair(
         s2: u64
     ) -> ConnectorMemOutcome
         requires caller < |regions|::MAX_TASKS && child < |regions|::MAX_TASKS && c2m_obj < |regions|::MAX_REGIONS && m2c_obj < |regions|::MAX_REGIONS
-        reaches none {
+        reaches none
+    {
         mutable staged: |names|::Names = |names|::Names { next: r.names.next };
-        transition |names|::names_mint(@mutable staged, caller) {
+        let outcome: ConnectorMemOutcome = match |names|::names_mint(@mutable staged, caller) {
             |names|::MintOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
             |names|::MintOutcome::Ok { name } -> mint2(r, @mutable staged, caller, child, c2m_obj, m2c_obj, s0, s1, s2, name)
-        }
+        };
+        outcome
     }
 
     machine mint2(
@@ -221,11 +235,13 @@ public machine regions_install_connector_pair(
         n_pr: u64
     ) -> ConnectorMemOutcome
         requires caller < |regions|::MAX_TASKS && child < |regions|::MAX_TASKS && c2m_obj < |regions|::MAX_REGIONS && m2c_obj < |regions|::MAX_REGIONS
-        reaches none {
-        transition |names|::names_mint(staged, child) {
+        reaches none
+    {
+        let outcome: ConnectorMemOutcome = match |names|::names_mint(staged, child) {
             |names|::MintOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
             |names|::MintOutcome::Ok { name } -> mint3(r, staged, caller, child, c2m_obj, m2c_obj, s0, s1, s2, n_pr, name)
-        }
+        };
+        outcome
     }
 
     machine mint3(
@@ -242,11 +258,13 @@ public machine regions_install_connector_pair(
         n_cw: u64
     ) -> ConnectorMemOutcome
         requires caller < |regions|::MAX_TASKS && child < |regions|::MAX_TASKS && c2m_obj < |regions|::MAX_REGIONS && m2c_obj < |regions|::MAX_REGIONS
-        reaches none {
-        transition |names|::names_mint(staged, child) {
+        reaches none
+    {
+        let outcome: ConnectorMemOutcome = match |names|::names_mint(staged, child) {
             |names|::MintOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
             |names|::MintOutcome::Ok { name } -> check_bounds(r, staged, caller, child, c2m_obj, m2c_obj, s0, s1, s2, n_pr, n_cw, name)
-        }
+        };
+        outcome
     }
 
     machine check_bounds(
@@ -264,7 +282,8 @@ public machine regions_install_connector_pair(
         n_cr: u64
     ) -> ConnectorMemOutcome
         requires caller < |regions|::MAX_TASKS && child < |regions|::MAX_TASKS && c2m_obj < |regions|::MAX_REGIONS && m2c_obj < |regions|::MAX_REGIONS
-        reaches none {
+        reaches none
+    {
         transition s0 < |regions|::MAX_READ_HANDLES && s1 < |regions|::MAX_READ_HANDLES && s2 < |regions|::MAX_READ_HANDLES {
             true -> commit_all(r, staged, caller, child, c2m_obj, m2c_obj, s0, s1, s2, n_pr, n_cw, n_cr),
             _ -> (ConnectorMemOutcome::Err { code: |user|::NO_MEMORY })
@@ -292,7 +311,8 @@ public machine regions_install_connector_pair(
             && s0 < |regions|::MAX_READ_HANDLES
             && s1 < |regions|::MAX_READ_HANDLES
             && s2 < |regions|::MAX_READ_HANDLES
-        reaches none {
+        reaches none
+    {
         r.names = |names|::Names { next: staged.next };
         // Parent's read-only view of c2m.
         r.reads[s0] = |regions|::ReadGrant {
@@ -340,7 +360,8 @@ public machine regions_install_connector_pair(
         r: @mutable |regions|::Regions,
         hi: u64
     )
-        reaches none {
+        reaches none
+    {
         transition hi > r.read_high {
             true -> set_h(r, hi),
             _ -> done()
@@ -350,12 +371,14 @@ public machine regions_install_connector_pair(
             r: @mutable |regions|::Regions,
             hi: u64
         )
-            reaches none {
+            reaches none
+        {
             r.read_high = hi;
         }
 
         machine done()
-            reaches none {
+            reaches none
+        {
         }
     }
 }

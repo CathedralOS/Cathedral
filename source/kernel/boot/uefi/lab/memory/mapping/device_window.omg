@@ -48,18 +48,18 @@ machine qualify(
     crashes? Abort
 {
     snapshot.length = 0;
-    transition requested(bundle, 0) {
+    match requested(bundle, 0) {
         true ->
             match |discovery|::root_bus() {
                 |discovery|::Endpoint::Found { device, function, base, pin } -> {
-                    let bar_verified: bool = report(root, base, uc_mmio);
+                    let bar_verified: bool8 = report(root, base, uc_mmio);
                     let current: |pci_interrupt|::Snapshot = match |pci_interrupt_mode|::on_pin(device, function, pin) {
                         true -> |pci_interrupt|::for_endpoint(source, device, function, pin),
                         false -> |pci_interrupt|::Snapshot::Unavailable
                     };
                     match current {
                         |pci_interrupt|::Snapshot::Present { length } -> {
-                            let idle: bool = report_controller(root, uc_mmio);
+                            let idle: bool8 = report_controller(root, uc_mmio);
                             match idle && bar_verified && device < 32 && function < 8 && |edu_liveness|::qualify(base, device, function) {
                                 true -> {
                                     snapshot.device = device;
@@ -77,15 +77,16 @@ machine qualify(
                 _ -> {}
             },
         false -> {}
-    }
+    };
 }
+
 // Check the entire q35 PCI link range before touching the test BAR. A
 // userspace observation never selects a register. Boot restores IOREGSEL
 // after each transfer. All redirection words stay under firmware ownership.
 machine report_controller(
     root: u64,
     uc_mmio: @[u64; 32]
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
     invokes |extent|::ExtentRootProvider
@@ -96,7 +97,7 @@ machine report_controller(
 {
     mutable active: u64 = 0;
     read_cr3_value(@write active);
-    transition root != 0 && root == active && |ranges|::contains (uc_mmio, Q35_IO_APIC) {
+    let outcome: bool8 = match root != 0 && root == active && |ranges|::contains (uc_mmio, Q35_IO_APIC) {
         true ->
             match walk(root, Q35_IO_APIC, 39, false) {
                 LeafCheck::Valid { pat_index } ->
@@ -116,11 +117,13 @@ machine report_controller(
             |serial|::serial_slice("EDU I/O APIC firmware UC range unavailable\r\n");
             false
         }
-    }
+    };
+    outcome
 }
+
 machine inspect_links(
     gsi: u32
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000 && gsi >= 16 && gsi <= 23
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
@@ -129,7 +132,7 @@ machine inspect_links(
     crashes? Abort
     terminates by 23u32 - gsi
 {
-    transition {
+    let outcome: bool8 = match {
         !inspect_entry(gsi) -> {
             |serial|::serial_slice("EDU I/O APIC entry unavailable\r\n");
             false
@@ -139,12 +142,13 @@ machine inspect_links(
             |serial|::serial_slice("EDU I/O APIC links masked and idle\r\n");
             true
         }
-    }
+    };
+    outcome
 }
 
 machine inspect_entry(
     gsi: u32
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
@@ -161,7 +165,7 @@ machine inspect_entry(
             },
         _ -> |mmio|::Read::Unavailable
     };
-    let available: bool = match version {
+    let available: bool8 = match version {
         |mmio|::Read::Value { bits } ->
             match |ioapic|::fixed_route(0, gsi, bits, 81, 0, false, true) {
                 |ioapic|::Route::Fixed { low_select,.. } ->
@@ -175,43 +179,45 @@ machine inspect_entry(
     };
     available
 }
+
 machine requested(
     bundle: @|bundle_v2|::ParsedBundle,
     index: u64
-) -> bool
+) -> bool8
     requires index <= 30
     terminates by 30 - index
 {
-    transition {
+    let outcome: bool8 = match {
         !bundle.valid || bundle.launch_count > 30 || index >= bundle.launch_count || index >= 30 -> false,
         bundle.launches[index].has_device && bundle.launches[index].device_id == |discovery|::DEVICE_ID_EDU -> true,
         _ -> requested(bundle, index + 1)
-    }
+    };
+    outcome
 }
 
 machine report(
     root: u64,
     base: u32,
     uc_mmio: @[u64; 32]
-) -> bool
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     crashes? Trap
     crashes? Abort
 {
     mutable active: u64 = 0;
     read_cr3_value(@write active);
-    let root_ok: bool = root != 0 && active == root && base != 0 && (base & 0xfffff) == 0;
+    let root_ok: bool8 = root != 0 && active == root && base != 0 && (base & 0xfffff) == 0;
     let leaf_check: LeafCheck = match root_ok {
         true -> walk(root, base as u64, 39, false),
         false -> LeafCheck::Invalid
     };
-    transition leaf_check {
+    let outcome: bool8 = match leaf_check {
         LeafCheck::Valid { pat_index } -> {
             |serial|::serial_slice("EDU supervisor translation verified\r\n");
-            transition |ranges|::contains (uc_mmio, base as u64) {
+            match |ranges|::contains (uc_mmio, base as u64) {
                 true -> {
                     |serial|::serial_slice("EDU firmware UC MMIO handoff verified\r\n");
-                    transition verify_hardware_mtrr_uc(base as u64, pat_index) {
+                    match verify_hardware_mtrr_uc(base as u64, pat_index) {
                         true -> {
                             |serial|::serial_slice("EDU hardware MTRR UC verified\r\n");
                             true
@@ -232,13 +238,14 @@ machine report(
             |serial|::serial_slice("EDU supervisor translation unavailable\r\n");
             false
         }
-    }
+    };
+    outcome
 }
 
 machine verify_hardware_mtrr_uc(
     page: u64,
     pat_index: u64
-) -> bool {
+) -> bool8 {
     mutable cap: u64 = 0;
     mutable def_type: u64 = 0;
     mutable pat_msr: u64 = 0;
@@ -246,7 +253,7 @@ machine verify_hardware_mtrr_uc(
     read_msr::<0x2ffu32>(@write def_type);
     read_msr::<0x277u32>(@write pat_msr);
     let count: u64 = cap & 255;
-    transition count <= MAX_HARDWARE_MTRR_RANGES {
+    let outcome: bool8 = match count <= MAX_HARDWARE_MTRR_RANGES {
         true -> {
             mutable map: |mtrr|::VariableMap;
             map.default_type = def_type;
@@ -255,7 +262,8 @@ machine verify_hardware_mtrr_uc(
             |mtrr|::effective_uncacheable_page(@map, pat_msr, pat_index, page)
         },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine load_mtrr_ranges(
@@ -266,13 +274,13 @@ machine load_mtrr_ranges(
     requires count <= MAX_HARDWARE_MTRR_RANGES && index <= count
     terminates by count - index
 {
-    transition index < count {
+    match index < count {
         true -> {
             map.ranges[index] = read_mtrr_range(index);
             load_mtrr_ranges(map, count, index + 1)
         },
         false -> {}
-    }
+    };
 }
 
 machine read_mtrr_pair<const BaseMsr: u32, const MaskMsr: u32>(
@@ -289,7 +297,7 @@ machine read_mtrr_range(
 ) -> |mtrr|::Range
     requires index < MAX_HARDWARE_MTRR_RANGES
 {
-    transition {
+    let outcome: |mtrr|::Range = match {
         index == 0 -> read_mtrr_pair::<0x200u32,
         0x201u32>(), index == 1 -> read_mtrr_pair::<0x202u32,
         0x203u32>(), index == 2 -> read_mtrr_pair::<0x204u32,
@@ -301,14 +309,15 @@ machine read_mtrr_range(
         0x20fu32>(), index == 8 -> read_mtrr_pair::<0x210u32,
         0x211u32>(), _ -> read_mtrr_pair::<0x212u32,
         0x213u32>()
-    }
+    };
+    outcome
 }
 
 machine walk(
     table: u64,
     address: u64,
     shift: u64,
-    inherited_nx: bool
+    inherited_nx: bool8
 ) -> LeafCheck
     requires address::Bound == 0x1_0000_0000_0000_0000 && shift <= 39
     crashes? Abort
@@ -316,13 +325,14 @@ machine walk(
     terminates by shift
 {
     let word: u64 = |stage|::read_table_word(table, (address >> shift) & 511);
-    let nx: bool = inherited_nx || (word & NX) != 0;
-    transition {
+    let nx: bool8 = inherited_nx || (word & NX) != 0;
+    let outcome: LeafCheck = match {
         (word & 3) != 3 -> LeafCheck::Invalid,
         shift == 12 || ((shift == 30 || shift == 21) && (word & 128) != 0) -> leaf(word, address, shift, nx),
         shift >= 21 && (word & FRAME) != 0 && (word & 128) == 0 -> walk(word & FRAME, address, shift - 9, nx),
         _ -> LeafCheck::Invalid
-    }
+    };
+    outcome
 }
 
 // Require a supervisor leaf even where an ancestor already forbids user access.
@@ -331,7 +341,7 @@ machine leaf(
     word: u64,
     address: u64,
     shift: u64,
-    nx: bool
+    nx: bool8
 ) -> LeafCheck
     requires shift <= 39
 {
@@ -341,8 +351,8 @@ machine leaf(
         true -> mask & 0x000fffffffffe000,
         false -> 0
     };
-    let valid: bool = (word & 4) == 0 && nx && (word & reserved) == 0 && (address & ~mask) == frame;
-    transition valid {
+    let valid: bool8 = (word & 4) == 0 && nx && (word & reserved) == 0 && (address & ~mask) == frame;
+    let outcome: LeafCheck = match valid {
         true -> {
             let pwt: u64 = (word >> 3) & 1;
             let pcd: u64 = (word >> 4) & 1;
@@ -353,7 +363,8 @@ machine leaf(
             LeafCheck::Valid { pat_index: pwt | (pcd << 1) | (pat << 2) }
         },
         false -> LeafCheck::Invalid
-    }
+    };
+    outcome
 }
 
 asm machine read_cr3_value(

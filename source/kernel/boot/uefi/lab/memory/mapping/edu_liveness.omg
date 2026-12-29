@@ -13,7 +13,7 @@ machine qualify(
     base: u32,
     device: u8,
     function: u8
-) -> bool
+) -> bool8
     requires device < 32 && function < 8 && address::Bound == 0x1_0000_0000_0000_0000
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
@@ -25,14 +25,14 @@ machine qualify(
     let bar: u32 = |config|::read32(0, device, function, |pci|::REG_BAR0);
     let control: u32 = |config|::read32(0, device, function, |pci|::REG_COMMAND_STATUS);
     let command: u16 = (control & 0xffffu32) as u16;
-    let available: bool = |pci_edu|::is_edu(id) && base != 0 && (base & 0xfffff) == 0 && bar == base && (command & |pci|::CMD_BUS_MASTER) == 0
+    let available: bool8 = |pci_edu|::is_edu(id) && base != 0 && (base & 0xfffff) == 0 && bar == base && (command & |pci|::CMD_BUS_MASTER) == 0
         && ((control >> 16) & (|pci|::STATUS_INTERRUPT as u32)) == 0;
-    let passed: bool = match available {
+    let passed: bool8 = match available {
         true -> {
             let masked: u16 = command | |pci|::CMD_MEMORY_SPACE | |pci|::CMD_INTERRUPT_DISABLE;
             |config|::write16(0, device, function, |pci|::REG_COMMAND_STATUS, masked);
             let enabled: u16 = |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS);
-            let checked: bool = enabled == masked && registers(base);
+            let checked: bool8 = enabled == masked && registers(base);
             |config|::write16(0, device, function, |pci|::REG_COMMAND_STATUS, command);
             let restored: u16 = |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS);
             checked && restored == command
@@ -46,9 +46,9 @@ machine qualify(
     passed
 }
 
-machine
-    registers(base: u32)
-    -> bool
+machine registers(
+    base: u32
+) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
@@ -58,32 +58,33 @@ machine
 {
     let address_base: u64 = base as u64;
     let id: |mmio|::Read = |mmio|::read_at(address_base + |edu|::IDENTIFICATION);
-    let recognized: bool = match id {
+    let recognized: bool8 = match id {
         |mmio|::Read::Value { bits } -> |edu|::identifies(bits),
         _ -> false
     };
-    transition recognized && equal(|mmio|::read_at(address_base + |edu|::INTERRUPT_STATUS), 0) {
+    let outcome: bool8 = match recognized && equal(|mmio|::read_at(address_base + |edu|::INTERRUPT_STATUS), 0) {
         true -> {
             let word: u64 = address_base + |edu|::LIVENESS;
             match |mmio|::read_at(word) {
                 |mmio|::Read::Value { bits } -> {
                     let inverse: u32 = bits ^ 0xffffffffu32;
-                    let observed: bool = |mmio|::write_at(word, bits) && equal(|mmio|::read_at(word), inverse);
-                    let restored: bool = |mmio|::write_at(word, inverse) && equal(|mmio|::read_at(word), bits);
+                    let observed: bool8 = |mmio|::write_at(word, bits) && equal(|mmio|::read_at(word), inverse);
+                    let restored: bool8 = |mmio|::write_at(word, inverse) && equal(|mmio|::read_at(word), bits);
                     observed && restored
                 },
                 _ -> false
             }
         },
         false -> false
-    }
+    };
+    outcome
 }
 
 machine equal(
     read: |mmio|::Read,
     expected: u32
-) -> bool {
-    match read {
+) -> bool8 {
+    transition read {
         |mmio|::Read::Value { bits } -> bits == expected,
         _ -> false
     }
