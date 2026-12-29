@@ -6,15 +6,18 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
-### Omega 94851fa8963 on Linux x86-64
+### Omega interrupt work state on Linux x86-64
 
 Build Cathedral with the matching Omega compiler and library. The harness
 uses declared product names. Use `build/host/harness/cathedral_harness`
 after rebuilding. Old `omega-program` files can survive in the same directory.
-The local compiler includes two changes on top of upstream `f64b768d873`.
-`62be56781ed` restores checked disposal for an opaque interrupt acknowledgement
-after carrier selection. `94851fa8963` updates the interrupt predicate and
-UEFI checksum helper. All four Omega `foreign_boundaries` tests passed.
+[Omega #30189](https://github.com/CathedralOS/Omega/pull/30189) specifies
+the exclusive work-state loan. Use the matching compiler and library from
+[Omega #30190](https://github.com/CathedralOS/Omega/pull/30190) while
+the implementation is in review. The branch restores checked acknowledgement
+disposal, updates the interrupt predicate and UEFI checksum helper, checks
+the selected registrar's memory permissions and keeps carrier fields hidden
+while inferring guest writes.
 
 All 36 kernel files importing the retired extent and placement interfaces
 have been migrated or retired. The [final-map admission](source/kernel/boot/uefi/firmware/post_exit/admission.omg)
@@ -24,17 +27,18 @@ enters the bundled `allocation` package. The occupied image remains read-only.
 External views of firmware and devices carry backing without vacancy. The
 page tests reuse the [boot ownership policies](source/kernel/boot/policy/).
 
-The [kernel smoke command](wiki/tools/boot/harness.md) stops during
-`--emit-psi`. Omega cannot verify the memory accesses across
-[interrupt installation](source/kernel/boot/uefi/lab/memory/install.omg)
-and its [38 callback bindings](source/kernel/boot/uefi/runtime/interrupts/registrar.omg).
-The compiler must check that the handler table, stacks, shared context and
-exclusive work state stay within the declared loans. The kernel has not
-produced a verified EFI image or reached its QEMU smoke markers.
-Trace the registrar through Omega's `accesses_through_public_calls` and
-the installed callback records. The current source lowering passes
-`installed_interrupt: None` at the call sites. Psi publication requires
-a checked registration and callback slot for every static installation.
+On Omega `5849f774b7a` the [kernel smoke command](wiki/tools/boot/harness.md)
+passes source proof checking, including the [interrupt installation](source/kernel/boot/uefi/lab/memory/install.omg)
+and the virtual reservation at 1 GiB. The literal address in the reservation
+lets the checker establish the provider's exact base requirement. The provider
+still issues the reservation and the source page retains its separate owner.
+
+Psi publication stops at synchronization admission, machine 0, tag 152.
+The [38 callback bindings](source/kernel/boot/uefi/runtime/interrupts/registrar.omg)
+need a checked registration linking the installer to the selected registrar
+and the exact private slot in the interrupt table. The timer address occupies
+three fragments of its gate. No kernel EFI image or QEMU kernel smoke markers
+have been verified.
 
 The harness self-test, source layout, ELF and ABI boundary check, allocation
 canary and timer wake test passed. All eight hosted boot policies passed in
