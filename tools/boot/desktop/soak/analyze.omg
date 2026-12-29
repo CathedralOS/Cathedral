@@ -146,12 +146,21 @@ public machine slices_eq(
         requires a.length == b.length && i <= a.length
         terminates? {
         transition i < a.length {
-            true ->
-                match a[i] == b[i] {
-                    true -> step(a, b, i + 1),
-                    false -> false
-                },
+            true -> check_byte(a, b, i),
             false -> true
+        }
+    }
+
+    machine check_byte(
+        a: @[u8],
+        b: @[u8],
+        i: u64
+    ) -> bool8
+        requires a.length == b.length && i < a.length
+        terminates? {
+        transition a[i] == b[i] {
+            true -> step(a, b, i + 1),
+            false -> false
         }
     }
 }
@@ -186,13 +195,10 @@ public machine consume_lit(
         requires pos <= s.length && lit.length <= s.length - pos && i <= lit.length
         ensures result.next >= pos && result.next <= s.length
         terminates? {
-        transition i < lit.length {
-            true ->
-                match s[pos + i] == lit[i] {
-                    true -> step(s, pos, lit, i + 1),
-                    false -> LitRes { ok: false, next: pos }
-                },
-            false -> LitRes { ok: true, next: pos + lit.length }
+        transition {
+            i < lit.length && s[pos + i] == lit[i] -> step(s, pos, lit, i + 1),
+            i < lit.length -> LitRes { ok: false, next: pos },
+            _ -> LitRes { ok: true, next: pos + lit.length }
         }
     }
 }
@@ -303,12 +309,12 @@ machine parse_word_at(
         requires orig <= p && p <= s.length
         ensures result.start == orig && result.next >= orig && result.next <= s.length && result.len == result.next - orig
         terminates? {
-        transition p < s.length {
-            true ->
-                match is_word_byte(s[p]) {
-                    true -> step(s, orig, p + 1),
-                    false -> WordRes { ok: p > orig, start: orig, len: p - orig, next: p }
-                },
+        let is_w: bool8 = match p < s.length {
+            true -> is_word_byte(s[p]),
+            false -> false
+        };
+        transition p < s.length && is_w {
+            true -> step(s, orig, p + 1),
             false -> WordRes { ok: p > orig, start: orig, len: p - orig, next: p }
         }
     }
@@ -760,8 +766,9 @@ machine count_non_overlapping(
         requires needle.length > 0 && pos < s.length
         terminates? {
         let r: LitRes = consume_lit(s, pos, needle);
+        let next_acc: u64 = sat_add_u64(acc, 1);
         transition r.ok {
-            true -> scan(s, r.next, needle, sat_add_u64(acc, 1)),
+            true -> scan(s, r.next, needle, next_acc),
             false -> scan(s, pos + 1, needle, acc)
         }
     }
@@ -1263,7 +1270,8 @@ public machine analyze_file(
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
     terminates? {
     reset_state(st);
-    transition |byte_obs|::no_nul(path) {
+    let cond: bool8 = |byte_obs|::no_nul(path);
+    transition cond {
         true -> blocks? open_it(path, offset, st),
         false -> false
     }
