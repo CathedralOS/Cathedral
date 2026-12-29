@@ -1,9 +1,10 @@
+use {boot_storage}/mapped_storage.omg;
+use {core_memory}/extent.omg as physical;
+use {alloc}/owned.omg;
+use memory/profile.omg as boot_pool;
 use {boot_geometry}/address_geometry.omg;
 use memory/access/mapped_access.omg;
-use memory/access/region_access.omg;
 use {boot_storage}/region_storage.omg;
-use {omega}/language/core/proof/foundation.omg as proof;
-use {omega}/language/core/memory/content.omg;
 use {omega}/language/core/math/nat.omg;
 // Reserving a virtual address range is separate from owning the backing physical
 // pages. This boot step reserves the configured range at 1 GiB in the kernel's
@@ -15,31 +16,31 @@ use {paging}/profile.omg;
 use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/memory/backing.omg;
 use {omega}/language/core/memory/region.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
 use {omega}/language/core/memory/access.omg;
-domain Extent::BootVirtualDestination access |layout|::IssuedBy<|reflect|::callable(BootVirtualReservation::reserve)>;
-
+data Destination [linear] {
+    base: address;
+    length: u64;
+}
+domain Destination::BootVirtualDestination access |layout|::IssuedBy<|reflect|::callable(BootVirtualReservation::reserve)>;
 boundary trait BootVirtualReservation {
     machine reserve(
-        storage: |extent|::Extent in |extent|::Extent::Granted
-    ) -> |extent|::Extent
+        storage: Destination
+    ) -> Destination
         reaches none
-        requires address::Bound == 0x1_0000_0000_0000_0000
-        ensures result in |extent|::Extent::Granted & BootVirtualDestination, |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result));
+        requires storage.base == 0x40000000 && storage.length == |region_storage|::MAPPING_BYTE_COUNT
+        ensures result in BootVirtualDestination, result.base == storage.base, result.length == storage.length;
 }
-
 BootstrapVirtualReservationProvider satisfies BootVirtualReservation {
     machine reserve(
-        storage: |extent|::Extent in |extent|::Extent::Granted
-    ) -> |extent|::Extent
-        requires address::Bound == 0x1_0000_0000_0000_0000
-        ensures result in |extent|::Extent::Granted, |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result))
+        storage: Destination
+    ) -> Destination
+        reaches none
+        requires storage.base == 0x40000000 && storage.length == |region_storage|::MAPPING_BYTE_COUNT
+        ensures result.base == storage.base, result.length == storage.length
     {
-        // Refine the existing virtual-range grant; this provider only tags an already
-        // Granted extent and cannot mint a new Granted extent from scratch.
-        storage as - |extent|::Extent::Granted
+        storage
     }
 }
 
@@ -54,9 +55,9 @@ BootstrapVirtualReservationProvider satisfies BootVirtualReservation {
 // and platform settings) to match the new PAT[0] mappings. Granted and
 // ConventionalMemory do not guarantee that; activation checks only PAT[0].
 data BootMapping {
-    source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>;
-    destination: |extent|::Extent in |extent|::Extent::Granted & BootVirtualDestination;
-    tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
+    source: |owned|::ResidentOwner<|boot_pool|::BootMemory, |region_storage|::MappingRegion>;
+    destination: Destination in BootVirtualDestination;
+    tables: |backing|::BackedRange<|region|::Access::ReadWrite>;
     firmware_root: u64;
 }
 
@@ -65,7 +66,8 @@ boundary trait BootTranslation {
         mapping: @mutable BootMapping
     ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000
-        reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
+        reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory> + |physical|::IdentityAccess
+        crashes? Trap
         crashes? Abort;
 }
 
@@ -74,7 +76,8 @@ BootstrapTranslationProvider satisfies BootTranslation {
         mapping: @mutable BootMapping
     ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000
-        reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
+        reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory> + |physical|::IdentityAccess
+        crashes? Trap
         crashes? Abort
     {
         exercise_native(mapping)
@@ -85,7 +88,8 @@ machine exercise_native(
     mapping: @mutable BootMapping
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
+    reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory> + |physical|::IdentityAccess
+    crashes? Trap
     crashes? Abort
 {
     // No firmware calls or enabled interrupts remain after this handoff.
@@ -100,8 +104,8 @@ machine exercise_native(
     read_cr0_value(@write control0);
     read_cr3_value(@write control3);
     read_cr4_value(@write control4);
-    read_msr::<3221225600u32>(@write extended_features);
-    read_msr::<631u32>(@write page_attributes);
+    read_msr(3221225600u32, @write extended_features);
+    read_msr(631u32, @write page_attributes);
     let profile: |profile|::BootstrapPagingProfile = |profile|::BootstrapPagingProfile {
         control0: control0,
         control4: control4,
@@ -132,6 +136,7 @@ machine exercise_native(
             && root <= 0xF_FFFF_FFFF_F000u64
             && (previous & 4095u64) == 0u64
             && previous <= 0xF_FFFF_FFFF_F000u64
+        crashes? Trap
         crashes? Abort
     {
         // The selected profile has neither PGE nor PCID. MOV CR3 is the
@@ -150,11 +155,17 @@ machine exercise_native(
         previous: u64
     ) -> bool8
         requires (previous & 4095u64) == 0u64 && previous <= 0xF_FFFF_FFFF_F000u64
+        crashes? Trap
         crashes? Abort
     {
         // Only call `probe` right after installing the replacement CR3 above. The
         // mapped view ends when `probe` returns, even if a readback check fails.
-        let verified: bool8 = probe((@mutable mapping.destination) as @mutable |extent|::Extent in |extent|::Extent::Granted);
+        mutable active: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
+            base: mapping.destination.base,
+            length: mapping.destination.length
+        });
+        let verified: bool8 = probe(@mutable active);
+        |physical|::release(move active);
         install_root(previous);
         mutable restored: u64 = 0;
         read_cr3_value(@write restored);
@@ -174,13 +185,12 @@ machine exercise_native(
 }
 
 public data MappedRegionMemory {}
-public boundary trait MappedRegionSupply: |layout|::ResourceProfileSupply<MappedRegionMemory> {}
 
 // Valid only for this test's reserved virtual range while the replacement CR3
 // is active. It maps the physical region held in the exclusively borrowed
 // BootMapping. No physical Stable view exists while the alias is active, and
 // every mapped view ends before CR3 is restored.
-MappedRegionProfileProvider satisfies MappedRegionSupply {
+MappedRegionProfileProvider satisfies |layout|::ResourceProfileSupply<MappedRegionMemory> {
     machine profile<const Mode: |region|::Access>(
         storage: @|backing|::BackedRange<Mode>
     ) -> |layout|::ResourceProfile {
@@ -207,20 +217,18 @@ MappedRegionProfileProvider satisfies MappedRegionSupply {
 // Internal helper for BootTranslation, not a general mapping API. Only called
 // while the replacement CR3 is active, and never returns a mapped reference.
 machine probe(
-    destination: @mutable |extent|::Extent in |extent|::Extent::Granted
+    destination: @mutable |backing|::BackedRange<|region|::Access::ReadWrite>
 ) -> bool8
-    requires destination in BootVirtualDestination
-    ensures destination in BootVirtualDestination
     reaches |layout|::ResourceProfileSupply<MappedRegionMemory>
 {
-    let outcome: bool8 = match |access|::view_extent_mut::<|mapped_access|::MappedRegionView, MappedRegionMemory>(destination) {
+    let outcome: bool8 = match |access|::view_backing_mut::<|mapped_storage|::MappedRegionStorage in |mapped_access|::Mapped, MappedRegionMemory>(destination) {
         |layout|::AccessOutcome::Ready { view } -> page(view, 0),
         |layout|::AccessOutcome::Rejected { returned, reason } -> false
     };
     outcome
 
     machine page(
-        view: @mutable |mapped_access|::MappedRegionView,
+        view: @mutable |mapped_storage|::MappedRegionStorage in |mapped_access|::Mapped,
         next: u64
     ) -> bool8
         requires next <= |region_storage|::MAPPING_PAGE_COUNT
@@ -233,7 +241,7 @@ machine probe(
     }
 
     machine observe(
-        view: @mutable |mapped_access|::MappedRegionView,
+        view: @mutable |mapped_storage|::MappedRegionStorage in |mapped_access|::Mapped,
         next: u64
     ) -> bool8
         requires next < |region_storage|::MAPPING_PAGE_COUNT
@@ -248,7 +256,7 @@ machine probe(
     }
 
     machine write(
-        view: @mutable |mapped_access|::MappedRegionView,
+        view: @mutable |mapped_storage|::MappedRegionStorage in |mapped_access|::Mapped,
         next: u64
     ) -> bool8
         requires next < |region_storage|::MAPPING_PAGE_COUNT
@@ -300,12 +308,13 @@ asm machine read_cr4_value(
     ret;
 }
 
-asm machine read_msr<const Selector: u32>(
+asm machine read_msr(
+    selector: u32,
     value: @write u64
 )
     reaches |assembly|::MachineControl
 {
-    rdmsr $value, Selector;
+    rdmsr $value, selector;
     ret;
 }
 

@@ -1,3 +1,7 @@
+use {alloc}/extent.omg as vacant;
+use {boot_storage}/page_storage.omg;
+use {alloc}/owned.omg;
+use memory/profile.omg as boot_pool;
 use {omega}/language/core/math/nat.omg;
 use {boot_geometry}/address_geometry.omg;
 use {boot_storage}/inactive_tables.omg;
@@ -5,7 +9,6 @@ use {arch}/isa/x86_64/memory/validation/entries.omg;
 use {paging}/geometry.omg;
 use {omega}/language/core/types/reflect.omg;
 use {arch}/isa/x86_64/memory/validation/walk.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/memory/access.omg;
 use {facts}/paging/x86_page_table_entry.omg;
@@ -73,27 +76,27 @@ InactivePageTableAccess satisfies |layout|::AccessPolicy {
 }
 
 public data PreparedPageTables {
-    case Ready(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<InactivePageTablePlacement, |inactive_tables|::InactivePageTables>);
-    case Rejected(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant);
+    case Ready(storage: |owned|::ResidentOwner<|boot_pool|::BootMemory, |inactive_tables|::InactivePageTables>);
+    case Rejected(storage: |vacant|::Extent);
 }
 
 public data PageTableReservation {
-    padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
+    padding: |vacant|::Extent;
     tables: PreparedPageTables;
-    tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
+    tail: |vacant|::Extent;
     verified: bool8;
 }
 
 public machine prepare(
-    storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-    target: @|extent|::Extent in |extent|::Extent::Granted,
+    storage: |vacant|::Extent,
+    target: @|owned|::ResidentOwner<|boot_pool|::BootMemory, |page_storage|::KernelPage>,
     virtual_address: u64
 ) -> PageTableReservation
     requires storage.length >= 20479 && address::Bound == 0x1_0000_0000_0000_0000
 {
     let padding_length: u64 = (4096 - |address_geometry|::offset_of(storage.base) % 4096) % 4096;
-    let prefix: |extent|::VacantExtentParts = |extent|::split_vacant_extent(storage, padding_length);
-    let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(prefix.rest, 16384);
+    let prefix: |vacant|::VacantExtentParts = |vacant|::split_extent(storage, padding_length);
+    let parts: |vacant|::VacantExtentParts = |vacant|::split_extent(prefix.rest, 16384);
     let base: u64 = |address_geometry|::offset_of(parts.taken.base);
     let target_base: u64 = |address_geometry|::offset_of(target.base);
     transition base <= 0xF_FFFF_FFFF_C000 && target_base <= 0xF_FFFF_FFFF_F000 && target_base % 4096 == 0 && target.length == 4096 {
@@ -102,9 +105,9 @@ public machine prepare(
     }
 
     machine decompose(
-        padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        padding: |vacant|::Extent,
+        storage: |vacant|::Extent,
+        tail: |vacant|::Extent,
         base: u64,
         target: u64,
         virtual_address: u64
@@ -119,9 +122,9 @@ public machine prepare(
     }
 
     machine initialize(
-        padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        padding: |vacant|::Extent,
+        storage: |vacant|::Extent,
+        tail: |vacant|::Extent,
         base: u64,
         target: u64,
         indices: |geometry|::X86BootstrapVirtualAddressIndices
@@ -129,29 +132,30 @@ public machine prepare(
         requires base <= 0xF_FFFF_FFFF_C000 && target <= 0xF_FFFF_FFFF_F000
     {
         let words: [u64; 512];
-        let outcome: PageTableReservation = match |access|::initialize_owned::<InactivePageTablePlacement, InactivePageTables>(
+        let outcome: PageTableReservation = match |owned|::establish_resident::<|boot_pool|::BootMemory, InactivePageTables>(
                 storage,
+                4096,
                 |inactive_tables|::InactivePageTables { pml4: words, pdpt: words, pd: words, pt: words }
             ) {
-            |layout|::AccessOutcome::Ready { view } -> populate(padding, view, tail, base, target, indices),
-            |layout|::AccessOutcome::Rejected { returned, reason } -> rejected(padding, returned.source, tail)
+            |owned|::ResidentOutcome::Ready { owner as view } -> populate(padding, view, tail, base, target, indices),
+            |owned|::ResidentOutcome::Rejected { storage as returned, align as _, value as _, reason as _ } -> rejected(padding, returned, tail)
         };
         outcome
     }
 
     machine populate(
-        padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<InactivePageTablePlacement, |inactive_tables|::InactivePageTables>,
-        tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        padding: |vacant|::Extent,
+        storage: |owned|::ResidentOwner<|boot_pool|::BootMemory, |inactive_tables|::InactivePageTables>,
+        tail: |vacant|::Extent,
         base: u64,
         target: u64,
         indices: |geometry|::X86BootstrapVirtualAddressIndices
     ) -> PageTableReservation
         requires base <= 0xF_FFFF_FFFF_C000 && target <= 0xF_FFFF_FFFF_F000
     {
-        mutable retained: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<InactivePageTablePlacement, |inactive_tables|::InactivePageTables> = storage;
+        mutable retained: |owned|::ResidentOwner<|boot_pool|::BootMemory, |inactive_tables|::InactivePageTables> = storage;
         let verified: bool8 = populate_entries(
-            |access|::view_resident_mut::<InactivePageTablePlacement, InactivePageTables, InactivePageTableView>(@mutable retained),
+            |owned|::borrow_resident_mut::<|boot_pool|::BootMemory, InactivePageTables>(@mutable retained),
             base,
             target,
             indices
@@ -165,9 +169,9 @@ public machine prepare(
     }
 
     machine rejected(
-        padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+        padding: |vacant|::Extent,
+        storage: |vacant|::Extent,
+        tail: |vacant|::Extent
     ) -> PageTableReservation {
         PageTableReservation {
             padding: padding,
@@ -218,7 +222,7 @@ machine step(
 }
 
 machine populate_entries(
-    view: @mutable InactivePageTableView,
+    view: @mutable InactivePageTables,
     base: u64,
     target: u64,
     indices: |geometry|::X86BootstrapVirtualAddressIndices
@@ -259,7 +263,7 @@ machine populate_entries(
 // Read the actual resident pages, not the pre-placement zero initializer.
 // Checking every unused slot also detects overlap between field placements.
 machine check_unused(
-    view: @InactivePageTableView,
+    view: @InactivePageTables,
     indices: @|geometry|::X86BootstrapVirtualAddressIndices,
     index: u64
 ) -> bool8
@@ -271,7 +275,7 @@ machine check_unused(
     }
 
     machine inspect(
-        view: @InactivePageTableView,
+        view: @InactivePageTables,
         indices: @|geometry|::X86BootstrapVirtualAddressIndices,
         index: u64
     ) -> bool8
@@ -291,7 +295,7 @@ machine check_unused(
     }
 
     machine next(
-        view: @InactivePageTableView,
+        view: @InactivePageTables,
         indices: @|geometry|::X86BootstrapVirtualAddressIndices,
         index: u64
     ) -> bool8

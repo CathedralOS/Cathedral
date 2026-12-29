@@ -9,7 +9,7 @@
 Firmware-neutral physical memory authority, boot inventory validation, and
 bootstrap/reclaiming frame accounting:
 
-- `extent.omg`: root `ExtentRootProvider` checked adapter (`CathedralExtentRootProvider`).
+- `extent.omg` checks identity-mapped ranges for overflow and returns backing for the duration of a view. The selected storage provider supplies vacant RAM separately.
 - `inventory.omg`: core-owned physical memory inventory (`BootMemory`, up to
   `MAX_MEMORY_REGIONS = 256` validated disjoint, page-aligned, non-overflowing
   `Usable`/`Reserved` regions).

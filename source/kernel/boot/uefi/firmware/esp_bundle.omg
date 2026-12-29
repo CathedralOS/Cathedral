@@ -1,3 +1,7 @@
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 // Optional UEFI ESP bundle loader (`\EFI\CATHEDRAL\BUNDLE.BIN`) over
 // `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` and `EFI_FILE_PROTOCOL` (UEFI 2.11 §13.4-13.5).
 //
@@ -10,7 +14,6 @@
 // `[0, 0, 0, 0]` so standalone kernel smoke runs without a bundle.
 
 use {omega}/language/core/memory/access.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/types/reflect.omg;
@@ -360,33 +363,7 @@ public data EfiSimpleFileSystemFields {
     open_volume: address;
 }
 
-public EfiSimpleFileSystemLayout satisfies |layout|::Layout<EfiSimpleFileSystemFields> {
-    machine plan(
-        schema: |layout|::Schema,
-        target: |layout|::LayoutTarget
-    ) -> |layout|::LayoutPlan
-        reaches none
-    {
-        mutable entries: [|layout|::FieldEntry; 64];
-        entries[0] = |layout|::FieldEntry {
-            key: schema.fields[0].key,
-            representation: |layout|::FieldPlan::At { offset: 0 }
-        };
-        entries[1] = |layout|::FieldEntry {
-            key: schema.fields[1].key,
-            representation: |layout|::FieldPlan::At { offset: 8 }
-        };
-        |layout|::LayoutPlan {
-            entries: entries,
-            entry_count: 2,
-            size_fixed: EFI_SFS_BYTES,
-            size_is_dynamic: false,
-            align: 8
-        }
-    }
-}
-
-public data EfiSimpleFileSystemTable = |layout|::LayoutStorage<EfiSimpleFileSystemFields, EfiSimpleFileSystemLayout>;
+public data EfiSimpleFileSystemTable = |c_layout|::CLayout<EfiSimpleFileSystemFields>;
 
 public data EfiFileFields {
     revision: u64;
@@ -397,84 +374,42 @@ public data EfiFileFields {
     write: address;
 }
 
-public EfiFileLayout satisfies |layout|::Layout<EfiFileFields> {
-    machine plan(
-        schema: |layout|::Schema,
-        target: |layout|::LayoutTarget
-    ) -> |layout|::LayoutPlan
-        reaches none
-    {
-        mutable entries: [|layout|::FieldEntry; 64];
-        entries[0] = |layout|::FieldEntry {
-            key: schema.fields[0].key,
-            representation: |layout|::FieldPlan::At { offset: 0 }
-        };
-        entries[1] = |layout|::FieldEntry {
-            key: schema.fields[1].key,
-            representation: |layout|::FieldPlan::At { offset: 8 }
-        };
-        entries[2] = |layout|::FieldEntry {
-            key: schema.fields[2].key,
-            representation: |layout|::FieldPlan::At { offset: 16 }
-        };
-        entries[3] = |layout|::FieldEntry {
-            key: schema.fields[3].key,
-            representation: |layout|::FieldPlan::At { offset: 24 }
-        };
-        entries[4] = |layout|::FieldEntry {
-            key: schema.fields[4].key,
-            representation: |layout|::FieldPlan::At { offset: 32 }
-        };
-        entries[5] = |layout|::FieldEntry {
-            key: schema.fields[5].key,
-            representation: |layout|::FieldPlan::At { offset: 40 }
-        };
-        |layout|::LayoutPlan {
-            entries: entries,
-            entry_count: 6,
-            size_fixed: EFI_FILE_BYTES,
-            size_is_dynamic: false,
-            align: 8
-        }
-    }
-}
-
-public data EfiFileTable = |layout|::LayoutStorage<EfiFileFields, EfiFileLayout>;
+public data EfiFileTable = |c_layout|::CLayout<EfiFileFields>;
 
 // --- Domain-gated freestanding extents for SFS and File tables -------------
 
-public domain |extent|::Extent::EfiSfsTableExtent access |layout|::IssuedBy<|reflect|::callable(EfiFileSystemExtents::sfs_extent)>;
+public domain |backing|::BackedRange<|region|::Access::ReadWrite>::EfiSfsTableExtent access |layout|::IssuedBy<|reflect|::callable(EfiFileSystemExtents::sfs_extent)>;
 
-public domain |extent|::Extent::EfiFileTableExtent access |layout|::IssuedBy<|reflect|::callable(EfiFileSystemExtents::file_extent)>;
+public domain |backing|::BackedRange<|region|::Access::ReadWrite>::EfiFileTableExtent access |layout|::IssuedBy<|reflect|::callable(EfiFileSystemExtents::file_extent)>;
 
 public boundary trait EfiFileSystemExtents {
     machine sfs_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted & EfiSfsTableExtent, embed(result.base) == embed(ptr), result.length >= EFI_SFS_BYTES
+        ensures result in EfiSfsTableExtent, embed(result.base) == embed(ptr), result.length >= EFI_SFS_BYTES
         reaches none
         crashes? Trap
         crashes? Abort;
 
     machine release_sfs_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiSfsTableExtent
     )
         reaches none;
 
     machine file_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted & EfiFileTableExtent, embed(result.base) == embed(ptr), result.length >= EFI_FILE_BYTES
+        ensures result in EfiFileTableExtent, embed(result.base) == embed(ptr), result.length >= EFI_FILE_BYTES
         reaches none
         crashes? Trap
         crashes? Abort;
 
     machine release_file_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiFileTableExtent
     )
         reaches none;
 }
@@ -518,9 +453,9 @@ public domain EfiFileFields::EfiFileFirmwareTable access EfiFileAccess;
 public domain EfiFileFields::EfiFileTableProvenance access |layout|::IssuedBy<|reflect|::callable(view_file_table)>;
 
 public machine view_sfs_table<'storage>(
-    storage: @'storage |extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent
+    storage: @'storage |backing|::BackedRange<|region|::Access::ReadWrite> in EfiSfsTableExtent
 ) -> |layout|::AccessOutcome<@'storage EfiSimpleFileSystemTable in EfiSfsFirmwareTable & EfiSfsTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
-    let outcome: |layout|::AccessOutcome<@'storage EfiSimpleFileSystemTable in EfiSfsFirmwareTable & EfiSfsTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_extent::<EfiSimpleFileSystemTable in EfiSfsFirmwareTable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - EfiSfsTableExtent) {
+    let outcome: |layout|::AccessOutcome<@'storage EfiSimpleFileSystemTable in EfiSfsFirmwareTable & EfiSfsTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_backing::<EfiSimpleFileSystemTable in EfiSfsFirmwareTable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(storage as - EfiSfsTableExtent) {
         |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready { view: view as = EfiSfsFirmwareTable + EfiSfsTableProvenance },
         |layout|::AccessOutcome::Rejected { returned, reason } -> |layout|::AccessOutcome::Rejected { returned: returned, reason: reason }
     };
@@ -528,9 +463,9 @@ public machine view_sfs_table<'storage>(
 }
 
 public machine view_file_table<'storage>(
-    storage: @'storage |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
+    storage: @'storage |backing|::BackedRange<|region|::Access::ReadWrite> in EfiFileTableExtent
 ) -> |layout|::AccessOutcome<@'storage EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
-    let outcome: |layout|::AccessOutcome<@'storage EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_extent::<EfiFileTable in EfiFileFirmwareTable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - EfiFileTableExtent) {
+    let outcome: |layout|::AccessOutcome<@'storage EfiFileTable in EfiFileFirmwareTable & EfiFileTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_backing::<EfiFileTable in EfiFileFirmwareTable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(storage as - EfiFileTableExtent) {
         |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready {
                 view: view as = EfiFileFirmwareTable + EfiFileTableProvenance
             },
@@ -583,85 +518,83 @@ public CathedralFileSystemExtents satisfies EfiFileSystemExtents {
     machine sfs_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(ptr), result.length >= EFI_SFS_BYTES
+        ensures embed(result.base) == embed(ptr), result.length >= EFI_SFS_BYTES
         reaches none
         crashes? Trap
         crashes? Abort
     {
         let _h: u64 = session.image_handle;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: expected_base, length: EFI_SFS_BYTES, });
+        let granted: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
+            base: expected_base,
+            length: EFI_SFS_BYTES
+        });
         transition granted.base == expected_base && granted.length >= EFI_SFS_BYTES {
             true -> granted,
             false -> bad(granted)
         }
 
         machine bad(
-            granted: |extent|::Extent
-        ) -> |extent|::Extent
+            granted: |backing|::BackedRange<|region|::Access::ReadWrite>
+        ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
             crashes Trap
             ensures false
         {
-            let { base, length } = granted;
-            let _b: address = base;
-            let _l: u64 = length;
+            |physical|::release(move granted);
             crash Trap;
         }
     }
 
     machine release_sfs_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiSfsTableExtent
     )
         reaches none
     {
-        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - EfiSfsTableExtent;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - EfiSfsTableExtent;
+        |physical|::release(move raw);
     }
 
     machine file_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(ptr), result.length >= EFI_FILE_BYTES
+        ensures embed(result.base) == embed(ptr), result.length >= EFI_FILE_BYTES
         reaches none
         crashes? Trap
         crashes? Abort
     {
         let _h: u64 = session.image_handle;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: expected_base, length: EFI_FILE_BYTES, });
+        let granted: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
+            base: expected_base,
+            length: EFI_FILE_BYTES
+        });
         transition granted.base == expected_base && granted.length >= EFI_FILE_BYTES {
             true -> granted,
             false -> bad(granted)
         }
 
         machine bad(
-            granted: |extent|::Extent
-        ) -> |extent|::Extent
+            granted: |backing|::BackedRange<|region|::Access::ReadWrite>
+        ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
             crashes Trap
             ensures false
         {
-            let { base, length } = granted;
-            let _b: address = base;
-            let _l: u64 = length;
+            |physical|::release(move granted);
             crash Trap;
         }
     }
 
     machine release_file_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiFileTableExtent
     )
         reaches none
     {
-        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - EfiFileTableExtent;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - EfiFileTableExtent;
+        |physical|::release(move raw);
     }
 }
 
@@ -721,7 +654,7 @@ public machine discover_esp_bundle<'s, 'b>(
         crashes? Trap
         crashes? Abort
     {
-        let sfs_ext: |extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent = EfiFileSystemExtents::sfs_extent(session, sfs_ptr) as + |extent|::Extent::Granted + EfiSfsTableExtent;
+        let sfs_ext: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiSfsTableExtent = EfiFileSystemExtents::sfs_extent(session, sfs_ptr) as + EfiSfsTableExtent;
         let root_ptr: u64 = call_open_volume(@sfs_ext);
         EfiFileSystemExtents::release_sfs_extent(sfs_ext);
         transition root_ptr != 0u64 {
@@ -731,7 +664,7 @@ public machine discover_esp_bundle<'s, 'b>(
     }
 
     machine call_open_volume(
-        sfs_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiSfsTableExtent
+        sfs_ext: @|backing|::BackedRange<|region|::Access::ReadWrite> in EfiSfsTableExtent
     ) -> u64 {
         let outcome: u64 = match view_sfs_table(sfs_ext) {
             |layout|::AccessOutcome::Ready { view } -> invoke_open_vol(view),
@@ -760,7 +693,7 @@ public machine discover_esp_bundle<'s, 'b>(
         crashes? Trap
         crashes? Abort
     {
-        let root_ext: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent = EfiFileSystemExtents::file_extent(session, root_ptr) as + |extent|::Extent::Granted + EfiFileTableExtent;
+        let root_ext: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiFileTableExtent = EfiFileSystemExtents::file_extent(session, root_ptr) as + EfiFileTableExtent;
         let file_ptr: u64 = open_path_and_close_root(@root_ext);
         EfiFileSystemExtents::release_file_extent(root_ext);
         transition file_ptr != 0u64 {
@@ -770,7 +703,7 @@ public machine discover_esp_bundle<'s, 'b>(
     }
 
     machine open_path_and_close_root(
-        root_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
+        root_ext: @|backing|::BackedRange<|region|::Access::ReadWrite> in EfiFileTableExtent
     ) -> u64 {
         let outcome: u64 = match view_file_table(root_ext) {
             |layout|::AccessOutcome::Ready { view } -> invoke_open(view),
@@ -801,7 +734,7 @@ public machine discover_esp_bundle<'s, 'b>(
         crashes? Trap
         crashes? Abort
     {
-        let file_ext: |extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent = EfiFileSystemExtents::file_extent(session, file_ptr) as + |extent|::Extent::Granted + EfiFileTableExtent;
+        let file_ext: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiFileTableExtent = EfiFileSystemExtents::file_extent(session, file_ptr) as + EfiFileTableExtent;
         let result: [u64; 4] = load_from_file(bs, @file_ext);
         EfiFileSystemExtents::release_file_extent(file_ext);
         result
@@ -809,7 +742,7 @@ public machine discover_esp_bundle<'s, 'b>(
 
     machine load_from_file<'b>(
         bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
-        file_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiFileTableExtent
+        file_ext: @|backing|::BackedRange<|region|::Access::ReadWrite> in EfiFileTableExtent
     ) -> [u64; 4] {
         let outcome: [u64; 4] = match view_file_table(file_ext) {
             |layout|::AccessOutcome::Ready { view } -> read_hdr_and_payload(bs, view),

@@ -1,6 +1,9 @@
+use {alloc}/extent.omg as vacant;
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
 // Persistent W^X kernel address-space builder and CR3 activation.
 //
-// Carves a 48-page (192 KiB) aligned `Extent in Granted & Vacant` pool from
+// Carves a 48-page (192 KiB) aligned `BackedRange & Vacant` pool from
 // post-exit RAM, clones the live firmware paging hierarchy along every path
 // intersecting `KernelImage`, splits huge leaves covering `[image_base,
 // image_base + image_size)` into strict W^X 4 KiB pages (PE header RO+NX,
@@ -17,7 +20,6 @@ use {paging}/clone.omg;
 use {paging}/profile.omg;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/hardware/assembly.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/math/nat.omg;
 use lab/memory/mapping/custody.omg;
@@ -43,8 +45,8 @@ const SIZE_4K: u64 = 4096u64;
 const MAX_POOL_BASE: u64 = 0x000ffffffff00000u64;
 
 data PersistentWxTables {
-    pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
-    tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
+    pool: |backing|::BackedRange<|region|::Access::ReadWrite>;
+    tail: |vacant|::Extent;
     wx_root: u64;
     smoke_user_cr3: u64;
     pages_used: u64;
@@ -52,11 +54,8 @@ data PersistentWxTables {
 
 data WxActivationOutcome {
     case Activated(tables: PersistentWxTables);
-    case Unchanged(tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant);
-    case Rejected(
-        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
-    );
+    case Unchanged(tail: |vacant|::Extent);
+    case Rejected(pool: |backing|::BackedRange<|region|::Access::ReadWrite>, rest: |vacant|::Extent);
 }
 
 data WxBuildResult [copy] {
@@ -147,7 +146,7 @@ machine slot_phys(
 }
 
 machine write_pool_word(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     slot: u64,
     idx: u64,
     val: u64
@@ -159,19 +158,20 @@ machine write_pool_word(
 }
 
 machine read_pool_word(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     slot: u64,
     idx: u64
 ) -> u64
     requires slot < |wx_storage|::WX_POOL_PAGES && idx < 512u64
     reaches none
 {
-    view.words[slot * 512u64 + idx]
+    let word: u64 = view.words[slot * 512u64 + idx];
+    word
 }
 
 // Split a 2 MiB huge leaf into 512 strict W^X 4 KiB PTEs (PAT bit 12 -> bit 7).
 machine split_2m_to_4k(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     dst_slot: u64,
     base_2m: u64,
     huge_word: u64,
@@ -188,7 +188,7 @@ machine split_2m_to_4k(
     }
 
     machine step(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         dst_slot: u64,
         base_2m: u64,
         huge_word: u64,
@@ -209,7 +209,7 @@ machine split_2m_to_4k(
 
 // Clone an existing firmware 4 KiB PT with strict W^X permissions.
 machine clone_level1(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     dst_slot: u64,
     inventory: @|firmware|::FirmwareTableInventory,
     src_pt_phys: u64,
@@ -225,7 +225,7 @@ machine clone_level1(
     }
 
     machine copy_loop(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         dst_slot: u64,
         entries: @[u64; 512],
         kernel_image: @|img|::KernelImage,
@@ -242,7 +242,7 @@ machine clone_level1(
     }
 
     machine step(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         dst_slot: u64,
         entries: @[u64; 512],
         kernel_image: @|img|::KernelImage,
@@ -264,7 +264,7 @@ machine clone_level1(
 
 // Handle one 2 MiB slot while splitting a 1 GiB huge leaf.
 machine split_1g_entry(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     next_slot: @mutable u64,
     dst_pd_slot: u64,
@@ -285,7 +285,7 @@ machine split_1g_entry(
     outcome
 
     machine write_huge(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         dst_pd_slot: u64,
         idx: u64,
         word_2m: u64
@@ -298,7 +298,7 @@ machine split_1g_entry(
     }
 
     machine split_child(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pd_slot: u64,
@@ -319,7 +319,7 @@ machine split_1g_entry(
     }
 
     machine populate(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         dst_pd_slot: u64,
         huge_1g_word: u64,
@@ -344,7 +344,7 @@ machine split_1g_entry(
     }
 
     machine link(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         dst_pd_slot: u64,
         huge_1g_word: u64,
@@ -360,7 +360,7 @@ machine split_1g_entry(
 }
 
 machine split_1g_to_2m(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     next_slot: @mutable u64,
     dst_pd_slot: u64,
@@ -379,7 +379,7 @@ machine split_1g_to_2m(
     }
 
     machine step(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pd_slot: u64,
@@ -402,7 +402,7 @@ machine split_1g_to_2m(
 
 // Handle one PD entry (level 2).
 machine clone_level2_entry(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     next_slot: @mutable u64,
     dst_pd_slot: u64,
@@ -426,7 +426,7 @@ machine clone_level2_entry(
     outcome
 
     machine put_word(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         dst_pd_slot: u64,
         idx: u64,
         val: u64
@@ -439,7 +439,7 @@ machine clone_level2_entry(
     }
 
     machine handle_present(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pd_slot: u64,
@@ -469,7 +469,7 @@ machine clone_level2_entry(
     }
 
     machine alloc_pt(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pd_slot: u64,
@@ -490,7 +490,7 @@ machine clone_level2_entry(
     }
 
     machine fill_pt(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         dst_pd_slot: u64,
         inventory: @|firmware|::FirmwareTableInventory,
@@ -520,7 +520,7 @@ machine clone_level2_entry(
 }
 
 machine clone_level2(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     next_slot: @mutable u64,
     dst_pd_slot: u64,
@@ -542,7 +542,7 @@ machine clone_level2(
     }
 
     machine loop_entries(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pd_slot: u64,
@@ -567,7 +567,7 @@ machine clone_level2(
     }
 
     machine step(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pd_slot: u64,
@@ -595,7 +595,7 @@ machine clone_level2(
 
 // Handle one PDPT entry (level 3).
 machine clone_level3_entry(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     next_slot: @mutable u64,
     dst_pdpt_slot: u64,
@@ -619,7 +619,7 @@ machine clone_level3_entry(
     outcome
 
     machine put_word(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         dst_pdpt_slot: u64,
         idx: u64,
         val: u64
@@ -632,7 +632,7 @@ machine clone_level3_entry(
     }
 
     machine handle_present(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pdpt_slot: u64,
@@ -662,7 +662,7 @@ machine clone_level3_entry(
     }
 
     machine alloc_pd(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pdpt_slot: u64,
@@ -688,7 +688,7 @@ machine clone_level3_entry(
     }
 
     machine fill_pd(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pdpt_slot: u64,
@@ -721,7 +721,7 @@ machine clone_level3_entry(
 }
 
 machine clone_level3(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     next_slot: @mutable u64,
     dst_pdpt_slot: u64,
@@ -743,7 +743,7 @@ machine clone_level3(
     }
 
     machine loop_entries(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pdpt_slot: u64,
@@ -768,7 +768,7 @@ machine clone_level3(
     }
 
     machine step(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         dst_pdpt_slot: u64,
@@ -796,7 +796,7 @@ machine clone_level3(
 
 // Handle one PML4 entry (level 4).
 machine clone_level4_entry(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     next_slot: @mutable u64,
     inventory: @|firmware|::FirmwareTableInventory,
@@ -814,7 +814,7 @@ machine clone_level4_entry(
     outcome
 
     machine put_word(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         idx: u64,
         val: u64
     ) -> bool8
@@ -826,7 +826,7 @@ machine clone_level4_entry(
     }
 
     machine handle_present(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         inventory: @|firmware|::FirmwareTableInventory,
@@ -845,7 +845,7 @@ machine clone_level4_entry(
     }
 
     machine check_lower(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         inventory: @|firmware|::FirmwareTableInventory,
@@ -865,7 +865,7 @@ machine clone_level4_entry(
     }
 
     machine alloc_pdpt(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         inventory: @|firmware|::FirmwareTableInventory,
@@ -885,7 +885,7 @@ machine clone_level4_entry(
     }
 
     machine fill_pdpt(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         inventory: @|firmware|::FirmwareTableInventory,
@@ -912,7 +912,7 @@ machine clone_level4_entry(
 }
 
 machine clone_level4(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     next_slot: @mutable u64,
     inventory: @|firmware|::FirmwareTableInventory,
@@ -929,7 +929,7 @@ machine clone_level4(
     }
 
     machine loop_entries(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         inventory: @|firmware|::FirmwareTableInventory,
@@ -948,7 +948,7 @@ machine clone_level4(
     }
 
     machine step(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         inventory: @|firmware|::FirmwareTableInventory,
@@ -1031,7 +1031,7 @@ machine addr_to_pool_slot(
 }
 
 machine verify_pool_4k_leaf(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     vaddr: u64,
     expect_writable: bool8,
@@ -1053,7 +1053,7 @@ machine verify_pool_4k_leaf(
     outcome
 
     machine check_l3(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         vaddr: u64,
         expect_writable: bool8,
@@ -1076,7 +1076,7 @@ machine verify_pool_4k_leaf(
     }
 
     machine check_l2(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         vaddr: u64,
         expect_writable: bool8,
@@ -1098,7 +1098,7 @@ machine verify_pool_4k_leaf(
     }
 
     machine check_l1(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         vaddr: u64,
         expect_writable: bool8,
         expect_nx: bool8,
@@ -1118,7 +1118,7 @@ machine verify_pool_4k_leaf(
 }
 
 machine verify_wx_pool(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     kernel_image: @|img|::KernelImage
 ) -> bool8
@@ -1131,7 +1131,7 @@ machine verify_wx_pool(
     }
 
     machine check_sections(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         kernel_image: @|img|::KernelImage
     ) -> bool8
@@ -1152,7 +1152,7 @@ machine verify_wx_pool(
 }
 
 machine zero_pool_slot(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     slot: u64,
     idx: u64
 )
@@ -1166,7 +1166,7 @@ machine zero_pool_slot(
     }
 
     machine step(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         slot: u64,
         idx: u64
     )
@@ -1191,7 +1191,7 @@ machine zero_pool_slot(
 //   - 0x80_0040_0000 (PD[2]) stays unmapped so the user task triggers a Ring-3 #PF
 // Returns the physical address of the user PML4, or 0 if fewer than 7 slots remain.
 machine build_user_smoke_space(
-    view: @mutable |wx_access|::WxTablePoolView,
+    view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
     pool_base: u64,
     next_slot: @mutable u64
 ) -> u64
@@ -1205,7 +1205,7 @@ machine build_user_smoke_space(
     }
 
     machine populate_user(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         next_slot: @mutable u64,
         base_slot: u64
@@ -1258,24 +1258,23 @@ machine build_user_smoke_space(
 }
 
 machine build_and_verify_pool(
-    pool: @mutable |extent|::Extent in |extent|::Extent::Granted,
+    pool: @mutable |backing|::BackedRange<|region|::Access::ReadWrite>,
     pool_base: u64,
     inventory: @|firmware|::FirmwareTableInventory,
     firmware_root: u64,
     kernel_image: @|img|::KernelImage
 ) -> WxBuildResult
-    requires pool in |extent|::Extent::Vacant, address::Bound == 0x1_0000_0000_0000_0000 && pool_base <= MAX_POOL_BASE
-    ensures pool in |extent|::Extent::Vacant
+    requires address::Bound == 0x1_0000_0000_0000_0000 && pool_base <= MAX_POOL_BASE
     reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
-    let outcome: WxBuildResult = match |access|::view_extent_mut::<|wx_access|::WxTablePoolView, |custody|::HardwareTableMemory>(pool) {
+    let outcome: WxBuildResult = match |access|::view_backing_mut::<|wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible, |custody|::HardwareTableMemory>(pool) {
         |layout|::AccessOutcome::Ready { view } -> populate(view, pool_base, inventory, firmware_root, kernel_image),
         |layout|::AccessOutcome::Rejected { returned, reason } -> (WxBuildResult { ok: false, pages_used: 0u64, smoke_user_cr3: 0u64 })
     };
     outcome
 
     machine populate(
-        view: @mutable |wx_access|::WxTablePoolView,
+        view: @mutable |wx_storage|::WxTablePoolStorage in |wx_access|::HardwareVisible,
         pool_base: u64,
         inventory: @|firmware|::FirmwareTableInventory,
         firmware_root: u64,
@@ -1319,8 +1318,8 @@ machine switch_cr3_persistent(
     read_cr0_value(@write control0);
     read_cr3_value(@write control3);
     read_cr4_value(@write control4);
-    read_msr::<3221225600u32>(@write extended_features);
-    read_msr::<631u32>(@write page_attributes);
+    read_msr(3221225600u32, @write extended_features);
+    read_msr(631u32, @write page_attributes);
     let prof: |profile|::BootstrapPagingProfile = |profile|::BootstrapPagingProfile {
         control0: control0,
         control4: control4,
@@ -1350,7 +1349,7 @@ machine switch_cr3_persistent(
 // Carve the persistent W^X page-table pool from `tail`, build strict W^X
 // tables over `kernel_image`, verify them, and switch CR3 persistently.
 machine activate_persistent_wx(
-    tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+    tail: |vacant|::Extent,
     inventory: @|firmware|::FirmwareTableInventory,
     firmware_root: u64,
     kernel_image: @|img|::KernelImage
@@ -1366,13 +1365,13 @@ machine activate_persistent_wx(
     }
 
     machine unchanged(
-        tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+        tail: |vacant|::Extent
     ) -> WxActivationOutcome {
         WxActivationOutcome::Unchanged { tail: tail }
     }
 
     machine carve_and_build(
-        tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        tail: |vacant|::Extent,
         pool_base: u64,
         inventory: @|firmware|::FirmwareTableInventory,
         firmware_root: u64,
@@ -1385,15 +1384,9 @@ machine activate_persistent_wx(
         reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |assembly|::MachineControl
         crashes? Abort
     {
-        let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(tail, |wx_storage|::WX_POOL_BYTES);
-        mutable pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = parts.taken;
-        let built: WxBuildResult = build_and_verify_pool(
-            (@mutable pool) as @mutable |extent|::Extent in |extent|::Extent::Granted,
-            pool_base,
-            inventory,
-            firmware_root,
-            kernel_image
-        );
+        let parts: |vacant|::VacantExtentParts = |vacant|::split_extent(tail, |wx_storage|::WX_POOL_BYTES);
+        mutable pool: |backing|::BackedRange<|region|::Access::ReadWrite> = |custody|::hardware(move parts.taken);
+        let built: WxBuildResult = build_and_verify_pool(@mutable pool, pool_base, inventory, firmware_root, kernel_image);
         transition built.ok {
             true -> activate(pool, parts.rest, pool_base, built.smoke_user_cr3, built.pages_used, firmware_root),
             _ -> reject(pool, parts.rest)
@@ -1401,8 +1394,8 @@ machine activate_persistent_wx(
     }
 
     machine activate(
-        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        pool: |backing|::BackedRange<|region|::Access::ReadWrite>,
+        rest: |vacant|::Extent,
         pool_base: u64,
         smoke_user_cr3: u64,
         pages_used: u64,
@@ -1420,8 +1413,8 @@ machine activate_persistent_wx(
     }
 
     machine finish_active(
-        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        pool: |backing|::BackedRange<|region|::Access::ReadWrite>,
+        rest: |vacant|::Extent,
         pool_base: u64,
         smoke_user_cr3: u64,
         pages_used: u64
@@ -1438,8 +1431,8 @@ machine activate_persistent_wx(
     }
 
     machine reject(
-        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+        pool: |backing|::BackedRange<|region|::Access::ReadWrite>,
+        rest: |vacant|::Extent
     ) -> WxActivationOutcome {
         WxActivationOutcome::Rejected { pool: pool, rest: rest }
     }
@@ -1479,12 +1472,13 @@ asm machine read_cr4_value(
     ret;
 }
 
-asm machine read_msr<const Selector: u32>(
+asm machine read_msr(
+    selector: u32,
     value: @write u64
 )
     reaches |assembly|::MachineControl
 {
-    rdmsr $value, Selector;
+    rdmsr $value, selector;
     ret;
 }
 

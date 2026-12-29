@@ -1,13 +1,12 @@
+use {boot_storage}/root_storage.omg;
 use {omega}/language/core/math/nat.omg;
 use memory/access/root_access.omg;
 use {omega}/language/core/memory/backing.omg;
 use {omega}/language/core/memory/region.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/memory/access.omg;
 
 public data FirmwareMemory {}
-public boundary trait FirmwareMemorySupply: |layout|::ResourceProfileSupply<FirmwareMemory> {}
 
 // Admission covers the actual CR3 root and its reachable table pages accepted
 // from this boot's complete final map, plus the known initial-storage page
@@ -17,7 +16,7 @@ public boundary trait FirmwareMemorySupply: |layout|::ResourceProfileSupply<Firm
 // physical backing must remain valid for the lifetime of that grant. Hardware
 // may update accessed/dirty bits; no Stable access or CPU write is promised.
 // Selecting this role alone cannot turn arbitrary geometry into table access.
-FirmwareMemoryProfileProvider satisfies FirmwareMemorySupply {
+FirmwareMemoryProfileProvider satisfies |layout|::ResourceProfileSupply<FirmwareMemory> {
     machine profile<const Mode: |region|::Access>(
         storage: @|backing|::BackedRange<Mode>
     ) -> |layout|::ResourceProfile {
@@ -90,20 +89,20 @@ machine has_present_entry(
     }
 }
 
-machine snapshot<Role>(
-    root: @|extent|::Extent in |extent|::Extent::Granted
+machine snapshot<Role, const Mode: |region|::Access>(
+    root: @|backing|::BackedRange<Mode>
 ) -> FirmwareRootSnapshot
     reaches |layout|::ResourceProfileSupply<Role>
 {
     let entries: [u64; 512];
-    let opened: |layout|::AccessOutcome<@|root_access|::FirmwarePageRootView, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = |access|::view_extent::<|root_access|::FirmwarePageRootView, Role>(root);
+    let opened: |layout|::AccessOutcome<@|root_storage|::FirmwarePageRootStorage in |root_access|::Observed, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = |access|::view_backing::<|root_storage|::FirmwarePageRootStorage in |root_access|::Observed, Role, Mode>(root);
     transition opened {
         |layout|::AccessOutcome::Ready { view } -> copy(view, 0, entries),
         |layout|::AccessOutcome::Rejected { returned, reason } -> FirmwareRootSnapshot::Unavailable
     }
 
     machine copy(
-        view: @|root_access|::FirmwarePageRootView,
+        view: @|root_storage|::FirmwarePageRootStorage in |root_access|::Observed,
         next: u64,
         entries: [u64; 512]
     ) -> FirmwareRootSnapshot
@@ -117,7 +116,7 @@ machine snapshot<Role>(
     }
 
     machine read(
-        view: @|root_access|::FirmwarePageRootView,
+        view: @|root_storage|::FirmwarePageRootStorage in |root_access|::Observed,
         next: u64,
         entries: [u64; 512]
     ) -> FirmwareRootSnapshot
@@ -125,7 +124,8 @@ machine snapshot<Role>(
         terminates by next -> |nat|::Nat::IncreasingTo(512u64)
     {
         mutable copied: [u64; 512] = entries;
-        copied[next] = view.entries[next];
+        let entry: u64 = view.entries[next];
+        copied[next] = entry;
         let outcome: FirmwareRootSnapshot = match {
             _ -> copy(view, next + 1, copied)
         };

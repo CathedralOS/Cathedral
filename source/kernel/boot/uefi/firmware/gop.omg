@@ -1,16 +1,19 @@
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 // UEFI Graphics Output Protocol (GOP) freestanding table views and mode
 // discovery (`UEFI 2.11 §12.9`), matching `source-rs/kernel/boot/uefi/graphics.rs`.
 //
 // Projects `EFI_BOOT_SERVICES.LocateProtocol` (offset 320, table size 376),
 // `EFI_GRAPHICS_OUTPUT_PROTOCOL`, `EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE`, and
-// `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION` through domain-gated `Extent in Granted`
+// `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION` through domain-gated `BackedRange`
 // views and `FunctionFieldBinding` protocol calls. Selects 1024x768 RGB/BGR
 // when available, validates the resulting linear aperture against
 // `cathedral_kernel_contracts/framebuffer.omg`, and releases all firmware
 // extents before `ExitBootServices`.
 
 use {omega}/language/core/memory/access.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/types/reflect.omg;
@@ -54,53 +57,30 @@ machine readonly_field<'text>(
 // --- Extended Boot Services view exposing LocateProtocol (offset 320) ------
 
 public data EfiBootServicesLocateFields {
+    header_prefix: [u8; 12];
     header_size: u32;
+    before_locate: [u8; 304];
     locate_protocol: address;
+    remaining: [u8; 48];
 }
 
-public EfiBootServicesLocateLayout satisfies |layout|::Layout<EfiBootServicesLocateFields> {
-    machine plan(
-        schema: |layout|::Schema,
-        target: |layout|::LayoutTarget
-    ) -> |layout|::LayoutPlan
-        reaches none
-    {
-        mutable entries: [|layout|::FieldEntry; 64];
-        entries[0] = |layout|::FieldEntry {
-            key: schema.fields[0].key,
-            representation: |layout|::FieldPlan::At { offset: EFI_BOOT_SERVICES_HEADER_SIZE_OFFSET }
-        };
-        entries[1] = |layout|::FieldEntry {
-            key: schema.fields[1].key,
-            representation: |layout|::FieldPlan::At { offset: EFI_BOOT_SERVICES_LOCATE_PROTOCOL_OFFSET }
-        };
-        |layout|::LayoutPlan {
-            entries: entries,
-            entry_count: 2,
-            size_fixed: EFI_BOOT_SERVICES_FULL_BYTES,
-            size_is_dynamic: false,
-            align: 8
-        }
-    }
-}
+public data EfiBootServicesLocateTable = |c_layout|::CLayout<EfiBootServicesLocateFields>;
 
-public data EfiBootServicesLocateTable = |layout|::LayoutStorage<EfiBootServicesLocateFields, EfiBootServicesLocateLayout>;
-
-public domain |extent|::Extent::EfiBootServicesLocateExtent access |layout|::IssuedBy<|reflect|::callable(EfiBootServicesLocateExtents::locate_extent)>;
+public domain |backing|::BackedRange<|region|::Access::ReadWrite>::EfiBootServicesLocateExtent access |layout|::IssuedBy<|reflect|::callable(EfiBootServicesLocateExtents::locate_extent)>;
 
 public boundary trait EfiBootServicesLocateExtents {
     machine locate_extent<'s, 'st>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires system_table.boot_services != 0u64
-        ensures result in |extent|::Extent::Granted & EfiBootServicesLocateExtent, embed(result.base) == embed(system_table.boot_services), result.length >= EFI_BOOT_SERVICES_FULL_BYTES
+        ensures result in EfiBootServicesLocateExtent, embed(result.base) == embed(system_table.boot_services), result.length >= EFI_BOOT_SERVICES_FULL_BYTES
         reaches none
         crashes? Trap
         crashes? Abort;
 
     machine release_locate_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiBootServicesLocateExtent
     )
         reaches none;
 }
@@ -123,9 +103,9 @@ public domain EfiBootServicesLocateFields::EfiBootServicesLocateFirmwareTable ac
 public domain EfiBootServicesLocateFields::EfiBootServicesLocateProvenance access |layout|::IssuedBy<|reflect|::callable(view_boot_services_locate_table)>;
 
 public machine view_boot_services_locate_table<'storage>(
-    storage: @'storage |extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent
+    storage: @'storage |backing|::BackedRange<|region|::Access::ReadWrite> in EfiBootServicesLocateExtent
 ) -> |layout|::AccessOutcome<@'storage EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable & EfiBootServicesLocateProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
-    let outcome: |layout|::AccessOutcome<@'storage EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable & EfiBootServicesLocateProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_extent::<EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - EfiBootServicesLocateExtent) {
+    let outcome: |layout|::AccessOutcome<@'storage EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable & EfiBootServicesLocateProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_backing::<EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(storage as - EfiBootServicesLocateExtent) {
         |layout|::AccessOutcome::Ready { view } ->
             |layout|::AccessOutcome::Ready {
                 view: view as = EfiBootServicesLocateFirmwareTable + EfiBootServicesLocateProvenance
@@ -341,41 +321,7 @@ public data EfiGraphicsOutputFields {
     mode: u64;
 }
 
-public EfiGraphicsOutputLayout satisfies |layout|::Layout<EfiGraphicsOutputFields> {
-    machine plan(
-        schema: |layout|::Schema,
-        target: |layout|::LayoutTarget
-    ) -> |layout|::LayoutPlan
-        reaches none
-    {
-        mutable entries: [|layout|::FieldEntry; 64];
-        entries[0] = |layout|::FieldEntry {
-            key: schema.fields[0].key,
-            representation: |layout|::FieldPlan::At { offset: 0 }
-        };
-        entries[1] = |layout|::FieldEntry {
-            key: schema.fields[1].key,
-            representation: |layout|::FieldPlan::At { offset: 8 }
-        };
-        entries[2] = |layout|::FieldEntry {
-            key: schema.fields[2].key,
-            representation: |layout|::FieldPlan::At { offset: 16 }
-        };
-        entries[3] = |layout|::FieldEntry {
-            key: schema.fields[3].key,
-            representation: |layout|::FieldPlan::At { offset: 24 }
-        };
-        |layout|::LayoutPlan {
-            entries: entries,
-            entry_count: 4,
-            size_fixed: EFI_GOP_BYTES,
-            size_is_dynamic: false,
-            align: 8
-        }
-    }
-}
-
-public data EfiGraphicsOutputTable = |layout|::LayoutStorage<EfiGraphicsOutputFields, EfiGraphicsOutputLayout>;
+public data EfiGraphicsOutputTable = |c_layout|::CLayout<EfiGraphicsOutputFields>;
 
 public data EfiGraphicsOutputModeFields {
     max_mode: u32;
@@ -386,149 +332,70 @@ public data EfiGraphicsOutputModeFields {
     frame_buffer_size: u64;
 }
 
-public EfiGraphicsOutputModeLayout satisfies |layout|::Layout<EfiGraphicsOutputModeFields> {
-    machine plan(
-        schema: |layout|::Schema,
-        target: |layout|::LayoutTarget
-    ) -> |layout|::LayoutPlan
-        reaches none
-    {
-        mutable entries: [|layout|::FieldEntry; 64];
-        entries[0] = |layout|::FieldEntry {
-            key: schema.fields[0].key,
-            representation: |layout|::FieldPlan::At { offset: 0 }
-        };
-        entries[1] = |layout|::FieldEntry {
-            key: schema.fields[1].key,
-            representation: |layout|::FieldPlan::At { offset: 4 }
-        };
-        entries[2] = |layout|::FieldEntry {
-            key: schema.fields[2].key,
-            representation: |layout|::FieldPlan::At { offset: 8 }
-        };
-        entries[3] = |layout|::FieldEntry {
-            key: schema.fields[3].key,
-            representation: |layout|::FieldPlan::At { offset: 16 }
-        };
-        entries[4] = |layout|::FieldEntry {
-            key: schema.fields[4].key,
-            representation: |layout|::FieldPlan::At { offset: 24 }
-        };
-        entries[5] = |layout|::FieldEntry {
-            key: schema.fields[5].key,
-            representation: |layout|::FieldPlan::At { offset: 32 }
-        };
-        |layout|::LayoutPlan {
-            entries: entries,
-            entry_count: 6,
-            size_fixed: EFI_GOP_MODE_BYTES,
-            size_is_dynamic: false,
-            align: 8
-        }
-    }
-}
-
-public data EfiGraphicsOutputModeTable = |layout|::LayoutStorage<EfiGraphicsOutputModeFields, EfiGraphicsOutputModeLayout>;
+public data EfiGraphicsOutputModeTable = |c_layout|::CLayout<EfiGraphicsOutputModeFields>;
 
 public data EfiGraphicsOutputModeInfoFields {
     version: u32;
     horizontal_resolution: u32;
     vertical_resolution: u32;
     pixel_format: u32;
+    pixel_information: [u32; 4];
     pixels_per_scan_line: u32;
 }
 
-public EfiGraphicsOutputModeInfoLayout satisfies |layout|::Layout<EfiGraphicsOutputModeInfoFields> {
-    machine plan(
-        schema: |layout|::Schema,
-        target: |layout|::LayoutTarget
-    ) -> |layout|::LayoutPlan
-        reaches none
-    {
-        mutable entries: [|layout|::FieldEntry; 64];
-        entries[0] = |layout|::FieldEntry {
-            key: schema.fields[0].key,
-            representation: |layout|::FieldPlan::At { offset: 0 }
-        };
-        entries[1] = |layout|::FieldEntry {
-            key: schema.fields[1].key,
-            representation: |layout|::FieldPlan::At { offset: 4 }
-        };
-        entries[2] = |layout|::FieldEntry {
-            key: schema.fields[2].key,
-            representation: |layout|::FieldPlan::At { offset: 8 }
-        };
-        entries[3] = |layout|::FieldEntry {
-            key: schema.fields[3].key,
-            representation: |layout|::FieldPlan::At { offset: 12 }
-        };
-        entries[4] = |layout|::FieldEntry {
-            key: schema.fields[4].key,
-            representation: |layout|::FieldPlan::At { offset: 32 }
-        };
-        |layout|::LayoutPlan {
-            entries: entries,
-            entry_count: 5,
-            size_fixed: EFI_GOP_MODE_INFO_BYTES,
-            size_is_dynamic: false,
-            align: 4
-        }
-    }
-}
-
-public data EfiGraphicsOutputModeInfoTable = |layout|::LayoutStorage<EfiGraphicsOutputModeInfoFields, EfiGraphicsOutputModeInfoLayout>;
+public data EfiGraphicsOutputModeInfoTable = |c_layout|::CLayout<EfiGraphicsOutputModeInfoFields>;
 
 // --- Freestanding GOP table extent traits and access policies --------------
 
-public domain |extent|::Extent::EfiGopTableExtent access |layout|::IssuedBy<|reflect|::callable(EfiGraphicsOutputExtents::protocol_extent)>;
+public domain |backing|::BackedRange<|region|::Access::ReadWrite>::EfiGopTableExtent access |layout|::IssuedBy<|reflect|::callable(EfiGraphicsOutputExtents::protocol_extent)>;
 
-public domain |extent|::Extent::EfiGopModeExtent access |layout|::IssuedBy<|reflect|::callable(EfiGraphicsOutputExtents::mode_extent)>;
+public domain |backing|::BackedRange<|region|::Access::ReadWrite>::EfiGopModeExtent access |layout|::IssuedBy<|reflect|::callable(EfiGraphicsOutputExtents::mode_extent)>;
 
-public domain |extent|::Extent::EfiGopModeInfoExtent access |layout|::IssuedBy<|reflect|::callable(EfiGraphicsOutputExtents::info_extent)>;
+public domain |backing|::BackedRange<|region|::Access::ReadWrite>::EfiGopModeInfoExtent access |layout|::IssuedBy<|reflect|::callable(EfiGraphicsOutputExtents::info_extent)>;
 
 public boundary trait EfiGraphicsOutputExtents {
     machine protocol_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted & EfiGopTableExtent, embed(result.base) == embed(ptr), result.length >= EFI_GOP_BYTES
+        ensures result in EfiGopTableExtent, embed(result.base) == embed(ptr), result.length >= EFI_GOP_BYTES
         reaches none
         crashes? Trap
         crashes? Abort;
 
     machine release_protocol_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopTableExtent
     )
         reaches none;
 
     machine mode_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted & EfiGopModeExtent, embed(result.base) == embed(ptr), result.length >= EFI_GOP_MODE_BYTES
+        ensures result in EfiGopModeExtent, embed(result.base) == embed(ptr), result.length >= EFI_GOP_MODE_BYTES
         reaches none
         crashes? Trap
         crashes? Abort;
 
     machine release_mode_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopModeExtent
     )
         reaches none;
 
     machine info_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted & EfiGopModeInfoExtent, embed(result.base) == embed(ptr), result.length >= EFI_GOP_MODE_INFO_BYTES
+        ensures result in EfiGopModeInfoExtent, embed(result.base) == embed(ptr), result.length >= EFI_GOP_MODE_INFO_BYTES
         reaches none
         crashes? Trap
         crashes? Abort;
 
     machine release_info_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeInfoExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopModeInfoExtent
     )
         reaches none;
 }
@@ -592,9 +459,9 @@ public EfiGraphicsOutputModeInfoAccess satisfies |layout|::AccessPolicy {
 public domain EfiGraphicsOutputModeInfoFields::EfiGopModeInfoReadable access EfiGraphicsOutputModeInfoAccess;
 
 public machine view_gop_table<'storage>(
-    storage: @'storage |extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent
+    storage: @'storage |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopTableExtent
 ) -> |layout|::AccessOutcome<@'storage EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
-    let outcome: |layout|::AccessOutcome<@'storage EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_extent::<EfiGraphicsOutputTable in EfiGopFirmwareTable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - EfiGopTableExtent) {
+    let outcome: |layout|::AccessOutcome<@'storage EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_backing::<EfiGraphicsOutputTable in EfiGopFirmwareTable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(storage as - EfiGopTableExtent) {
         |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready { view: view as = EfiGopFirmwareTable + EfiGopTableProvenance },
         |layout|::AccessOutcome::Rejected { returned, reason } -> |layout|::AccessOutcome::Rejected { returned: returned, reason: reason }
     };
@@ -623,9 +490,9 @@ public CathedralBootServicesLocateExtents satisfies EfiBootServicesLocateExtents
     machine locate_extent<'s, 'st>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires system_table.boot_services != 0u64
-        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(system_table.boot_services), result.length >= EFI_BOOT_SERVICES_FULL_BYTES
+        ensures embed(result.base) == embed(system_table.boot_services), result.length >= EFI_BOOT_SERVICES_FULL_BYTES
         reaches none
         crashes? Trap
         crashes? Abort
@@ -633,34 +500,33 @@ public CathedralBootServicesLocateExtents satisfies EfiBootServicesLocateExtents
         let _h: u64 = session.image_handle;
         let ptr: u64 = system_table.boot_services;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: expected_base, length: EFI_BOOT_SERVICES_FULL_BYTES, });
+        let granted: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
+            base: expected_base,
+            length: EFI_BOOT_SERVICES_FULL_BYTES
+        });
         transition granted.base == expected_base && granted.length >= EFI_BOOT_SERVICES_FULL_BYTES {
             true -> granted,
             false -> bad(granted)
         }
 
         machine bad(
-            granted: |extent|::Extent
-        ) -> |extent|::Extent
+            granted: |backing|::BackedRange<|region|::Access::ReadWrite>
+        ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
             crashes Trap
             ensures false
         {
-            let { base, length } = granted;
-            let _b: address = base;
-            let _l: u64 = length;
+            |physical|::release(move granted);
             crash Trap;
         }
     }
 
     machine release_locate_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiBootServicesLocateExtent
     )
         reaches none
     {
-        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - EfiBootServicesLocateExtent;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - EfiBootServicesLocateExtent;
+        |physical|::release(move raw);
     }
 }
 
@@ -668,127 +534,124 @@ public CathedralGraphicsOutputExtents satisfies EfiGraphicsOutputExtents {
     machine protocol_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(ptr), result.length >= EFI_GOP_BYTES
+        ensures embed(result.base) == embed(ptr), result.length >= EFI_GOP_BYTES
         reaches none
         crashes? Trap
         crashes? Abort
     {
         let _h: u64 = session.image_handle;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: expected_base, length: EFI_GOP_BYTES, });
+        let granted: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
+            base: expected_base,
+            length: EFI_GOP_BYTES
+        });
         transition granted.base == expected_base && granted.length >= EFI_GOP_BYTES {
             true -> granted,
             false -> bad(granted)
         }
 
         machine bad(
-            granted: |extent|::Extent
-        ) -> |extent|::Extent
+            granted: |backing|::BackedRange<|region|::Access::ReadWrite>
+        ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
             crashes Trap
             ensures false
         {
-            let { base, length } = granted;
-            let _b: address = base;
-            let _l: u64 = length;
+            |physical|::release(move granted);
             crash Trap;
         }
     }
 
     machine release_protocol_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopTableExtent
     )
         reaches none
     {
-        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - EfiGopTableExtent;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - EfiGopTableExtent;
+        |physical|::release(move raw);
     }
 
     machine mode_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(ptr), result.length >= EFI_GOP_MODE_BYTES
+        ensures embed(result.base) == embed(ptr), result.length >= EFI_GOP_MODE_BYTES
         reaches none
         crashes? Trap
         crashes? Abort
     {
         let _h: u64 = session.image_handle;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: expected_base, length: EFI_GOP_MODE_BYTES, });
+        let granted: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
+            base: expected_base,
+            length: EFI_GOP_MODE_BYTES
+        });
         transition granted.base == expected_base && granted.length >= EFI_GOP_MODE_BYTES {
             true -> granted,
             false -> bad(granted)
         }
 
         machine bad(
-            granted: |extent|::Extent
-        ) -> |extent|::Extent
+            granted: |backing|::BackedRange<|region|::Access::ReadWrite>
+        ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
             crashes Trap
             ensures false
         {
-            let { base, length } = granted;
-            let _b: address = base;
-            let _l: u64 = length;
+            |physical|::release(move granted);
             crash Trap;
         }
     }
 
     machine release_mode_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopModeExtent
     )
         reaches none
     {
-        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - EfiGopModeExtent;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - EfiGopModeExtent;
+        |physical|::release(move raw);
     }
 
     machine info_extent<'s>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         ptr: u64
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires ptr != 0u64
-        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(ptr), result.length >= EFI_GOP_MODE_INFO_BYTES
+        ensures embed(result.base) == embed(ptr), result.length >= EFI_GOP_MODE_INFO_BYTES
         reaches none
         crashes? Trap
         crashes? Abort
     {
         let _h: u64 = session.image_handle;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: expected_base, length: EFI_GOP_MODE_INFO_BYTES, });
+        let granted: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
+            base: expected_base,
+            length: EFI_GOP_MODE_INFO_BYTES
+        });
         transition granted.base == expected_base && granted.length >= EFI_GOP_MODE_INFO_BYTES {
             true -> granted,
             false -> bad(granted)
         }
 
         machine bad(
-            granted: |extent|::Extent
-        ) -> |extent|::Extent
+            granted: |backing|::BackedRange<|region|::Access::ReadWrite>
+        ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
             crashes Trap
             ensures false
         {
-            let { base, length } = granted;
-            let _b: address = base;
-            let _l: u64 = length;
+            |physical|::release(move granted);
             crash Trap;
         }
     }
 
     machine release_info_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeInfoExtent
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopModeInfoExtent
     )
         reaches none
     {
-        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - EfiGopModeInfoExtent;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - EfiGopModeInfoExtent;
+        |physical|::release(move raw);
     }
 }
 
@@ -828,15 +691,15 @@ machine read_mode_snapshot<'s>(
     crashes? Trap
     crashes? Abort
 {
-    let ext: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeExtent = EfiGraphicsOutputExtents::mode_extent(session, mode_ptr) as + |extent|::Extent::Granted + EfiGopModeExtent;
+    let ext: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopModeExtent = EfiGraphicsOutputExtents::mode_extent(session, mode_ptr) as + EfiGopModeExtent;
     let snap: ModeSnapshot = inspect(@ext);
     EfiGraphicsOutputExtents::release_mode_extent(ext);
     snap
 
     machine inspect(
-        ext: @|extent|::Extent in |extent|::Extent::Granted & EfiGopModeExtent
+        ext: @|backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopModeExtent
     ) -> ModeSnapshot {
-        let outcome: ModeSnapshot = match |access|::view_extent::<EfiGraphicsOutputModeTable in EfiGopModeReadable, |table_views|::EfiFirmwareTableRole>(ext as = |extent|::Extent::Granted - EfiGopModeExtent) {
+        let outcome: ModeSnapshot = match |access|::view_backing::<EfiGraphicsOutputModeTable in EfiGopModeReadable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(ext as - EfiGopModeExtent) {
             |layout|::AccessOutcome::Ready { view } ->
                 (ModeSnapshot {
                     valid: true,
@@ -863,15 +726,15 @@ machine read_mode_info<'s>(
     crashes? Trap
     crashes? Abort
 {
-    let ext: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeInfoExtent = EfiGraphicsOutputExtents::info_extent(session, info_ptr) as + |extent|::Extent::Granted + EfiGopModeInfoExtent;
+    let ext: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopModeInfoExtent = EfiGraphicsOutputExtents::info_extent(session, info_ptr) as + EfiGopModeInfoExtent;
     let snap: ModeInfoSnapshot = inspect(@ext);
     EfiGraphicsOutputExtents::release_info_extent(ext);
     snap
 
     machine inspect(
-        ext: @|extent|::Extent in |extent|::Extent::Granted & EfiGopModeInfoExtent
+        ext: @|backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopModeInfoExtent
     ) -> ModeInfoSnapshot {
-        let outcome: ModeInfoSnapshot = match |access|::view_extent::<EfiGraphicsOutputModeInfoTable in EfiGopModeInfoReadable, |table_views|::EfiFirmwareTableRole>(ext as = |extent|::Extent::Granted - EfiGopModeInfoExtent) {
+        let outcome: ModeInfoSnapshot = match |access|::view_backing::<EfiGraphicsOutputModeInfoTable in EfiGopModeInfoReadable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(ext as - EfiGopModeInfoExtent) {
             |layout|::AccessOutcome::Ready { view } ->
                 (ModeInfoSnapshot {
                     valid: true,
@@ -915,10 +778,10 @@ public machine discover_framebuffer<'s, 'st, 'b>(
     crashes? Trap
     crashes? Abort
 {
-    let locate_ext: |extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent = EfiBootServicesLocateExtents::locate_extent(
+    let locate_ext: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiBootServicesLocateExtent = EfiBootServicesLocateExtents::locate_extent(
         session,
         system_table
-    ) as + |extent|::Extent::Granted + EfiBootServicesLocateExtent;
+    ) as + EfiBootServicesLocateExtent;
     let gop_ptr: u64 = locate(@locate_ext);
     EfiBootServicesLocateExtents::release_locate_extent(locate_ext);
     transition gop_ptr != 0u64 {
@@ -927,7 +790,7 @@ public machine discover_framebuffer<'s, 'st, 'b>(
     }
 
     machine locate(
-        locate_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent
+        locate_ext: @|backing|::BackedRange<|region|::Access::ReadWrite> in EfiBootServicesLocateExtent
     ) -> u64 {
         let outcome: u64 = match view_boot_services_locate_table(locate_ext) {
             |layout|::AccessOutcome::Ready { view } -> call_locate(view),
@@ -965,7 +828,7 @@ public machine discover_framebuffer<'s, 'st, 'b>(
         crashes? Trap
         crashes? Abort
     {
-        let gop_ext: |extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent = EfiGraphicsOutputExtents::protocol_extent(session, gop_ptr) as + |extent|::Extent::Granted + EfiGopTableExtent;
+        let gop_ext: |backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopTableExtent = EfiGraphicsOutputExtents::protocol_extent(session, gop_ptr) as + EfiGopTableExtent;
         let result: [u64; 6] = use_gop(session, bs, @gop_ext);
         EfiGraphicsOutputExtents::release_protocol_extent(gop_ext);
         result
@@ -974,7 +837,7 @@ public machine discover_framebuffer<'s, 'st, 'b>(
     machine use_gop<'s, 'b>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
-        gop_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent
+        gop_ext: @|backing|::BackedRange<|region|::Access::ReadWrite> in EfiGopTableExtent
     ) -> [u64; 6]
         crashes? Trap
         crashes? Abort

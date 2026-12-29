@@ -4,24 +4,25 @@ use snapshot.omg;
 public const MAX_BARS: u8 = 6;
 // kind: 1 IO, 2 memory32, 3 memory64. Low/upper words remain raw evidence.
 public data Bar [copy] {
-    ok: bool;
+    ok: bool8;
     kind: u8;
     slots: u8;
-    prefetchable: bool;
+    prefetchable: bool8;
     address: u64;
     low: u32;
     upper: u32;
 }
 public data BarSize [copy] {
-    ok: bool;
+    ok: bool8;
     bytes: u64;
 }
 public data BarValue [copy] {
-    ok: bool;
+    ok: bool8;
     value: u64;
 }
 public const BAR_WRITE_NO_SUCH_BAR: u8 = 1;
 public const BAR_WRITE_INVALID_VALUE: u8 = 2;
+
 public machine bar_decode(
     low: u32,
     upper: u32,
@@ -32,6 +33,7 @@ public machine bar_decode(
         true -> kind(low, upper, slot, count),
         _ -> (Bar { ok: false, kind: 0, slots: 0, prefetchable: false, address: 0, low: 0, upper: 0 })
     }
+
     machine kind(
         low: u32,
         upper: u32,
@@ -43,6 +45,7 @@ public machine bar_decode(
             _ -> memory(low, upper, slot, count)
         }
     }
+
     machine memory(
         low: u32,
         upper: u32,
@@ -65,17 +68,20 @@ public machine bar_decode(
         }
     }
 }
+
 public machine bar_unwrap_io(
     value: Bar
 ) -> BarValue {
     BarValue { ok: value.ok && value.kind == 1, value: value.address }
 }
+
 public data BarMemoryValue [copy] {
-    ok: bool;
+    ok: bool8;
     address: u64;
     bytes: u64;
-    prefetchable: bool;
+    prefetchable: bool8;
 }
+
 public machine bar_unwrap_mem(
     value: Bar,
     size: BarSize
@@ -87,6 +93,7 @@ public machine bar_unwrap_mem(
         prefetchable: value.prefetchable
     }
 }
+
 // A zero masked probe is ambiguous (unimplemented or full-width aperture).
 // Reject it instead of shifting by 32/64 or inventing an implemented BAR.
 public machine bar_size(
@@ -98,6 +105,7 @@ public machine bar_size(
         true -> kind(value.kind, mask_low, mask_upper),
         _ -> (BarSize { ok: false, bytes: 0 })
     }
+
     machine kind(
         kind: u8,
         low: u32,
@@ -132,12 +140,14 @@ public machine bar_size(
         result
     }
 }
+
 machine size32(
     mask: u32
 ) -> BarSize {
     let size: u64 = 0x100000000 - (mask as u64);
     BarSize { ok: mask != 0 && (size & (size - 1)) == 0, bytes: size }
 }
+
 machine size64(
     mask: u64
 ) -> BarSize {
@@ -153,6 +163,7 @@ machine size64(
         result
     }
 }
+
 machine size64_nonzero(
     mask: u64
 ) -> BarSize
@@ -161,6 +172,7 @@ machine size64_nonzero(
     let size: u64 = 0xffffffffffffffff - (mask - 1);
     BarSize { ok: (size & (size - 1)) == 0, bytes: size }
 }
+
 // Snapshot originals must be captured before any probe. This is an inert plan.
 // Executor must quiesce decoding, serialize access, and restore BOTH exact words
 // on every failure path before resuming decoding; reads here have result order.
@@ -175,6 +187,7 @@ public machine bar_probe_plan(
         true -> plan(slot, value),
         _ -> (|snapshot|::empty_plan())
     }
+
     machine plan(
         slot: u8,
         value: Bar
@@ -190,6 +203,7 @@ public machine bar_probe_plan(
             _ -> narrow(result, value, offset)
         }
     }
+
     machine narrow(
         result: |snapshot|::ConfigPlan,
         value: Bar,
@@ -201,6 +215,7 @@ public machine bar_probe_plan(
         bar_probe_plan.operations[2] = |snapshot|::ConfigOperation { kind: 2, width: 4, offset: offset, value: value.low };
         bar_probe_plan
     }
+
     machine wide(
         result: |snapshot|::ConfigPlan,
         value: Bar,
@@ -216,6 +231,7 @@ public machine bar_probe_plan(
         bar_probe_plan
     }
 }
+
 public machine bar_write_plan(
     slot: u8,
     count: u8,
@@ -228,6 +244,7 @@ public machine bar_write_plan(
         true -> plan(slot, value, address),
         _ -> (|snapshot|::empty_plan())
     }
+
     machine plan(
         slot: u8,
         value: Bar,
@@ -240,6 +257,7 @@ public machine bar_write_plan(
             _ -> wide(offset, value, address)
         }
     }
+
     machine wide(
         offset: u16,
         value: Bar,
@@ -277,27 +295,29 @@ public machine bar_write_plan(
 // Type-0 lookup rejects an upper half of a preceding 64-bit BAR. The low-word
 // decoder alone cannot establish that a caller-supplied slot starts a BAR.
 use headers.omg;
+
 public machine endpoint_bar(
     header: |headers|::EndpointHeader,
     slot: u8
 ) -> Bar {
-    let wide0: bool = (header.bars[0] & 7) == 4;
-    let wide1: bool = !wide0 && (header.bars[1] & 7) == 4;
-    let wide2: bool = !wide1 && (header.bars[2] & 7) == 4;
-    let wide3: bool = !wide2 && (header.bars[3] & 7) == 4;
-    let wide4: bool = !wide3 && (header.bars[4] & 7) == 4;
+    let wide0: bool8 = (header.bars[0] & 7) == 4;
+    let wide1: bool8 = !wide0 && (header.bars[1] & 7) == 4;
+    let wide2: bool8 = !wide1 && (header.bars[2] & 7) == 4;
+    let wide3: bool8 = !wide2 && (header.bars[3] & 7) == 4;
+    let wide4: bool8 = !wide3 && (header.bars[4] & 7) == 4;
     transition header.ok {
         true -> choose(header, slot, wide0, wide1, wide2, wide3, wide4),
         _ -> (Bar { ok: false, kind: 0, slots: 0, prefetchable: false, address: 0, low: 0, upper: 0 })
     }
+
     machine choose(
         header: |headers|::EndpointHeader,
         slot: u8,
-        wide0: bool,
-        wide1: bool,
-        wide2: bool,
-        wide3: bool,
-        wide4: bool
+        wide0: bool8,
+        wide1: bool8,
+        wide2: bool8,
+        wide3: bool8,
+        wide4: bool8
     ) -> Bar {
         transition {
             slot == 0 -> call_bar_decode_6(header.bars[0], header.bars[1], 0, 6),

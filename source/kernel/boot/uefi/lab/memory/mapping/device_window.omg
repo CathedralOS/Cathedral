@@ -1,3 +1,6 @@
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 use {omega}/language/core/hardware/assembly.omg;
 use {boot_storage}/user_pool_storage.omg as upool;
 use lab/memory/mapping/edu_liveness.omg;
@@ -8,7 +11,6 @@ use {arch}/isa/x86_64/memory/mtrr.omg;
 use {arch}/board/pc/ioapic.omg;
 use {boot_runtime}/devices/ioapic_window.omg as io_window;
 use {boot_runtime}/devices/mmio_word.omg as mmio;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {uefi_memory}/gcd_inventory.omg as ranges;
 use lab/memory/bundle_stage.omg as stage;
@@ -41,7 +43,8 @@ machine qualify(
 )
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
-    invokes |extent|::ExtentRootProvider
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
     invokes |layout|::ResourceProfileSupply<|mmio|::WriteRole>
     crashes? Trap
@@ -89,7 +92,8 @@ machine report_controller(
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
-    invokes |extent|::ExtentRootProvider
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
     invokes |layout|::ResourceProfileSupply<|mmio|::WriteRole>
     crashes? Trap
@@ -125,7 +129,8 @@ machine inspect_links(
     gsi: u32
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000 && gsi >= 16 && gsi <= 23
-    invokes |extent|::ExtentRootProvider
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
     invokes |layout|::ResourceProfileSupply<|mmio|::WriteRole>
     crashes? Trap
@@ -150,7 +155,8 @@ machine inspect_entry(
     gsi: u32
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
-    invokes |extent|::ExtentRootProvider
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
     invokes |layout|::ResourceProfileSupply<|mmio|::WriteRole>
     crashes? Trap
@@ -249,9 +255,9 @@ machine verify_hardware_mtrr_uc(
     mutable cap: u64 = 0;
     mutable def_type: u64 = 0;
     mutable pat_msr: u64 = 0;
-    read_msr::<0xfeu32>(@write cap);
-    read_msr::<0x2ffu32>(@write def_type);
-    read_msr::<0x277u32>(@write pat_msr);
+    read_msr(0xfeu32, @write cap);
+    read_msr(0x2ffu32, @write def_type);
+    read_msr(0x277u32, @write pat_msr);
     let count: u64 = cap & 255;
     let outcome: bool8 = match count <= MAX_HARDWARE_MTRR_RANGES {
         true -> {
@@ -287,8 +293,8 @@ machine read_mtrr_pair<const BaseMsr: u32, const MaskMsr: u32>(
 ) -> |mtrr|::Range {
     mutable base: u64 = 0;
     mutable mask: u64 = 0;
-    read_msr::<BaseMsr>(@write base);
-    read_msr::<MaskMsr>(@write mask);
+    read_msr(BaseMsr, @write base);
+    read_msr(MaskMsr, @write mask);
     |mtrr|::Range { base: base, mask: mask }
 }
 
@@ -376,11 +382,12 @@ asm machine read_cr3_value(
     ret;
 }
 
-asm machine read_msr<const Selector: u32>(
+asm machine read_msr(
+    selector: u32,
     value: @write u64
 )
     reaches |assembly|::MachineControl
 {
-    rdmsr $value, Selector;
+    rdmsr $value, selector;
     ret;
 }

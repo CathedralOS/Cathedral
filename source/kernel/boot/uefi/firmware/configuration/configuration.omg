@@ -1,9 +1,11 @@
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 // UEFI 2.11 section 4.6, x86-64 EFI_CONFIGURATION_TABLE.
 // The firmware supplies the entry count and base before ExitBootServices.
 // Only the inert vendor address escapes the read-only entry view.
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/c_layout.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
 use {system}/firmware/platforms/uefi/x86_64/integrity.omg;
@@ -65,8 +67,9 @@ public machine find(
     guid: |scalars|::Guid
 ) -> Candidate
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |extent|::ExtentRootProvider
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     crashes? Trap
     crashes? Abort
@@ -99,10 +102,7 @@ machine scan(
         remaining == 0 -> Candidate::Found { physical: found },
         base > 0xffffffffffffffe7 -> Candidate::Invalid,
         _ -> {
-            let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
-                base: base as address,
-                length: 24
-            }) as + |extent|::Extent::Granted;
+            let storage: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates { base: base as address, length: 24 });
             let row: Candidate = inspect(@storage, guid);
             release(storage);
             match row {
@@ -120,12 +120,12 @@ machine scan(
 }
 
 machine inspect(
-    storage: @|extent|::Extent in |extent|::Extent::Granted,
+    storage: @|backing|::BackedRange<|region|::Access::ReadWrite>,
     guid: |scalars|::Guid
 ) -> Candidate
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
 {
-    let outcome: Candidate = match |access|::view_extent::<|c_layout|::CLayout<Entry> in Readable, |table_views|::EfiFirmwareTableRole>(storage) {
+    let outcome: Candidate = match |access|::view_backing::<|c_layout|::CLayout<Entry> in Readable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(storage) {
         |layout|::AccessOutcome::Ready { view } -> {
             match {
                 view.data1 != guid.data1 || view.data2 != guid.data2 || view.data3 != guid.data3 || view.data4 != guid_tail(guid.data4, 0, 0) ->
@@ -155,10 +155,8 @@ machine guid_tail(
 }
 
 machine release(
-    storage: |extent|::Extent in |extent|::Extent::Granted
+    storage: |backing|::BackedRange<|region|::Access::ReadWrite>
 ) {
-    let raw_extent: |extent|::Extent = storage as - |extent|::Extent::Granted;
-    let { base, length } = raw_extent;
-    let _base: address = base;
-    let _length: u64 = length;
+    let raw_extent: |backing|::BackedRange<|region|::Access::ReadWrite> = storage;
+    |physical|::release(move raw_extent);
 }

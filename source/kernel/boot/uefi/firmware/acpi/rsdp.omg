@@ -1,3 +1,6 @@
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 // The ACPI 2.0 EFI configuration-table GUID supplies the 36-byte RSDP prefix.
 // Copy its bytes before returning. The platform ACPI consumer validates them.
 use {configuration_tables}/configuration.omg;
@@ -6,7 +9,6 @@ use ranges.omg;
 use {system}/firmware/platforms/uefi/x86_64/handoff_session.omg as handoff;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/c_layout.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
 use {system}/firmware/platforms/uefi/x86_64/session.omg;
@@ -47,8 +49,9 @@ public machine snapshot(
     output: @mutable [u8]
 ) -> bool8
     requires output.length == 36 && address::Bound == 0x1_0000_0000_0000_0000
-    reaches |extent|::ExtentRootProvider
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     crashes? Trap
     crashes? Abort
@@ -70,8 +73,9 @@ public machine snapshot_table(
     output: @mutable [u8]
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |extent|::ExtentRootProvider
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     crashes? Trap
     crashes? Abort
@@ -116,23 +120,21 @@ machine snapshot_at(
     crashes? Trap
     crashes? Abort
 {
-    let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: physical as address, length: 36 }) as + |extent|::Extent::Granted;
+    let storage: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates { base: physical as address, length: 36 });
     let copied: bool8 = copy_prefix(@storage, output);
-    let raw: |extent|::Extent = storage as - |extent|::Extent::Granted;
-    let { base, length } = raw;
-    let _base: address = base;
-    let _length: u64 = length;
+    let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage;
+    |physical|::release(move raw);
     copied
 }
 
 machine copy_prefix(
-    storage: @|extent|::Extent in |extent|::Extent::Granted,
+    storage: @|backing|::BackedRange<|region|::Access::ReadWrite>,
     output: @mutable [u8]
 ) -> bool8
     requires output.length == 36
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
 {
-    let outcome: bool8 = match |access|::view_extent::<|c_layout|::CLayout<Prefix> in Readable, |table_views|::EfiFirmwareTableRole>(storage) {
+    let outcome: bool8 = match |access|::view_backing::<|c_layout|::CLayout<Prefix> in Readable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(storage) {
         |layout|::AccessOutcome::Ready { view } -> copy(view, output, 0),
         |layout|::AccessOutcome::Rejected { returned, reason } -> false
     };

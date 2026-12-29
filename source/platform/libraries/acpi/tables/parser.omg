@@ -42,6 +42,7 @@ public machine parse_rsdp(
             }),
         _ -> signature(input, length)
     }
+
     machine signature(
         input: @[u8; 4096],
         length: u64
@@ -66,6 +67,7 @@ public machine parse_rsdp(
                 })
         }
     }
+
     machine common(
         input: @[u8; 4096],
         length: u64
@@ -108,6 +110,7 @@ public machine parse_rsdp(
             _ -> version(input, length, base)
         }
     }
+
     machine version(
         input: @[u8; 4096],
         length: u64,
@@ -133,6 +136,7 @@ public machine parse_rsdp(
                 })
         }
     }
+
     machine extended(
         input: @[u8; 4096],
         length: u64,
@@ -157,13 +161,14 @@ public machine parse_rsdp(
                 })
         }
     }
+
     machine extent(
         input: @[u8; 4096],
         length: u64,
         base: |headers|::Rsdp
     ) -> |headers|::RsdpResult {
         let declared: u32 = |bytes|::le32(input, 20);
-        let exceeds: bool = (declared as u64) > length;
+        let exceeds: bool8 = (declared as u64) > length;
         transition {
             declared < 36 ->
                 (|headers|::RsdpResult {
@@ -198,6 +203,7 @@ public machine parse_rsdp(
             _ -> validate_extended(input, declared, base)
         }
     }
+
     machine validate_extended(
         input: @[u8; 4096],
         declared: u32,
@@ -250,18 +256,20 @@ public machine parse_sdt(
         false -> |sdt|::failed(|headers|::ERROR_INPUT_CAPACITY)
     }
 }
+
 public machine root_signature(
-    xsdt: bool
+    xsdt: bool8
 ) -> |headers|::Signature {
     transition xsdt {
         true -> (|headers|::SIGNATURE_XSDT),
         _ -> (|headers|::SIGNATURE_RSDT)
     }
 }
+
 public machine parse_root(
     input: @[u8; 4096],
     length: u64,
-    xsdt: bool
+    xsdt: bool8
 ) -> |headers|::RootResult {
     let expected: |headers|::Signature = root_signature(xsdt);
     let parsed: |headers|::SdtResult = parse_sdt(input, length, expected);
@@ -285,9 +293,10 @@ public machine parse_root(
                 entry_count: 0
             })
     }
+
     machine shape(
         header: |headers|::SdtHeader,
-        xsdt: bool
+        xsdt: bool8
     ) -> |headers|::RootResult {
         transition {
             header.revision != 1 ->
@@ -327,9 +336,10 @@ public machine parse_root(
             _ -> entries(header, xsdt)
         }
     }
+
     machine entries(
         header: |headers|::SdtHeader,
-        xsdt: bool
+        xsdt: bool8
     ) -> |headers|::RootResult
         requires header.length >= 36
     {
@@ -339,6 +349,7 @@ public machine parse_root(
             _ -> rsdt_entries(header, payload)
         }
     }
+
     machine xsdt_entries(
         header: |headers|::SdtHeader,
         payload: u32
@@ -364,6 +375,7 @@ public machine parse_root(
                 })
         }
     }
+
     machine rsdt_entries(
         header: |headers|::SdtHeader,
         payload: u32
@@ -390,12 +402,13 @@ public machine parse_root(
         }
     }
 }
+
 // This accessor validates the source again. A caller-constructed result record
 // cannot authorize out-of-range reads; decoded physical addresses remain numbers.
 public machine root_entry(
     input: @[u8; 4096],
     length: u64,
-    xsdt: bool,
+    xsdt: bool8,
     index: u64
 ) -> |headers|::EntryResult {
     let parsed: |headers|::RootResult = parse_root(input, length, xsdt);
@@ -403,10 +416,11 @@ public machine root_entry(
         true -> bounds(input, parsed, xsdt, index),
         _ -> (|headers|::EntryResult { error: parsed.error, address: 0 })
     }
+
     machine bounds(
         input: @[u8; 4096],
         parsed: |headers|::RootResult,
-        xsdt: bool,
+        xsdt: bool8,
         index: u64
     ) -> |headers|::EntryResult {
         transition index < parsed.entry_count {
@@ -414,13 +428,14 @@ public machine root_entry(
             _ -> (|headers|::EntryResult { error: |headers|::ERROR_ENTRY_INDEX, address: 0 })
         }
     }
+
     machine width(
         input: @[u8; 4096],
-        xsdt: bool,
+        xsdt: bool8,
         index: u64
     ) -> |headers|::EntryResult {
         // The 36-byte header leaves space for 507 wide or 1015 narrow entries.
-        transition {
+        let decision: |headers|::EntryResult = match {
             xsdt && index <= 506 -> {
                 let address: u64 = |bytes|::le64(input, 36 + index * 8);
                 |headers|::EntryResult { error: 0, address: address }
@@ -430,20 +445,23 @@ public machine root_entry(
                 |headers|::EntryResult { error: 0, address: address as u64 }
             },
             _ -> (|headers|::EntryResult { error: |headers|::ERROR_ENTRY_INDEX, address: 0 })
-        }
+        };
+        decision
     }
 }
+
 public machine select_root(
     parsed: |headers|::RsdpResult,
-    ignore_xsdt: bool
+    ignore_xsdt: bool8
 ) -> |headers|::RootPointer {
     transition parsed.error == 0 {
         true -> choose(parsed.value, ignore_xsdt),
         _ -> (|headers|::RootPointer { available: false, address: 0, entry_size: 0 })
     }
+
     machine choose(
         value: |headers|::Rsdp,
-        ignore_xsdt: bool
+        ignore_xsdt: bool8
     ) -> |headers|::RootPointer {
         transition value.revision == 2 && value.xsdt_address != 0 && !ignore_xsdt {
             true -> (|headers|::RootPointer { available: true, address: value.xsdt_address, entry_size: 8 }),

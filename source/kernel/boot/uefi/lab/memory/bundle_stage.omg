@@ -1,3 +1,6 @@
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 // Stage UEFI-loaded `BUNDLE.BIN` from `EfiLoaderData` physical pages into the
 // prefix of `ram_pool` (`Run<u8 in KernelRamPlacement, u8>`), reserve all
 // static metadata frames (bundle + FX pool + region table + ELF staging buffer)
@@ -10,7 +13,6 @@ use {boot_runtime}/execution/address_space.omg as aspace;
 use {boot_runtime}/execution/bundle_v2.omg as bv2;
 use {boot_runtime}/execution/runtime_state.omg as rstate;
 use {omega}/language/core/memory/access.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/math/nat.omg;
 
@@ -26,8 +28,9 @@ machine read_phys_page_words(
     phys: u64
 ) -> PageWordsSnapshot
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
     crashes? Trap
     crashes? Abort
@@ -44,34 +47,32 @@ machine read_phys_page_words(
         crashes? Trap
         crashes? Abort
     {
-        let ext: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+        let ext: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
             base: |address_geometry|::address_at(phys),
             length: 4096u64
-        }) as + |extent|::Extent::Granted;
+        });
         let snap: PageWordsSnapshot = read_from_granted(@ext);
-        let raw: |extent|::Extent = ext as - |extent|::Extent::Granted;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = ext;
+        |physical|::release(move raw);
         snap
     }
 
     machine read_from_granted(
-        ext: @|extent|::Extent in |extent|::Extent::Granted
+        ext: @|backing|::BackedRange<|region|::Access::ReadWrite>
     ) -> PageWordsSnapshot
         requires address::Bound == 0x1_0000_0000_0000_0000
         crashes? Trap
         crashes? Abort
     {
         let words: [u64; 512];
-        let opened: |layout|::AccessOutcome<@|upool|::RawPageWordsView, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = |access|::view_extent::<|upool|::RawPageWordsView, |upool|::UserRamMemory>(ext);
+        let opened: |layout|::AccessOutcome<@|upool|::RawPageWordsStorage in |upool|::ExternalReadable, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = |access|::view_backing::<|upool|::RawPageWordsStorage in |upool|::ExternalReadable, |upool|::UserRamMemory, |region|::Access::ReadWrite>(ext);
         transition opened {
             |layout|::AccessOutcome::Ready { view } -> copy(view, 0u64, words),
             |layout|::AccessOutcome::Rejected { returned, reason } -> PageWordsSnapshot::Unavailable
         }
 
         machine copy(
-            view: @|upool|::RawPageWordsView,
+            view: @|upool|::RawPageWordsStorage in |upool|::ExternalReadable,
             next: u64,
             words: [u64; 512]
         ) -> PageWordsSnapshot
@@ -85,7 +86,7 @@ machine read_phys_page_words(
         }
 
         machine read(
-            view: @|upool|::RawPageWordsView,
+            view: @|upool|::RawPageWordsStorage in |upool|::ExternalReadable,
             next: u64,
             words: [u64; 512]
         ) -> PageWordsSnapshot
@@ -93,7 +94,8 @@ machine read_phys_page_words(
             terminates by next -> |nat|::Nat::IncreasingTo(512u64)
         {
             mutable copied: [u64; 512] = words;
-            copied[next] = view.words[next];
+            let word: u64 = view.words[next];
+            copied[next] = word;
             let outcome: PageWordsSnapshot = match {
                 _ -> copy(view, next + 1u64, copied)
             };
@@ -107,8 +109,9 @@ public machine read_table_word(
     index: u64
 ) -> u64
     requires address::Bound == 0x1_0000_0000_0000_0000 && index < 512
-    reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
     crashes? Trap
     crashes? Abort
@@ -133,8 +136,9 @@ public machine stage_bundle_into_pool(
     out_bundle_len: @mutable u64
 ) -> |bv2|::ParsedBundle
     requires address::Bound == 0x1_0000_0000_0000_0000 && pool.length == |aspace|::RAM_POOL_BYTES
-    reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
     crashes? Trap
     crashes? Abort

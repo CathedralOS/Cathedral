@@ -1,8 +1,10 @@
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 // PI volume 2, GetMemorySpaceMap. Firmware owns the returned pool. Only
 // copied UC MMIO intervals survive FreePool and the final UEFI memory map.
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/c_layout.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
 use {system}/calling/calling.omg as abi;
@@ -38,7 +40,7 @@ data Descriptor {
 domain MapTable::Readable access MapAccess;
 domain Descriptor::ReadableRow access RowAccess;
 domain MapTable::Discovered access |layout|::IssuedBy<|reflect|::callable(view_table)>;
-domain |extent|::Extent::MapTableStorage access |layout|::IssuedBy<|reflect|::callable(capture)>;
+domain |backing|::BackedRange<|region|::Access::ReadWrite>::MapTableStorage access |layout|::IssuedBy<|reflect|::callable(capture)>;
 MapAccess satisfies |layout|::AccessPolicy {
     machine plan(
         schema: |reflect|::TypeSchema
@@ -103,9 +105,10 @@ public machine capture(
     bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
 ) -> [u64; 32]
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |boot|::UefiBootServices + |extent|::ExtentRootProvider
+    reaches |boot|::UefiBootServices + |physical|::IdentityAccess
     invokes GetMap
-    invokes |extent|::ExtentRootProvider
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     crashes? Abort
     crashes? Trap
@@ -115,16 +118,16 @@ public machine capture(
         |configuration|::Candidate::Found { physical } ->
             match (physical & 7) == 0 && physical <= 0xffffffffffffffaf {
                 true -> {
-                    let storage: |extent|::Extent in |extent|::Extent::Granted & MapTableStorage = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                    let storage: |backing|::BackedRange<|region|::Access::ReadWrite> in MapTableStorage = |physical|::map(|physical|::Coordinates {
                         base: physical as address,
                         length: 80
-                    }) as + |extent|::Extent::Granted + MapTableStorage;
+                    }) as + MapTableStorage;
                     let result: [u64; 32] = match view_table(@storage) {
                         |layout|::AccessOutcome::Ready { view } -> enumerate(active, bs, view),
                         _ -> empty
                     };
-                    let raw_storage: |extent|::Extent = storage as - |extent|::Extent::Granted - MapTableStorage;
-                    let { base, length } = raw_storage;
+                    let raw_storage: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - MapTableStorage;
+                    |physical|::release(move raw_storage);
                     result
                 },
                 false -> empty
@@ -135,9 +138,9 @@ public machine capture(
 }
 
 machine view_table<'a>(
-    storage: @'a |extent|::Extent in |extent|::Extent::Granted & MapTableStorage
+    storage: @'a |backing|::BackedRange<|region|::Access::ReadWrite> in MapTableStorage
 ) -> |layout|::AccessOutcome<@'a |c_layout|::CLayout<MapTable> in Readable & Discovered, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
-    let outcome: |layout|::AccessOutcome<@'a |c_layout|::CLayout<MapTable> in Readable & Discovered, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_extent::<|c_layout|::CLayout<MapTable> in Readable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - MapTableStorage) {
+    let outcome: |layout|::AccessOutcome<@'a |c_layout|::CLayout<MapTable> in Readable & Discovered, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> = match |access|::view_backing::<|c_layout|::CLayout<MapTable> in Readable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(storage as - MapTableStorage) {
         |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready { view: view as = Readable + Discovered },
         |layout|::AccessOutcome::Rejected { returned, reason } -> |layout|::AccessOutcome::Rejected { returned: returned, reason: reason }
     };
@@ -195,16 +198,13 @@ machine scan(
         left == 0 -> true,
         ptr > 0xffffffffffffffc7 -> false,
         _ -> {
-            let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
-                base: ptr as address,
-                length: 56
-            }) as + |extent|::Extent::Granted;
-            let valid: bool8 = match |access|::view_extent::<|c_layout|::CLayout<Descriptor> in Descriptor::ReadableRow, |table_views|::EfiFirmwareTableRole>(@storage) {
+            let storage: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates { base: ptr as address, length: 56 });
+            let valid: bool8 = match |access|::view_backing::<|c_layout|::CLayout<Descriptor> in Descriptor::ReadableRow, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(@storage) {
                 |layout|::AccessOutcome::Ready { view } -> observe_descriptor(map, view),
                 _ -> false
             };
-            let raw_storage: |extent|::Extent = storage as - |extent|::Extent::Granted;
-            let { base, length } = raw_storage;
+            let raw_storage: |backing|::BackedRange<|region|::Access::ReadWrite> = storage;
+            |physical|::release(move raw_storage);
             match valid {
                 true -> scan(ptr + 56, left - 1, map),
                 false -> false

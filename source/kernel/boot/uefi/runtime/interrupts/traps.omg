@@ -1,19 +1,20 @@
+use {omega}/language/core/hardware/static_interrupt.omg;
 // Multi-vector Ring-3/Ring-0 trap, syscall, IRQ, and user-entry handlers
 // sharing IST=4 under X86StaticInterruptScope.
 //
 // Each handler splits into two phases so borrows on `acknowledgement` end
-// cleanly before `complete_installed_interrupt` consumes the linear token:
-//   1. Inspect `view_static_interrupt_context` and
-//      `view_static_interrupt_arrival_frame`, record trap/resume state into
+// cleanly before `|static_interrupt|::complete_installed_interrupt` consumes the linear token:
+//   1. Inspect `|static_interrupt|::view_static_interrupt_context` and
+//      `|static_interrupt|::view_static_interrupt_arrival_frame`, record trap/resume state into
 //      atomic mailbox fields, and return a Copy `TrapDispatch` / `SwitchTarget`.
 //   2. Issue PIC EOI if needed, consume `acknowledgement` through
-//      `NoopInterruptAcknowledgement::complete` (clearing `root::DEBT`),
+//      the selected `complete_shared` controller and finish the installed permit,
 //      switch `CR3`, and execute checked full-context `iretq`.
 
 use interrupts/context.omg;
 use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/hardware/interrupt.omg;
-use {std}/calling.omg;
+use {std}/calling/calling.omg;
 use {arch}/isa/x86_64/interrupts/entry.omg;
 use {arch}/isa/x86_64/interrupts/privilege_exit.omg as priv_exit;
 use {arch}/board/pc/timer/pic.omg;
@@ -165,8 +166,8 @@ machine prepare_user_enter(
 ) -> SwitchTarget
     reaches none
 {
-    let ctx: @|context|::BootstrapInterruptContext = view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
-    let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
+    let ctx: @|context|::BootstrapInterruptContext = |static_interrupt|::view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
+    let arrival: @[u64; 21] = |static_interrupt|::view_static_interrupt_arrival_frame(acknowledgement);
     store_frame_and_gprs(@ctx.state.kernel_resume_frame, @ctx.state.kernel_resume_gprs, arrival);
     load_switch_target(@ctx.state.user_enter_cr3, @ctx.state.user_enter_frame, @ctx.state.user_enter_gprs)
 }
@@ -287,8 +288,8 @@ machine prepare_exception_trap(
 ) -> TrapDispatch
     reaches |assembly|::MachineControl
 {
-    let ctx: @|context|::BootstrapInterruptContext = view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
-    let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
+    let ctx: @|context|::BootstrapInterruptContext = |static_interrupt|::view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
+    let arrival: @[u64; 21] = |static_interrupt|::view_static_interrupt_arrival_frame(acknowledgement);
     let outcome: TrapDispatch = match (arrival[17] & 3u64) == 3u64 {
         true -> from_user(ctx, arrival, vector, read_cr2),
         _ -> TrapDispatch::FatalRing0
@@ -332,7 +333,7 @@ machine handle_exception(
     crashes? Trap
 {
     let action: TrapDispatch = prepare_exception_trap(@acknowledgement, vector, read_cr2);
-    complete_installed_interrupt::<|pic|::NoopInterruptAcknowledgement::complete>(acknowledgement);
+    |static_interrupt|::complete_installed_interrupt::<|pic|::complete_shared>(acknowledgement);
     transition action {
         TrapDispatch::ResumeKernel { target } -> execute_resume_kernel(target),
         _ -> fatal_ring0()
@@ -354,8 +355,8 @@ machine prepare_irq_trap(
 ) -> TrapDispatch
     reaches |assembly|::PortIo
 {
-    let ctx: @|context|::BootstrapInterruptContext = view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
-    let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
+    let ctx: @|context|::BootstrapInterruptContext = |static_interrupt|::view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
+    let arrival: @[u64; 21] = |static_interrupt|::view_static_interrupt_arrival_frame(acknowledgement);
     record_irq(ctx, vector);
     let outcome: TrapDispatch = match (arrival[17] & 3u64) == 3u64 {
         true -> TrapDispatch::ResumeKernel { target: capture_user_trap(ctx, arrival, vector, 0u64) },
@@ -440,7 +441,7 @@ machine handle_pic_irq(
 {
     let action: TrapDispatch = prepare_irq_trap(@acknowledgement, vector);
     |pic|::send_master_eoi();
-    complete_installed_interrupt::<|pic|::NoopInterruptAcknowledgement::complete>(acknowledgement);
+    |static_interrupt|::complete_installed_interrupt::<|pic|::complete_shared>(acknowledgement);
     transition action {
         TrapDispatch::ResumeKernel { target } -> execute_resume_kernel(target),
         _ -> done()
@@ -528,7 +529,7 @@ public UserEnterHandler satisfies UserEnterRoot {
         crashes? Trap
     {
         let target: SwitchTarget = prepare_user_enter(@acknowledgement);
-        complete_installed_interrupt::<|pic|::NoopInterruptAcknowledgement::complete>(acknowledgement);
+        |static_interrupt|::complete_installed_interrupt::<|pic|::complete_shared>(acknowledgement);
         execute_switch_to_user(target);
     }
 }

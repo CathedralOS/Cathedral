@@ -3,9 +3,7 @@
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/backing.omg;
 use {omega}/language/core/memory/region.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
-use {omega}/language/core/memory/c_layout.omg;
 use {omega}/language/core/types/reflect.omg;
 use {facts}/pc/qemu_edu.omg as edu;
 
@@ -20,6 +18,53 @@ public data Registers {
     raise_irq: u32;
     acknowledge: u32;
 }
+public data RegistersStorage = |layout|::LayoutStorage<Registers, RegistersLayout>;
+public RegistersLayout satisfies |layout|::Layout<Registers> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        entries[1] = |layout|::FieldEntry {
+            key: schema.fields[1].key,
+            representation: |layout|::FieldPlan::At { offset: 4 }
+        };
+        entries[2] = |layout|::FieldEntry {
+            key: schema.fields[2].key,
+            representation: |layout|::FieldPlan::At { offset: 8 }
+        };
+        entries[3] = |layout|::FieldEntry {
+            key: schema.fields[3].key,
+            representation: |layout|::FieldPlan::At { offset: 36 }
+        };
+        entries[4] = |layout|::FieldEntry {
+            key: schema.fields[4].key,
+            representation: |layout|::FieldPlan::At { offset: 40 }
+        };
+        entries[5] = |layout|::FieldEntry {
+            key: schema.fields[5].key,
+            representation: |layout|::FieldPlan::At { offset: 96 }
+        };
+        entries[6] = |layout|::FieldEntry {
+            key: schema.fields[6].key,
+            representation: |layout|::FieldPlan::At { offset: 100 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 7,
+            size_fixed: 104,
+            size_is_dynamic: false,
+            align: 4
+        }
+    }
+}
+
 public domain Registers::Mediated access Policy;
 Policy satisfies |layout|::AccessPolicy {
     machine plan(
@@ -28,26 +73,52 @@ Policy satisfies |layout|::AccessPolicy {
         reaches none
     {
         mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
-        |access|::observe(@mutable plan, |reflect|::field(Registers::identification), field(true, false));
-        |access|::observe(@mutable plan, |reflect|::field(Registers::liveness), field(true, true));
-        |access|::observe(@mutable plan, |reflect|::field(Registers::status), field(true, false));
-        |access|::observe(@mutable plan, |reflect|::field(Registers::raise_irq), field(false, true));
-        |access|::observe(@mutable plan, |reflect|::field(Registers::acknowledge), field(false, true));
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(Registers::identification),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::Read,
+                write: false,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(Registers::liveness),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::Read,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(Registers::status),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::Read,
+                write: false,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(Registers::raise_irq),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
+        |access|::observe(
+            @mutable plan,
+            |reflect|::field(Registers::acknowledge),
+            |layout|::FieldAccess::External {
+                read: |layout|::ExternalRead::None,
+                write: true,
+                exposure: |layout|::Exposure::Exported
+            }
+        );
         plan
-    }
-}
-
-machine field(
-    readable: bool8,
-    writable: bool8
-) -> |layout|::FieldAccess {
-    |layout|::FieldAccess::External {
-        read: match readable {
-            true -> |layout|::ExternalRead::Read,
-            false -> |layout|::ExternalRead::None
-        },
-        write: writable,
-        exposure: |layout|::Exposure::Exported
     }
 }
 
@@ -105,7 +176,7 @@ public data Read [copy] {
 }
 
 public machine read(
-    view: @|c_layout|::CLayout<Registers> in Mediated,
+    view: @RegistersStorage in Mediated,
     offset: u64,
     width: u64
 ) -> Read
@@ -128,7 +199,7 @@ public machine read(
 }
 
 public machine write(
-    view: @mutable |c_layout|::CLayout<Registers> in Mediated,
+    view: @mutable RegistersStorage in Mediated,
     offset: u64,
     width: u64,
     bits: u32
@@ -155,10 +226,10 @@ public machine write(
 }
 
 public machine open<'a>(
-    storage: @'a mutable |extent|::Extent in |extent|::Extent::Granted
-) -> |layout|::AccessOutcome<@'a mutable |c_layout|::CLayout<Registers> in Mediated, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure>
+    storage: @'a mutable |backing|::BackedRange<|region|::Access::ReadWrite>
+) -> |layout|::AccessOutcome<@'a mutable RegistersStorage in Mediated, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure>
     reaches none
     invokes |layout|::ResourceProfileSupply<Role>
 {
-    |access|::view_extent_mut::<|c_layout|::CLayout<Registers> in Mediated, Role>(storage)
+    |access|::view_backing_mut::<RegistersStorage in Mediated, Role>(storage)
 }

@@ -6,33 +6,41 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
-### Omega 763233449cc on Linux x86-64
+### Omega 94851fa8963 on Linux x86-64
 
-The UEFI build now selects the bundled `allocation` package. The host
-harness uses declared product names. Rebuild with the matching Omega library
-and use `build/host/harness/cathedral_harness`. Old `omega-program` files
-can survive in the same build directory.
+Build Cathedral with the matching Omega compiler and library. The harness
+uses declared product names. Use `build/host/harness/cathedral_harness`
+after rebuilding. Old `omega-program` files can survive in the same directory.
+The local compiler includes two changes on top of upstream `f64b768d873`.
+`62be56781ed` restores checked disposal for an opaque interrupt acknowledgement
+after carrier selection. `94851fa8963` updates the interrupt predicate and
+UEFI checksum helper. All four Omega `foreign_boundaries` tests passed.
 
-The [kernel smoke command](wiki/tools/boot/harness.md) still fails during
-`--emit-psi`, before QEMU launches. The first missing import is
-`{omega}/language/core/memory/extent.omg` in
-[the physical entry](source/kernel/boot/uefi/main.omg). The allocator’s
-`Extent` carries vacant writable backing. It cannot replace the old grant
-for a firmware table, device register, loaded image or live resident.
-The remaining consumers need separate mappings and ownership transfers.
-Use [the final-map admission](source/kernel/boot/uefi/firmware/post_exit/admission.omg)
-for the image and storage pair, then [transfer the selected storage](source/kernel/boot/policy/allocation/storage.omg)
-into the allocator. The active kernel still uses the retired grant and
-placement interfaces. Kernel-wide type checking and boot remain outstanding.
+All 36 kernel files importing the retired extent and placement interfaces
+have been migrated or retired. The [final-map admission](source/kernel/boot/uefi/firmware/post_exit/admission.omg)
+consumes the finalized snapshot and uses the immutable loaded-image report.
+Only [selected vacant storage](source/kernel/boot/policy/allocation/storage.omg)
+enters the bundled `allocation` package. The occupied image remains read-only.
+External views of firmware and devices carry backing without vacancy. The
+page tests reuse the [boot ownership policies](source/kernel/boot/policy/).
 
-The harness, kernel builder, QEMU runner and component packager self-tests
-passed. Source layout passed with 949 Omega package edges. The extent-root
-canary passed in Psi and native execution, including all five expected
-compiler rejections in the companion check. The UEFI post-exit package
-passed its target check. All eight hosted boot policies passed in Psi and
-native execution. The [physical entry fixture](wiki/tools/hosted/boot.md#firmware-physical-entry)
+The [kernel smoke command](wiki/tools/boot/harness.md) stops during
+`--emit-psi`. Omega cannot verify the memory accesses across
+[interrupt installation](source/kernel/boot/uefi/lab/memory/install.omg)
+and its [38 callback bindings](source/kernel/boot/uefi/runtime/interrupts/registrar.omg).
+The compiler must check that the handler table, stacks, shared context and
+exclusive work state stay within the declared loans. The kernel has not
+produced a verified EFI image or reached its QEMU smoke markers.
+Trace the registrar through Omega's `accesses_through_public_calls` and
+the installed callback records. The current source lowering passes
+`installed_interrupt: None` at the call sites. Psi publication requires
+a checked registration and callback slot for every static installation.
+
+The harness self-test, source layout, ELF and ABI boundary check, allocation
+canary and timer wake test passed. All eight hosted boot policies passed in
+Psi and native execution. The [physical entry fixture](wiki/tools/hosted/boot.md#firmware-physical-entry)
 returned the expected `EFI_NOT_READY` in QEMU/OVMF. That fixture returns
-before ExitBootServices. No kernel smoke markers were observed.
+before ExitBootServices.
 
 ### Earlier migration baseline
 

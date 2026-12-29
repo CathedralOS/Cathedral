@@ -1,6 +1,7 @@
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
 use {tables}/topology/q35_topology.omg as apic_topology;
 // Validate the XSDT -> FADT -> DSDT chain from this active OVMF session.
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use {system}/firmware/platforms/uefi/x86_64/tables.omg;
@@ -9,7 +10,8 @@ use {system}/firmware/platforms/uefi/x86_64/session.omg;
 use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
 use {system}/firmware/platforms/uefi/x86_64/handoff_session.omg as handoff;
 use {firmware_tables}/tables.omg as firmware_tables;
-use rsdp.omg as physical;
+use rsdp.omg;
+use {core_memory}/extent.omg as physical;
 use {tables}/parser.omg;
 use {tables}/headers.omg;
 use {tables}/fixed/fadt.omg;
@@ -29,16 +31,17 @@ public machine snapshot(
     dsdt_copy: @mutable [u8; 16384]
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |boot|::UefiBootServices + |extent|::ExtentRootProvider
-    invokes |extent|::ExtentRootProvider
-    invokes |table_views|::EfiSystemTableExtents
+    reaches |boot|::UefiBootServices + |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
+    invokes |table_views|::EfiSystemTableBackings
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     crashes? Trap
     crashes? Abort
 {
     let outcome: bool8 = match st.boot_services != 0 {
         true -> {
-            let storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent = |table_views|::boot_services_extent(
+            let storage: |backing|::BackedRange<|region|::Access::ReadWrite> in |table_views|::EfiBootServicesTableBacking = |table_views|::boot_services_backing(
                 active,
                 st
             );
@@ -50,7 +53,7 @@ public machine snapshot(
                         |layout|::AccessOutcome::Rejected { returned, reason } -> false
                     }
             };
-            |table_views|::EfiSystemTableExtents::release_boot_services_extent(storage);
+            |table_views|::EfiSystemTableBackings::release_boot_services_backing(storage);
             ok
         },
         false -> false
@@ -78,7 +81,7 @@ public machine snapshot_from_services(
     );
     let outcome: bool8 = match acquired {
         |handoff|::MemoryMapAcquireOutcome::Ready { snapshot } -> {
-            let copied: bool8 = |physical|::snapshot(active, st, @snapshot, @buffer.bytes, @mutable root_copy[0..36]);
+            let copied: bool8 = |rsdp|::snapshot(active, st, @snapshot, @buffer.bytes, @mutable root_copy[0..36]);
             let descriptor: |headers|::RsdpResult = |parser|::parse_rsdp(root_copy, 36);
             let ok: bool8 = copied && descriptor.error == |headers|::ERROR_OK && descriptor.value.revision >= 2 && descriptor.value.xsdt_address != 0
                 && root(active, @snapshot, @buffer.bytes, descriptor.value.xsdt_address, dsdt_copy);
@@ -102,11 +105,11 @@ machine root(
     crashes? Abort
 {
     mutable xsdt: [u8; 4096];
-    let prefix: bool8 = |physical|::snapshot_table(active, snapshot, map, address_bits, @mutable xsdt[0..36]);
+    let prefix: bool8 = |rsdp|::snapshot_table(active, snapshot, map, address_bits, @mutable xsdt[0..36]);
     let length: u64 = |bytes|::load_u32_le(@xsdt[..], 4) as u64;
     let outcome: bool8 = match prefix && length >= 36 && length <= 4096 {
         true -> {
-            let copied: bool8 = |physical|::snapshot_table(active, snapshot, map, address_bits, @mutable xsdt[0..length]);
+            let copied: bool8 = |rsdp|::snapshot_table(active, snapshot, map, address_bits, @mutable xsdt[0..length]);
             let parsed: |headers|::RootResult = |parser|::parse_root(@xsdt, length, true);
             match copied && parsed.error == 0 && parsed.entry_count > 0 {
                 true -> find_tables(active, snapshot, map, @xsdt, length, parsed.entry_count, 0, 0, 0, dsdt_copy),
@@ -139,7 +142,7 @@ machine find_tables(
         true -> {
             let entry: |headers|::EntryResult = |parser|::root_entry(xsdt, length, true, index);
             mutable header: [u8; 36];
-            let copied: bool8 = |physical|::snapshot_table(active, snapshot, map, entry.address, @mutable header[..]);
+            let copied: bool8 = |rsdp|::snapshot_table(active, snapshot, map, entry.address, @mutable header[..]);
             let sig: u32 = |bytes|::load_u32_le(@header[..], 0);
             match {
                 entry.error != 0 || !copied -> false,
@@ -168,10 +171,10 @@ machine interrupt_controllers(
     crashes? Abort
 {
     mutable data: [u8; 4096];
-    let header: bool8 = |physical|::snapshot_table(active, snapshot, map, at, @mutable data[0..36]);
+    let header: bool8 = |rsdp|::snapshot_table(active, snapshot, map, at, @mutable data[0..36]);
     let length: u64 = |bytes|::load_u32_le(@data[..], 4) as u64;
     let outcome: bool8 = match header && length >= 44 && length <= 4096 {
-        true -> (|physical|::snapshot_table(active, snapshot, map, at, @mutable data[0..length]) && |apic_topology|::q35(@data, length)),
+        true -> (|rsdp|::snapshot_table(active, snapshot, map, at, @mutable data[0..length]) && |apic_topology|::q35(@data, length)),
         false -> false
     };
     outcome
@@ -189,11 +192,11 @@ machine fixed_table(
     crashes? Abort
 {
     mutable fixed: [u8; 4096];
-    let prefix: bool8 = |physical|::snapshot_table(active, snapshot, map, at, @mutable fixed[0..36]);
+    let prefix: bool8 = |rsdp|::snapshot_table(active, snapshot, map, at, @mutable fixed[0..36]);
     let length: u64 = |bytes|::load_u32_le(@fixed[..], 4) as u64;
     let outcome: bool8 = match prefix && length >= 36 && length <= 4096 {
         true -> {
-            let copied: bool8 = |physical|::snapshot_table(active, snapshot, map, at, @mutable fixed[0..length]);
+            let copied: bool8 = |rsdp|::snapshot_table(active, snapshot, map, at, @mutable fixed[0..length]);
             let parsed: |fixed_types|::FadtResult = |fadt|::parse_fadt(@fixed, length);
             let dsdt: |fixed_bytes|::U64Result = |fadt|::dsdt_address(parsed.value);
             match copied && parsed.error == 0 && dsdt.error == 0 {
@@ -217,11 +220,11 @@ machine definition(
     crashes? Trap
     crashes? Abort
 {
-    let prefix: bool8 = |physical|::snapshot_table(active, snapshot, map, at, @mutable dsdt_copy[0..36]);
+    let prefix: bool8 = |rsdp|::snapshot_table(active, snapshot, map, at, @mutable dsdt_copy[0..36]);
     let length: u64 = |bytes|::load_u32_le(@dsdt_copy[..], 4) as u64;
     let outcome: bool8 = match prefix && length > 36 && length <= 16384 {
         true -> {
-            let copied: bool8 = |physical|::snapshot_table(active, snapshot, map, at, @mutable dsdt_copy[0..length]);
+            let copied: bool8 = |rsdp|::snapshot_table(active, snapshot, map, at, @mutable dsdt_copy[0..length]);
             let parsed: |headers|::SdtResult = |sdt|::parse(@dsdt_copy[0..length], |headers|::SIGNATURE_DSDT);
             copied && parsed.error == |headers|::ERROR_OK
         },

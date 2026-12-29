@@ -9,7 +9,7 @@ use msix.omg;
 public data Selection [copy] {
     case Unavailable;
     case MessageSignaled;
-    case Pin(number: u8, disabled: bool);
+    case Pin(number: u8, disabled: bool8);
 }
 
 public machine selection(
@@ -17,35 +17,36 @@ public machine selection(
 ) -> Selection {
     let endpoint: |headers|::EndpointHeader = |headers|::endpoint_header(config);
     let first: u16 = |headers|::endpoint_capability_pointer(endpoint);
-    let caps: bool = |registers|::status_has_capability_list(|registers|::status_new(endpoint.common.status));
-    transition {
+    let caps: bool8 = |registers|::status_has_capability_list(|registers|::status_new(endpoint.common.status));
+    let decision: Selection = match {
         !endpoint.ok || !|headers|::header_device_present(endpoint.common) -> Selection::Unavailable,
         caps && first == 0 -> Selection::Unavailable,
         _ -> {
             mutable cursor: |capabilities|::CapabilityIterator = |capabilities|::capability_iterator(first);
             walk(config, @mutable cursor, endpoint.interrupt_pin, (endpoint.common.command & |registers|::COMMAND_INTERRUPT_DISABLE) != 0, false, 49)
         }
-    }
+    };
+    decision
 }
 
 machine walk(
     config: @|snapshot|::ConfigSnapshot,
     cursor: @mutable |capabilities|::CapabilityIterator,
     pin: u8,
-    disabled: bool,
-    message: bool,
+    disabled: bool8,
+    message: bool8,
     remaining: u64
 ) -> Selection
     terminates by remaining
 {
-    transition remaining > 0 {
+    let decision: Selection = match remaining > 0 {
         true -> {
             let entry: |capabilities|::CapabilityStep = |capabilities|::capability_next(config, cursor);
-            transition {
+            match {
                 entry.status == 3 && message -> Selection::MessageSignaled,
                 entry.status == 3 && pin >= 1 && pin <= 4 -> Selection::Pin { number: pin - 1, disabled: disabled },
                 entry.status == 1 || entry.status == 2 -> {
-                    let enabled: bool = (entry.id == |capabilities|::CAPABILITY_MSI && |msi|::msi_enabled(entry.control)) || (entry.id == |capabilities|::CAPABILITY_MSI_X
+                    let enabled: bool8 = (entry.id == |capabilities|::CAPABILITY_MSI && |msi|::msi_enabled(entry.control)) || (entry.id == |capabilities|::CAPABILITY_MSI_X
                         && |msix|::msix_enabled(entry.control));
                     walk(config, cursor, pin, disabled, message || enabled, remaining - 1)
                 },
@@ -53,5 +54,6 @@ machine walk(
             }
         },
         false -> Selection::Unavailable
-    }
+    };
+    decision
 }

@@ -1,10 +1,13 @@
+use {alloc}/extent.omg as vacant;
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
 use {boot_geometry}/address_geometry.omg;
 use memory/access/handoff_access.omg;
 use {boot_storage}/handoff_storage.omg;
 use {boot_storage}/pci_interrupt.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/memory/access.omg;
 use memory/profile.omg;
@@ -33,7 +36,7 @@ const BOOT_HANDOFF_MAGIC: u64 = 0x43415448424F4F54;
 const BOOT_HANDOFF_VERSION: u64 = 6;
 
 machine publish(
-    storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
+    storage: @mutable |vacant|::Extent,
     bytes: @[u8; 65536],
     map_size: u64,
     descriptor_size: u64,
@@ -47,7 +50,12 @@ machine publish(
     definition: @[u8; 16384]
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
+    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
+    crashes? Trap
+    crashes? Abort
 {
     transition map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size && descriptor_size % 8 == 0 && map_size % descriptor_size == 0
             && storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
@@ -56,7 +64,7 @@ machine publish(
     }
 
     machine open(
-        storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
+        storage: @mutable |vacant|::Extent,
         bytes: @[u8; 65536],
         map_size: u64,
         descriptor_size: u64,
@@ -70,9 +78,15 @@ machine publish(
         definition: @[u8; 16384]
     ) -> bool8
         requires address::Bound == 0x1_0000_0000_0000_0000 && map_size <= 65536
+        crashes? Trap
+        crashes? Abort
     {
         let base: u64 = |address_geometry|::offset_of(storage.base);
-        let outcome: bool8 = match |access|::view_extent_mut::<|handoff_access|::BootHandoffView, |profile|::BootMemory>(storage) {
+        mutable temporary: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
+            base: storage.base,
+            length: storage.length
+        });
+        let outcome: bool8 = match |access|::view_backing_mut::<|handoff_storage|::BootHandoffStorage in |handoff_access|::Placed, |profile|::BootMemory>(@mutable temporary) {
             |layout|::AccessOutcome::Ready { view } ->
                 header(
                     view,
@@ -91,11 +105,12 @@ machine publish(
                 ),
             |layout|::AccessOutcome::Rejected { returned, reason } -> false
         };
+        |physical|::release(move temporary);
         outcome
     }
 
     machine header(
-        view: @mutable |handoff_access|::BootHandoffView,
+        view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
         bytes: @[u8; 65536],
         map_size: u64,
         descriptor_size: u64,
@@ -154,7 +169,7 @@ machine publish(
     }
 
     machine copy(
-        view: @mutable |handoff_access|::BootHandoffView,
+        view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
         bytes: @[u8; 65536],
         map_size: u64,
         next: u64,
@@ -170,7 +185,7 @@ machine publish(
     }
 
     machine write_byte(
-        view: @mutable |handoff_access|::BootHandoffView,
+        view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
         bytes: @[u8; 65536],
         map_size: u64,
         next: u64,
@@ -189,7 +204,7 @@ machine publish(
     }
 
     machine complete(
-        view: @mutable |handoff_access|::BootHandoffView,
+        view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
         checksum: u64 in |numeric_policy|::Wrapping
     ) -> bool8 {
         // This copy-integrity checksum is not authentication or memory authority.
@@ -200,11 +215,16 @@ machine publish(
 }
 
 machine receive(
-    storage: @|extent|::Extent in |extent|::Extent::Granted,
+    storage: @|vacant|::Extent,
     information: @mutable BootInformation
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
+    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
+    crashes? Trap
+    crashes? Abort
 {
     let base: u64 = |address_geometry|::offset_of(storage.base);
     transition storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
@@ -213,19 +233,27 @@ machine receive(
     }
 
     machine open(
-        storage: @|extent|::Extent in |extent|::Extent::Granted,
+        storage: @|vacant|::Extent,
         information: @mutable BootInformation,
         base: u64
-    ) -> bool8 {
-        let outcome: bool8 = match |access|::view_extent::<|handoff_access|::BootHandoffView, |profile|::BootMemory>(storage) {
+    ) -> bool8
+        crashes? Trap
+        crashes? Abort
+    {
+        mutable temporary: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
+            base: storage.base,
+            length: storage.length
+        });
+        let outcome: bool8 = match |access|::view_backing::<|handoff_storage|::BootHandoffStorage in |handoff_access|::Placed, |profile|::BootMemory, |region|::Access::ReadWrite>(@temporary) {
             |layout|::AccessOutcome::Ready { view } -> header(view, information, base),
             |layout|::AccessOutcome::Rejected { returned, reason } -> false
         };
+        |physical|::release(move temporary);
         outcome
     }
 
     machine header(
-        view: @|handoff_access|::BootHandoffView,
+        view: @|handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
         information: @mutable BootInformation,
         base: u64
     ) -> bool8 {
@@ -242,7 +270,7 @@ machine receive(
     }
 
     machine metadata(
-        view: @|handoff_access|::BootHandoffView,
+        view: @|handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
         information: @mutable BootInformation,
         map_size: u64,
         descriptor_size: u64
@@ -251,9 +279,12 @@ machine receive(
     {
         information.map_size = map_size;
         information.descriptor_size = descriptor_size;
-        information.image_base = view.header[4];
-        information.image_size = view.header[5];
-        information.retained_start = view.header[6];
+        let image_base_copy: u64 = view.header[4];
+        information.image_base = image_base_copy;
+        let image_size_copy: u64 = view.header[5];
+        information.image_size = image_size_copy;
+        let retained_start_copy: u64 = view.header[6];
+        information.retained_start = retained_start_copy;
         let f0: u64 = view.framebuffer[0];
         let f1: u64 = view.framebuffer[1];
         let f2: u64 = view.framebuffer[2];
@@ -288,7 +319,7 @@ machine receive(
     }
 
     machine copy(
-        view: @|handoff_access|::BootHandoffView,
+        view: @|handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
         information: @mutable BootInformation,
         map_size: u64,
         next: u64,
@@ -304,7 +335,7 @@ machine receive(
     }
 
     machine complete(
-        view: @|handoff_access|::BootHandoffView,
+        view: @|handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
         checksum: u64 in |numeric_policy|::Wrapping
     ) -> bool8 {
         let expected: u64 = view.header[8];
@@ -312,7 +343,7 @@ machine receive(
     }
 
     machine read_byte(
-        view: @|handoff_access|::BootHandoffView,
+        view: @|handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
         information: @mutable BootInformation,
         map_size: u64,
         next: u64,
@@ -332,7 +363,7 @@ machine receive(
 }
 
 machine write_spans(
-    view: @mutable |handoff_access|::BootHandoffView,
+    view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
     spans: @[u64; 32],
     i: u64,
     sum: u64
@@ -354,7 +385,7 @@ machine write_spans(
 // Only the declared prefix crosses the handoff. Failed discovery publishes
 // zero bytes, including when a physical read left a partial table behind.
 machine write_definition(
-    view: @mutable |handoff_access|::BootHandoffView,
+    view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
     bytes: @[u8; 16384],
     left: u64,
     sum: u64
@@ -373,7 +404,7 @@ machine write_definition(
 }
 
 machine read_definition(
-    view: @|handoff_access|::BootHandoffView,
+    view: @|handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
     info: @mutable BootInformation,
     left: u64,
     sum: u64
@@ -392,7 +423,7 @@ machine read_definition(
 }
 
 machine read_spans(
-    view: @|handoff_access|::BootHandoffView,
+    view: @|handoff_storage|::BootHandoffStorage in |handoff_access|::Placed,
     info: @mutable BootInformation,
     i: u64,
     sum: u64

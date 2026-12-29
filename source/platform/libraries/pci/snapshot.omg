@@ -10,9 +10,10 @@ public data ConfigSnapshot [copy] {
     bytes: [u8; 4096];
 }
 public data ReadResult [copy] {
-    ok: bool;
+    ok: bool8;
     value: u32;
 }
+
 machine snapshot_byte(
     value: @ConfigSnapshot,
     byte_index: u32
@@ -22,6 +23,7 @@ machine snapshot_byte(
         _ -> (0)
     }
 }
+
 public machine snapshot_read(
     value: @ConfigSnapshot,
     byte_offset: u16,
@@ -31,12 +33,13 @@ public machine snapshot_read(
         true -> valid(value, byte_offset, access_byte_width),
         _ -> (ReadResult { ok: false, value: 0 })
     }
+
     machine valid(
         value: @ConfigSnapshot,
         byte_offset: u16,
         access_byte_width: u8
     ) -> ReadResult {
-        transition access_byte_width {
+        let checked: ReadResult = match access_byte_width {
             1 -> (ReadResult { ok: true, value: snapshot_byte(value, (byte_offset as u32)) as u32 }),
             2 ->
                 (ReadResult {
@@ -51,9 +54,11 @@ public machine snapshot_read(
                         (byte_offset as u32) + 2
                     ) as u32) << 16) | ((snapshot_byte(value, (byte_offset as u32) + 3) as u32) << 24)
                 })
-        }
+        };
+        checked
     }
 }
+
 // Finite requests, not an accessor implementation, callbacks, or permission.
 public data ConfigOperation [copy] {
     kind: u8;
@@ -64,33 +69,38 @@ public data ConfigOperation [copy] {
 public const OP_READ: u8 = 1;
 public const OP_WRITE: u8 = 2;
 public data ConfigPlan [copy] {
-    ok: bool;
+    ok: bool8;
     count: u8;
     operations: [ConfigOperation; 8];
-    requires_quiesced_decoding: bool;
-    requires_restore_on_failure: bool;
-    requires_interrupts_disabled: bool;
+    requires_quiesced_decoding: bool8;
+    requires_restore_on_failure: bool8;
+    requires_interrupts_disabled: bool8;
 }
+
 public machine empty_plan(
 ) -> ConfigPlan {
     let plan: ConfigPlan;
     plan
 }
+
 public machine native_access_valid(
     offset: u16,
     width: u8
-) -> bool {
+) -> bool8 {
     (width == 1 || width == 2 || width == 4) && (offset as u32) + (width as u32) <= 4096 && (width != 2 || (offset & 1) == 0) && (width != 4 || (offset & 3) == 0)
 }
+
 public machine write_plan(
     offset: u16,
     width: u8,
     value: u32
 ) -> ConfigPlan {
-    transition native_access_valid(offset, width) && (width != 1 || value <= 255) && (width != 2 || value <= 65535) {
+    let allowed: bool8 = native_access_valid(offset, width) && (width != 1 || value <= 255) && (width != 2 || value <= 65535);
+    transition allowed {
         true -> valid(offset, width, value),
         _ -> (empty_plan())
     }
+
     machine valid(
         offset: u16,
         width: u8,

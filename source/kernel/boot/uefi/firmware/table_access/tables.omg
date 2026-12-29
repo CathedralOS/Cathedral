@@ -1,7 +1,9 @@
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 // Shared EFI system-table views used during the active boot session.
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/c_layout.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
 use {system}/firmware/platforms/uefi/x86_64/session.omg;
@@ -50,12 +52,12 @@ public EfiTableHeaderAccess satisfies |layout|::AccessPolicy {
 public domain |tables|::EfiTableHeader::EfiTableHeaderReadable access EfiTableHeaderAccess;
 
 public machine validate_boot_services_header(
-    bs_extent: @|extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent,
+    bs_extent: @|backing|::BackedRange<|region|::Access::ReadWrite> in |table_views|::EfiBootServicesTableBacking,
     expected_revision: u32
 ) -> bool8
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
 {
-    let outcome: bool8 = match |access|::view_extent::<|c_layout|::CLayout<|tables|::EfiTableHeader> in EfiTableHeaderReadable, |table_views|::EfiFirmwareTableRole>(bs_extent as = |extent|::Extent::Granted - |table_views|::EfiBootServicesTableExtent) {
+    let outcome: bool8 = match |access|::view_backing::<|c_layout|::CLayout<|tables|::EfiTableHeader> in EfiTableHeaderReadable, |table_views|::EfiFirmwareTableRole, |region|::Access::ReadWrite>(bs_extent as - |table_views|::EfiBootServicesTableBacking) {
         |layout|::AccessOutcome::Ready { view } ->
             (view.signature == EFI_BOOT_SERVICES_SIGNATURE && view.revision == expected_revision && view.header_size >= EFI_BOOT_SERVICES_REQUIRED_SIZE
                 && view.reserved == 0u32),
@@ -64,13 +66,13 @@ public machine validate_boot_services_header(
     outcome
 }
 
-public CathedralSystemTableExtents satisfies |table_views|::EfiSystemTableExtents {
-    machine boot_services_extent<'s, 'st>(
+public CathedralSystemTableBackings satisfies |table_views|::EfiSystemTableBackings {
+    machine boot_services_backing<'s, 'st>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires system_table.boot_services != 0u64
-        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(system_table.boot_services), result.length >= |tables|::EFI_BOOT_SERVICES_TABLE_BYTES
+        ensures embed(result.base) == embed(system_table.boot_services), result.length >= |tables|::EFI_BOOT_SERVICES_TABLE_BYTES
         reaches none
         crashes? Trap
         crashes? Abort
@@ -78,7 +80,7 @@ public CathedralSystemTableExtents satisfies |table_views|::EfiSystemTableExtent
         let _h: u64 = session.image_handle;
         let ptr: u64 = system_table.boot_services;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+        let granted: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
             base: expected_base,
             length: |tables|::EFI_BOOT_SERVICES_TABLE_BYTES
         });
@@ -88,24 +90,22 @@ public CathedralSystemTableExtents satisfies |table_views|::EfiSystemTableExtent
         }
 
         machine bad(
-            granted: |extent|::Extent
-        ) -> |extent|::Extent
+            granted: |backing|::BackedRange<|region|::Access::ReadWrite>
+        ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
             crashes Trap
             ensures false
         {
-            let { base, length } = granted;
-            let _b: address = base;
-            let _l: u64 = length;
+            |physical|::release(move granted);
             crash Trap;
         }
     }
 
-    machine console_out_extent<'s, 'st>(
+    machine console_out_backing<'s, 'st>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires system_table.console_out != 0u64
-        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(system_table.console_out), result.length >= |tables|::EFI_TEXT_OUTPUT_PROTOCOL_BYTES
+        ensures embed(result.base) == embed(system_table.console_out), result.length >= |tables|::EFI_TEXT_OUTPUT_PROTOCOL_BYTES
         reaches none
         crashes? Trap
         crashes? Abort
@@ -113,7 +113,7 @@ public CathedralSystemTableExtents satisfies |table_views|::EfiSystemTableExtent
         let _h: u64 = session.image_handle;
         let ptr: u64 = system_table.console_out;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+        let granted: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
             base: expected_base,
             length: |tables|::EFI_TEXT_OUTPUT_PROTOCOL_BYTES
         });
@@ -123,24 +123,22 @@ public CathedralSystemTableExtents satisfies |table_views|::EfiSystemTableExtent
         }
 
         machine bad(
-            granted: |extent|::Extent
-        ) -> |extent|::Extent
+            granted: |backing|::BackedRange<|region|::Access::ReadWrite>
+        ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
             crashes Trap
             ensures false
         {
-            let { base, length } = granted;
-            let _b: address = base;
-            let _l: u64 = length;
+            |physical|::release(move granted);
             crash Trap;
         }
     }
 
-    machine runtime_services_extent<'s, 'st>(
+    machine runtime_services_backing<'s, 'st>(
         session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
         system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
-    ) -> |extent|::Extent
+    ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
         requires system_table.runtime_services != 0u64
-        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(system_table.runtime_services), result.length >= |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES
+        ensures embed(result.base) == embed(system_table.runtime_services), result.length >= |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES
         reaches none
         crashes? Trap
         crashes? Abort
@@ -148,7 +146,7 @@ public CathedralSystemTableExtents satisfies |table_views|::EfiSystemTableExtent
         let _h: u64 = session.image_handle;
         let ptr: u64 = system_table.runtime_services;
         let expected_base: address = ptr as address;
-        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+        let granted: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
             base: expected_base,
             length: |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES
         });
@@ -158,48 +156,40 @@ public CathedralSystemTableExtents satisfies |table_views|::EfiSystemTableExtent
         }
 
         machine bad(
-            granted: |extent|::Extent
-        ) -> |extent|::Extent
+            granted: |backing|::BackedRange<|region|::Access::ReadWrite>
+        ) -> |backing|::BackedRange<|region|::Access::ReadWrite>
             crashes Trap
             ensures false
         {
-            let { base, length } = granted;
-            let _b: address = base;
-            let _l: u64 = length;
+            |physical|::release(move granted);
             crash Trap;
         }
     }
 
-    machine release_boot_services_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent
+    machine release_boot_services_backing(
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in |table_views|::EfiBootServicesTableBacking
     )
         reaches none
     {
-        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - |table_views|::EfiBootServicesTableExtent;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - |table_views|::EfiBootServicesTableBacking;
+        |physical|::release(move raw);
     }
 
-    machine release_console_out_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiConsoleOutTableExtent
+    machine release_console_out_backing(
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in |table_views|::EfiConsoleOutTableBacking
     )
         reaches none
     {
-        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - |table_views|::EfiConsoleOutTableExtent;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - |table_views|::EfiConsoleOutTableBacking;
+        |physical|::release(move raw);
     }
 
-    machine release_runtime_services_extent(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiRuntimeServicesTableExtent
+    machine release_runtime_services_backing(
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite> in |table_views|::EfiRuntimeServicesTableBacking
     )
         reaches none
     {
-        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - |table_views|::EfiRuntimeServicesTableExtent;
-        let { base, length } = raw;
-        let _b: address = base;
-        let _l: u64 = length;
+        let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage as - |table_views|::EfiRuntimeServicesTableBacking;
+        |physical|::release(move raw);
     }
 }

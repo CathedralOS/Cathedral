@@ -14,8 +14,8 @@ public data Boot [copy] {
 
 public data Summary [copy] {
     local_address: u64;
-    overridden: bool;
-    legacy_pics: bool;
+    overridden: bool8;
+    legacy_pics: bool8;
     processors: u64;
     enabled: u64;
     controllers: u64;
@@ -40,7 +40,7 @@ public machine inspect(
 ) -> Model {
     let table: |fixed_types|::MadtResult = |madt|::parse_madt(bytes, length);
     let end: u64 = table.value.header.length as u64;
-    transition table.error == 0 && end >= 44 && end <= length && length <= 4096 {
+    let decision: Model = match table.error == 0 && end >= 44 && end <= length && length <= 4096 {
         false -> Model::Invalid,
         true -> {
             mutable result: Summary;
@@ -52,7 +52,8 @@ public machine inspect(
             };
             walk(bytes, end, 44, (end - 44) / 2, boot, result, false)
         }
-    }
+    };
+    decision
 }
 
 machine walk(
@@ -62,18 +63,18 @@ machine walk(
     remaining: u64,
     boot: |t|::ObservedBootApic,
     summary: Summary,
-    foreign: bool
+    foreign: bool8
 ) -> Model
     requires at <= end && end <= 4096
     terminates by remaining
 {
-    transition at == end {
+    let decision: Model = match at == end {
         true -> finish(summary, foreign),
         false -> {
             let record: |t|::TopologyStep = |t|::topology_next(bytes, end, at, boot);
             let next: u64 = record.next_offset;
             mutable updated: Summary = summary;
-            transition remaining > 0 && record.error == 0 && !record.done && next > at && next <= end {
+            match remaining > 0 && record.error == 0 && !record.done && next > at && next <= end {
                 false -> Model::Invalid,
                 true ->
                     match collect(@mutable updated, record.fact) {
@@ -83,12 +84,13 @@ machine walk(
                     }
             }
         }
-    }
+    };
+    decision
 }
 
 machine finish(
     summary: Summary,
-    foreign: bool
+    foreign: bool8
 ) -> Model {
     transition {
         summary.processors != 0 && !foreign -> Model::Apic { summary: summary },
@@ -107,7 +109,7 @@ machine collect(
     s: @mutable Summary,
     fact: |t|::TopologyFact
 ) -> Action {
-    transition fact {
+    let decision: Action = match fact {
         |t|::TopologyFact::Cpu { cpu } -> processor(s, cpu),
         |t|::TopologyFact::IoController { .. } ->
             match s.controllers < 4096 {
@@ -155,14 +157,15 @@ machine collect(
                 true -> Action::Continue,
                 false -> Action::OtherModel
             }
-    }
+    };
+    decision
 }
 
 // Shared with the one-pass q35 board check. Unknown extension records
 // are skippable. Known GIC and SAPIC records select other models.
 public machine compatible(
     fact: |t|::TopologyFact
-) -> bool {
+) -> bool8 {
     transition fact {
         |t|::TopologyFact::Cpu { .. } -> true,
         |t|::TopologyFact::IoController { .. } -> true,
@@ -175,11 +178,12 @@ public machine compatible(
         _ -> false
     }
 }
+
 machine processor(
     s: @mutable Summary,
     cpu: |t|::Processor
 ) -> Action {
-    transition {
+    let decision: Action = match {
         s.processors >= 4096 || s.enabled >= 4096 -> Action::Reject,
         cpu.is_boot_processor && s.boot in Boot::Found -> Action::Reject,
         _ -> {
@@ -195,5 +199,6 @@ machine processor(
             };
             Action::Continue
         }
-    }
+    };
+    decision
 }

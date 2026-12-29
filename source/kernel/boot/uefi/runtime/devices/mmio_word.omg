@@ -1,16 +1,38 @@
+use {core_memory}/extent.omg as physical;
 // Each granted extent covers one authorized register. The device can change
 // its value independently and requires one aligned 32-bit external transfer.
 use {omega}/language/core/memory/access.omg;
-use {omega}/language/core/memory/c_layout.omg;
 use {omega}/language/core/memory/backing.omg;
 use {omega}/language/core/memory/region.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
 
 data Word {
     value: u32;
 }
+data WordStorage = |layout|::LayoutStorage<Word, WordLayout>;
+WordLayout satisfies |layout|::Layout<Word> {
+    machine plan(
+        schema: |layout|::Schema,
+        target: |layout|::LayoutTarget
+    ) -> |layout|::LayoutPlan
+        reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 }
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 1,
+            size_fixed: 4,
+            size_is_dynamic: false,
+            align: 4
+        }
+    }
+}
+
 domain Word::Input access ReadAccess;
 domain Word::Output access WriteAccess;
 
@@ -110,11 +132,11 @@ public data Read [copy] {
 }
 
 machine load(
-    storage: @|extent|::Extent in |extent|::Extent::Granted
+    storage: @|backing|::BackedRange<|region|::Access::ReadWrite>
 ) -> Read
     invokes |layout|::ResourceProfileSupply<ReadRole>
 {
-    let outcome: Read = match |access|::view_extent::<|c_layout|::CLayout<Word> in Input, ReadRole>(storage) {
+    let outcome: Read = match |access|::view_backing::<WordStorage in Input, ReadRole, |region|::Access::ReadWrite>(storage) {
         |layout|::AccessOutcome::Ready { view } -> Read::Value {
                 bits: |layout|::read::<|layout|::Accessor<u32>, u32>(@view.value)
             },
@@ -124,12 +146,12 @@ machine load(
 }
 
 machine store(
-    storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
+    storage: @mutable |backing|::BackedRange<|region|::Access::ReadWrite>,
     bits: u32
 ) -> bool8
     invokes |layout|::ResourceProfileSupply<WriteRole>
 {
-    let outcome: bool8 = match |access|::view_extent_mut::<|c_layout|::CLayout<Word> in Output, WriteRole>(storage) {
+    let outcome: bool8 = match |access|::view_backing_mut::<WordStorage in Output, WriteRole>(storage) {
         |layout|::AccessOutcome::Ready { view } -> {
             |layout|::write::<|layout|::Accessor<u32>, u32>(@mutable view.value, bits);
             true
@@ -145,17 +167,15 @@ public machine read_at(
     mapped: u64
 ) -> Read
     requires address::Bound == 0x1_0000_0000_0000_0000
-    invokes |extent|::ExtentRootProvider
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<ReadRole>
     crashes? Trap
     crashes? Abort
 {
     let outcome: Read = match mapped != 0 && (mapped & 3) == 0 && mapped <= 0xfffffffffffffffb {
         true -> {
-            let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
-                base: mapped as address,
-                length: 4
-            }) as + |extent|::Extent::Granted;
+            let storage: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates { base: mapped as address, length: 4 });
             let result: Read = load(@storage);
             release(storage);
             result
@@ -170,17 +190,18 @@ public machine write_at(
     bits: u32
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
-    invokes |extent|::ExtentRootProvider
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<WriteRole>
     crashes? Trap
     crashes? Abort
 {
     let outcome: bool8 = match mapped != 0 && (mapped & 3) == 0 && mapped <= 0xfffffffffffffffb {
         true -> {
-            mutable storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+            mutable storage: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
                 base: mapped as address,
                 length: 4
-            }) as + |extent|::Extent::Granted;
+            });
             let result: bool8 = store(@mutable storage, bits);
             release(storage);
             result
@@ -191,10 +212,8 @@ public machine write_at(
 }
 
 machine release(
-    storage: |extent|::Extent in |extent|::Extent::Granted
+    storage: |backing|::BackedRange<|region|::Access::ReadWrite>
 ) {
-    let raw: |extent|::Extent = storage as - |extent|::Extent::Granted;
-    let { base, length } = raw;
-    let _base: address = base;
-    let _length: u64 = length;
+    let raw: |backing|::BackedRange<|region|::Access::ReadWrite> = storage;
+    |physical|::release(move raw);
 }

@@ -1,3 +1,6 @@
+use {omega}/language/core/memory/region.omg;
+use {omega}/language/core/memory/backing.omg;
+use {core_memory}/extent.omg as physical;
 use {omega}/language/core/math/nat.omg;
 use {boot_geometry}/address_geometry.omg;
 // A bounded boot inventory, not an allocator. Each distinct physical page has
@@ -8,14 +11,13 @@ use {boot_geometry}/address_geometry.omg;
 use {omega}/language/core/memory/layout.omg;
 use {paging}/walk.omg;
 use {boot_geometry}/geometry.omg;
-use {omega}/language/core/memory/extent.omg;
 use lab/memory/mapping/firmware/root.omg;
 use handoff/handoff.omg;
 use {memory_map}/firmware_root.omg;
 
 data FirmwareTableSlot {
     case Empty;
-    case Held(storage: |extent|::Extent in |extent|::Extent::Granted);
+    case Held(storage: |backing|::BackedRange<|region|::Access::ReadWrite>);
 }
 
 data FirmwareTableInventory {
@@ -31,7 +33,7 @@ data FirmwareTableInventory {
 
 machine install_root(
     slot: @mutable FirmwareTableSlot,
-    root: |extent|::Extent in |extent|::Extent::Granted
+    root: |backing|::BackedRange<|region|::Access::ReadWrite>
 )
     crashes? Trap
 {
@@ -46,7 +48,7 @@ machine install_root(
     }
 
     machine unexpected(
-        storage: |extent|::Extent in |extent|::Extent::Granted
+        storage: |backing|::BackedRange<|region|::Access::ReadWrite>
     )
         crashes Trap
     {
@@ -55,7 +57,7 @@ machine install_root(
 }
 
 machine begin(
-    root: |extent|::Extent in |extent|::Extent::Granted
+    root: |backing|::BackedRange<|region|::Access::ReadWrite>
 ) -> FirmwareTableInventory
     requires address::Bound == 0x1_0000_0000_0000_0000
     crashes? Trap
@@ -78,7 +80,7 @@ machine snapshot(
     reaches |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
     let outcome: |root|::FirmwareRootSnapshot = match @inventory.roots[table_index] {
-        FirmwareTableSlot::Held { storage } -> (|root|::snapshot::<|root|::FirmwareMemory>(storage)),
+        FirmwareTableSlot::Held { storage } -> (|root|::snapshot::<|root|::FirmwareMemory, |region|::Access::ReadWrite>(@storage)),
         FirmwareTableSlot::Empty -> |root|::FirmwareRootSnapshot::Unavailable
     };
     outcome
@@ -94,18 +96,19 @@ machine retain_child(
     address: u64
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000 && address > 0 && address % 4096 == 0 && address <= 0x000FFFFFFFFFF000
-    reaches |extent|::ExtentRootProvider
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     crashes? Trap
     crashes? Abort
 {
     let previous: FirmwareTableSlot = $slot;
     let outcome: bool8 = match previous {
         FirmwareTableSlot::Empty -> {
-            let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+            let storage: |backing|::BackedRange<|region|::Access::ReadWrite> = |physical|::map(|physical|::Coordinates {
                 base: |address_geometry|::address_at(address),
                 length: 4096
-            }) as + |extent|::Extent::Granted;
+            });
             $slot = FirmwareTableSlot::Held { storage: storage };
             true
         },
@@ -156,13 +159,14 @@ machine find(
 }
 
 machine collect(
-    root: |extent|::Extent in |extent|::Extent::Granted,
+    root: |backing|::BackedRange<|region|::Access::ReadWrite>,
     information: @|handoff|::BootInformation,
     excluded: @|geometry|::BootGeometry
 ) -> FirmwareTableInventory
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess + |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
     crashes? Trap
     crashes? Abort
@@ -182,8 +186,9 @@ machine walk(
     excluded: @|geometry|::BootGeometry
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess + |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
     crashes? Trap
     crashes? Abort
@@ -282,8 +287,9 @@ machine scan_table_entries(
     entries: @[u64; 512]
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000 && queue_index < 8192
-    reaches |extent|::ExtentRootProvider
-    invokes |extent|::ExtentRootProvider
+    reaches |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     crashes? Trap
     crashes? Abort
 {

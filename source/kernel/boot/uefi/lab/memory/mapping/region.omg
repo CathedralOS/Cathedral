@@ -1,9 +1,8 @@
+use {alloc}/extent.omg as vacant;
+use {alloc}/owned.omg;
 use {omega}/language/core/math/nat.omg;
-use memory/access/region_access.omg;
 use {boot_storage}/region_storage.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
-use {omega}/language/core/memory/access.omg;
 use memory/profile.omg;
 
 // The boot composition chooses one bounded region. Allocation, leaf
@@ -11,25 +10,27 @@ use memory/profile.omg;
 // path or extra backing grant is involved.
 
 data MappingRegionPreparation {
-    case Ready(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>);
-    case Rejected(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant);
+    case Ready(storage: |owned|::ResidentOwner<|profile|::BootMemory, |region_storage|::MappingRegion>);
+    case Rejected(storage: |vacant|::Extent);
 }
 
 // Initialize the complete physical region before any virtual alias exists.
 // Rejection returns the exact allocation; it cannot be silently merged back
 // into an unrelated formal tail or abandoned.
 machine prepare_mapping_region(
-    storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    storage: |vacant|::Extent
 ) -> MappingRegionPreparation
-    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
+    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
 {
     let words: [u64; |region_storage|::MAPPING_WORD_COUNT];
-    let outcome: MappingRegionPreparation = match |layout|::AccessLifecycle::<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>::initialize(
+    let outcome: MappingRegionPreparation = match |owned|::establish_resident::<|profile|::BootMemory, |region_storage|::MappingRegion>(
             storage,
+            4096,
             |region_storage|::MappingRegion { words: words }
         ) {
-        |layout|::AccessOutcome::Ready { view } -> (MappingRegionPreparation::Ready { storage: view }),
-        |layout|::AccessOutcome::Rejected { returned, reason } -> (MappingRegionPreparation::Rejected { storage: returned.source })
+        |owned|::ResidentOutcome::Ready { owner as view } -> (MappingRegionPreparation::Ready { storage: view }),
+        |owned|::ResidentOutcome::Rejected { storage as returned, align as _, value as _, reason as _ } ->
+            (MappingRegionPreparation::Rejected { storage: returned })
     };
     outcome
 }
@@ -38,16 +39,16 @@ machine prepare_mapping_region(
 // Each page's distinct endpoints catch repeated/swapped physical frames;
 // checking just one page or a shared value would not establish the range.
 machine check_mapping_region(
-    storage: @mutable |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
+    storage: @mutable |owned|::ResidentOwner<|profile|::BootMemory, |region_storage|::MappingRegion>
 ) -> bool8 {
-    let view: @mutable |region_access|::MappingRegionView = |access|::view_resident_mut::<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion, |region_access|::MappingRegionView>(storage);
+    let view: @mutable |region_storage|::MappingRegion = |owned|::borrow_resident_mut::<|profile|::BootMemory, |region_storage|::MappingRegion>(storage);
     let outcome: bool8 = match {
         _ -> page(view, 0)
     };
     outcome
 
     machine page(
-        view: @|region_access|::MappingRegionView,
+        view: @|region_storage|::MappingRegion,
         next: u64
     ) -> bool8
         requires next <= |region_storage|::MAPPING_PAGE_COUNT
@@ -60,7 +61,7 @@ machine check_mapping_region(
     }
 
     machine observe(
-        view: @|region_access|::MappingRegionView,
+        view: @|region_storage|::MappingRegion,
         next: u64
     ) -> bool8
         requires next < |region_storage|::MAPPING_PAGE_COUNT

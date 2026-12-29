@@ -1,49 +1,133 @@
-// Extent -- THE FIRST CAPABILITY: exclusive authority over a concrete address
-// span. Every later memory authority descends from a qualified Extent rooted
-// here at boot, so this is the origin of the authority graph
-// (kernel_architecture, capability_lifecycle). Milestone 2 establishes the
-// first one after ExitBootServices, from the firmware memory map.
-//
-// core/ stays firmware-neutral. The boot package supplies ordinary geometry
-// discovered from its platform, then crosses Omega's owner-authored
-// ExtentRootProvider requirement. This checked adapter is the selected provider
-// implementation; the build admission receipt, not a direct call to this
-// machine, establishes Extent::Granted on exactly one returned root.
-
-use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+// Closed boot mapping boundary. An installed identity mapping authorizes
+// access through a selected resource profile. It never supplies vacancy.
+// The caller retains the firmware or device authority for the entire loan.
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
 
 public const PAGE_SIZE: u64 = 4096;
+public data Physical {}
+public data Identity {}
+public data Ticket [copy] {}
+public data Coordinates [linear] {
+    base: address;
+    length: u64;
+}
+public data Seal<b: address, n: u64> [linear, erased] {}
+public domain<b: address, n: u64> Seal<b, n>::Authorized access |layout|::IssuedBy<|reflect|::callable(map)>;
+public data Request [linear] {
+    base: address;
+    length: u64;
+    seal [erased]: Seal<base, length> in Seal::Authorized;
+}
+public data Range = |backing|::BackedRange<|region|::Access::ReadWrite>;
 
-public CathedralExtentRootProvider satisfies |extent|::ExtentRootProvider {
-    machine grant(
-        root: |extent|::Extent
-    ) -> |extent|::Extent
+public IdentityMapping<SourceSpace> satisfies |backing|::VirtualMapping<Identity, SourceSpace, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, Request, Ticket, u64> {
+    machine activate(
+        request: Request
+    ) -> |backing|::MappingOutcome<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, Ticket, u64>
+        reaches none
+        crashes? Trap
+        crashes? Abort
+    {
+        let { base, length, seal } = move request;
+        let raw_seal: Seal<base, length> = seal as - Seal::Authorized;
+        let {} = raw_seal;
+        let mapped: |backing|::MappingOutcome<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, Ticket, u64> = match length != 0
+                && (base as u64) <= 0xffffffffffffffffu64 - (length - 1) {
+            true -> {
+                let raw: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, length> = |region|::Region {};
+                |backing|::MappingOutcome::Mapped {
+                    mapping: |backing|::MappedRegion {
+                        base: base,
+                        length: length,
+                        region: raw as + |region|::Region::Backed,
+                        ticket: Ticket {}
+                    }
+                }
+            },
+            false -> |backing|::MappingOutcome::Failed { reason: 1 }
+        };
+        mapped
+    }
+}
+
+public boundary trait IdentityAccess {
+    machine authorize(
+        request: Coordinates
+    ) -> Coordinates
+        reaches none
+        crashes? Trap;
+}
+public BootIdentityAccess satisfies IdentityAccess {
+    machine authorize(
+        request: Coordinates
+    ) -> Coordinates
+        reaches none
         crashes? Trap
     {
-        transition root.base <= 0x7FFF_FFFF_FFFF_FFFF && root.length <= 0x7FFF_FFFF_FFFF_FFFF {
-            true -> root,
-            _ -> check_high(root)
+        transition request.length != 0 && (request.base as u64) <= 0xffffffffffffffffu64 - (request.length - 1) {
+            true -> request,
+            _ -> invalid(move request)
         }
 
-        machine check_high(
-            root: |extent|::Extent
-        ) -> |extent|::Extent
-            ensures |extent|::no_wrap(result.base, result.length)
-            crashes? Trap
-        {
-            transition root.base <= 18446744069414584320 && root.length <= 0xFFFF_FFFF {
-                true -> root,
-                _ -> overflow(root)
-            }
-        }
-
-        machine overflow(
-            root: |extent|::Extent
-        ) -> |extent|::Extent
+        machine invalid(
+            request: Coordinates
+        ) -> Coordinates
             crashes Trap
             ensures false
         {
+            let { base as _, length as _ } = move request;
             crash Trap;
         }
     }
+}
+
+public machine map(
+    request: Coordinates
+) -> Range
+    reaches none
+    crashes? Trap
+    crashes? Abort
+{
+    let requested_base: address = request.base;
+    let requested_length: u64 = request.length;
+    let { base as b, length as n } = IdentityAccess::authorize(move request);
+    let seal: Seal<b, n> = Seal {};
+    let validated: Request = Request { base: b, length: n, seal: seal as + Seal::Authorized };
+    let result_range: Range = match |backing|::VirtualMapping::<Identity, Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, Request, Ticket, u64>::activate(move validated) {
+        |backing|::MappingOutcome::Mapped { mapping } -> {
+            let { base, length, region as proof, ticket as _ } = move mapping;
+            |backing|::BackedRange { base: base, length: length, region: proof }
+        },
+        |backing|::MappingOutcome::Failed { reason as _ } -> {
+            crash Trap;
+        }
+    };
+    transition result_range.base == requested_base && result_range.length == requested_length {
+        true -> result_range,
+        _ -> reject(move result_range)
+    }
+
+    machine reject(
+        unexpected: Range
+    ) -> Range
+        reaches none
+        crashes Trap
+        ensures false
+    {
+        release(move unexpected);
+        crash Trap;
+    }
+}
+
+public machine release(
+    storage: Range
+)
+    reaches none
+{
+    let { base, length, region as proof } = move storage;
+    let raw: |region|::Region<|region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, base, length> = proof as - |region|::Region::Backed;
+    let {} = raw;
 }

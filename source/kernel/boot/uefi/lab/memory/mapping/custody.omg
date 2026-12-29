@@ -1,3 +1,5 @@
+use {paging}/table_storage.omg;
+use {alloc}/extent.omg as vacant;
 use {omega}/language/core/math/nat.omg;
 use {boot_geometry}/address_geometry.omg;
 use memory/access/table_access.omg;
@@ -6,21 +8,19 @@ use {paging}/geometry.omg;
 use {paging}/walk.omg;
 use {omega}/language/core/memory/backing.omg;
 use {omega}/language/core/memory/region.omg;
-use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/memory/access.omg;
 use lab/memory/mapping/firmware/firmware.omg;
 use lab/memory/mapping/firmware/root.omg;
 
 public data HardwareTableMemory {}
-public boundary trait HardwareTableSupply: |layout|::ResourceProfileSupply<HardwareTableMemory> {}
 
 // This occurrence covers only the four owned replacement pages after their
 // Stable resident has been extracted and every construction loan has ended.
 // From publication until root retirement, CPU page walks may update A/D bits.
 // The backing remains identity mapped and retained, but never Stable. The boot
 // provider admits that exact phase/range, not arbitrary Granted geometry.
-HardwareTableProfileProvider satisfies HardwareTableSupply {
+HardwareTableProfileProvider satisfies |layout|::ResourceProfileSupply<HardwareTableMemory> {
     machine profile<const Mode: |region|::Access>(
         storage: @|backing|::BackedRange<Mode>
     ) -> |layout|::ResourceProfile {
@@ -50,21 +50,19 @@ HardwareTableProfileProvider satisfies HardwareTableSupply {
 // here means absence of an Omega resident, not zero bytes or absence of the
 // hardware's page-table representation. No Stable view crosses publication.
 machine program(
-    storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
+    storage: @mutable |backing|::BackedRange<|region|::Access::ReadWrite>,
     image: @|clone|::X86ClonedPageTables
 ) -> bool8
-    requires storage in |extent|::Extent::Vacant
-    ensures storage in |extent|::Extent::Vacant
     reaches |layout|::ResourceProfileSupply<HardwareTableMemory>
 {
-    let outcome: bool8 = match |access|::view_extent_mut::<|table_access|::HardwareTableView, HardwareTableMemory>(storage) {
+    let outcome: bool8 = match |access|::view_backing_mut::<|table_storage|::HardwareTableStorage in |table_access|::HardwareVisible, HardwareTableMemory>(storage) {
         |layout|::AccessOutcome::Ready { view } -> write(view, image, 0),
         |layout|::AccessOutcome::Rejected { returned, reason } -> false
     };
     outcome
 
     machine write(
-        view: @mutable |table_access|::HardwareTableView,
+        view: @mutable |table_storage|::HardwareTableStorage in |table_access|::HardwareVisible,
         image: @|clone|::X86ClonedPageTables,
         next: u64
     ) -> bool8
@@ -78,7 +76,7 @@ machine program(
     }
 
     machine word(
-        view: @mutable |table_access|::HardwareTableView,
+        view: @mutable |table_storage|::HardwareTableStorage in |table_access|::HardwareVisible,
         image: @|clone|::X86ClonedPageTables,
         next: u64
     ) -> bool8
@@ -96,7 +94,7 @@ machine program(
     }
 
     machine verify(
-        view: @mutable |table_access|::HardwareTableView,
+        view: @mutable |table_storage|::HardwareTableStorage in |table_access|::HardwareVisible,
         image: @|clone|::X86ClonedPageTables,
         next: u64,
         matched: bool8
@@ -111,7 +109,7 @@ machine program(
     }
 
     machine compare(
-        view: @mutable |table_access|::HardwareTableView,
+        view: @mutable |table_storage|::HardwareTableStorage in |table_access|::HardwareVisible,
         image: @|clone|::X86ClonedPageTables,
         next: u64,
         matched: bool8
@@ -163,7 +161,7 @@ machine observe(
     }
 
     machine backing(
-        storage: @|extent|::Extent in |extent|::Extent::Granted,
+        storage: @|backing|::BackedRange<|region|::Access::ReadWrite>,
         address: u64
     ) -> |clone|::X86ObservedTablePage
         requires address::Bound == 0x1_0000_0000_0000_0000
@@ -176,10 +174,10 @@ machine observe(
     }
 
     machine read(
-        storage: @|extent|::Extent in |extent|::Extent::Granted,
+        storage: @|backing|::BackedRange<|region|::Access::ReadWrite>,
         address: u64
     ) -> |clone|::X86ObservedTablePage {
-        let outcome: |clone|::X86ObservedTablePage = match |root|::snapshot::<|root|::FirmwareMemory>(storage) {
+        let outcome: |clone|::X86ObservedTablePage = match |root|::snapshot::<|root|::FirmwareMemory, |region|::Access::ReadWrite>(storage) {
             |root|::FirmwareRootSnapshot::Ready { entries } -> (|clone|::X86ObservedTablePage { available: true, address: address, entries: entries, }),
             _ -> unavailable()
         };
@@ -259,5 +257,20 @@ machine clone(
             _ -> MappingCloneResult::Unavailable
         };
         outcome
+    }
+}
+
+// Hardware may update these tables. Relinquish vacancy permanently before
+// the first external write so they cannot return to a resident allocator.
+machine hardware(
+    storage: |vacant|::Extent
+) -> |backing|::BackedRange<|region|::Access::ReadWrite>
+    reaches none
+{
+    let { base, length, region as proof } = move storage;
+    |backing|::BackedRange {
+        base: base,
+        length: length,
+        region: proof as = |region|::Region::Backed - |region|::Region::Vacant
     }
 }
