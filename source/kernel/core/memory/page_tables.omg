@@ -53,11 +53,11 @@ public data TranslateOutcome [copy] {
 }
 
 public machine arena_init(
-    a: @mutable PageTableArena
+    addr_val: @mutable PageTableArena
 )
     reaches none
 {
-    a.used = 0u64;
+    addr_val.used = 0u64;
 }
 
 public machine arena_alloc(
@@ -114,11 +114,11 @@ public machine arena_alloc(
 }
 
 machine bit_not(
-    x: u64
+    extra_val: u64
 ) -> u64
     reaches none
 {
-    x ^ 0xffffffffffffffffu64
+    extra_val ^ 0xffffffffffffffffu64
 }
 
 // Table indices are encoded in bits 12..51 as `(idx + 1) * PAGE_SIZE` so every
@@ -169,7 +169,7 @@ machine parent_flags(
 }
 
 public machine pt_set_entry(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     tbl: u64,
     slot: u64,
     addr: u64,
@@ -178,12 +178,12 @@ public machine pt_set_entry(
     requires tbl < MAX_TABLES && slot < ENTRIES_PER_TABLE
     reaches none
 {
-    a.tables[tbl].entries[slot] = (addr & ADDR_MASK) | (flags & FLAGS_MASK);
+    addr_val.tables[tbl].entries[slot] = (addr & ADDR_MASK) | (flags & FLAGS_MASK);
 }
 
 // Architectural walker from `root` at `start_level` (3 for PDPT, 4 for PML4).
 public machine pt_translate(
-    a: @PageTableArena,
+    addr_val: @PageTableArena,
     root: u64,
     start_level: u64,
     vaddr: u64
@@ -191,9 +191,9 @@ public machine pt_translate(
     requires root < MAX_TABLES && start_level >= 1u64 && start_level <= 4u64
     reaches none
 {
-    walk(a, root, start_level, vaddr)
+    walk(addr_val, root, start_level, vaddr)
     machine walk(
-        a: @PageTableArena,
+        addr_val: @PageTableArena,
         tbl: u64,
         level: u64,
         vaddr: u64
@@ -203,17 +203,17 @@ public machine pt_translate(
         terminates by level
     {
         let idx: u64 = level_index(vaddr, level);
-        let entry: u64 = a.tables[tbl].entries[idx];
+        let entry: u64 = addr_val.tables[tbl].entries[idx];
         let flags: u64 = entry & FLAGS_MASK;
         let addr: u64 = entry & ADDR_MASK;
         transition {
             (flags & FLAG_PRESENT) == 0u64 -> (TranslateOutcome::Unmapped),
             level == 1u64 || (flags & FLAG_HUGE_OR_PAT) != 0u64 -> (TranslateOutcome::Mapped { address: addr, flags: flags, level: level }),
-            _ -> descend(a, addr_to_table(addr), level - 1u64, vaddr)
+            _ -> descend(addr_val, addr_to_table(addr), level - 1u64, vaddr)
         }
     }
     machine descend(
-        a: @PageTableArena,
+        addr_val: @PageTableArena,
         child: u64,
         next_level: u64,
         vaddr: u64
@@ -223,7 +223,7 @@ public machine pt_translate(
         terminates by next_level
     {
         transition child < MAX_TABLES {
-            true -> walk(a, child, next_level, vaddr),
+            true -> walk(addr_val, child, next_level, vaddr),
             _ -> (TranslateOutcome::Unmapped)
         }
     }
@@ -235,40 +235,40 @@ public machine pt_translate(
 
 machine apply_img_perms(
     base_f: u64,
-    p: |img|::PermissionsOutcome
+    page_val: |img|::PermissionsOutcome
 ) -> u64
     reaches none
 {
-    transition p {
+    transition page_val {
         |img|::PermissionsOutcome::None -> (base_f),
         |img|::PermissionsOutcome::Some { permissions } -> set_wx(base_f, permissions.writable, permissions.executable)
     }
     machine set_wx(
-        f: u64,
+        frame_val: u64,
         wr: bool,
         ex: bool
     ) -> u64
         reaches none
     {
-        let f1: u64 = set_bit(f, FLAG_WRITABLE, wr);
+        let f1: u64 = set_bit(frame_val, FLAG_WRITABLE, wr);
         set_bit(f1, FLAG_NO_EXECUTE, !ex)
     }
     machine set_bit(
-        f: u64,
+        frame_val: u64,
         bit: u64,
         on: bool
     ) -> u64
         reaches none
     {
         transition on {
-            true -> (f | bit),
-            _ -> (f & bit_not(bit))
+            true -> (frame_val | bit),
+            _ -> (frame_val & bit_not(bit))
         }
     }
 }
 
 machine install_l1(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     dst: u64,
     slot: u64,
     phys: u64,
@@ -280,11 +280,11 @@ machine install_l1(
 {
     let base_f: u64 = (flags & bit_not(FLAG_USER | FLAG_GLOBAL)) | FLAG_NO_EXECUTE;
     let final_f: u64 = apply_img_perms(base_f, |img|::kernel_image_permissions(image, phys));
-    pt_set_entry(a, dst, slot, phys, final_f);
+    pt_set_entry(addr_val, dst, slot, phys, final_f);
 }
 
 machine install_l2(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     dst: u64,
     slot: u64,
     phys: u64,
@@ -296,11 +296,11 @@ machine install_l2(
     reaches none
 {
     transition |img|::kernel_image_overlaps(image, phys, 2097152u64) {
-        true -> split_2m(a, dst, slot, phys, flags, pat, image),
-        _ -> keep_2m(a, dst, slot, phys, flags, pat, image)
+        true -> split_2m(addr_val, dst, slot, phys, flags, pat, image),
+        _ -> keep_2m(addr_val, dst, slot, phys, flags, pat, image)
     }
     machine keep_2m(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         dst: u64,
         slot: u64,
         phys: u64,
@@ -314,7 +314,7 @@ machine install_l2(
         let base_f: u64 = (flags & bit_not(FLAG_USER | FLAG_GLOBAL)) | FLAG_NO_EXECUTE;
         let final_f: u64 = apply_img_perms(base_f, |img|::kernel_image_permissions(image, phys));
         let addr: u64 = with_pat(phys, pat);
-        pt_set_entry(a, dst, slot, addr, final_f);
+        pt_set_entry(addr_val, dst, slot, addr, final_f);
         PtStatus::Ok
     }
     machine with_pat(
@@ -329,7 +329,7 @@ machine install_l2(
         }
     }
     machine split_2m(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         dst: u64,
         slot: u64,
         phys: u64,
@@ -340,13 +340,13 @@ machine install_l2(
         requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE
         reaches none
     {
-        transition arena_alloc(a) {
+        transition arena_alloc(addr_val) {
             TableOutcome::Err { err } -> (PtStatus::Err { err: err }),
-            TableOutcome::Ok { table } -> fill_pt(a, dst, slot, table, phys, flags, pat, image)
+            TableOutcome::Ok { table } -> fill_pt(addr_val, dst, slot, table, phys, flags, pat, image)
         }
     }
     machine fill_pt(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         dst: u64,
         slot: u64,
         child: u64,
@@ -359,7 +359,7 @@ machine install_l2(
         reaches none
     {
         transition child < MAX_TABLES {
-            true -> loop_l1(a, dst, slot, child, phys, l1_pat(flags, pat), flags, image, 0u64),
+            true -> loop_l1(addr_val, dst, slot, child, phys, l1_pat(flags, pat), flags, image, 0u64),
             _ -> (PtStatus::Err { err: PtError::TableBudget })
         }
     }
@@ -375,7 +375,7 @@ machine install_l2(
         }
     }
     machine loop_l1(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         dst: u64,
         slot: u64,
         child: u64,
@@ -383,18 +383,18 @@ machine install_l2(
         cflags: u64,
         pflags: u64,
         image: @|img|::KernelImage,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES && i <= ENTRIES_PER_TABLE
+        requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES && slot_idx <= ENTRIES_PER_TABLE
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
     {
-        transition i < ENTRIES_PER_TABLE {
-            true -> step_l1(a, dst, slot, child, phys, cflags, pflags, image, i),
-            _ -> link_l1(a, dst, slot, child, pflags)
+        transition slot_idx < ENTRIES_PER_TABLE {
+            true -> step_l1(addr_val, dst, slot, child, phys, cflags, pflags, image, slot_idx),
+            _ -> link_l1(addr_val, dst, slot, child, pflags)
         }
         machine step_l1(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             dst: u64,
             slot: u64,
             child: u64,
@@ -402,17 +402,17 @@ machine install_l2(
             cflags: u64,
             pflags: u64,
             image: @|img|::KernelImage,
-            i: u64
+            slot_idx: u64
         ) -> PtStatus
-            requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            install_l1(a, child, i, phys +% (i * PAGE_SIZE), cflags, image);
-            loop_l1(a, dst, slot, child, phys, cflags, pflags, image, i + 1u64)
+            install_l1(addr_val, child, slot_idx, phys +% (slot_idx * PAGE_SIZE), cflags, image);
+            loop_l1(addr_val, dst, slot, child, phys, cflags, pflags, image, slot_idx + 1u64)
         }
         machine link_l1(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             dst: u64,
             slot: u64,
             child: u64,
@@ -421,14 +421,14 @@ machine install_l2(
             requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES
             reaches none
         {
-            pt_set_entry(a, dst, slot, table_addr(child), parent_flags(pflags) & bit_not(FLAG_HUGE_OR_PAT));
+            pt_set_entry(addr_val, dst, slot, table_addr(child), parent_flags(pflags) & bit_not(FLAG_HUGE_OR_PAT));
             PtStatus::Ok
         }
     }
 }
 
 machine install_l3(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     dst: u64,
     slot: u64,
     phys: u64,
@@ -440,11 +440,11 @@ machine install_l3(
     reaches none
 {
     transition |img|::kernel_image_overlaps(image, phys, 0x4000_0000u64) {
-        true -> split_1g(a, dst, slot, phys, flags, pat, image),
-        _ -> keep_1g(a, dst, slot, phys, flags, pat, image)
+        true -> split_1g(addr_val, dst, slot, phys, flags, pat, image),
+        _ -> keep_1g(addr_val, dst, slot, phys, flags, pat, image)
     }
     machine keep_1g(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         dst: u64,
         slot: u64,
         phys: u64,
@@ -458,7 +458,7 @@ machine install_l3(
         let base_f: u64 = (flags & bit_not(FLAG_USER | FLAG_GLOBAL)) | FLAG_NO_EXECUTE;
         let final_f: u64 = apply_img_perms(base_f, |img|::kernel_image_permissions(image, phys));
         let addr: u64 = with_pat(phys, pat);
-        pt_set_entry(a, dst, slot, addr, final_f);
+        pt_set_entry(addr_val, dst, slot, addr, final_f);
         PtStatus::Ok
     }
     machine with_pat(
@@ -473,7 +473,7 @@ machine install_l3(
         }
     }
     machine split_1g(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         dst: u64,
         slot: u64,
         phys: u64,
@@ -484,13 +484,13 @@ machine install_l3(
         requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE
         reaches none
     {
-        transition arena_alloc(a) {
+        transition arena_alloc(addr_val) {
             TableOutcome::Err { err } -> (PtStatus::Err { err: err }),
-            TableOutcome::Ok { table } -> fill_pd(a, dst, slot, table, phys, flags, pat, image)
+            TableOutcome::Ok { table } -> fill_pd(addr_val, dst, slot, table, phys, flags, pat, image)
         }
     }
     machine fill_pd(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         dst: u64,
         slot: u64,
         child: u64,
@@ -503,12 +503,12 @@ machine install_l3(
         reaches none
     {
         transition child < MAX_TABLES {
-            true -> loop_l2(a, dst, slot, child, phys, flags, pat, image, 0u64),
+            true -> loop_l2(addr_val, dst, slot, child, phys, flags, pat, image, 0u64),
             _ -> (PtStatus::Err { err: PtError::TableBudget })
         }
     }
     machine loop_l2(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         dst: u64,
         slot: u64,
         child: u64,
@@ -516,18 +516,18 @@ machine install_l3(
         flags: u64,
         pat: bool,
         image: @|img|::KernelImage,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES && i <= ENTRIES_PER_TABLE
+        requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES && slot_idx <= ENTRIES_PER_TABLE
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
     {
-        transition i < ENTRIES_PER_TABLE {
-            true -> step_l2(a, dst, slot, child, phys, flags, pat, image, i),
-            _ -> link_l2(a, dst, slot, child, flags)
+        transition slot_idx < ENTRIES_PER_TABLE {
+            true -> step_l2(addr_val, dst, slot, child, phys, flags, pat, image, slot_idx),
+            _ -> link_l2(addr_val, dst, slot, child, flags)
         }
         machine step_l2(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             dst: u64,
             slot: u64,
             child: u64,
@@ -535,19 +535,19 @@ machine install_l3(
             flags: u64,
             pat: bool,
             image: @|img|::KernelImage,
-            i: u64
+            slot_idx: u64
         ) -> PtStatus
-            requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            transition install_l2(a, child, i, phys +% (i * 2097152u64), flags, pat, image) {
+            transition install_l2(addr_val, child, slot_idx, phys +% (slot_idx * 2097152u64), flags, pat, image) {
                 PtStatus::Err { err } -> (PtStatus::Err { err: err }),
-                PtStatus::Ok -> loop_l2(a, dst, slot, child, phys, flags, pat, image, i + 1u64)
+                PtStatus::Ok -> loop_l2(addr_val, dst, slot, child, phys, flags, pat, image, slot_idx + 1u64)
             }
         }
         machine link_l2(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             dst: u64,
             slot: u64,
             child: u64,
@@ -556,26 +556,26 @@ machine install_l3(
             requires dst < MAX_TABLES && slot < ENTRIES_PER_TABLE && child < MAX_TABLES
             reaches none
         {
-            pt_set_entry(a, dst, slot, table_addr(child), parent_flags(flags) & bit_not(FLAG_HUGE_OR_PAT));
+            pt_set_entry(addr_val, dst, slot, table_addr(child), parent_flags(flags) & bit_not(FLAG_HUGE_OR_PAT));
             PtStatus::Ok
         }
     }
 }
 
 machine copy_l1(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     src: u64,
     image: @|img|::KernelImage
 ) -> TableOutcome
     requires src < MAX_TABLES
     reaches none
 {
-    transition arena_alloc(a) {
+    transition arena_alloc(addr_val) {
         TableOutcome::Err { err } -> (TableOutcome::Err { err: err }),
-        TableOutcome::Ok { table } -> run(a, src, table, image)
+        TableOutcome::Ok { table } -> run(addr_val, src, table, image)
     }
     machine run(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         src: u64,
         dst: u64,
         image: @|img|::KernelImage
@@ -584,77 +584,77 @@ machine copy_l1(
         reaches none
     {
         transition dst < MAX_TABLES {
-            true -> loop (a, src, dst, image, 0u64),
+            true -> loop (addr_val, src, dst, image, 0u64),
             _ -> (TableOutcome::Err { err: PtError::TableBudget })
         }
     }
     machine loop(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         src: u64,
         dst: u64,
         image: @|img|::KernelImage,
-        i: u64
+        slot_idx: u64
     ) -> TableOutcome
-        requires src < MAX_TABLES && dst < MAX_TABLES && i <= ENTRIES_PER_TABLE
+        requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx <= ENTRIES_PER_TABLE
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
     {
-        transition i < ENTRIES_PER_TABLE {
-            true -> step(a, src, dst, image, i),
+        transition slot_idx < ENTRIES_PER_TABLE {
+            true -> step(addr_val, src, dst, image, slot_idx),
             _ -> (TableOutcome::Ok { table: dst })
         }
         machine step(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64
+            slot_idx: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            let old: u64 = a.tables[src].entries[i];
+            let old: u64 = addr_val.tables[src].entries[slot_idx];
             let flags: u64 = old & FLAGS_MASK;
             let phys: u64 = old & ADDR_MASK;
             transition (flags & FLAG_PRESENT) != 0u64 {
-                true -> do_l1(a, src, dst, image, i, phys, flags),
-                _ -> loop (a, src, dst, image, i + 1u64)
+                true -> do_l1(addr_val, src, dst, image, slot_idx, phys, flags),
+                _ -> loop (addr_val, src, dst, image, slot_idx + 1u64)
             }
         }
         machine do_l1(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             phys: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            install_l1(a, dst, i, phys, flags, image);
-            loop (a, src, dst, image, i + 1u64)
+            install_l1(addr_val, dst, slot_idx, phys, flags, image);
+            loop (addr_val, src, dst, image, slot_idx + 1u64)
         }
     }
 }
 
 machine copy_l2(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     src: u64,
     image: @|img|::KernelImage
 ) -> TableOutcome
     requires src < MAX_TABLES
     reaches none
 {
-    transition arena_alloc(a) {
+    transition arena_alloc(addr_val) {
         TableOutcome::Err { err } -> (TableOutcome::Err { err: err }),
-        TableOutcome::Ok { table } -> run(a, src, table, image)
+        TableOutcome::Ok { table } -> run(addr_val, src, table, image)
     }
     machine run(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         src: u64,
         dst: u64,
         image: @|img|::KernelImage
@@ -663,152 +663,152 @@ machine copy_l2(
         reaches none
     {
         transition dst < MAX_TABLES {
-            true -> loop (a, src, dst, image, 0u64),
+            true -> loop (addr_val, src, dst, image, 0u64),
             _ -> (TableOutcome::Err { err: PtError::TableBudget })
         }
     }
     machine loop(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         src: u64,
         dst: u64,
         image: @|img|::KernelImage,
-        i: u64
+        slot_idx: u64
     ) -> TableOutcome
-        requires src < MAX_TABLES && dst < MAX_TABLES && i <= ENTRIES_PER_TABLE
+        requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx <= ENTRIES_PER_TABLE
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
     {
-        transition i < ENTRIES_PER_TABLE {
-            true -> step(a, src, dst, image, i),
+        transition slot_idx < ENTRIES_PER_TABLE {
+            true -> step(addr_val, src, dst, image, slot_idx),
             _ -> (TableOutcome::Ok { table: dst })
         }
         machine step(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64
+            slot_idx: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            let old: u64 = a.tables[src].entries[i];
+            let old: u64 = addr_val.tables[src].entries[slot_idx];
             let flags: u64 = old & FLAGS_MASK;
             let raw: u64 = old & ADDR_MASK;
             transition {
-                (flags & FLAG_PRESENT) == 0u64 -> loop (a, src, dst, image, i + 1u64),
-                (flags & FLAG_HUGE_OR_PAT) == 0u64 -> branch(a, src, dst, image, i, addr_to_table(raw), flags),
-                _ -> leaf(a, src, dst, image, i, raw, flags)
+                (flags & FLAG_PRESENT) == 0u64 -> loop (addr_val, src, dst, image, slot_idx + 1u64),
+                (flags & FLAG_HUGE_OR_PAT) == 0u64 -> branch(addr_val, src, dst, image, slot_idx, addr_to_table(raw), flags),
+                _ -> leaf(addr_val, src, dst, image, slot_idx, raw, flags)
             }
         }
         machine branch(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             child_src: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
             transition child_src < MAX_TABLES {
-                true -> rec(a, src, dst, image, i, child_src, flags),
+                true -> rec(addr_val, src, dst, image, slot_idx, child_src, flags),
                 _ -> (TableOutcome::Err { err: PtError::InvalidFrame })
             }
         }
         machine rec(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             child_src: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && child_src < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && child_src < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            transition copy_l1(a, child_src, image) {
+            transition copy_l1(addr_val, child_src, image) {
                 TableOutcome::Err { err } -> (TableOutcome::Err { err: err }),
-                TableOutcome::Ok { table } -> set_b(a, src, dst, image, i, table, flags)
+                TableOutcome::Ok { table } -> set_b(addr_val, src, dst, image, slot_idx, table, flags)
             }
         }
         machine set_b(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             child_dst: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
             transition child_dst < MAX_TABLES {
-                true -> write_b(a, src, dst, image, i, child_dst, flags),
+                true -> write_b(addr_val, src, dst, image, slot_idx, child_dst, flags),
                 _ -> (TableOutcome::Err { err: PtError::TableBudget })
             }
             machine write_b(
-                a: @mutable PageTableArena,
+                addr_val: @mutable PageTableArena,
                 src: u64,
                 dst: u64,
                 image: @|img|::KernelImage,
-                i: u64,
+                slot_idx: u64,
                 child_dst: u64,
                 flags: u64
             ) -> TableOutcome
-                requires src < MAX_TABLES && dst < MAX_TABLES && child_dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+                requires src < MAX_TABLES && dst < MAX_TABLES && child_dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
                 reaches none
-                terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+                terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
             {
-                pt_set_entry(a, dst, i, table_addr(child_dst), parent_flags(flags));
-                loop (a, src, dst, image, i + 1u64)
+                pt_set_entry(addr_val, dst, slot_idx, table_addr(child_dst), parent_flags(flags));
+                loop (addr_val, src, dst, image, slot_idx + 1u64)
             }
         }
         machine leaf(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             raw: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
             let phys: u64 = raw & bit_not(2097151u64);
             let pat: bool = (raw & FLAG_PAT_HUGE) != 0u64;
-            transition install_l2(a, dst, i, phys, flags, pat, image) {
+            transition install_l2(addr_val, dst, slot_idx, phys, flags, pat, image) {
                 PtStatus::Err { err } -> (TableOutcome::Err { err: err }),
-                PtStatus::Ok -> loop (a, src, dst, image, i + 1u64)
+                PtStatus::Ok -> loop (addr_val, src, dst, image, slot_idx + 1u64)
             }
         }
     }
 }
 
 machine copy_l3(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     src: u64,
     image: @|img|::KernelImage
 ) -> TableOutcome
     requires src < MAX_TABLES
     reaches none
 {
-    transition arena_alloc(a) {
+    transition arena_alloc(addr_val) {
         TableOutcome::Err { err } -> (TableOutcome::Err { err: err }),
-        TableOutcome::Ok { table } -> run(a, src, table, image)
+        TableOutcome::Ok { table } -> run(addr_val, src, table, image)
     }
     machine run(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         src: u64,
         dst: u64,
         image: @|img|::KernelImage
@@ -817,152 +817,152 @@ machine copy_l3(
         reaches none
     {
         transition dst < MAX_TABLES {
-            true -> loop (a, src, dst, image, 0u64),
+            true -> loop (addr_val, src, dst, image, 0u64),
             _ -> (TableOutcome::Err { err: PtError::TableBudget })
         }
     }
     machine loop(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         src: u64,
         dst: u64,
         image: @|img|::KernelImage,
-        i: u64
+        slot_idx: u64
     ) -> TableOutcome
-        requires src < MAX_TABLES && dst < MAX_TABLES && i <= ENTRIES_PER_TABLE
+        requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx <= ENTRIES_PER_TABLE
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
     {
-        transition i < ENTRIES_PER_TABLE {
-            true -> step(a, src, dst, image, i),
+        transition slot_idx < ENTRIES_PER_TABLE {
+            true -> step(addr_val, src, dst, image, slot_idx),
             _ -> (TableOutcome::Ok { table: dst })
         }
         machine step(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64
+            slot_idx: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            let old: u64 = a.tables[src].entries[i];
+            let old: u64 = addr_val.tables[src].entries[slot_idx];
             let flags: u64 = old & FLAGS_MASK;
             let raw: u64 = old & ADDR_MASK;
             transition {
-                (flags & FLAG_PRESENT) == 0u64 -> loop (a, src, dst, image, i + 1u64),
-                (flags & FLAG_HUGE_OR_PAT) == 0u64 -> branch(a, src, dst, image, i, addr_to_table(raw), flags),
-                _ -> leaf(a, src, dst, image, i, raw, flags)
+                (flags & FLAG_PRESENT) == 0u64 -> loop (addr_val, src, dst, image, slot_idx + 1u64),
+                (flags & FLAG_HUGE_OR_PAT) == 0u64 -> branch(addr_val, src, dst, image, slot_idx, addr_to_table(raw), flags),
+                _ -> leaf(addr_val, src, dst, image, slot_idx, raw, flags)
             }
         }
         machine branch(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             child_src: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
             transition child_src < MAX_TABLES {
-                true -> rec(a, src, dst, image, i, child_src, flags),
+                true -> rec(addr_val, src, dst, image, slot_idx, child_src, flags),
                 _ -> (TableOutcome::Err { err: PtError::InvalidFrame })
             }
         }
         machine rec(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             child_src: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && child_src < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && child_src < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            transition copy_l2(a, child_src, image) {
+            transition copy_l2(addr_val, child_src, image) {
                 TableOutcome::Err { err } -> (TableOutcome::Err { err: err }),
-                TableOutcome::Ok { table } -> set_b(a, src, dst, image, i, table, flags)
+                TableOutcome::Ok { table } -> set_b(addr_val, src, dst, image, slot_idx, table, flags)
             }
         }
         machine set_b(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             child_dst: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
             transition child_dst < MAX_TABLES {
-                true -> write_b(a, src, dst, image, i, child_dst, flags),
+                true -> write_b(addr_val, src, dst, image, slot_idx, child_dst, flags),
                 _ -> (TableOutcome::Err { err: PtError::TableBudget })
             }
             machine write_b(
-                a: @mutable PageTableArena,
+                addr_val: @mutable PageTableArena,
                 src: u64,
                 dst: u64,
                 image: @|img|::KernelImage,
-                i: u64,
+                slot_idx: u64,
                 child_dst: u64,
                 flags: u64
             ) -> TableOutcome
-                requires src < MAX_TABLES && dst < MAX_TABLES && child_dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+                requires src < MAX_TABLES && dst < MAX_TABLES && child_dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
                 reaches none
-                terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+                terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
             {
-                pt_set_entry(a, dst, i, table_addr(child_dst), parent_flags(flags));
-                loop (a, src, dst, image, i + 1u64)
+                pt_set_entry(addr_val, dst, slot_idx, table_addr(child_dst), parent_flags(flags));
+                loop (addr_val, src, dst, image, slot_idx + 1u64)
             }
         }
         machine leaf(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             raw: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
             let phys: u64 = raw & bit_not(0x3FFF_FFFFu64);
             let pat: bool = (raw & FLAG_PAT_HUGE) != 0u64;
-            transition install_l3(a, dst, i, phys, flags, pat, image) {
+            transition install_l3(addr_val, dst, slot_idx, phys, flags, pat, image) {
                 PtStatus::Err { err } -> (TableOutcome::Err { err: err }),
-                PtStatus::Ok -> loop (a, src, dst, image, i + 1u64)
+                PtStatus::Ok -> loop (addr_val, src, dst, image, slot_idx + 1u64)
             }
         }
     }
 }
 
 machine copy_l4(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     src: u64,
     image: @|img|::KernelImage
 ) -> TableOutcome
     requires src < MAX_TABLES
     reaches none
 {
-    transition arena_alloc(a) {
+    transition arena_alloc(addr_val) {
         TableOutcome::Err { err } -> (TableOutcome::Err { err: err }),
-        TableOutcome::Ok { table } -> run(a, src, table, image)
+        TableOutcome::Ok { table } -> run(addr_val, src, table, image)
     }
     machine run(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         src: u64,
         dst: u64,
         image: @|img|::KernelImage
@@ -971,119 +971,119 @@ machine copy_l4(
         reaches none
     {
         transition dst < MAX_TABLES {
-            true -> loop (a, src, dst, image, 0u64),
+            true -> loop (addr_val, src, dst, image, 0u64),
             _ -> (TableOutcome::Err { err: PtError::TableBudget })
         }
     }
     machine loop(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         src: u64,
         dst: u64,
         image: @|img|::KernelImage,
-        i: u64
+        slot_idx: u64
     ) -> TableOutcome
-        requires src < MAX_TABLES && dst < MAX_TABLES && i <= ENTRIES_PER_TABLE
+        requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx <= ENTRIES_PER_TABLE
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
     {
-        transition i < ENTRIES_PER_TABLE {
-            true -> step(a, src, dst, image, i),
+        transition slot_idx < ENTRIES_PER_TABLE {
+            true -> step(addr_val, src, dst, image, slot_idx),
             _ -> (TableOutcome::Ok { table: dst })
         }
         machine step(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64
+            slot_idx: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            let old: u64 = a.tables[src].entries[i];
+            let old: u64 = addr_val.tables[src].entries[slot_idx];
             let flags: u64 = old & FLAGS_MASK;
             let raw: u64 = old & ADDR_MASK;
             transition (flags & FLAG_PRESENT) != 0u64 {
-                true -> branch(a, src, dst, image, i, addr_to_table(raw), flags),
-                _ -> loop (a, src, dst, image, i + 1u64)
+                true -> branch(addr_val, src, dst, image, slot_idx, addr_to_table(raw), flags),
+                _ -> loop (addr_val, src, dst, image, slot_idx + 1u64)
             }
         }
         machine branch(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             child_src: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
             transition child_src < MAX_TABLES {
-                true -> rec(a, src, dst, image, i, child_src, flags),
+                true -> rec(addr_val, src, dst, image, slot_idx, child_src, flags),
                 _ -> (TableOutcome::Err { err: PtError::InvalidFrame })
             }
         }
         machine rec(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             child_src: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && child_src < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && child_src < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
-            transition copy_l3(a, child_src, image) {
+            transition copy_l3(addr_val, child_src, image) {
                 TableOutcome::Err { err } -> (TableOutcome::Err { err: err }),
-                TableOutcome::Ok { table } -> set_b(a, src, dst, image, i, table, flags)
+                TableOutcome::Ok { table } -> set_b(addr_val, src, dst, image, slot_idx, table, flags)
             }
         }
         machine set_b(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             src: u64,
             dst: u64,
             image: @|img|::KernelImage,
-            i: u64,
+            slot_idx: u64,
             child_dst: u64,
             flags: u64
         ) -> TableOutcome
-            requires src < MAX_TABLES && dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+            requires src < MAX_TABLES && dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
         {
             transition child_dst < MAX_TABLES {
-                true -> write_b(a, src, dst, image, i, child_dst, flags),
+                true -> write_b(addr_val, src, dst, image, slot_idx, child_dst, flags),
                 _ -> (TableOutcome::Err { err: PtError::TableBudget })
             }
             machine write_b(
-                a: @mutable PageTableArena,
+                addr_val: @mutable PageTableArena,
                 src: u64,
                 dst: u64,
                 image: @|img|::KernelImage,
-                i: u64,
+                slot_idx: u64,
                 child_dst: u64,
                 flags: u64
             ) -> TableOutcome
-                requires src < MAX_TABLES && dst < MAX_TABLES && child_dst < MAX_TABLES && i < ENTRIES_PER_TABLE
+                requires src < MAX_TABLES && dst < MAX_TABLES && child_dst < MAX_TABLES && slot_idx < ENTRIES_PER_TABLE
                 reaches none
-                terminates by i -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
+                terminates by slot_idx -> |nat|::Nat::IncreasingTo(ENTRIES_PER_TABLE)
             {
-                pt_set_entry(a, dst, i, table_addr(child_dst), parent_flags(flags));
-                loop (a, src, dst, image, i + 1u64)
+                pt_set_entry(addr_val, dst, slot_idx, table_addr(child_dst), parent_flags(flags));
+                loop (addr_val, src, dst, image, slot_idx + 1u64)
             }
         }
     }
 }
 
 public machine pt_inherited_copy(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     src_tbl: u64,
     level: u64,
     image: @|img|::KernelImage
@@ -1092,10 +1092,10 @@ public machine pt_inherited_copy(
     reaches none
 {
     transition {
-        level == 1u64 -> copy_l1(a, src_tbl, image),
-        level == 2u64 -> copy_l2(a, src_tbl, image),
-        level == 3u64 -> copy_l3(a, src_tbl, image),
-        _ -> copy_l4(a, src_tbl, image)
+        level == 1u64 -> copy_l1(addr_val, src_tbl, image),
+        level == 2u64 -> copy_l2(addr_val, src_tbl, image),
+        level == 3u64 -> copy_l3(addr_val, src_tbl, image),
+        _ -> copy_l4(addr_val, src_tbl, image)
     }
 }
 
@@ -1106,7 +1106,7 @@ public machine pt_inherited_copy(
 // Mark every identity-mapped 4-KiB leaf of `image` GLOBAL in `pml4` while
 // leaving firmware aliases per-root (`shared.rs::share_image`).
 public machine pt_share_image(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     pml4: u64,
     image: @|img|::KernelImage
 ) -> PtStatus
@@ -1116,73 +1116,73 @@ public machine pt_share_image(
     let pages: u64 = image.range.bytes >> 12u64;
     transition pages > 65536u64 {
         true -> (PtStatus::Err { err: PtError::MapFailed }),
-        _ -> loop (a, pml4, image.range.base, pages, 0u64)
+        _ -> loop (addr_val, pml4, image.range.base, pages, 0u64)
     }
     machine loop(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         base: u64,
         pages: u64,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && pages <= 65536u64 && i <= pages
+        requires pml4 < MAX_TABLES && pages <= 65536u64 && slot_idx <= pages
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(pages)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(pages)
     {
-        transition i < pages {
-            true -> mark_one(a, pml4, base +% (i * PAGE_SIZE), base, pages, i),
+        transition slot_idx < pages {
+            true -> mark_one(addr_val, pml4, base +% (slot_idx * PAGE_SIZE), base, pages, slot_idx),
             _ -> (PtStatus::Ok)
         }
     }
     machine mark_one(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         vaddr: u64,
         base: u64,
         pages: u64,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && pages <= 65536u64 && i < pages
+        requires pml4 < MAX_TABLES && pages <= 65536u64 && slot_idx < pages
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(pages)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(pages)
     {
-        transition find_4k_leaf(a, pml4, 4u64, vaddr) {
+        transition find_4k_leaf(addr_val, pml4, 4u64, vaddr) {
             LeafLocOutcome::None -> (PtStatus::Err { err: PtError::MapFailed }),
-            LeafLocOutcome::Found { table, slot } -> set_global(a, pml4, table, slot, base, pages, i)
+            LeafLocOutcome::Found { table, slot } -> set_global(addr_val, pml4, table, slot, base, pages, slot_idx)
         }
     }
     machine set_global(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         tbl: u64,
         slot: u64,
         base: u64,
         pages: u64,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && pages <= 65536u64 && i < pages
+        requires pml4 < MAX_TABLES && pages <= 65536u64 && slot_idx < pages
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(pages)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(pages)
     {
         transition {
-            tbl < MAX_TABLES && slot < ENTRIES_PER_TABLE -> do_g(a, pml4, tbl, slot, base, pages, i),
+            tbl < MAX_TABLES && slot < ENTRIES_PER_TABLE -> do_g(addr_val, pml4, tbl, slot, base, pages, slot_idx),
             _ -> (PtStatus::Err { err: PtError::MapFailed })
         }
         machine do_g(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             pml4: u64,
             tbl: u64,
             slot: u64,
             base: u64,
             pages: u64,
-            i: u64
+            slot_idx: u64
         ) -> PtStatus
-            requires pml4 < MAX_TABLES && tbl < MAX_TABLES && slot < ENTRIES_PER_TABLE && pages <= 65536u64 && i < pages
+            requires pml4 < MAX_TABLES && tbl < MAX_TABLES && slot < ENTRIES_PER_TABLE && pages <= 65536u64 && slot_idx < pages
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(pages)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(pages)
         {
-            a.tables[tbl].entries[slot] = a.tables[tbl].entries[slot] | FLAG_GLOBAL;
-            loop (a, pml4, base, pages, i + 1u64)
+            addr_val.tables[tbl].entries[slot] = addr_val.tables[tbl].entries[slot] | FLAG_GLOBAL;
+            loop (addr_val, pml4, base, pages, slot_idx + 1u64)
         }
     }
 }
@@ -1193,7 +1193,7 @@ data LeafLocOutcome [copy] {
 }
 
 machine find_4k_leaf(
-    a: @PageTableArena,
+    addr_val: @PageTableArena,
     table_index: u64,
     level: u64,
     vaddr: u64
@@ -1203,16 +1203,16 @@ machine find_4k_leaf(
     terminates by level
 {
     let entry_index: u64 = level_index(vaddr, level);
-    let entry: u64 = a.tables[table_index].entries[entry_index];
+    let entry: u64 = addr_val.tables[table_index].entries[entry_index];
     let flags: u64 = entry & FLAGS_MASK;
     transition {
         (flags & FLAG_PRESENT) == 0u64 -> (LeafLocOutcome::None),
         level == 1u64 -> (LeafLocOutcome::Found { table: table_index, slot: entry_index }),
         (flags & FLAG_HUGE_OR_PAT) != 0u64 -> (LeafLocOutcome::None),
-        _ -> descend(a, addr_to_table(entry), level - 1u64, vaddr)
+        _ -> descend(addr_val, addr_to_table(entry), level - 1u64, vaddr)
     }
     machine descend(
-        a: @PageTableArena,
+        addr_val: @PageTableArena,
         child: u64,
         next_level: u64,
         vaddr: u64
@@ -1222,7 +1222,7 @@ machine find_4k_leaf(
         terminates by next_level
     {
         transition child < MAX_TABLES {
-            true -> find_4k_leaf(a, child, next_level, vaddr),
+            true -> find_4k_leaf(addr_val, child, next_level, vaddr),
             _ -> (LeafLocOutcome::None)
         }
     }
@@ -1234,7 +1234,7 @@ machine find_4k_leaf(
 
 // Ensure 4-level intermediate tables exist for `vaddr` and install one 4-KiB leaf.
 public machine pt_map_4k(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     pml4: u64,
     vaddr: u64,
     phys: u64,
@@ -1243,9 +1243,9 @@ public machine pt_map_4k(
     requires pml4 < MAX_TABLES
     reaches none
 {
-    step_down(a, pml4, 4u64, vaddr, phys, flags)
+    step_down(addr_val, pml4, 4u64, vaddr, phys, flags)
     machine step_down(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         table_index: u64,
         level: u64,
         vaddr: u64,
@@ -1257,18 +1257,18 @@ public machine pt_map_4k(
         terminates by level
     {
         let entry_index: u64 = level_index(vaddr, level);
-        let entry: u64 = a.tables[table_index].entries[entry_index];
+        let entry: u64 = addr_val.tables[table_index].entries[entry_index];
         let entry_flags: u64 = entry & FLAGS_MASK;
         transition {
             level == 1u64 && (entry_flags & FLAG_PRESENT) != 0u64 -> (PtStatus::Err { err: PtError::OccupiedVirtualRange }),
-            level == 1u64 -> write_leaf(a, table_index, entry_index, phys, flags),
-            (entry_flags & FLAG_PRESENT) == 0u64 -> alloc_child(a, table_index, entry_index, level, vaddr, phys, flags),
+            level == 1u64 -> write_leaf(addr_val, table_index, entry_index, phys, flags),
+            (entry_flags & FLAG_PRESENT) == 0u64 -> alloc_child(addr_val, table_index, entry_index, level, vaddr, phys, flags),
             (entry_flags & FLAG_HUGE_OR_PAT) != 0u64 -> (PtStatus::Err { err: PtError::OccupiedVirtualRange }),
-            _ -> go_child(a, addr_to_table(entry), level - 1u64, vaddr, phys, flags)
+            _ -> go_child(addr_val, addr_to_table(entry), level - 1u64, vaddr, phys, flags)
         }
     }
     machine write_leaf(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         table_index: u64,
         entry_index: u64,
         phys: u64,
@@ -1277,11 +1277,11 @@ public machine pt_map_4k(
         requires table_index < MAX_TABLES && entry_index < ENTRIES_PER_TABLE
         reaches none
     {
-        pt_set_entry(a, table_index, entry_index, phys, flags);
+        pt_set_entry(addr_val, table_index, entry_index, phys, flags);
         PtStatus::Ok
     }
     machine alloc_child(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         table_index: u64,
         entry_index: u64,
         level: u64,
@@ -1292,13 +1292,13 @@ public machine pt_map_4k(
         requires table_index < MAX_TABLES && entry_index < ENTRIES_PER_TABLE && level >= 2u64 && level <= 4u64
         reaches none
     {
-        transition arena_alloc(a) {
+        transition arena_alloc(addr_val) {
             TableOutcome::Err { err } -> (PtStatus::Err { err: err }),
-            TableOutcome::Ok { table } -> link_and_go(a, table_index, entry_index, table, level, vaddr, phys, flags)
+            TableOutcome::Ok { table } -> link_and_go(addr_val, table_index, entry_index, table, level, vaddr, phys, flags)
         }
     }
     machine link_and_go(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         table_index: u64,
         entry_index: u64,
         child: u64,
@@ -1311,11 +1311,11 @@ public machine pt_map_4k(
         reaches none
     {
         transition child < MAX_TABLES {
-            true -> do_link(a, table_index, entry_index, child, level, vaddr, phys, flags),
+            true -> do_link(addr_val, table_index, entry_index, child, level, vaddr, phys, flags),
             _ -> (PtStatus::Err { err: PtError::TableBudget })
         }
         machine do_link(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             table_index: u64,
             entry_index: u64,
             child: u64,
@@ -1327,12 +1327,12 @@ public machine pt_map_4k(
             requires table_index < MAX_TABLES && entry_index < ENTRIES_PER_TABLE && child < MAX_TABLES && level >= 2u64 && level <= 4u64
             reaches none
         {
-            pt_set_entry(a, table_index, entry_index, table_addr(child), FLAG_PRESENT | FLAG_WRITABLE | FLAG_USER);
-            step_down(a, child, level - 1u64, vaddr, phys, flags)
+            pt_set_entry(addr_val, table_index, entry_index, table_addr(child), FLAG_PRESENT | FLAG_WRITABLE | FLAG_USER);
+            step_down(addr_val, child, level - 1u64, vaddr, phys, flags)
         }
     }
     machine go_child(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         child: u64,
         next_level: u64,
         vaddr: u64,
@@ -1343,7 +1343,7 @@ public machine pt_map_4k(
         reaches none
     {
         transition child < MAX_TABLES {
-            true -> step_down(a, child, next_level, vaddr, phys, flags),
+            true -> step_down(addr_val, child, next_level, vaddr, phys, flags),
             _ -> (PtStatus::Err { err: PtError::MapFailed })
         }
     }
@@ -1352,7 +1352,7 @@ public machine pt_map_4k(
 // Install a 2-MiB huge leaf at `vaddr` (allocating PDPT/PD if needed), used to
 // test huge-leaf collision refusal in `user/memory/regions_test.rs`.
 public machine pt_map_2m(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     pml4: u64,
     vaddr: u64,
     phys: u64,
@@ -1361,9 +1361,9 @@ public machine pt_map_2m(
     requires pml4 < MAX_TABLES
     reaches none
 {
-    step_down(a, pml4, 4u64, vaddr, phys, flags)
+    step_down(addr_val, pml4, 4u64, vaddr, phys, flags)
     machine step_down(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         tbl: u64,
         level: u64,
         vaddr: u64,
@@ -1375,18 +1375,18 @@ public machine pt_map_2m(
         terminates by level
     {
         let idx: u64 = level_index(vaddr, level);
-        let entry: u64 = a.tables[tbl].entries[idx];
+        let entry: u64 = addr_val.tables[tbl].entries[idx];
         let ef: u64 = entry & FLAGS_MASK;
         transition {
             level == 2u64 && (ef & FLAG_PRESENT) != 0u64 -> (PtStatus::Err { err: PtError::OccupiedVirtualRange }),
-            level == 2u64 -> write_2m(a, tbl, idx, phys, flags),
-            (ef & FLAG_PRESENT) == 0u64 -> alloc_c(a, tbl, idx, level, vaddr, phys, flags),
+            level == 2u64 -> write_2m(addr_val, tbl, idx, phys, flags),
+            (ef & FLAG_PRESENT) == 0u64 -> alloc_c(addr_val, tbl, idx, level, vaddr, phys, flags),
             (ef & FLAG_HUGE_OR_PAT) != 0u64 -> (PtStatus::Err { err: PtError::OccupiedVirtualRange }),
-            _ -> go_c(a, addr_to_table(entry), level - 1u64, vaddr, phys, flags)
+            _ -> go_c(addr_val, addr_to_table(entry), level - 1u64, vaddr, phys, flags)
         }
     }
     machine write_2m(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         tbl: u64,
         idx: u64,
         phys: u64,
@@ -1395,11 +1395,11 @@ public machine pt_map_2m(
         requires tbl < MAX_TABLES && idx < ENTRIES_PER_TABLE
         reaches none
     {
-        pt_set_entry(a, tbl, idx, phys, flags | FLAG_HUGE_OR_PAT);
+        pt_set_entry(addr_val, tbl, idx, phys, flags | FLAG_HUGE_OR_PAT);
         PtStatus::Ok
     }
     machine alloc_c(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         tbl: u64,
         idx: u64,
         level: u64,
@@ -1410,13 +1410,13 @@ public machine pt_map_2m(
         requires tbl < MAX_TABLES && idx < ENTRIES_PER_TABLE && level >= 3u64 && level <= 4u64
         reaches none
     {
-        transition arena_alloc(a) {
+        transition arena_alloc(addr_val) {
             TableOutcome::Err { err } -> (PtStatus::Err { err: err }),
-            TableOutcome::Ok { table } -> link_c(a, tbl, idx, table, level, vaddr, phys, flags)
+            TableOutcome::Ok { table } -> link_c(addr_val, tbl, idx, table, level, vaddr, phys, flags)
         }
     }
     machine link_c(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         tbl: u64,
         idx: u64,
         child: u64,
@@ -1429,11 +1429,11 @@ public machine pt_map_2m(
         reaches none
     {
         transition child < MAX_TABLES {
-            true -> do_lc(a, tbl, idx, child, level, vaddr, phys, flags),
+            true -> do_lc(addr_val, tbl, idx, child, level, vaddr, phys, flags),
             _ -> (PtStatus::Err { err: PtError::TableBudget })
         }
         machine do_lc(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             tbl: u64,
             idx: u64,
             child: u64,
@@ -1445,12 +1445,12 @@ public machine pt_map_2m(
             requires tbl < MAX_TABLES && idx < ENTRIES_PER_TABLE && child < MAX_TABLES && level >= 3u64 && level <= 4u64
             reaches none
         {
-            pt_set_entry(a, tbl, idx, table_addr(child), FLAG_PRESENT | FLAG_WRITABLE | FLAG_USER);
-            step_down(a, child, level - 1u64, vaddr, phys, flags)
+            pt_set_entry(addr_val, tbl, idx, table_addr(child), FLAG_PRESENT | FLAG_WRITABLE | FLAG_USER);
+            step_down(addr_val, child, level - 1u64, vaddr, phys, flags)
         }
     }
     machine go_c(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         child: u64,
         next_level: u64,
         vaddr: u64,
@@ -1461,7 +1461,7 @@ public machine pt_map_2m(
         reaches none
     {
         transition child < MAX_TABLES {
-            true -> step_down(a, child, next_level, vaddr, phys, flags),
+            true -> step_down(addr_val, child, next_level, vaddr, phys, flags),
             _ -> (PtStatus::Err { err: PtError::MapFailed })
         }
     }
@@ -1471,7 +1471,7 @@ public machine pt_map_2m(
 // Phase 1 validates every frame and verifies every target 4-KiB slot is vacant
 // (and never mistakes a huge leaf for a child table); Phase 2 commits atomically.
 public machine pt_install_reserved(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     pml4: u64,
     base: u64,
     physical: @[u64],
@@ -1483,7 +1483,7 @@ public machine pt_install_reserved(
     transition {
         physical.length == 0u64 || physical.length > 512u64 || (base & (PAGE_SIZE - 1u64)) != 0u64 -> (PtStatus::Err { err: PtError::InvalidFrame }),
         any_bad_frame(physical, 0u64) -> (PtStatus::Err { err: PtError::InvalidFrame }),
-        _ -> check_vacant(a, pml4, base, physical, writable, 0u64)
+        _ -> check_vacant(addr_val, pml4, base, physical, writable, 0u64)
     }
     machine any_bad_frame(
         physical_frames: @[u64],
@@ -1513,74 +1513,74 @@ public machine pt_install_reserved(
         }
     }
     machine check_vacant(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         base: u64,
         phys: @[u64],
         writable: bool,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && phys.length <= 512u64 && i <= phys.length
+        requires pml4 < MAX_TABLES && phys.length <= 512u64 && slot_idx <= phys.length
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(phys.length)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(phys.length)
     {
-        transition i < phys.length {
-            true -> probe_one(a, pml4, base, phys, writable, i),
-            _ -> write_all(a, pml4, base, phys, writable, 0u64)
+        transition slot_idx < phys.length {
+            true -> probe_one(addr_val, pml4, base, phys, writable, slot_idx),
+            _ -> write_all(addr_val, pml4, base, phys, writable, 0u64)
         }
     }
     machine probe_one(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         base: u64,
         phys: @[u64],
         writable: bool,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && phys.length <= 512u64 && i < phys.length
+        requires pml4 < MAX_TABLES && phys.length <= 512u64 && slot_idx < phys.length
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(phys.length)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(phys.length)
     {
-        let va: u64 = base +% (i * PAGE_SIZE);
-        transition pt_translate(a, pml4, 4u64, va) {
+        let va: u64 = base +% (slot_idx * PAGE_SIZE);
+        transition pt_translate(addr_val, pml4, 4u64, va) {
             TranslateOutcome::Mapped { address, flags, level } -> (PtStatus::Err { err: PtError::OccupiedVirtualRange }),
-            TranslateOutcome::Unmapped -> check_vacant(a, pml4, base, phys, writable, i + 1u64)
+            TranslateOutcome::Unmapped -> check_vacant(addr_val, pml4, base, phys, writable, slot_idx + 1u64)
         }
     }
     machine write_all(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         base: u64,
         phys: @[u64],
         writable: bool,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && phys.length <= 512u64 && i <= phys.length
+        requires pml4 < MAX_TABLES && phys.length <= 512u64 && slot_idx <= phys.length
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(phys.length)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(phys.length)
     {
-        transition i < phys.length {
-            true -> put_one(a, pml4, base, phys, writable, i),
+        transition slot_idx < phys.length {
+            true -> put_one(addr_val, pml4, base, phys, writable, slot_idx),
             _ -> (PtStatus::Ok)
         }
     }
     machine put_one(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         base: u64,
         phys: @[u64],
         writable: bool,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && phys.length <= 512u64 && i < phys.length
+        requires pml4 < MAX_TABLES && phys.length <= 512u64 && slot_idx < phys.length
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(phys.length)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(phys.length)
     {
-        let va: u64 = base +% (i * PAGE_SIZE);
+        let va: u64 = base +% (slot_idx * PAGE_SIZE);
         let flags: u64 = leaf_flags(writable);
-        transition pt_map_4k(a, pml4, va, phys[i], flags) {
+        transition pt_map_4k(addr_val, pml4, va, phys[slot_idx], flags) {
             PtStatus::Err { err } -> (PtStatus::Err { err: err }),
-            PtStatus::Ok -> write_all(a, pml4, base, phys, writable, i + 1u64)
+            PtStatus::Ok -> write_all(addr_val, pml4, base, phys, writable, slot_idx + 1u64)
         }
     }
     machine leaf_flags(
@@ -1598,7 +1598,7 @@ public machine pt_install_reserved(
 // Seal (`seal == true`) or unmap (`seal == false`) every 4-KiB leaf in
 // `[base, base + pages * PAGE)` (`user/memory/regions.rs::edit`).
 public machine pt_edit_reserved(
-    a: @mutable PageTableArena,
+    addr_val: @mutable PageTableArena,
     pml4: u64,
     base: u64,
     pages: u64,
@@ -1609,77 +1609,77 @@ public machine pt_edit_reserved(
 {
     transition pages == 0u64 || pages > 512u64 || (base & (PAGE_SIZE - 1u64)) != 0u64 {
         true -> (PtStatus::Err { err: PtError::InvalidFrame }),
-        _ -> loop (a, pml4, base, pages, seal, 0u64)
+        _ -> loop (addr_val, pml4, base, pages, seal, 0u64)
     }
     machine loop(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         base: u64,
         pages: u64,
         seal: bool,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && pages <= 512u64 && i <= pages
+        requires pml4 < MAX_TABLES && pages <= 512u64 && slot_idx <= pages
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(pages)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(pages)
     {
-        transition i < pages {
-            true -> step(a, pml4, base, pages, seal, i),
+        transition slot_idx < pages {
+            true -> step(addr_val, pml4, base, pages, seal, slot_idx),
             _ -> (PtStatus::Ok)
         }
     }
     machine step(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         base: u64,
         pages: u64,
         seal: bool,
-        i: u64
+        slot_idx: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && pages <= 512u64 && i < pages
+        requires pml4 < MAX_TABLES && pages <= 512u64 && slot_idx < pages
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(pages)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(pages)
     {
-        let va: u64 = base +% (i * PAGE_SIZE);
-        transition find_4k_leaf(a, pml4, 4u64, va) {
+        let va: u64 = base +% (slot_idx * PAGE_SIZE);
+        transition find_4k_leaf(addr_val, pml4, 4u64, va) {
             LeafLocOutcome::None -> (PtStatus::Err { err: PtError::MapFailed }),
-            LeafLocOutcome::Found { table, slot } -> apply(a, pml4, base, pages, seal, i, table, slot)
+            LeafLocOutcome::Found { table, slot } -> apply(addr_val, pml4, base, pages, seal, slot_idx, table, slot)
         }
     }
     machine apply(
-        a: @mutable PageTableArena,
+        addr_val: @mutable PageTableArena,
         pml4: u64,
         base: u64,
         pages: u64,
         seal: bool,
-        i: u64,
+        slot_idx: u64,
         tbl: u64,
         slot: u64
     ) -> PtStatus
-        requires pml4 < MAX_TABLES && pages <= 512u64 && i < pages
+        requires pml4 < MAX_TABLES && pages <= 512u64 && slot_idx < pages
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(pages)
+        terminates by slot_idx -> |nat|::Nat::IncreasingTo(pages)
     {
         transition {
-            tbl < MAX_TABLES && slot < ENTRIES_PER_TABLE -> do_edit(a, pml4, base, pages, seal, i, tbl, slot),
+            tbl < MAX_TABLES && slot < ENTRIES_PER_TABLE -> do_edit(addr_val, pml4, base, pages, seal, slot_idx, tbl, slot),
             _ -> (PtStatus::Err { err: PtError::MapFailed })
         }
         machine do_edit(
-            a: @mutable PageTableArena,
+            addr_val: @mutable PageTableArena,
             pml4: u64,
             base: u64,
             pages: u64,
             seal: bool,
-            i: u64,
+            slot_idx: u64,
             tbl: u64,
             slot: u64
         ) -> PtStatus
-            requires pml4 < MAX_TABLES && tbl < MAX_TABLES && slot < ENTRIES_PER_TABLE && pages <= 512u64 && i < pages
+            requires pml4 < MAX_TABLES && tbl < MAX_TABLES && slot < ENTRIES_PER_TABLE && pages <= 512u64 && slot_idx < pages
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(pages)
+            terminates by slot_idx -> |nat|::Nat::IncreasingTo(pages)
         {
-            a.tables[tbl].entries[slot] = next_val(a.tables[tbl].entries[slot], seal);
-            loop (a, pml4, base, pages, seal, i + 1u64)
+            addr_val.tables[tbl].entries[slot] = next_val(addr_val.tables[tbl].entries[slot], seal);
+            loop (addr_val, pml4, base, pages, seal, slot_idx + 1u64)
         }
         machine next_val(
             cur: u64,
