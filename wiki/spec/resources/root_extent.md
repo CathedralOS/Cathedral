@@ -1,85 +1,68 @@
-# Initial root extent
+# Initial boot memory roots
 
-## Scope
+The [UEFI handoff](../boot/uefi_entry_handoff.md) transfers two linear resources
+to the kernel. Both refer to mappings already present in the active virtual
+address space. The firmware adapter relies on the selected x86-64 platform's
+identity mapping during handoff. Neither root installs page tables.
 
-This contract defines the authority established by the boot path after a
-successful [UEFI boot-services ownership
-transition](../boot/uefi_boot_services.md): the image and initial-storage roots
-handed to kernel memory initialization. It defines only those initial grants,
-not the full physical-memory or allocator contract. Omega owns the generic rules
-for [authority establishment](https://github.com/CathedralOS/Omega/blob/main/wiki/spec/resources/authority.md)
-and [extents](https://github.com/CathedralOS/Omega/blob/main/wiki/spec/resources/extents.md);
-this page narrows how boot uses those facilities without redefining Omega
-qualification semantics.
+| Root | Omega carrier | Rights and limits |
+| --- | --- | --- |
+| Installed kernel image | `BackedRange<Access::ReadOnly>` | Backed, occupied image prefix. No vacant witness. The private stack and context suffix stays with the loader. |
+| Initial storage | `AcquiredRegion<ActiveVirtual, Access::ReadWrite, UnknownFill, Ticket>` | Backed, vacant conventional RAM. The initial bytes are unspecified. Each value needs initialization before use. |
 
-## Carrier and qualification
+## Establishment
 
-The runtime carrier is one linear `Extent` holding a base address and a `u64`
-byte length. Those fields are only geometry; constructing, copying, or
-rebuilding equal fields grants no authority or qualification.
+1. [Build](../../../source/kernel/boot/uefi/build.omg) selects the firmware
+   table mapping, firmware evidence provider, image mapping and storage
+   acquisition. The hosted fixture belongs to a separate product.
+2. [Discovery](../../../source/kernel/boot/uefi/firmware/loaded_image/report.omg)
+   takes the active session and Boot Services table. A successful
+   `HandleProtocol` lookup supplies one linear permit for the exact table
+   address. The firmware profile and field policy allow stable reads.
+   The report binds the handle, image coordinates and compiler-owned
+   retained suffix. Its domain disallows writes.
+3. [Audit](../../../source/kernel/boot/uefi/firmware/memory_map/audit.omg)
+   walks the map at its reported stride, chooses eligible conventional RAM
+   and checks all descriptors against the selection. It checks the whole
+   installed image for overlap before removing the retained suffix.
+   A stale map key discards the old choice and requires a fresh audit.
+4. [Admission](../../../source/kernel/boot/uefi/firmware/post_exit/admission.omg)
+   requires the exited session and consumes the finalized snapshot. It
+   checks the image handle and map buffer identity, repeats the audit on
+   the final bytes and seals the four resulting coordinates. The firmware
+   adapter must keep the buffer intact from acquisition through admission.
+5. [Root issuance](../../../source/kernel/boot/policy/geometry/roots.omg)
+   consumes this evidence. The two erased permits are indexed by the exact
+   base and byte length and have distinct domains. Each selected provider
+   consumes its own permit. Geometry alone cannot establish either domain.
+   Failed exit, rejected evidence or failed mapping cannot yield a pair.
 
-The UEFI bootstrap grants `Extent in Granted` only through the selected,
-admitted `ExtentRootProvider::grant` route. The provider may return the same
-runtime carrier because the qualification comes from the admitted route and its
-receipt, not from a runtime tag or mutated fields. Calling a matching
-implementation outside that admitted call site does not grant the qualification.
+## Custody
 
-Admission of this route never implies that caller-constructed geometry has
-backing or ownership. The physical-memory handoff must preserve the exact
-correspondence across physical entry, UEFI calls, firmware exit, classification,
-and custody required by the
-[UEFI entry-handoff contract](../boot/uefi_entry_handoff.md).
+The loader retains the runtime and exit receipts. The kernel receives the
+two mappings and a separate typed boot inventory. Serial output must preserve
+both mappings even if the UART stalls. The inventory describes the machine
+and carries no memory authority.
 
-## Root-establishment rules
+Establishment moves the image mapping’s single backed witness into the
+range and discards the empty mapping ticket. The PE header reader borrows
+this range under the Build-selected firmware profile. It must reject a
+short or misaligned range before reading. The access mode is a constant
+from Omega’s closed `Access` declaration. It cannot create a mapping,
+issue vacancy or authorize a write.
 
-For the UEFI bootstrap:
+The first page comes from `split_vacant`. The
+[word check](../../../source/kernel/boot/policy/geometry/word.omg) exercises
+empty, interior and full cuts, initializes one word, borrows it, moves it
+out and merges the vacant bytes with their tail. Every split and merge must
+conserve both backed and vacant intervals. A numeric address, length, map
+key or copied ticket cannot replace a consumed witness.
 
-1. A fresh memory-map transaction must select and audit one eligible span.
-2. `ExitBootServices` must succeed with that transaction's key.
-3. The initial-storage carrier must use the exact selected physical base and the
-   checked byte length derived from its page count. The image carrier starts at
-   the admitted LoadedImage base and ends at the checked start of the retained
-   private stack and context. The boot path validates both ranges before exit.
-4. Successful firmware handoff establishes two roots: the checked image prefix
-   and the selected initial-storage extent. The image root excludes the retained
-   private stack and context suffix.
-5. Both roots and every surviving storage descendant stay owned across the
-   receiving kernel memory subsystem. Later firmware-table and virtual-space
-   grants are separate admitted operations, not extra handoff roots.
+The [page check](../../../source/kernel/boot/policy/allocation/page.omg)
+ends its exclusive loan after writing and borrows the live resident again
+for a shared read. Only after that loan ends can extraction restore
+vacancy. This sequence keeps the typed resident separate from the
+[firmware observation policy](../../../source/kernel/boot/policy/observation/root.omg).
 
-No failed table admission, map read, descriptor audit, or firmware exit
-establishes a root, so a failure park never carries a `Granted` extent.
-
-An implementation may produce the exact carrier from an authorized adapter or
-directly on an installed semantic-entry parameter. Fusing or inlining a
-single-consumer adapter keeps its logical identity and evidence; the consumer
-does not become a general-purpose minter.
-
-## Claims not established by this grant
-
-The `Granted` qualification alone establishes none of the following. Consumers
-obtain the operations they need through separate checked transformations and
-admitted providers:
-
-- physical address-space identity;
-- readable, writable, executable, or device-access rights;
-- RAM backing and backing containment;
-- frame allocation or storage initialization;
-- virtual mapping, placement, or TLB installation;
-- splitting, merging, or allocating descendants; or
-- transfer into a running kernel memory manager.
-
-Each requires its own checked transformation and specification clause. Numeric
-containment, alignment, or disjointness checks never mint them.
-
-## Conservation
-
-The adapter transfers both roots as linear claims to the receiving kernel
-memory subsystem. Splitting, merging, allocating, and mapping descendants must
-pass these linear claims through each continuation and retain the image and
-every surviving storage descendant without minting an extra claim by copying
-numeric fields.
-
-Split, merge, mapping, and allocation must preserve content and provenance, not
-only numeric lengths. Separate Omega contracts govern those operations; this
-page specifies only the initial grants.
+See the [canaries](../../tools/checks/canaries.md) for the hosted and
+UEFI checks and the [handoff log](../../../TASKS_RUST.md) for integration status.

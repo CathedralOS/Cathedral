@@ -166,16 +166,15 @@ consumes both the live `EfiBootSession` (`Active` or `ExitRetry`) and that exact
 `EfiMemoryMapSnapshot`—retiring the snapshot and yielding
 `EfiBootSession in ExitRetry` on failure, or producing
 `BootServicesExited in Exited` paired with the finalized snapshot on success.
-Post-exit physical RAM grants (`Extent in Granted`) require both
-`BootServicesExited` and that matching finalized snapshot rather than bare
-`(base, length)` integers or an uncoupled `MapKey`.
+Post-exit [root admission](../resources/root_extent.md) requires the exited
+session, the immutable image report and the matching finalized snapshot.
 
 Raw pointer fields inside `EfiSystemTable` stay inert (`address`/`Ptr<T>`).
 Turning an embedded firmware-table pointer (such as `boot_services`,
 `console_out`, `runtime_services`, or `configuration_table`) into a checked `@T`
 view routes through Omega's freestanding table-view path—an admitted,
-domain-gated `Extent in Granted` backed by the validated table field and
-projected with `|access|::view_extent`—without `PointerFieldBinding`,
+domain-gated `BackedRange` backed by the validated table field and
+projected with `|access|::view_backing`—without `PointerFieldBinding`,
 target-specific compiler builtins, or `Unsafe` in `system`. Raw address bits or
 a null check never grant authority.
 
@@ -192,47 +191,35 @@ post-exit contract rather than reusing Boot Services through equal pointer bits.
 
 ## Resource carriers and qualifications
 
-UEFI calls return status codes and raw geometry, not an Omega
-`Extent in Granted`. They typically return a status and write an address while
-the caller tracks the page count, or expose separate base and size fields
-through a protocol. Data that describes a range is not qualified by itself.
+UEFI returns status codes and raw geometry. The selected adapter validates
+these results and issues [linear region witnesses](../resources/root_extent.md)
+for the checked image prefix and selected conventional RAM. The compiler
+tracks their domains and coordinates even though the witnesses are erased.
 
-After verifying the geometry, the adapter may build an `Extent` carrier. If
-Cathedral uses `Extent` as its transferable resource representation, an
-authorized establishment route may attach the applicable qualification to that
-exact carrier. The qualification adds no runtime tag, yet its provenance stays
-compiler-visible and cannot be reconstructed from matching field values.
+Each qualification must stay within the evidence supplied by the adapter.
 
-No qualification may claim more than its evidence supports:
-
-- loaded executable-image storage is not automatically unrestricted writable
-  physical memory;
+- the executable image root grants read access to the checked prefix of
+  the installed image.
 - a Boot Services firmware allocation keeps its stated firmware-phase lifetime
-  and return obligations;
+  and return obligations.
 - a memory-map descriptor is only descriptive data until the matching
-  firmware-exit transaction succeeds; and
+  firmware-exit transaction succeeds.
 - post-exit reclaimable memory must exclude retained firmware, runtime, device,
   active bootstrap, and other non-transferred ranges.
 
-An opaque linear resource type could encode origin through nominal construction
-instead of qualifying a transparent `Extent`. That representation choice does
-not change the required external premise, correspondence proof, or conservation
-rules.
 
 ## Implementation-selected semantic schema
 
-This contract does not mandate one source-visible carrier shape for the semantic
-handoff, without relaxing any rule above. An adapter may use qualified `Extent`
-values, opaque linear resource values, direct semantic-entry parameters, or a
-mix. It must choose the narrowest representation that preserves lifetime,
-rights, custody, conservation, and return obligations:
+This contract allows equivalent linear carriers and direct semantic-entry
+parameters. The adapter must preserve lifetime, rights, custody, conservation
+and return obligations.
 
 - firmware calls used across multiple operations need one scoped boot-phase
-  carrier or an equivalently checked borrow;
+  carrier or an equivalently checked borrow.
 - a range delegated for independent splitting, mapping, or transfer needs an
-  authority-bearing range value;
+  authority-bearing range value.
 - undelegated memory must stay tracked by a linear inventory or equivalent
-  custody ledger; and
+  custody ledger.
 - a single-consumer adapter may establish exact semantic-entry parameters
   directly, while keeping its provenance if the call is fused or inlined.
 

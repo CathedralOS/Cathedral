@@ -6,12 +6,30 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+**Draft UEFI integration.** The entry now selects the loaded-image and
+post-exit providers. The full handoff check still fails at the retired
+`memory/extent.omg` import in `source/kernel/boot/uefi/main.omg`. Port the
+remaining firmware and paging consumers before attempting a boot.
+
+[Omega PR 29309](https://github.com/CathedralOS/Omega/pull/29309) supplies
+the closed `Access` cases and mode-aware backing views used here. The image
+root moves its one occupied witness into a read-only range. The
+[observation check](tools/checks/memory/extent-root/observe/build.omg)
+compiles a loan through the real firmware policy. It never reads the hosted
+fixture’s synthetic addresses. A live page retains its resident witness.
+Use a resident loan for typed reads and keep external observations separate.
+
 The [boot root canaries](wiki/tools/checks/canaries.md) exercise the replacement
-for the retired core extent grant. On Omega `f4935e5f837`, the combined UEFI
+for the retired core extent grant. The updated image and post-exit packages
+compile against the Omega draft. The Linux canary exercises a shared read
+before reclaiming the live page. The full machine handoff still needs the
+legacy extent consumers migrated.
+
+Earlier on Omega `f4935e5f837`, the combined UEFI
 provider check, hosted geometry and map checks, Linux native and interpreted
 root tests, five expected compiler rejections, harness self-test and source
 layout passed. The UEFI provider package is isolated from the old kernel
-consumers. Integration and a new QEMU boot are still outstanding.
+consumers. The full kernel boot remains outstanding.
 
 The Linux host harness passed its 25 registered self-tests and desktop launch
 check after migrating the tool dependencies. The ABI boundary and source layout
@@ -23,8 +41,8 @@ exhaustion. The kernel still needs to adopt the new policy in its entry path.
 
 The [aligned page policy](source/kernel/boot/policy/allocation/page.omg) passed
 interpreted and native Linux checks on the same compiler. Stack-backed tests
-exercise indexed mutation, extraction, clearing, reinstallation, and complete
-reassembly of the original storage. Firmware snapshots and boot integration
+exercise indexed mutation, shared resident reads, extraction, clearing and
+reinstallation before reassembling the original storage. Firmware snapshots and boot integration
 remain separate from this resident test.
 
 Kernel architecture, hardware facts, exception vectors and legacy timer

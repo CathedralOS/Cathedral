@@ -1,9 +1,13 @@
+use {loaded_image}/discovery.omg;
+use {loaded_image}/mapping.omg as protocol_mapping;
+use {post_exit}/admission.omg;
+use {boot_geometry}/roots.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
 use {gcd}/map.omg as gcd_map;
 use {firmware_tables}/tables.omg as firmware_tables;
-use memory/access/word_access.omg;
 use memory/access/page_access.omg;
 use memory/access/region_access.omg;
-use {boot_storage}/word_storage.omg;
 use {boot_storage}/page_storage.omg;
 use {boot_storage}/region_storage.omg;
 use {boot_storage}/user_pool_storage.omg as upool;
@@ -20,19 +24,18 @@ use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/process/program_image.omg;
 use {omega}/language/core/types/reflect.omg;
 use {omega}/language/core/hardware/static_interrupt.omg;
-use {system}/targets/uefi_x86_64/handoff_session.omg as handoff;
-use {system}/targets/uefi_x86_64/tables.omg;
-use {system}/targets/uefi_x86_64/table_views.omg;
-use {system}/targets/uefi_x86_64/handoff.omg as boot;
+use {system}/firmware/platforms/uefi/x86_64/handoff_session.omg as handoff;
+use {system}/firmware/platforms/uefi/x86_64/tables.omg;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
 use memory/profile.omg;
-use lab/memory/mapping/firmware/root.omg;
+use {firmware_observation}/root.omg;
 use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/activation.omg;
 use firmware/services.omg;
 use firmware/esp_bundle.omg;
 use firmware/gop.omg;
 use main.omg;
-use lab/memory/main.omg as kernel_memory;
 
 use {arch}/isa/x86_64/interrupts/entry.omg;
 use {arch}/isa/x86_64/interrupts/segments.omg;
@@ -45,7 +48,7 @@ use {core_memory}/extent.omg;
 // Firmware starts directly in `|main|::efi_main` via `uefi_x86_64::PhysicalEntry`.
 // After validating firmware tables through domain-gated freestanding views and
 // completing `ExitBootServices` on the linear `EfiBootSession`, Cathedral enters
-// `|kernel_memory|::start(image, initial_storage)` directly.
+// `|kernel_memory|::start(image, initial_storage, information)` directly.
 
 machine build<'selection>(
     builder: @mutable BuildPlan
@@ -73,9 +76,24 @@ machine build<'selection>(
     mutable boot_storage_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/storage" });
     |dependency|::with_alias(@mutable boot_storage_dependency, "boot_storage");
     _ = Build::dependency(builder, boot_storage_dependency);
+    mutable observation: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/observation" });
+    |dependency|::with_alias(@mutable observation, "firmware_observation");
+    let observation_services: [BoundaryServiceReference; 1] = [Build::service::<|layout|::ResourceProfileSupply<|root|::FirmwareMemory>>(builder)];
+    _ = |dependency|::add(builder, observation, @observation_services[..]);
     mutable boot_geometry_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/geometry" });
     |dependency|::with_alias(@mutable boot_geometry_dependency, "boot_geometry");
     _ = Build::dependency(builder, boot_geometry_dependency);
+    mutable loaded: DependencyDescription = |dependency|::from_source(Source::Path { location: "firmware/loaded_image" });
+    |dependency|::with_alias(@mutable loaded, "loaded_image");
+    let discovery_services: [BoundaryServiceReference; 2] = [
+        Build::service::<|boot|::UefiBootServices>(builder),
+        Build::service::<|program_image|::ProgramImage>(builder)
+    ];
+    _ = |dependency|::add(builder, loaded, @discovery_services[..]);
+    mutable post_exit: DependencyDescription = |dependency|::from_source(Source::Path { location: "firmware/post_exit" });
+    |dependency|::with_alias(@mutable post_exit, "post_exit");
+    let admission_services: [BoundaryServiceReference; 1] = [Build::service::<|roots|::RootSource<|admission|::Evidence>>(builder)];
+    _ = |dependency|::add(builder, post_exit, @admission_services[..]);
     mutable paging_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/x86_64-paging" });
     |dependency|::with_alias(@mutable paging_dependency, "paging");
     _ = Build::dependency(builder, paging_dependency);
@@ -130,21 +148,39 @@ machine build<'selection>(
     mutable memory_map_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "firmware/memory_map" });
     |dependency|::with_alias(@mutable memory_map_dependency, "memory_map");
     _ = Build::dependency(builder, memory_map_dependency);
-    mutable alloc_dependency: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "allocation_bump" });
+    mutable boot_allocation: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/allocation" });
+    |dependency|::with_alias(@mutable boot_allocation, "boot_allocation");
+    _ = Build::dependency(builder, boot_allocation);
+    mutable alloc_dependency: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "allocation" });
     |dependency|::with_alias(@mutable alloc_dependency, "alloc");
     _ = Build::dependency(builder, alloc_dependency);
 
-    // UEFI freestanding table views, post-exit RAM grants, and Runtime Services
+    // UEFI freestanding table views, post-exit roots, and Runtime Services
     Build::select_provider::<|table_views|::EfiSystemTableExtents, |firmware_tables|::CathedralSystemTableExtents>(builder, uefi_x86_64);
     Build::select_provider::<|layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>, |table_views|::EfiFirmwareTableProfileSupply>(
         builder,
         uefi_x86_64
     );
-    Build::select_provider::<|services|::EfiLoadedImageExtents, |services|::CathedralLoadedImageExtents>(builder, uefi_x86_64);
+    Build::accept_boundary::<|protocol_mapping|::TableMapping<|discovery|::Firmware>>(builder);
+    Build::select_provider::<|backing|::VirtualMapping<|discovery|::Table, |discovery|::Firmware, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |discovery|::Request, |discovery|::Ticket, u64>, |protocol_mapping|::TableMapping<|discovery|::Firmware>>(
+        builder,
+        uefi_x86_64
+    );
     Build::select_provider::<|esp_bundle|::EfiFileSystemExtents, |esp_bundle|::CathedralFileSystemExtents>(builder, uefi_x86_64);
     Build::select_provider::<|gop|::EfiBootServicesLocateExtents, |gop|::CathedralBootServicesLocateExtents>(builder, uefi_x86_64);
     Build::select_provider::<|gop|::EfiGraphicsOutputExtents, |gop|::CathedralGraphicsOutputExtents>(builder, uefi_x86_64);
-    Build::select_provider::<|handoff|::EfiPostExitRamProvider, |services|::CathedralPostExitRamProvider>(builder, uefi_x86_64);
+    Build::accept_boundary::<|admission|::FirmwareRoots>(builder);
+    Build::select_provider::<|roots|::RootSource<|admission|::Evidence>, |admission|::FirmwareRoots>(builder, uefi_x86_64);
+    Build::accept_boundary::<|roots|::ImageMapping>(builder);
+    Build::select_provider::<|backing|::VirtualMapping<|roots|::ImageRole, |roots|::FirmwarePhysical, |region|::ActiveVirtual, |region|::Access::ReadOnly, |region|::UnknownFill, |roots|::ImageRequest, |roots|::Ticket, u64>, |roots|::ImageMapping>(
+        builder,
+        uefi_x86_64
+    );
+    Build::accept_boundary::<|roots|::StorageAcquisition>(builder);
+    Build::select_provider::<|backing|::BackingAcquisition<|roots|::StorageRole, |region|::ActiveVirtual, |roots|::StorageHost, |roots|::StorageRequest, |roots|::Ticket, u64>, |roots|::StorageAcquisition>(
+        builder,
+        uefi_x86_64
+    );
     Build::select_provider::<|handoff|::EfiPostExitRuntimeExtents, |services|::CathedralPostExitRuntimeExtents>(builder, uefi_x86_64);
 
     let get_map: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
@@ -159,10 +195,10 @@ machine build<'selection>(
     Build::bind_native::<|services|::UefiSimpleTextOutput::output_string>(builder, uefi_x86_64, output_string);
 
     let handle_protocol: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
-        table: |reflect|::parameter(|services|::UefiHandleProtocol::handle_protocol::this),
+        table: |reflect|::parameter(|discovery|::UefiHandleProtocol::handle_protocol::this),
         field: |reflect|::field(|tables|::EfiBootServicesFields::handle_protocol)
     };
-    Build::bind_native::<|services|::UefiHandleProtocol::handle_protocol>(builder, uefi_x86_64, handle_protocol);
+    Build::bind_native::<|discovery|::UefiHandleProtocol::handle_protocol>(builder, uefi_x86_64, handle_protocol);
 
     let handle_sfs_protocol: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|esp_bundle|::UefiHandleFileSystemProtocol::handle_protocol::this),
@@ -232,12 +268,10 @@ machine build<'selection>(
 
     Build::accept_boundary::<|extent|::CathedralExtentRootProvider>(builder);
     Build::select_provider::<|core_extent|::ExtentRootProvider, |extent|::CathedralExtentRootProvider>(builder, uefi_x86_64);
-    Build::accept_boundary::<|kernel_memory|::BootVacantStorageProvider>(builder);
-    Build::select_provider::<|core_extent|::VacantContentTransfer, |kernel_memory|::BootVacantStorageProvider>(builder, uefi_x86_64);
     Build::accept_boundary::<|profile|::BootMemoryProfileProvider>(builder);
     Build::accept_boundary::<|root|::FirmwareMemoryProfileProvider>(builder);
     Build::select_provider::<|profile|::BootMemorySupply, |profile|::BootMemoryProfileProvider>(builder, uefi_x86_64);
-    Build::select_provider::<|root|::FirmwareMemorySupply, |root|::FirmwareMemoryProfileProvider>(builder, uefi_x86_64);
+    Build::select_provider::<|layout|::ResourceProfileSupply<|root|::FirmwareMemory>, |root|::FirmwareMemoryProfileProvider>(builder, uefi_x86_64);
     Build::accept_boundary::<|custody|::HardwareTableProfileProvider>(builder);
     Build::select_provider::<|custody|::HardwareTableSupply, |custody|::HardwareTableProfileProvider>(builder, uefi_x86_64);
     Build::accept_boundary::<|upool|::UserRamProfileProvider>(builder);
@@ -261,10 +295,6 @@ machine build<'selection>(
     Build::accept_boundary::<|segments|::BootstrapSegmentPreparation>(builder);
     Build::select_provider::<|segments|::SegmentTablePreparation, |segments|::BootstrapSegmentPreparation>(builder, uefi_x86_64);
     Build::select_provider::<|layout|::AccessLifecycle<|inactive_builder|::InactivePageTablePlacement, |inactive_builder|::InactivePageTables>, |layout|::NativeAccess<|inactive_builder|::InactivePageTablePlacement, |inactive_builder|::InactivePageTables, |inactive_builder|::InactivePageTableStorage, |profile|::BootMemory>>(
-        builder,
-        uefi_x86_64
-    );
-    Build::select_provider::<|layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>, |layout|::NativeAccess<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>>(
         builder,
         uefi_x86_64
     );

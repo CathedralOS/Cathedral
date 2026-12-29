@@ -16,27 +16,26 @@ machine-independent policy.
 [firmware.omg](../../../source/kernel/boot/uefi/firmware/firmware.omg) greets through the firmware console, discovers the
 loaded-image geometry and enters [ownership](../../../source/kernel/boot/uefi/firmware/ownership/ownership.omg). That
 transaction refreshes the map/key together, validates candidates, exits Boot
-Services, grants the two conserved roots, publishes the handoff and transfers
-them to the build-selected continuation. Its serial ownership report is bounded.
+Services, establishes the two conserved roots and transfers
+them with typed boot information to the kernel. Its serial ownership report is bounded.
 
 The [memory-map package](../../../source/kernel/boot/uefi/firmware/memory_map/firmware_root.omg) checks a retained map
 against numeric root geometry; the kernel lab uses it after handoff. These
 checks do not manufacture backing or lifetime authority. Firmware provenance,
 selected provider admission and successful exit remain separate obligations.
 
-The ownership transaction still contains its older descriptor walk and serial
-number formatting. Refactor those once full compiler checking can verify the
-retained boundary/ownership contracts; current blockers are in the work handoff.
+The [post-exit adapter](../../../source/kernel/boot/uefi/firmware/post_exit/admission.omg)
+checks the retained map and exited session. See the [integration status](../../../TASKS_RUST.md)
+for the remaining legacy consumers.
 
 ## Retained boot record
 
 [Source](../../../source/kernel/boot/uefi/handoff/)
 
-[handoff.omg](../../../source/kernel/boot/uefi/handoff/handoff.omg) publishes and receives the copied final map and image
-geometry. The producer already owns the granted storage; the consumer checks the
-record against its independently transferred roots. Bytes are observations, not
-fresh authority. The selected continuation is currently the
-[memory lab](../../../source/kernel/boot/uefi/lab/memory/main.omg).
+[BootInformation](../../../source/kernel/boot/uefi/handoff/handoff.omg) carries the final map,
+image geometry and device inventory directly to the [memory lab](../../../source/kernel/boot/uefi/lab/memory/main.omg).
+The roots carry the corresponding memory authority. The packet descriptions
+below record the previous serialized handoff.
 
 Version 4 appends sixteen pairs of inclusive physical addresses after the
 existing final-map buffer. Before the final map acquisition the EFI producer
@@ -67,9 +66,9 @@ hardware access rights come from the packet.
 
 [Source](../../../source/kernel/boot/uefi/lab/memory/)
 
-[main.omg](../../../source/kernel/boot/uefi/lab/memory/main.omg) defines `Kernel::start(image, initial_storage)`. It creates a zero-initialized local `KernelState` and lends it to `Kernel::enter`, which checks the context and copied handoff, splits and rejoins storage, tests resident memory, builds a page and page tables, captures firmware paging, and runs and retires a temporary mapping. Any failure retains all owned roots and children in its idle state.
+[main.omg](../../../source/kernel/boot/uefi/lab/memory/main.omg) defines `start(image, initial_storage, information)`. It creates a zero-initialized local `KernelState` and lends it to `Kernel::enter`, which checks the context and copied handoff, splits and rejoins storage, tests resident memory, builds a page and page tables, captures firmware paging, and runs and retires a temporary mapping. Any failure retains all owned roots and children in its idle state.
 
-Modules: [lifecycle.omg](../../../source/kernel/boot/uefi/lab/memory/lifecycle.omg) runs split/resident tests, [page.omg](../../../source/kernel/boot/uefi/lab/memory/page.omg) handles aligned page ownership, and [mapping/mapping.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/mapping.omg) coordinates the temporary mapping—delegating firmware-table walks to [firmware/firmware.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/firmware/firmware.omg), hardware table ownership to [custody.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/custody.omg), CR3 switching and retirement to [activation.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/activation.omg), and destination checks to [region.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/region.omg).
+Modules: [pair.omg](../../../source/kernel/boot/policy/allocation/pair.omg) exercises simultaneous residents, [page.omg](../../../source/kernel/boot/uefi/lab/memory/page.omg) handles aligned page ownership, and [mapping/mapping.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/mapping.omg) coordinates the temporary mapping—delegating firmware-table walks to [firmware/firmware.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/firmware/firmware.omg), hardware table ownership to [custody.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/custody.omg), CR3 switching and retirement to [activation.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/activation.omg), and destination checks to [region.omg](../../../source/kernel/boot/uefi/lab/memory/mapping/region.omg).
 
 [diagnostics/markers.omg](../../../source/kernel/boot/uefi/lab/memory/diagnostics/markers.omg) writes fixed COM1 marker strings while the coordinator handles polling, timeouts, and stage success. Splitting the remaining coordinator into stage continuations and removing repeated UART waits stays pending until after compiler qualification. This lab is neither normal Rust process startup nor an Omega scheduler.
 

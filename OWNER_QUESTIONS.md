@@ -32,4 +32,4 @@ standard.
 
 ## Open questions
 
-None currently.
+None.

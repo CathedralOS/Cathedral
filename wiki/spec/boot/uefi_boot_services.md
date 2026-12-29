@@ -5,7 +5,7 @@
 This contract governs Cathedral's x86-64 transition from the firmware-supplied
 EFI System Table through `GetMemoryMap` and `ExitBootServices`. It defines when
 the boot path may stop treating firmware as live and establish the
-[initial root extent](../resources/root_extent.md).
+[initial memory roots](../resources/root_extent.md).
 
 The [physical-entry and semantic-handoff contract](uefi_entry_handoff.md)
 governs how the incoming table and resource evidence reach this stage. Neither a
@@ -23,7 +23,7 @@ does not prove the table's runtime fields are valid, and embedded pointer fields
 such as `boot_services` remain inert `address`/`Ptr<T>` values. Projecting
 `boot_services` into a checked `@BootServicesTable` view for
 `FunctionFieldBinding` routes through an admitted, domain-gated
-`Extent in Granted` and `|access|::view_extent` anchored to
+`BackedRange` and `|access|::view_backing` anchored to
 `EfiBootSession in Active` and `EfiSystemTable in FirmwareArrival`, without
 `PointerFieldBinding` or `Unsafe`.
 
@@ -118,7 +118,7 @@ exact audited `EfiMemoryMapSnapshot` that produced the selected span.
   `BootServicesExited in Exited` paired with the finalized snapshot. The map is
   final, Boot Services are no longer live, returning to firmware is statically
   disallowed, and `BootServicesExited` together with that finalized snapshot
-  authorize initial-root `Extent in Granted` establishment for the exact
+  authorize [boot root admission](../resources/root_extent.md) for the exact
   selected base and byte length.
 - On the first `EFI_INVALID_PARAMETER`, the session moves from `Active` to
   `ExitRetry`—never back to `Active`, because UEFI 2.11 §7.4 allows firmware to
@@ -141,7 +141,7 @@ wake.
 Successful exit records a lifecycle transition, not open-ended memory authority.
 The finalized `EfiMemoryMapSnapshot`, `BootServicesExited` receipt, selection
 policy, and retained or excluded ranges must stay linked to any later post-exit
-inventory or qualified `Extent in Granted`, preserving the occurrence-scoped
+inventory or linear region witness, preserving the occurrence-scoped
 correspondence required by the
 [entry-handoff contract](uefi_entry_handoff.md). Reconstructing the same base
 and length without that evidence—or from an uncoupled `MapKey`—cannot repeat the
