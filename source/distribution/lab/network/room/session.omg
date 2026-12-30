@@ -9,47 +9,53 @@ public data Session {
 }
 
 public machine submit(
-    s: @mutable Session,
-    bob: bool,
+    session: @mutable Session,
+    bob: bool8,
     now: u64
 ) -> u64 {
     transition bob {
-        true -> submit_one(@mutable s.bob, @mutable s.route, |routes|::BOB, now),
-        false -> submit_one(@mutable s.alice, @mutable s.route, |routes|::ALICE, now)
+        true -> submit_one(@mutable session.bob, @mutable session.route, |routes|::BOB, now),
+        false -> submit_one(@mutable session.alice, @mutable session.route, |routes|::ALICE, now)
     }
 }
 
 machine submit_one(
-    c: @mutable |app|::Chat,
-    r: @mutable |routes|::Route,
+    chat: @mutable |app|::Chat,
+    route: @mutable |routes|::Route,
     caller: u64,
     now: u64
 ) -> u64 {
-    mutable m: |channel|::Message;
-    transition {
-        !|app|::prepare(c, @mutable m) -> |channel|::EMPTY,
+    mutable message: |channel|::Message;
+    let status: u64 = match {
+        !|app|::prepare(chat, @mutable message) -> |channel|::EMPTY,
         _ -> {
-            let result: u64 = |routes|::send(r, caller, @m, now);
+            let result: u64 = |routes|::send(route, caller, @message, now);
             match result == |channel|::OK {
-                true -> |app|::accepted(c),
+                true -> |app|::accepted(chat),
                 false -> {}
             };
             result
         }
-    }
+    };
+    status
 }
 
 public machine poll(
-    s: @mutable Session,
+    session: @mutable Session,
     now: u64
-) -> bool {
-    mutable m: |channel|::Message;
-    let a: bool = |routes|::take(@mutable s.route, |routes|::ALICE, @mutable m, now) && |app|::deliver(@mutable s.alice, @m);
-    transition {
-        s.route.peer == |routes|::ECHO && |routes|::take(@mutable s.route, |routes|::ECHO, @mutable m, now) -> {
-            _ = |routes|::send(@mutable s.route, |routes|::ECHO, @m, now);
+) -> bool8 {
+    mutable message: |channel|::Message;
+    let alice_received: bool8 = |routes|::take(@mutable session.route, |routes|::ALICE, @mutable message, now) && |app|::deliver(
+        @mutable session.alice,
+        @message
+    );
+    let delivered: bool8 = match {
+        session.route.peer == |routes|::ECHO && |routes|::take(@mutable session.route, |routes|::ECHO, @mutable message, now) -> {
+            _ = |routes|::send(@mutable session.route, |routes|::ECHO, @message, now);
             true
         },
-        _ -> (|routes|::take(@mutable s.route, |routes|::BOB, @mutable m, now) && |app|::deliver(@mutable s.bob, @m)) || a
-    }
+        _ -> (|routes|::take(@mutable session.route, |routes|::BOB, @mutable message, now) && |app|::deliver(@mutable session.bob, @message))
+                || alice_received
+    };
+    delivered
 }

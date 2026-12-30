@@ -383,10 +383,13 @@ to exercise it directly. The three tests agreed on native and Psi on Linux
 x86-64 with Omega `e1b53fc4de4` and `b74e4359739`. They cover editing
 after a refused send, rejecting malformed inbox messages, the 34-byte
 draft and eight-line history. Format, source layout and boundary checks
-passed. The desktop and Store retain their existing authority. This test
-scope excludes the desktop, boot profiles and hosted room runner. The
-latter still fails on a call in a transition guard at
-`tools/network/rooms/main.omg:14` with `b74e4359739`, as on `7298e368`.
+passed. The [hosted room check](tools/network/rooms/main.omg) also passed
+`--check --verify` and ran on native and Psi with both compilers. It
+exercises delayed delivery, stale flows and busy or denied submissions
+through the broker. Changing the delivery delay from 750 to 751 in a
+temporary copy made both executions trap on `b74e4359739`. The desktop
+and Store retain their existing authority. Desktop and boot profiles
+were outside this check.
 
 The [user builder](wiki/tools/packaging/programs.md#lower-level-commands)
 can now build a restricted ELF with optimization choices in the root
