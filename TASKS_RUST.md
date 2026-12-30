@@ -51,9 +51,12 @@ With Omega `d3ac8f82025`, the compiler emits Psi for the complete UEFI
 kernel. The [root requirement](source/kernel/boot/policy/geometry/roots.omg)
 and its implementation both declare `reaches none`. The callers now publish
 that narrower ceiling. The Linux root canary passed, including rejection of
-all five invalid programs. Artifact inspection still reports a proof scope
-mismatch, and native compilation needs the enclosing IDT field identities.
-The full kernel has not yet booted at this checkpoint.
+all five invalid programs. The compiler now checks the enclosing IDT fields
+and the handler calling policies. The [kernel image tool](tools/boot/image/kernel/main.omg)
+uses validated `omega psi inspect` output for both installation records.
+Its native self-test passed. Replay still needs to preserve the pending
+acknowledgement after a shared loan, and native admission needs to resolve
+the completion provider from the program selection. Full smoke is pending.
 
 The merged tree passed formatting, source layout (957 Omega package edges),
 and the ELF and ABI boundary check. The allocation canary and timer wake test

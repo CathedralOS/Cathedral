@@ -1,7 +1,5 @@
-// Pure-Omega `PSIOPT` / `BootstrapInterruptRegistrar` extraction and `OMGINST2`
-// bootstrap / interrupt-delivery assumption record encoder with FIPS 180-4 SHA-256.
-//
-// Matches `tools/boot-harness-rs/omega_kernel.py` byte-for-byte.
+// Encode the boot and interrupt-delivery assumptions for the exact Psi program.
+// The compiler owns decoding and validating the compressed artifact.
 
 public const PROFILE_UEFI_X64: u16 = 5;
 public const RECORD_CAP: u64 = 256;
@@ -37,6 +35,7 @@ public data PsiIdentity [copy] {
     ok: bool8;
     vocab: u16;
     fp: [u8; 32];
+    entry: u64;
     install_op: u64;
 }
 
@@ -382,26 +381,6 @@ public machine sha256_raw(
 
 // --- Little-endian binary helpers ---
 
-public machine get_u16_le(
-    src: @[u8],
-    off: u64
-) -> u16
-    requires src.length >= 2 && off <= src.length - 2
-    reaches none
-{
-    (src[off] as u16) | ((src[off + 1] as u16) << 8)
-}
-
-public machine get_u64_le(
-    src: @[u8],
-    off: u64
-) -> u64
-    requires src.length >= 8 && off <= src.length - 8
-    reaches none
-{
-    (src[off] as u64) | ((src[off + 1] as u64) << 8) | ((src[off + 2] as u64) << 16) | ((src[off + 3] as u64) << 24) | ((src[off + 4] as u64) << 32) | ((src[off + 5] as u64) << 40) | ((src[off + 6] as u64) << 48) | ((src[off + 7] as u64) << 56)
-}
-
 machine rec_push_u8(
     buf: @mutable RecordBuf,
     v: u8
@@ -480,7 +459,11 @@ public machine encode_omginst2(
     reaches none
 {
     out.len = 0;
-    let env_desc: @[u8] = "QEMU 8.2.2 q35 -cpu Haswell -m 256M -smp 1 TCG with OVMF.fd\n";
+    let env_desc: @[u8] = match condition == 0 {
+        true -> "QEMU x86-64 q35, OVMF, one vCPU. No asynchronous NMI, machine check or physical failure from entry through IDT publication.\n",
+        false ->
+            "QEMU x86-64 q35, OVMF, one vCPU. Exclusive table, TSS and stack ownership while installed. External IRQ vectors 32..255. Architectural NMI/MCE delivery and blocking on 2/18. No debug injection, tracing or active hardware breakpoints.\n"
+    };
     let env_sha: DigestBytes = sha256_raw(env_desc);
     let label0: @[u8] = "source/kernel/boot/uefi/build.omg";
     let label1: @[u8] = "Cathedral pure-Omega UEFI kernel build";
@@ -573,207 +556,125 @@ public machine find_bytes(
     }
 }
 
-public machine rfind_bytes(
-    hay: @[u8],
-    end_excl: u64,
-    needle: @[u8]
-) -> u64
-    reaches none
-{
-    let end: u64 = clamp_u64(end_excl, hay.length);
-    transition needle.length > 0 && needle.length <= end {
-        true -> walk(hay, end - needle.length, needle, (end - needle.length) + 1),
-        false -> NOT_FOUND
-    }
-
-    machine walk(
-        hay: @[u8],
-        pos: u64,
-        needle: @[u8],
-        fuel: u64
-    ) -> u64
-        requires needle.length <= hay.length && pos <= hay.length - needle.length
-        terminates by fuel
-    {
-        let outcome: u64 = match fuel > 0 {
-            true ->
-                match match_at(hay, pos, needle) {
-                    true -> pos,
-                    false ->
-                        match pos > 0 {
-                            true -> walk(hay, pos - 1, needle, fuel - 1),
-                            false -> NOT_FOUND
-                        }
-                },
-            false -> NOT_FOUND
-        };
-        outcome
-    }
-}
-
-// Extract `(vocab, fp, install_op)` from an in-memory PSI buffer (used by self-tests
-// and single-buffer fixtures).
+// The image has one installation. Reject an absent, ambiguous, malformed or
+// truncated inspection record. Numeric IDs belong to this program only.
 public machine extract_from_buffer(
     data: @[u8]
 ) -> PsiIdentity
     reaches none
 {
-    mutable out: PsiIdentity;
-    let psiopt: [u8; 8] = [80, 83, 73, 79, 80, 84, 0, 0]; // "PSIOPT\0\0"
-    let opt_idx: u64 = rfind_bytes(data, data.length, @psiopt[..]);
-    transition opt_idx != NOT_FOUND && data.length >= 50 && opt_idx <= data.length - 50 {
-        true -> extract_after_opt(data, opt_idx),
-        false -> out
-    }
+    let prefix: @[u8] = "psi interrupt_installation count=1 entry=machine:";
+    mutable id: PsiIdentity;
+    mutable pos: u64 = prefix.length;
+    let header: bool8 = data.length >= prefix.length && data.length <= 512 && bytes_eq(@data[0..prefix.length], prefix);
+    id.entry = decimal(data, @mutable pos, " machine=");
+    let owner: u64 = decimal(data, @mutable pos, " operation=");
+    id.install_op = decimal(data, @mutable pos, " vocabulary=");
+    let vocab: u64 = decimal(data, @mutable pos, " fingerprint=");
+    id.vocab = match vocab <= 65535 {
+        true -> vocab as u16,
+        false -> 0
+    };
+    id.ok = header && id.entry > 0 && owner > 0 && id.install_op > 0 && vocab > 0 && vocab <= 65535 && pos < data.length && data.length - pos == 65
+        && data[pos + 64] == 10 && decode_fp(data, pos, @mutable id.fp, 0);
+    id
+}
 
-    machine extract_after_opt(
-        data: @[u8],
-        opt_idx: u64
-    ) -> PsiIdentity
-        requires data.length >= 50 && opt_idx <= data.length - 50
-    {
-        mutable out: PsiIdentity;
-        let suffix: @[u8] = "BootstrapInterruptRegistrar\\)\\)),arguments(),lifetimes())";
-        let prefix: @[u8] = "trait-application(declaration(nominal\\(";
-        let win_start: u64 = match opt_idx > 2000000 {
-            true -> opt_idx - 2000000,
-            false -> 0
-        };
-        let hit: u64 = find_bytes(@data[0..opt_idx], win_start, suffix);
-        transition hit != NOT_FOUND && hit <= opt_idx {
-            true -> find_prefix(data, opt_idx, win_start, hit, prefix),
-            false -> out
-        }
-    }
+machine decimal(
+    data: @[u8],
+    pos: @mutable u64,
+    suffix: @[u8]
+) -> u64 {
+    let start: u64 = $pos;
+    let stop: u64 = find_bytes(data, start, suffix);
+    let result: u64 = match start < stop && stop <= data.length && stop - start <= 20 && suffix.length <= data.length - stop {
+        true -> {
+            $pos = stop + suffix.length;
+            digits(data, start, stop, 0)
+        },
+        false -> 0
+    };
+    result
 
-    machine find_prefix(
+    machine digits(
         data: @[u8],
-        opt_idx: u64,
-        win_start: u64,
-        hit: u64,
-        prefix: @[u8]
-    ) -> PsiIdentity
-        requires data.length >= 50 && opt_idx <= data.length - 50 && hit <= opt_idx
+        i: u64,
+        stop: u64,
+        n: u64
+    ) -> u64
+        requires i <= stop && stop <= data.length
+        terminates by stop - i
     {
-        mutable out: PsiIdentity;
-        let app_start: u64 = rfind_bytes(@data[0..hit], hit, prefix);
-        transition app_start != NOT_FOUND && app_start >= win_start && app_start >= 52 && app_start <= data.length {
-            true -> fill_identity(data, opt_idx, app_start),
-            false -> out
-        }
-    }
-
-    machine fill_identity(
-        data: @[u8],
-        opt_idx: u64,
-        app_start: u64
-    ) -> PsiIdentity
-        requires data.length >= 50 && opt_idx <= data.length - 50 && app_start >= 52 && app_start <= data.length
-    {
-        mutable out: PsiIdentity;
-        out.ok = true;
-        out.vocab = get_u16_le(data, opt_idx + 16);
-        copy_fp(data, opt_idx + 18, @mutable out.fp, 0, 32);
-        // Registration header precedes `trait-application(...)` by 52 bytes:
-        // [machine: u64 (at -52), operation: u64 (at -44), ...].
-        out.install_op = get_u64_le(data, app_start - 44);
-        out
-    }
-
-    machine copy_fp(
-        data: @[u8],
-        src_i: u64,
-        dst: @mutable [u8; 32],
-        dst_i: u64,
-        rem: u64
-    )
-        terminates by rem
-    {
-        match rem > 0 && src_i < data.length && dst_i < 32 {
+        let parsed: u64 = match i < stop {
+            false -> n,
             true -> {
-                dst[dst_i] = data[src_i];
-                copy_fp(data, src_i + 1, dst, dst_i + 1, rem - 1)
-            },
-            false -> {}
+                let ch: u64 = data[i] as u64;
+                match {
+                    ch >= 48 && ch <= 57 && n < 1844674407370955161u64 -> digits(data, i + 1, stop, n * 10 + (ch - 48)),
+                    ch >= 48 && ch <= 53 && n == 1844674407370955161u64 -> digits(data, i + 1, stop, 18446744073709551610u64 + (ch - 48)),
+                    _ -> 0
+                }
+            }
         };
+        parsed
     }
+}
+
+machine nibble(
+    ch: u8
+) -> u8 {
+    let v: u8 = match {
+        ch >= 48 && ch <= 57 -> ch - 48,
+        ch >= 97 && ch <= 102 -> ch - 87,
+        _ -> 255
+    };
+    v
+}
+
+machine decode_fp(
+    data: @[u8],
+    pos: u64,
+    fp: @mutable [u8; 32],
+    i: u64
+) -> bool8
+    requires i <= 32
+    terminates by 32 - i
+{
+    let ok: bool8 = match {
+        i == 32 -> true,
+        pos < data.length && data.length - pos >= 2 -> {
+            let hi: u8 = nibble(data[pos]);
+            let lo: u8 = nibble(data[pos + 1]);
+            match hi < 16 && lo < 16 {
+                true -> {
+                    fp[i] = (hi << 4) | lo;
+                    decode_fp(data, pos + 2, fp, i + 1)
+                },
+                false -> false
+            }
+        },
+        _ -> false
+    };
+    ok
 }
 
 public machine self_test(
 ) -> bool8
     reaches none
 {
-    // 1. Build a synthetic PSITERM + PSIOPT buffer and verify extraction.
-    mutable syn: [u8; 256];
-    // Place install_op = 0x1122334455667788 at offset 64 - 44 = 20 (app_start = 64).
-    syn[20] = 136; // 0x88
-    syn[21] = 119; // 0x77
-    syn[22] = 102; // 0x66
-    syn[23] = 85; // 0x55
-    syn[24] = 68; // 0x44
-    syn[25] = 51; // 0x33
-    syn[26] = 34; // 0x22
-    syn[27] = 17; // 0x11
-    let pfx: @[u8] = "trait-application(declaration(nominal\\(";
-    let sfx: @[u8] = "BootstrapInterruptRegistrar\\)\\)),arguments(),lifetimes())";
-    write_slice(@mutable syn, 64, pfx);
-    write_slice(@mutable syn, 108, sfx);
-    // Place PSIOPT\0\0 at offset 180, vocab=7 at 196, fp[0]=0xAB at 198, fp[31]=0xCD at 229.
-    let psiopt: [u8; 8] = [80, 83, 73, 79, 80, 84, 0, 0];
-    write_slice(@mutable syn, 180, @psiopt[..]);
-    syn[196] = 7;
-    syn[197] = 0;
-    syn[198] = 171;
-    syn[229] = 205;
-
-    let id: PsiIdentity = extract_from_buffer(@syn[..]);
-    let ok_id: bool8 = id.ok && id.vocab == 7 && id.fp[0] == 171 && id.fp[31] == 205 && id.install_op == 1234605616436508552;
-
-    // 2. Encode condition 0 (189 bytes) and condition 1 (190 bytes).
+    let id: PsiIdentity = extract_from_buffer("psi interrupt_installation count=1 entry=machine:42 machine=9 operation=123 vocabulary=7 fingerprint=ab000000000000000000000000000000000000000000000000000000000000cd\n");
+    let invalid: PsiIdentity = extract_from_buffer("psi interrupt_installation count=2 entry=machine:42 machine=9 operation=123 vocabulary=7 fingerprint=ab000000000000000000000000000000000000000000000000000000000000cd\n");
+    let truncated: PsiIdentity = extract_from_buffer("psi interrupt_installation count=1 entry=machine:42 machine=9 operation=123 vocabulary=7 fingerprint=ab");
+    let ok_id: bool8 = id.ok && id.vocab == 7 && id.fp[0] == 171 && id.fp[31] == 205 && id.install_op == 123 && id.entry == 42;
     mutable rec0: RecordBuf;
     mutable rec1: RecordBuf;
-    let ok_e0: bool8 = encode_omginst2(0, id.vocab, @id.fp, 1, id.install_op, @mutable rec0);
-    let ok_e1: bool8 = encode_omginst2(1, id.vocab, @id.fp, 1, id.install_op, @mutable rec1);
+    let ok_e0: bool8 = encode_omginst2(0, id.vocab, @id.fp, id.entry, id.install_op, @mutable rec0);
+    let ok_e1: bool8 = encode_omginst2(1, id.vocab, @id.fp, id.entry, id.install_op, @mutable rec1);
     let ok_recs: bool8 = ok_e0 && ok_e1 && rec0.len == 189 && rec1.len == 190 && bytes_eq(@rec0.bytes[0..8], "OMGINST2") && bytes_eq(
         @rec1.bytes[0..8],
         "OMGINST2"
     ) && rec0.bytes[51] == 5 && rec0.bytes[52] == 0 && rec1.bytes[51] == 5 && rec1.bytes[52] == 0 && rec0.bytes[16] == 0 && rec1.bytes[16] == 1
         && rec0.bytes[17] == 7;
 
-    // 3. Negative twins: missing PSIOPT and missing registrar must both fail.
-    mutable bad0: [u8; 32];
-    let r_bad0: PsiIdentity = extract_from_buffer(@bad0[..]);
-    let ok_neg: bool8 = !r_bad0.ok;
-
-    ok_id && ok_recs && ok_neg
-
-    machine write_slice(
-        dst: @mutable [u8; 256],
-        off: u64,
-        src: @[u8]
-    ) {
-        match off <= 256 && src.length <= 256 - off {
-            true -> copy_s(dst, off, src, src.length),
-            false -> {}
-        };
-    }
-
-    machine copy_s(
-        dst: @mutable [u8; 256],
-        off: u64,
-        src: @[u8],
-        rem: u64
-    )
-        requires off <= 256 && src.length <= 256 - off && rem <= src.length
-        terminates by rem
-    {
-        match rem > 0 {
-            true -> {
-                let k: u64 = rem - 1;
-                dst[off + k] = src[k];
-                copy_s(dst, off, src, k)
-            },
-            false -> {}
-        };
-    }
+    ok_id && ok_recs && !invalid.ok && !truncated.ok
 }

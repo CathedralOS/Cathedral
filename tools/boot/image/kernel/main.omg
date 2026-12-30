@@ -2,7 +2,7 @@
 //
 // Usage:
 //   omega-kernel --self-test
-//   omega-kernel --synthesize <terminal.psi> <bootstrap.rec> <delivery.rec>
+//   omega-kernel --synthesize <compiler> <terminal.psi> <bootstrap.rec> <delivery.rec>
 //   omega-kernel --build <compiler> <repo-root> <work-dir> <lib-root>
 
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
@@ -22,10 +22,6 @@ use omginst2.omg as oi;
 
 const MAX_ARGS: u64 = 8;
 const MAX_ARG_LEN: u64 = 1024;
-const WIN_CAP: u64 = 65536;
-const OPT_OVERLAP: u64 = 128;
-const REG_OVERLAP: u64 = 512;
-
 data Token [copy] {
     bytes: [u8; 1024];
     len: u64;
@@ -36,25 +32,9 @@ data Argv {
     count: u64;
 }
 
-data WindowBuf {
-    bytes: [u8; 65536];
-}
-
 data PathBuf [copy] {
     bytes: [u8; 1024];
     len: u64;
-}
-
-data OptScanState [copy] {
-    found: bool8;
-    opt_off: u64;
-    vocab: u16;
-    fp: [u8; 32];
-}
-
-data OpScanState [copy] {
-    found: bool8;
-    install_op: u64;
 }
 
 machine path_append(
@@ -216,383 +196,136 @@ machine write_file_bytes(
     }
 }
 
-machine shift_tail(
-    buf: @mutable WindowBuf,
-    keep: u64,
-    wlen: u64
-)
-    requires keep <= wlen && wlen <= WIN_CAP
-    reaches none
-{
-    let start: u64 = wlen - keep;
-    walk(buf, start, 0, keep)
-
-    machine walk(
-        buf: @mutable WindowBuf,
-        src_i: u64,
-        dst_i: u64,
-        fuel: u64
-    )
-        terminates by fuel
-    {
-        match fuel > 0 && src_i < WIN_CAP && dst_i < WIN_CAP {
-            true -> {
-                buf.bytes[dst_i] = buf.bytes[src_i];
-                walk(buf, src_i + 1, dst_i + 1, fuel - 1)
-            },
-            false -> {}
-        };
-    }
-}
-
-// Pass 1: stream `terminal.psi` to find the LAST `PSIOPT\0\0`, its file offset,
-// `vocab: u16`, and `fp: [u8; 32]`.
-machine scan_file_psiopt(
-    psi_path: @[u8],
-    st: @mutable OptScanState
-) -> bool8
+// Read the installation catalog from the compiler that produced the artifact.
+// The rest of the inspection report can exceed the host pipe capacity.
+machine inspection_header(
+    pipe: @|cp|::PipeReader,
+    buffer: @mutable [u8; 65536],
+    prefix: @mutable [u8; 512],
+    used: u64
+) -> u64
+    requires used <= 512
     blocks?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     terminates?
 {
-    let outcome: bool8 = match |byte_obs|::no_nul(psi_path) {
-        true -> blocks? do_open(psi_path, st),
-        false -> false
-    };
-    outcome
-
-    machine do_open(
-        psi_path: @[u8],
-        st: @mutable OptScanState
-    ) -> bool8
-        requires |byte_obs|::no_nul(psi_path)
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates?
-    {
-        let os: |fs|::OpenResult = blocks? |fs|::Filesystem::open(psi_path as + |paths|::Path);
-        transition os {
-            |fs|::OpenResult::Ok { file } -> blocks? run_scan(file, st),
-            |fs|::OpenResult::Error { .. } -> false
-        }
+    let read: |cp|::PipeTransferOutcome = blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable buffer[..], 65536);
+    transition read {
+        |cp|::PipeTransferOutcome::Ok { count } -> blocks? consume(pipe, buffer, prefix, used, count),
+        |cp|::PipeTransferOutcome::Error { .. } -> 0
     }
 
-    machine run_scan(
-        f: |fs|::File,
-        st: @mutable OptScanState
-    ) -> bool8
+    machine consume(
+        pipe: @|cp|::PipeReader,
+        buffer: @mutable [u8; 65536],
+        prefix: @mutable [u8; 512],
+        used: u64,
+        count: u64
+    ) -> u64
+        requires used <= 512
         blocks?
-        reaches |fs_auth|::FilesystemContentRead
         terminates?
     {
-        mutable win: WindowBuf;
-        let ok: bool8 = blocks? loop (@f, @mutable win, 0, 0, st);
-        _ = blocks? |fs|::Filesystem::close(f);
-        ok && st.found
-    }
-
-    machine loop(
-        f: @|fs|::File,
-        win: @mutable WindowBuf,
-        keep: u64,
-        buf_off: u64,
-        st: @mutable OptScanState
-    ) -> bool8
-        requires keep <= OPT_OVERLAP
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead
-        terminates?
-    {
-        let space: u64 = WIN_CAP - keep;
-        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read($f, @mutable win.bytes[keep..WIN_CAP], space);
-        transition rr {
-            |fs|::IoResult::Ok { count } -> blocks? on_chunk(f, win, keep, buf_off, count, st),
-            |fs|::IoResult::Error { .. } -> false
-        }
-    }
-
-    machine on_chunk(
-        f: @|fs|::File,
-        win: @mutable WindowBuf,
-        keep: u64,
-        buf_off: u64,
-        count: u64,
-        st: @mutable OptScanState
-    ) -> bool8
-        requires keep <= OPT_OVERLAP
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead
-        terminates?
-    {
-        transition count == 0 {
-            true -> true,
-            false -> blocks? process_chunk(f, win, keep, buf_off, count, st)
-        }
-    }
-
-    machine process_chunk(
-        f: @|fs|::File,
-        win: @mutable WindowBuf,
-        keep: u64,
-        buf_off: u64,
-        count: u64,
-        st: @mutable OptScanState
-    ) -> bool8
-        requires keep <= OPT_OVERLAP
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead
-        terminates?
-    {
-        let outcome: bool8 = match count <= WIN_CAP - keep && buf_off <= 0x1_0000_0000 {
-            true -> {
-                let wlen: u64 = keep + count;
-                scan_window_opt(@win.bytes[0..wlen], buf_off, st);
-                let next_keep: u64 = |oi|::clamp_u64(OPT_OVERLAP, wlen);
-                let advance_by: u64 = wlen - next_keep;
-                shift_tail(win, next_keep, wlen);
-                blocks? loop (f, win, next_keep, buf_off + advance_by, st)
+        let result: u64 = match {
+            count == 0 -> used,
+            count <= 65536 -> {
+                let saved: u64 = save(buffer, prefix, used, 0, count);
+                blocks? inspection_header(pipe, buffer, prefix, |oi|::clamp_u64(saved, 512))
             },
-            false -> false
+            _ -> 0
         };
-        outcome
+        result
     }
 
-    machine scan_window_opt(
-        slice: @[u8],
-        buf_off: u64,
-        st: @mutable OptScanState
-    )
-        requires buf_off <= 0x1_0000_0000 && slice.length <= WIN_CAP
+    machine save(
+        buffer: @[u8; 65536],
+        prefix: @mutable [u8; 512],
+        used: u64,
+        i: u64,
+        count: u64
+    ) -> u64
+        requires i <= count && count <= 65536
+        terminates by count - i
     {
-        let psiopt: [u8; 8] = [80, 83, 73, 79, 80, 84, 0, 0];
-        let hit: u64 = |oi|::rfind_bytes(slice, slice.length, @psiopt[..]);
-        match hit != |oi|::NOT_FOUND && slice.length >= 50 && hit <= slice.length - 50 {
+        let n: u64 = match i < count && used < 512 {
             true -> {
-                st.found = true;
-                st.opt_off = buf_off + hit;
-                st.vocab = |oi|::get_u16_le(slice, hit + 16);
-                copy_fp_slice(slice, hit + 18, @mutable st.fp, 0, 32);
+                prefix[used] = buffer[i];
+                save(buffer, prefix, used + 1, i + 1, count)
             },
-            false -> {}
+            false -> used
         };
-    }
-
-    machine copy_fp_slice(
-        slice: @[u8],
-        src_i: u64,
-        dst: @mutable [u8; 32],
-        dst_i: u64,
-        rem: u64
-    )
-        terminates by rem
-    {
-        match rem > 0 && src_i < slice.length && dst_i < 32 {
-            true -> {
-                dst[dst_i] = slice[src_i];
-                copy_fp_slice(slice, src_i + 1, dst, dst_i + 1, rem - 1)
-            },
-            false -> {}
-        };
+        n
     }
 }
 
-// Pass 2: stream `terminal.psi` over `[max(0, opt_off - 2_000_000), opt_off)` to
-// find the FIRST `BootstrapInterruptRegistrar` registration and its `install_op`.
-machine scan_file_install_op(
-    psi_path: @[u8],
-    opt_off: u64,
-    st: @mutable OpScanState
-) -> bool8
-    requires opt_off <= 0x1_0000_0000
-    blocks?
-    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates?
-{
-    let outcome: bool8 = match |byte_obs|::no_nul(psi_path) {
-        true -> blocks? do_open(psi_path, opt_off, st),
-        false -> false
-    };
-    outcome
-
-    machine do_open(
-        psi_path: @[u8],
-        opt_off: u64,
-        st: @mutable OpScanState
-    ) -> bool8
-        requires |byte_obs|::no_nul(psi_path) && opt_off <= 0x1_0000_0000
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates?
-    {
-        let os: |fs|::OpenResult = blocks? |fs|::Filesystem::open(psi_path as + |paths|::Path);
-        transition os {
-            |fs|::OpenResult::Ok { file } -> blocks? run_scan(file, opt_off, st),
-            |fs|::OpenResult::Error { .. } -> false
-        }
-    }
-
-    machine run_scan(
-        f: |fs|::File,
-        opt_off: u64,
-        st: @mutable OpScanState
-    ) -> bool8
-        requires opt_off <= 0x1_0000_0000
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead
-        terminates?
-    {
-        let win_start: u64 = match opt_off > 2000000 {
-            true -> opt_off - 2000000,
-            false -> 0
-        };
-        mutable win: WindowBuf;
-        let ok: bool8 = blocks? loop (@f, @mutable win, 0, 0, win_start, opt_off, st);
-        _ = blocks? |fs|::Filesystem::close(f);
-        ok && st.found
-    }
-
-    machine loop(
-        f: @|fs|::File,
-        win: @mutable WindowBuf,
-        keep: u64,
-        buf_off: u64,
-        win_start: u64,
-        opt_off: u64,
-        st: @mutable OpScanState
-    ) -> bool8
-        requires keep <= REG_OVERLAP && opt_off <= 0x1_0000_0000
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead
-        terminates?
-    {
-        transition st.found || buf_off >= opt_off {
-            true -> true,
-            false -> blocks? read_next(f, win, keep, buf_off, win_start, opt_off, st)
-        }
-    }
-
-    machine read_next(
-        f: @|fs|::File,
-        win: @mutable WindowBuf,
-        keep: u64,
-        buf_off: u64,
-        win_start: u64,
-        opt_off: u64,
-        st: @mutable OpScanState
-    ) -> bool8
-        requires keep <= REG_OVERLAP && opt_off <= 0x1_0000_0000
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead
-        terminates?
-    {
-        let space: u64 = WIN_CAP - keep;
-        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read($f, @mutable win.bytes[keep..WIN_CAP], space);
-        transition rr {
-            |fs|::IoResult::Ok { count } -> blocks? on_chunk(f, win, keep, buf_off, count, win_start, opt_off, st),
-            |fs|::IoResult::Error { .. } -> false
-        }
-    }
-
-    machine on_chunk(
-        f: @|fs|::File,
-        win: @mutable WindowBuf,
-        keep: u64,
-        buf_off: u64,
-        count: u64,
-        win_start: u64,
-        opt_off: u64,
-        st: @mutable OpScanState
-    ) -> bool8
-        requires keep <= REG_OVERLAP && opt_off <= 0x1_0000_0000
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead
-        terminates?
-    {
-        transition count == 0 {
-            true -> true,
-            false -> blocks? process_chunk(f, win, keep, buf_off, count, win_start, opt_off, st)
-        }
-    }
-
-    machine process_chunk(
-        f: @|fs|::File,
-        win: @mutable WindowBuf,
-        keep: u64,
-        buf_off: u64,
-        count: u64,
-        win_start: u64,
-        opt_off: u64,
-        st: @mutable OpScanState
-    ) -> bool8
-        requires keep <= REG_OVERLAP && opt_off <= 0x1_0000_0000
-        blocks?
-        reaches |fs_auth|::FilesystemContentRead
-        terminates?
-    {
-        let outcome: bool8 = match count <= WIN_CAP - keep && buf_off <= 0x1_0000_0000 {
-            true -> {
-                let wlen: u64 = keep + count;
-                match buf_off + wlen > win_start && buf_off < opt_off {
-                    true -> scan_window_op(@win.bytes[0..wlen], buf_off, win_start, opt_off, st),
-                    false -> {}
-                };
-                let next_keep: u64 = |oi|::clamp_u64(REG_OVERLAP, wlen);
-                let advance_by: u64 = wlen - next_keep;
-                shift_tail(win, next_keep, wlen);
-                blocks? loop (f, win, next_keep, buf_off + advance_by, win_start, opt_off, st)
-            },
-            false -> false
-        };
-        outcome
-    }
-
-    machine scan_window_op(
-        slice: @[u8],
-        buf_off: u64,
-        win_start: u64,
-        opt_off: u64,
-        st: @mutable OpScanState
-    )
-        requires buf_off < opt_off && slice.length <= WIN_CAP
-    {
-        let lo: u64 = match win_start > buf_off {
-            true -> |oi|::clamp_u64(win_start - buf_off, slice.length),
-            false -> 0
-        };
-        let hi: u64 = |oi|::clamp_u64(opt_off - buf_off, slice.length);
-        let suffix: @[u8] = "BootstrapInterruptRegistrar\\)\\)),arguments(),lifetimes())";
-        let prefix: @[u8] = "trait-application(declaration(nominal\\(";
-        let hit: u64 = |oi|::find_bytes(@slice[0..hi], lo, suffix);
-        match hit != |oi|::NOT_FOUND && hit <= hi {
-            true -> {
-                let app_start: u64 = |oi|::rfind_bytes(@slice[0..hit], hit, prefix);
-                match app_start != |oi|::NOT_FOUND && app_start >= 52 && app_start <= slice.length {
-                    true -> {
-                        st.found = true;
-                        st.install_op = |oi|::get_u64_le(slice, app_start - 44);
-                    },
-                    false -> {}
-                };
-            },
-            false -> {}
-        };
-    }
-}
-
-machine run_synthesize(
-    psi_path: @[u8],
+machine run_synthesize<'a>(
+    compiler: @[u8],
+    repo: @[u8],
+    psi_path: @'a [u8],
     boot_path: @[u8],
     deliv_path: @[u8]
 ) -> i32
     blocks?
-    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |launch_auth|::ProgramLaunch + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     terminates?
 {
-    mutable opt_st: OptScanState;
-    let ok_opt: bool8 = blocks? scan_file_psiopt(psi_path, @mutable opt_st);
-    transition ok_opt && opt_st.opt_off <= 0x1_0000_0000 {
-        true -> blocks? step_op(psi_path, boot_path, deliv_path, @opt_st),
-        false -> fail("omega-kernel: PSIOPT header not found in terminal.psi")
+    let args: [@'a [u8]; 4] = ["psi", "inspect", "--artifact", psi_path];
+    let env: [@'a [u8]; 1] = [""];
+    let cfg: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Pipe,
+        stderr: |cp|::StreamMode::Inherit
+    };
+    let started: |cp|::SpawnOutcome = blocks? |cp|::ConsoleProcessService::spawn(compiler, @args[..], repo, @env[0..0], cfg);
+    transition started {
+        |cp|::SpawnOutcome::Ok { child } -> blocks? inspect(child, boot_path, deliv_path),
+        |cp|::SpawnOutcome::Error { .. } -> fail("omega-kernel: could not start Psi inspection")
+    }
+
+    machine inspect(
+        child: |cp|::SpawnedChild,
+        boot_path: @[u8],
+        deliv_path: @[u8]
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
+        _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+        _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+        mutable buffer: [u8; 65536];
+        mutable prefix: [u8; 512];
+        let n: u64 = blocks? inspection_header(@child.stdout, @mutable buffer, @mutable prefix, 0);
+        _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+        let waited: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child.process);
+        let success: bool8 = match waited {
+            |cp|::WaitOutcome::Ok { status } ->
+                match status {
+                    |cp|::ExitStatus::Exited { code } -> code == 0,
+                    _ -> false
+                },
+            _ -> false
+        };
+        let end: u64 = |oi|::find_bytes(@prefix[0..|oi|::clamp_u64(n, 512)], 0, "\n");
+        transition success && end < 512 {
+            true -> blocks? parse(boot_path, deliv_path, @prefix[0..end + 1]),
+            false -> fail("omega-kernel: could not inspect the saved program")
+        }
+    }
+
+    machine parse(
+        boot_path: @[u8],
+        deliv_path: @[u8],
+        header: @[u8]
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
+        let id: |oi|::PsiIdentity = |oi|::extract_from_buffer(header);
+        transition id.ok {
+            true -> blocks? write_records(boot_path, deliv_path, @id),
+            false -> fail("omega-kernel: expected exactly one checked interrupt installation")
+        }
     }
 
     machine fail(
@@ -604,30 +337,10 @@ machine run_synthesize(
         1
     }
 
-    machine step_op(
-        psi_path: @[u8],
-        boot_path: @[u8],
-        deliv_path: @[u8],
-        opt_st: @OptScanState
-    ) -> i32
-        requires opt_st.opt_off <= 0x1_0000_0000
-        blocks?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates?
-    {
-        mutable op_st: OpScanState;
-        let ok_op: bool8 = blocks? scan_file_install_op(psi_path, opt_st.opt_off, @mutable op_st);
-        transition ok_op {
-            true -> blocks? write_records(boot_path, deliv_path, opt_st, op_st.install_op),
-            false -> fail("omega-kernel: BootstrapInterruptRegistrar registration not found")
-        }
-    }
-
     machine write_records(
         boot_path: @[u8],
         deliv_path: @[u8],
-        opt_st: @OptScanState,
-        install_op: u64
+        opt_st: @|oi|::PsiIdentity
     ) -> i32
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
@@ -635,8 +348,8 @@ machine run_synthesize(
     {
         mutable b_rec: |oi|::RecordBuf;
         mutable d_rec: |oi|::RecordBuf;
-        let ok_b: bool8 = |oi|::encode_omginst2(0, opt_st.vocab, @opt_st.fp, 1, install_op, @mutable b_rec);
-        let ok_d: bool8 = |oi|::encode_omginst2(1, opt_st.vocab, @opt_st.fp, 1, install_op, @mutable d_rec);
+        let ok_b: bool8 = |oi|::encode_omginst2(0, opt_st.vocab, @opt_st.fp, opt_st.entry, opt_st.install_op, @mutable b_rec);
+        let ok_d: bool8 = |oi|::encode_omginst2(1, opt_st.vocab, @opt_st.fp, opt_st.entry, opt_st.install_op, @mutable d_rec);
         let blen: u64 = |oi|::clamp_u64(b_rec.len, |oi|::RECORD_CAP);
         let dlen: u64 = |oi|::clamp_u64(d_rec.len, |oi|::RECORD_CAP);
         let wb: bool8 = ok_b && blocks? write_file_bytes(boot_path, @b_rec.bytes[0..blen]);
@@ -781,7 +494,7 @@ machine run_build(
         terminates?
     {
         // Step 2: synthesize OMGINST2 bootstrap & interrupt-delivery assumption records.
-        let rc_syn: i32 = blocks? run_synthesize(psi_s, boot_s, deliv_s);
+        let rc_syn: i32 = blocks? run_synthesize(compiler, repo_root, psi_s, boot_s, deliv_s);
         let outcome: i32 = match rc_syn == 0 {
             true ->
                 match stage == 1 {
@@ -920,7 +633,6 @@ public machine main()
             argv.count == 2 -> check_st(@argv.items[1]),
             argv.count == 3 -> blocks? check_3(@argv.items[1], @argv.items[2]),
             argv.count == 4 -> blocks? check_4(@argv.items[1], @argv.items[2], @argv.items[3]),
-            argv.count == 5 -> blocks? check_5(@argv.items[1], @argv.items[2], @argv.items[3], @argv.items[4]),
             argv.count == 6 -> blocks? check_build(@argv.items[1], @argv.items[2], @argv.items[3], @argv.items[4], @argv.items[5]),
             _ -> usage()
         };
@@ -985,24 +697,6 @@ public machine main()
         outcome
     }
 
-    machine check_5(
-        t1: @Token,
-        t2: @Token,
-        t3: @Token,
-        t4: @Token
-    ) -> i32
-        blocks?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates?
-    {
-        let cmd: @[u8] = tok_slice(t1);
-        let outcome: i32 = match |oi|::bytes_eq(cmd, "--synthesize") {
-            true -> blocks? run_synthesize(tok_slice(t2), tok_slice(t3), tok_slice(t4)),
-            false -> usage()
-        };
-        outcome
-    }
-
     machine check_build(
         t1: @Token,
         t2: @Token,
@@ -1015,17 +709,12 @@ public machine main()
         terminates?
     {
         let cmd: @[u8] = tok_slice(t1);
-        let outcome: i32 = match |oi|::bytes_eq(cmd, "--build") {
-            true -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5), 0),
-            false ->
-                match |oi|::bytes_eq(cmd, "--build-psi") {
-                    true -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5), 1),
-                    false ->
-                        match |oi|::bytes_eq(cmd, "--build-efi") {
-                            true -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5), 2),
-                            false -> usage()
-                        }
-                }
+        let outcome: i32 = match {
+            |oi|::bytes_eq(cmd, "--synthesize") -> blocks? run_synthesize(tok_slice(t2), ".", tok_slice(t3), tok_slice(t4), tok_slice(t5)),
+            |oi|::bytes_eq(cmd, "--build") -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5), 0),
+            |oi|::bytes_eq(cmd, "--build-psi") -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5), 1),
+            |oi|::bytes_eq(cmd, "--build-efi") -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5), 2),
+            _ -> usage()
         };
         outcome
     }
@@ -1034,7 +723,7 @@ public machine main()
     ) -> i32
         reaches |proc_auth|::StandardError
     {
-        |stderr|::ErrorConsole::write_line("usage: omega-kernel [--self-test | --sha256 <file> | --sha256-str <text> | --digest-tree <repo> <dir> | --synthesize <psi> <boot> <deliv> | --build|--build-psi|--build-efi <compiler> <repo> <work> <lib>]");
+        |stderr|::ErrorConsole::write_line("usage: omega-kernel [--self-test | --sha256 <file> | --sha256-str <text> | --digest-tree <repo> <dir> | --synthesize <compiler> <psi> <boot> <deliv> | --build|--build-psi|--build-efi <compiler> <repo> <work> <lib>]");
         2
     }
 }
