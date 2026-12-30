@@ -30,12 +30,13 @@ public machine connect(
     let a: |grants|::Grant = b.grants.slots[reach % 16];
     let z: |grants|::Grant = b.grants.slots[serve % 16];
     let path: u64 = a.ancestors | z.ancestors;
-    transition {
+    let outcome: u64 = match {
         !|grants|::allows(a, caller, reach, |channel|::REACH) || !|grants|::allows(z, listener, serve, |channel|::SERVE) -> 0,
         a.interface_id != z.interface_id || a.service != z.service || caller == listener -> 0,
         !|account|::fits(@b.grants, path, 0, 0, 0) -> 0,
         _ -> open_slot(b, caller, listener, path, 0)
-    }
+    };
+    outcome
 }
 
 machine open_slot(
@@ -47,7 +48,7 @@ machine open_slot(
 ) -> u64
     terminates by (i, 8u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    let outcome: u64 = match {
         i >= 8 || b.serial >= 0x1fffffffffffffff -> 0,
         b.flows[i].handle != 0 -> open_slot(b, caller, listener, path, i + 1),
         _ -> {
@@ -61,14 +62,15 @@ machine open_slot(
             |account|::update(@mutable b.grants, path, 0, 0, true, 0);
             handle
         }
-    }
+    };
+    outcome
 }
 
 machine endpoint(
     f: @Flow,
     caller: u64,
     handle: u64
-) -> bool {
+) -> bool8 {
     handle != 0 && f.handle == handle && (f.client == caller || f.server == caller)
 }
 
@@ -81,8 +83,8 @@ public machine send(
 ) -> u64 {
     let i: u64 = handle % 8;
     let path: u64 = b.flows[i].path;
-    let outbound: bool = b.flows[i].client == caller;
-    transition {
+    let outbound: bool8 = b.flows[i].client == caller;
+    let outcome: u64 = match {
         !endpoint(@b.flows[i], caller, handle) -> |channel|::DENIED,
         msg.size == 0 || msg.size > |channel|::MAX_MESSAGE -> |channel|::TOO_LARGE,
         (outbound && b.flows[i].to_server.size != 0) || (!outbound && b.flows[i].to_client.size != 0) -> |channel|::BUSY,
@@ -95,7 +97,8 @@ public machine send(
             };
             |channel|::OK
         }
-    }
+    };
+    outcome
 }
 
 machine enqueue(
@@ -115,12 +118,15 @@ machine copy_payload(
 )
     terminates by (i, 1200u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    match {
         i >= 1200 || i >= src.size -> {},
         _ -> {
             dst.bytes[i] = src.bytes[i];
-            copy_payload(dst, src, i + 1)
         }
+    };
+    transition {
+        i >= 1200 || i >= src.size -> {},
+        _ -> copy_payload(dst, src, i + 1)
     }
 }
 
@@ -135,14 +141,14 @@ public machine receive(
     let blank: |channel|::Message;
     dst.bytes = blank.bytes;
     dst.size = 0;
-    transition {
+    let outcome: u64 = match {
         !endpoint(@b.flows[i], caller, handle) -> |channel|::DENIED,
         _ -> {
             match b.flows[i].client == caller {
                 true -> drain(@mutable b.flows[i].to_client, dst),
                 false -> drain(@mutable b.flows[i].to_server, dst)
             };
-            transition {
+            match {
                 dst.size == 0 -> |channel|::EMPTY,
                 _ -> {
                     |account|::update(@mutable b.grants, path, dst.size, 0, false, 0);
@@ -150,7 +156,8 @@ public machine receive(
                 }
             }
         }
-    }
+    };
+    outcome
 }
 
 machine drain(
@@ -168,15 +175,16 @@ public machine close(
     b: @mutable Broker,
     caller: u64,
     handle: u64
-) -> bool {
+) -> bool8 {
     let i: u64 = handle % 8;
-    transition {
+    let outcome: bool8 = match {
         !endpoint(@b.flows[i], caller, handle) -> false,
         _ -> {
             retire(b, i);
             true
         }
-    }
+    };
+    outcome
 }
 
 machine retire(
@@ -202,16 +210,17 @@ public machine revoke(
     caller: u64,
     authority: u64,
     target: u64
-) -> bool {
+) -> bool8 {
     let a: |grants|::Grant = b.grants.slots[authority % 16];
     let g: |grants|::Grant = b.grants.slots[target % 16];
-    transition {
+    let outcome: bool8 = match {
         !|grants|::allows(a, caller, authority, 0) || target == 0 || g.handle != target || (g.ancestors & |grants|::bit(authority % 16)) == 0 -> false,
         _ -> {
             withdraw(b, |grants|::bit(target % 16), 0);
             true
         }
-    }
+    };
+    outcome
 }
 
 public machine disconnect(
@@ -230,11 +239,12 @@ machine owned(
 ) -> u64
     terminates by (i, 16u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    let outcome: u64 = match {
         i >= 16 -> mask,
         t.slots[i].owner == caller -> owned(t, caller, mask | |grants|::bit(i), i + 1),
         _ -> owned(t, caller, mask, i + 1)
-    }
+    };
+    outcome
 }
 
 machine withdraw(
@@ -244,7 +254,7 @@ machine withdraw(
 )
     terminates by (i, 8u64) -> |nat|::Nat::BoundedDistance
 {
-    transition {
+    match {
         i >= 8 -> |grants|::remove(@mutable b.grants, mask, 0),
         _ -> {
             match (b.flows[i].path & mask) != 0 {
@@ -253,5 +263,5 @@ machine withdraw(
             };
             withdraw(b, mask, i + 1)
         }
-    }
+    };
 }
