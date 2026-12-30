@@ -1,0 +1,275 @@
+// Shared output storage and bounded byte operations for main.omg and json.omg.
+
+public const BUF_CAP: u64 = 131072;
+
+public data OutBuf {
+    bytes: [u8; 131072];
+    len: u64;
+    overflow: bool8;
+}
+
+public machine clamp_u64(
+    value: u64,
+    lim: u64
+) -> u64
+    ensures result <= value && result <= lim
+    reaches none {
+    transition value <= lim {
+        true -> value,
+        false -> lim
+    }
+}
+
+public machine sat_add_u64(
+    left: u64,
+    right: u64
+) -> u64
+    reaches none {
+    transition right <= 0xFFFF_FFFF_FFFF_FFFF - left {
+        true -> (left + right),
+        false -> 0xFFFF_FFFF_FFFF_FFFF
+    }
+}
+
+public machine out_reset(
+    out: @mutable OutBuf
+)
+    reaches none {
+    out.len = 0;
+    out.overflow = false;
+}
+
+public machine out_byte(
+    out: @mutable OutBuf,
+    current_byte: u8
+)
+    reaches none {
+    let cur: u64 = out.len;
+    transition cur < BUF_CAP {
+        true -> store(out, cur, current_byte),
+        false -> mark(out)
+    }
+
+    machine store(
+        out: @mutable OutBuf,
+        cur: u64,
+        current_byte: u8
+    )
+        requires cur < BUF_CAP {
+        out.bytes[cur] = current_byte;
+        out.len = cur + 1;
+    }
+
+    machine mark(
+        out: @mutable OutBuf
+    ) {
+        out.overflow = true;
+    }
+}
+
+public machine out_slice(
+    out: @mutable OutBuf,
+    src: @[u8]
+)
+    reaches none
+    terminates? {
+    let cur: u64 = out.len;
+    let count: u64 = src.length;
+    transition cur <= BUF_CAP && count <= BUF_CAP - cur {
+        true -> loop (out, src, cur, 0, count),
+        false -> mark(out)
+    }
+
+    machine loop(
+        out: @mutable OutBuf,
+        src: @[u8],
+        dst: u64,
+        offset: u64,
+        count: u64
+    )
+        requires dst <= BUF_CAP && offset <= count && count <= src.length && count <= BUF_CAP - dst
+        terminates? {
+        transition offset < count {
+            true -> step(out, src, dst, offset, count),
+            false -> done(out, dst + count)
+        }
+    }
+
+    machine step(
+        out: @mutable OutBuf,
+        src: @[u8],
+        dst: u64,
+        offset: u64,
+        count: u64
+    )
+        requires dst <= BUF_CAP && offset < count && count <= src.length && count <= BUF_CAP - dst
+        terminates? {
+        out.bytes[dst + offset] = src[offset];
+        loop (out, src, dst, offset + 1, count)
+    }
+
+    machine done(
+        out: @mutable OutBuf,
+        nl: u64
+    ) {
+        out.len = nl;
+    }
+
+    machine mark(
+        out: @mutable OutBuf
+    ) {
+        out.overflow = true;
+    }
+}
+
+public machine out_indent(
+    out: @mutable OutBuf,
+    spaces: u64
+)
+    reaches none
+    terminates? {
+    walk(out, spaces)
+
+    machine walk(
+        out: @mutable OutBuf,
+        rem: u64
+    )
+        terminates? {
+        transition rem > 0 {
+            true -> step(out, rem - 1),
+            false -> {}
+        }
+    }
+
+    machine step(
+        out: @mutable OutBuf,
+        rem: u64
+    )
+        terminates? {
+        out_byte(out, 32);
+        walk(out, rem)
+    }
+}
+
+public machine slice_eq(
+    left: @[u8],
+    right: @[u8]
+) -> bool8
+    reaches none
+    terminates? {
+    transition left.length == right.length {
+        true -> loop (left, right, 0),
+        false -> false
+    }
+
+    machine loop(
+        left: @[u8],
+        right: @[u8],
+        offset: u64
+    ) -> bool8
+        requires left.length == right.length && offset <= left.length
+        terminates? {
+        transition offset < left.length {
+            true -> check(left, right, offset),
+            false -> true
+        }
+    }
+
+    machine check(
+        left: @[u8],
+        right: @[u8],
+        offset: u64
+    ) -> bool8
+        requires left.length == right.length && offset < left.length
+        terminates? {
+        transition left[offset] == right[offset] {
+            true -> loop (left, right, offset + 1),
+            false -> false
+        }
+    }
+}
+
+public machine range_eq(
+    hay: @[u8],
+    start: u64,
+    end_pos: u64,
+    lit: @[u8]
+) -> bool8
+    requires start <= end_pos && end_pos <= hay.length
+    reaches none
+    terminates? {
+    transition end_pos - start == lit.length {
+        true -> loop (hay, start, lit, 0),
+        false -> false
+    }
+
+    machine loop(
+        hay: @[u8],
+        start: u64,
+        lit: @[u8],
+        offset: u64
+    ) -> bool8
+        requires offset <= lit.length && start <= hay.length && lit.length <= hay.length - start
+        terminates? {
+        transition offset < lit.length {
+            true -> check(hay, start, lit, offset),
+            false -> true
+        }
+    }
+
+    machine check(
+        hay: @[u8],
+        start: u64,
+        lit: @[u8],
+        offset: u64
+    ) -> bool8
+        requires offset < lit.length && start <= hay.length && lit.length <= hay.length - start
+        terminates? {
+        transition hay[start + offset] == lit[offset] {
+            true -> loop (hay, start, lit, offset + 1),
+            false -> false
+        }
+    }
+}
+
+public machine starts_with_at(
+    hay: @[u8],
+    pos: u64,
+    needle: @[u8]
+) -> bool8
+    requires pos <= hay.length
+    reaches none
+    terminates? {
+    transition needle.length <= hay.length - pos {
+        true -> loop (hay, pos, needle, 0),
+        false -> false
+    }
+
+    machine loop(
+        hay: @[u8],
+        pos: u64,
+        needle: @[u8],
+        offset: u64
+    ) -> bool8
+        requires pos <= hay.length && needle.length <= hay.length - pos && offset <= needle.length
+        terminates? {
+        transition offset < needle.length {
+            true -> check(hay, pos, needle, offset),
+            false -> true
+        }
+    }
+
+    machine check(
+        hay: @[u8],
+        pos: u64,
+        needle: @[u8],
+        offset: u64
+    ) -> bool8
+        requires pos <= hay.length && needle.length <= hay.length - pos && offset < needle.length
+        terminates? {
+        transition hay[pos + offset] == needle[offset] {
+            true -> loop (hay, pos, needle, offset + 1),
+            false -> false
+        }
+    }
+}

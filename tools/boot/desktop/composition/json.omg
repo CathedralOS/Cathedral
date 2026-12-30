@@ -1,0 +1,777 @@
+// Read spans in the original profile for compose.omg and pressure.omg. Offsets are byte positions.
+use buffer.omg;
+
+public data Span [copy] {
+    ok: bool8;
+    start: u64;
+    end_pos: u64;
+    next: u64;
+}
+
+data PosRes [copy] {
+    ok: bool8;
+    next: u64;
+}
+
+data LitRes [copy] {
+    ok: bool8;
+    next: u64;
+}
+
+data SkipStack {
+    close: [u8; 32];
+    depth: u64;
+}
+
+machine consume_lit(
+    hay: @[u8],
+    pos: u64,
+    needle: @[u8]
+) -> LitRes
+    requires pos <= hay.length
+    ensures result.next >= pos && result.next <= hay.length
+    reaches none
+    terminates? {
+    transition needle.length <= hay.length - pos {
+        true -> check_match(hay, pos, needle),
+        false -> LitRes { ok: false, next: pos }
+    }
+
+    machine check_match(
+        hay: @[u8],
+        pos: u64,
+        needle: @[u8]
+    ) -> LitRes
+        requires pos <= hay.length && needle.length <= hay.length - pos
+        ensures result.next >= pos && result.next <= hay.length
+        terminates? {
+        let cond: bool8 = |buffer|::starts_with_at(hay, pos, needle);
+        transition cond {
+            true -> LitRes { ok: true, next: pos + needle.length },
+            false -> LitRes { ok: false, next: pos }
+        }
+    }
+}
+
+public machine skip_ws(
+    source: @[u8],
+    pos: u64
+) -> u64
+    requires pos <= source.length
+    ensures result <= source.length
+    reaches none
+    terminates? {
+    transition pos < source.length {
+        true -> step(source, pos),
+        false -> pos
+    }
+
+    machine step(
+        source: @[u8],
+        pos: u64
+    ) -> u64
+        requires pos < source.length
+        ensures result <= source.length
+        terminates? {
+        let current_byte: u8 = source[pos];
+        transition current_byte == 32 || current_byte == 9 || current_byte == 10 || current_byte == 13 {
+            true -> skip_ws(source, pos + 1),
+            false -> pos
+        }
+    }
+}
+
+// Parse JSON string -> inner span [start..end_pos), next after closing quote.
+public machine parse_jstr(
+    source: @[u8],
+    pos: u64
+) -> Span
+    requires pos <= source.length
+    ensures result.next <= source.length && result.start <= result.end_pos && result.end_pos <= source.length
+    reaches none
+    terminates? {
+    let cursor: u64 = skip_ws(source, pos);
+    transition cursor < source.length {
+        true -> check_open(source, cursor),
+        false -> Span { ok: false, start: 0, end_pos: 0, next: cursor }
+    }
+
+    machine check_open(
+        source: @[u8],
+        cursor: u64
+    ) -> Span
+        requires cursor < source.length
+        ensures result.next <= source.length && result.start <= result.end_pos && result.end_pos <= source.length
+        terminates? {
+        transition source[cursor] == 34 {
+            true -> walk(source, cursor + 1, cursor + 1),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: cursor }
+        }
+    }
+
+    machine walk(
+        source: @[u8],
+        start: u64,
+        cur: u64
+    ) -> Span
+        requires start <= cur && cur <= source.length
+        ensures result.next <= source.length && result.start <= result.end_pos && result.end_pos <= source.length
+        terminates? {
+        transition cur < source.length {
+            true -> step(source, start, cur),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: cur }
+        }
+    }
+
+    machine step(
+        source: @[u8],
+        start: u64,
+        cur: u64
+    ) -> Span
+        requires start <= cur && cur < source.length
+        ensures result.next <= source.length && result.start <= result.end_pos && result.end_pos <= source.length
+        terminates? {
+        let current_byte: u8 = source[cur];
+        transition current_byte == 34 {
+            true -> Span { ok: true, start: start, end_pos: cur, next: cur + 1 },
+            false -> check_esc(source, start, cur, current_byte)
+        }
+    }
+
+    machine check_esc(
+        source: @[u8],
+        start: u64,
+        cur: u64,
+        current_byte: u8
+    ) -> Span
+        requires start <= cur && cur < source.length
+        ensures result.next <= source.length && result.start <= result.end_pos && result.end_pos <= source.length
+        terminates? {
+        transition current_byte == 92 {
+            true -> skip_esc(source, start, cur + 1),
+            false -> walk(source, start, cur + 1)
+        }
+    }
+
+    machine skip_esc(
+        source: @[u8],
+        start: u64,
+        cur: u64
+    ) -> Span
+        requires start <= cur && cur <= source.length
+        ensures result.next <= source.length && result.start <= result.end_pos && result.end_pos <= source.length
+        terminates? {
+        transition cur < source.length {
+            true -> walk(source, start, cur + 1),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: cur }
+        }
+    }
+}
+
+machine parse_jnum(
+    source: @[u8],
+    pos: u64
+) -> Span
+    requires pos <= source.length
+    ensures result.next <= source.length && result.start <= result.end_pos && result.end_pos <= source.length
+    reaches none
+    terminates? {
+    let cursor: u64 = skip_ws(source, pos);
+    let end_p: u64 = walk(source, cursor);
+    transition end_p > cursor {
+        true -> Span { ok: true, start: cursor, end_pos: end_p, next: end_p },
+        false -> Span { ok: false, start: 0, end_pos: 0, next: cursor }
+    }
+
+    machine is_num(
+        current_byte: u8
+    ) -> bool8 {
+        (current_byte >= 48 && current_byte <= 57) || current_byte == 45 || current_byte == 43 || current_byte == 46 || current_byte == 101 || current_byte == 69
+    }
+
+    machine walk(
+        source: @[u8],
+        cur: u64
+    ) -> u64
+        requires cur <= source.length
+        ensures result >= cur && result <= source.length
+        terminates? {
+        transition cur < source.length {
+            true -> step(source, cur),
+            false -> cur
+        }
+    }
+
+    machine step(
+        source: @[u8],
+        cur: u64
+    ) -> u64
+        requires cur < source.length
+        ensures result >= cur && result <= source.length
+        terminates? {
+        let cond: bool8 = is_num(source[cur]);
+        transition cond {
+            true -> walk(source, cur + 1),
+            false -> cur
+        }
+    }
+}
+
+// Parse any JSON value and return its exact trimmed source span [start..end_pos).
+public machine parse_jval_span(
+    source: @[u8],
+    pos: u64
+) -> Span
+    requires pos <= source.length
+    ensures result.next <= source.length && result.start <= result.end_pos && result.end_pos <= source.length
+    reaches none
+    terminates? {
+    let start: u64 = skip_ws(source, pos);
+    mutable stk: SkipStack;
+    let parsed: PosRes = expect_val(source, start, @mutable stk);
+    transition parsed.ok && start <= parsed.next {
+        true -> Span {
+                ok: true,
+                start: start,
+                end_pos: parsed.next,
+                next: parsed.next
+            },
+        false -> Span { ok: false, start: 0, end_pos: 0, next: parsed.next }
+    }
+
+    machine expect_val(
+        source: @[u8],
+        pos: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires pos <= source.length
+        ensures result.next <= source.length
+        terminates? {
+        let cursor: u64 = skip_ws(source, pos);
+        transition cursor < source.length {
+            true -> dispatch(source, cursor, stk),
+            false -> PosRes { ok: false, next: cursor }
+        }
+    }
+
+    machine dispatch(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor < source.length
+        ensures result.next <= source.length
+        terminates? {
+        let current_byte: u8 = source[cursor];
+        transition current_byte == 34 {
+            true -> do_str(source, cursor, stk),
+            false -> check_obj(source, cursor, current_byte, stk)
+        }
+    }
+
+    machine do_str(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor < source.length
+        ensures result.next <= source.length
+        terminates? {
+        let parsed: Span = parse_jstr(source, cursor);
+        transition parsed.ok {
+            true -> after_val(source, parsed.next, stk),
+            false -> PosRes { ok: false, next: parsed.next }
+        }
+    }
+
+    machine check_obj(
+        source: @[u8],
+        cursor: u64,
+        current_byte: u8,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor < source.length
+        ensures result.next <= source.length
+        terminates? {
+        transition current_byte == 123 {
+            true -> push_c(source, cursor + 1, 125, stk),
+            false -> check_arr(source, cursor, current_byte, stk)
+        }
+    }
+
+    machine check_arr(
+        source: @[u8],
+        cursor: u64,
+        current_byte: u8,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor < source.length
+        ensures result.next <= source.length
+        terminates? {
+        transition current_byte == 91 {
+            true -> push_c(source, cursor + 1, 93, stk),
+            false -> check_true(source, cursor, stk)
+        }
+    }
+
+    machine push_c(
+        source: @[u8],
+        cursor: u64,
+        closer: u8,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor <= source.length
+        ensures result.next <= source.length
+        terminates? {
+        let depth: u64 = stk.depth;
+        transition depth < 32 {
+            true -> enter_c(source, cursor, closer, depth, stk),
+            false -> PosRes { ok: false, next: cursor }
+        }
+    }
+
+    machine enter_c(
+        source: @[u8],
+        cursor: u64,
+        closer: u8,
+        depth: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor <= source.length && depth < 32
+        ensures result.next <= source.length
+        terminates? {
+        stk.close[depth] = closer;
+        stk.depth = depth + 1;
+        let token_pos: u64 = skip_ws(source, cursor);
+        transition token_pos < source.length {
+            true -> check_empty(source, token_pos, closer, stk),
+            false -> PosRes { ok: false, next: token_pos }
+        }
+    }
+
+    machine check_empty(
+        source: @[u8],
+        token_pos: u64,
+        closer: u8,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires token_pos < source.length
+        ensures result.next <= source.length
+        terminates? {
+        transition source[token_pos] == closer {
+            true -> pop_c(source, token_pos + 1, stk),
+            false -> first_el(source, token_pos, closer, stk)
+        }
+    }
+
+    machine first_el(
+        source: @[u8],
+        token_pos: u64,
+        closer: u8,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires token_pos < source.length
+        ensures result.next <= source.length
+        terminates? {
+        transition closer == 125 {
+            true -> obj_key(source, token_pos, stk),
+            false -> expect_val(source, token_pos, stk)
+        }
+    }
+
+    machine obj_key(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor <= source.length
+        ensures result.next <= source.length
+        terminates? {
+        let key_span: Span = parse_jstr(source, cursor);
+        transition key_span.ok {
+            true -> obj_colon(source, key_span.next, stk),
+            false -> PosRes { ok: false, next: key_span.next }
+        }
+    }
+
+    machine obj_colon(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor <= source.length
+        ensures result.next <= source.length
+        terminates? {
+        let token_pos: u64 = skip_ws(source, cursor);
+        transition token_pos < source.length {
+            true -> check_col(source, token_pos, stk),
+            false -> PosRes { ok: false, next: token_pos }
+        }
+    }
+
+    machine check_col(
+        source: @[u8],
+        token_pos: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires token_pos < source.length
+        ensures result.next <= source.length
+        terminates? {
+        transition source[token_pos] == 58 {
+            true -> expect_val(source, token_pos + 1, stk),
+            false -> PosRes { ok: false, next: token_pos }
+        }
+    }
+
+    machine check_true(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor < source.length
+        ensures result.next <= source.length
+        terminates? {
+        let literal: LitRes = consume_lit(source, cursor, "true");
+        transition literal.ok {
+            true -> after_val(source, literal.next, stk),
+            false -> check_false(source, cursor, stk)
+        }
+    }
+
+    machine check_false(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor < source.length
+        ensures result.next <= source.length
+        terminates? {
+        let literal: LitRes = consume_lit(source, cursor, "false");
+        transition literal.ok {
+            true -> after_val(source, literal.next, stk),
+            false -> check_null(source, cursor, stk)
+        }
+    }
+
+    machine check_null(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor < source.length
+        ensures result.next <= source.length
+        terminates? {
+        let literal: LitRes = consume_lit(source, cursor, "null");
+        transition literal.ok {
+            true -> after_val(source, literal.next, stk),
+            false -> do_num(source, cursor, stk)
+        }
+    }
+
+    machine do_num(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor < source.length
+        ensures result.next <= source.length
+        terminates? {
+        let parsed: Span = parse_jnum(source, cursor);
+        transition parsed.ok {
+            true -> after_val(source, parsed.next, stk),
+            false -> PosRes { ok: false, next: parsed.next }
+        }
+    }
+
+    machine pop_c(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor <= source.length
+        ensures result.next <= source.length
+        terminates? {
+        transition stk.depth > 0 {
+            true -> do_pop(source, cursor, stk),
+            false -> PosRes { ok: false, next: cursor }
+        }
+    }
+
+    machine do_pop(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor <= source.length && stk.depth > 0
+        ensures result.next <= source.length
+        terminates? {
+        stk.depth = stk.depth - 1;
+        after_val(source, cursor, stk)
+    }
+
+    machine after_val(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor <= source.length
+        ensures result.next <= source.length
+        terminates? {
+        transition stk.depth == 0 {
+            true -> PosRes { ok: true, next: cursor },
+            false -> next_in_c(source, cursor, stk)
+        }
+    }
+
+    machine next_in_c(
+        source: @[u8],
+        cursor: u64,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor <= source.length && stk.depth > 0
+        ensures result.next <= source.length
+        terminates? {
+        let top: u64 = |buffer|::clamp_u64(stk.depth - 1, 31);
+        let closer: u8 = stk.close[top];
+        let token_pos: u64 = skip_ws(source, cursor);
+        transition token_pos < source.length {
+            true -> check_delim(source, token_pos, closer, stk),
+            false -> PosRes { ok: false, next: token_pos }
+        }
+    }
+
+    machine check_delim(
+        source: @[u8],
+        token_pos: u64,
+        closer: u8,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires token_pos < source.length
+        ensures result.next <= source.length
+        terminates? {
+        let current_byte: u8 = source[token_pos];
+        transition current_byte == closer {
+            true -> pop_c(source, token_pos + 1, stk),
+            false -> check_comma(source, token_pos, current_byte, closer, stk)
+        }
+    }
+
+    machine check_comma(
+        source: @[u8],
+        token_pos: u64,
+        current_byte: u8,
+        closer: u8,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires token_pos < source.length
+        ensures result.next <= source.length
+        terminates? {
+        transition current_byte == 44 {
+            true -> after_comma(source, token_pos + 1, closer, stk),
+            false -> PosRes { ok: false, next: token_pos }
+        }
+    }
+
+    machine after_comma(
+        source: @[u8],
+        cursor: u64,
+        closer: u8,
+        stk: @mutable SkipStack
+    ) -> PosRes
+        requires cursor <= source.length
+        ensures result.next <= source.length
+        terminates? {
+        transition closer == 125 {
+            true -> obj_key(source, cursor, stk),
+            false -> expect_val(source, cursor, stk)
+        }
+    }
+}
+
+// Look up a key's raw value span inside a JSON object slice `s[obj_start..obj_end)`.
+public machine obj_lookup(
+    source: @[u8],
+    obj_start: u64,
+    obj_end: u64,
+    want_key: @[u8]
+) -> Span
+    requires obj_start <= obj_end && obj_end <= source.length
+    ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+    reaches none
+    terminates? {
+    let cursor: u64 = skip_ws(@source[0..obj_end], obj_start);
+    transition cursor < obj_end {
+        true -> open_o(source, cursor, obj_end, want_key),
+        false -> Span { ok: false, start: 0, end_pos: 0, next: cursor }
+    }
+
+    machine open_o(
+        source: @[u8],
+        cursor: u64,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires cursor < obj_end && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        transition source[cursor] == 123 {
+            true -> first_f(source, cursor + 1, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: cursor }
+        }
+    }
+
+    machine first_f(
+        source: @[u8],
+        cursor: u64,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires cursor <= obj_end && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        let token_pos: u64 = skip_ws(@source[0..obj_end], cursor);
+        transition token_pos < obj_end {
+            true -> check_end(source, token_pos, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: token_pos }
+        }
+    }
+
+    machine check_end(
+        source: @[u8],
+        token_pos: u64,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires token_pos < obj_end && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        transition source[token_pos] == 125 {
+            true -> Span { ok: false, start: 0, end_pos: 0, next: token_pos + 1 },
+            false -> field(source, token_pos, obj_end, want)
+        }
+    }
+
+    machine field(
+        source: @[u8],
+        cursor: u64,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires cursor <= obj_end && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        let key_span: Span = parse_jstr(@source[0..obj_end], cursor);
+        transition key_span.ok {
+            true -> colon(source, key_span.start, key_span.end_pos, key_span.next, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: key_span.next }
+        }
+    }
+
+    machine colon(
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        cursor: u64,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires ks <= ke && ke <= obj_end && cursor <= obj_end && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        let token_pos: u64 = skip_ws(@source[0..obj_end], cursor);
+        transition token_pos < obj_end {
+            true -> check_col(source, ks, ke, token_pos, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: token_pos }
+        }
+    }
+
+    machine check_col(
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        token_pos: u64,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires ks <= ke && ke <= obj_end && token_pos < obj_end && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        transition source[token_pos] == 58 {
+            true -> read_v(source, ks, ke, token_pos + 1, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: token_pos }
+        }
+    }
+
+    machine read_v(
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        cursor: u64,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires ks <= ke && ke <= obj_end && cursor <= obj_end && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        let value_span: Span = parse_jval_span(@source[0..obj_end], cursor);
+        transition value_span.ok {
+            true -> check_match(source, ks, ke, value_span, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: value_span.next }
+        }
+    }
+
+    machine check_match(
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        value_span: Span,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires ks <= ke
+            && ke <= obj_end
+            && value_span.start <= value_span.end_pos
+            && value_span.end_pos <= obj_end
+            && value_span.next <= obj_end
+            && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        let cond: bool8 = |buffer|::range_eq(source, ks, ke, want);
+        transition cond {
+            true -> value_span,
+            false -> after_v(source, value_span.next, obj_end, want)
+        }
+    }
+
+    machine after_v(
+        source: @[u8],
+        cursor: u64,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires cursor <= obj_end && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        let token_pos: u64 = skip_ws(@source[0..obj_end], cursor);
+        transition token_pos < obj_end {
+            true -> check_sep(source, token_pos, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: token_pos }
+        }
+    }
+
+    machine check_sep(
+        source: @[u8],
+        token_pos: u64,
+        obj_end: u64,
+        want: @[u8]
+    ) -> Span
+        requires token_pos < obj_end && obj_end <= source.length
+        ensures result.start <= result.end_pos && result.end_pos <= source.length && result.next <= source.length
+        terminates? {
+        let current_byte: u8 = source[token_pos];
+        transition current_byte == 44 {
+            true -> field(source, token_pos + 1, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: token_pos }
+        }
+    }
+}

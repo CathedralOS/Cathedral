@@ -1,0 +1,220 @@
+// main.omg routes --self-test here to exercise compose.omg and pressure.omg.
+use buffer.omg;
+use profile.omg;
+use compose.omg;
+use json.omg;
+use pressure.omg;
+
+public machine run_self_tests(
+) -> bool8
+    reaches none
+    terminates? {
+    mutable out: |buffer|::OutBuf;
+    let t1: bool8 = test_transform_and_preserve(@mutable out);
+    let t2: bool8 = test_ambiguous_root_rejected(@mutable out);
+    let t3: bool8 = test_missing_root_rejected(@mutable out);
+    let t4: bool8 = test_moved_template_rejected(@mutable out);
+    let t5: bool8 = test_stock_defaults_check(@mutable out);
+    let t6: bool8 = test_pressure_matrix_desktop(@mutable out);
+    let t7: bool8 = test_pressure_session(@mutable out);
+    t1 && t2 && t3 && t4 && t5 && t6 && t7
+
+    machine test_transform_and_preserve(
+        out: @mutable |buffer|::OutBuf
+    ) -> bool8
+        terminates? {
+        let stock: @[u8] = "{\n  \"name\": \"Cathedral desktop\",\n  \"startup\": {\n    \"initial\": {\"package\": \"cathedral-desktop\"},\n    \"links\": [[3, 4]],\n    \"launches\": [\n      {\"package\": \"cathedral-display-service\", \"target\": \"x86_64-unknown-none\"},\n      {\"package\": \"cathedral-user-session\", \"target\": \"x86_64-unknown-none\", \"clock\": true, \"features\": [\"rust-old\"], \"ipc_channels\": 224, \"private_pages\": 1024, \"shared_pages\": 16384}\n    ],\n    \"programs\": [\n      {\"package\": \"cathedral-chooser\"},\n      {\"folder\": true},\n      {\"package\": \"cathedral-stock-matrix\", \"target\": \"x86_64-unknown-none\", \"inside\": 1, \"features\": [\"rust-old\"], \"display_title\": \"USER TEMPLATE\"}\n    ],\n    \"realm_programs\": [\n      {\"path\": \"Nested\", \"package\": \"cathedral-stock-matrix\", \"features\": [\"legacy\"], \"target\": \"x86_64-unknown-none\", \"display_title\": \"NESTED\"},\n      {\"path\": \"Notes\", \"package\": \"cathedral-notes\", \"entry\": \"distribution/applications/notes/native/main.omg\"}\n    ]\n  }\n}";
+        let outcome: |profile|::ComposeResult = |compose|::omega_matrix_json(stock, out);
+        let output_len: u64 = |buffer|::clamp_u64(out.len, |buffer|::BUF_CAP);
+        let res_s: @[u8] = @out.bytes[0..output_len];
+        let name_v: |json|::Span = |json|::obj_lookup(res_s, 0, output_len, "name");
+        let name_ok: bool8 = name_v.ok && |buffer|::range_eq(res_s, name_v.start, name_v.end_pos, "\"Cathedral desktop over the Omega stock matrix\"");
+        let defaults_ok: bool8 = |compose|::verify_stock_defaults(res_s);
+        let st_v: |json|::Span = |json|::obj_lookup(res_s, 0, output_len, "startup");
+        let init_ok: bool8 = check_init_links(res_s, st_v);
+        outcome.ok && name_ok && defaults_ok && init_ok
+    }
+
+    machine check_init_links(
+        source: @[u8],
+        st_v: |json|::Span
+    ) -> bool8
+        requires st_v.start <= st_v.end_pos && st_v.end_pos <= source.length
+        terminates? {
+        transition st_v.ok {
+            true -> check_both(source, st_v.start, st_v.end_pos),
+            false -> false
+        }
+    }
+
+    machine check_both(
+        source: @[u8],
+        object_start: u64,
+        object_end: u64
+    ) -> bool8
+        requires object_start <= object_end && object_end <= source.length
+        terminates? {
+        let iv: |json|::Span = |json|::obj_lookup(source, object_start, object_end, "initial");
+        let lv: |json|::Span = |json|::obj_lookup(source, object_start, object_end, "links");
+        iv.ok && lv.ok && |buffer|::range_eq(source, iv.start, iv.end_pos, "{\"package\": \"cathedral-desktop\"}") && |buffer|::range_eq(
+            source,
+            lv.start,
+            lv.end_pos,
+            "[[3, 4]]"
+        )
+    }
+
+    // Negative: two cathedral-user-session launches rejected (err_code 2)
+    machine test_ambiguous_root_rejected(
+        out: @mutable |buffer|::OutBuf
+    ) -> bool8
+        terminates? {
+        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-user-session\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}, {\"package\": \"cathedral-user-session\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 1, \"display_title\": \"U\"}], \"realm_programs\": []}}";
+        let outcome: |profile|::ComposeResult = |compose|::omega_matrix_json(bad, out);
+        !outcome.ok && outcome.err_code == 2
+    }
+
+    // Negative: zero cathedral-user-session launches rejected (err_code 2)
+    machine test_missing_root_rejected(
+        out: @mutable |buffer|::OutBuf
+    ) -> bool8
+        terminates? {
+        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-display-service\"}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 1, \"display_title\": \"U\"}], \"realm_programs\": []}}";
+        let outcome: |profile|::ComposeResult = |compose|::omega_matrix_json(bad, out);
+        !outcome.ok && outcome.err_code == 2
+    }
+
+    // Negative: moved user template (programs[2].inside == 0) rejected (err_code 3)
+    machine test_moved_template_rejected(
+        out: @mutable |buffer|::OutBuf
+    ) -> bool8
+        terminates? {
+        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-user-session\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 0, \"display_title\": \"U\"}], \"realm_programs\": []}}";
+        let outcome: |profile|::ComposeResult = |compose|::omega_matrix_json(bad, out);
+        !outcome.ok && outcome.err_code == 3
+    }
+
+    // Positive & negative verify_stock_defaults
+    machine test_stock_defaults_check(
+        out: @mutable |buffer|::OutBuf
+    ) -> bool8
+        terminates? {
+        let bad_feat: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-user-session\", \"entry\": \"distribution/desktop/session/native/main.omg\"}], \"programs\": [], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\", \"features\": [\"old\"]}]}}";
+        let good: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-user-session\", \"entry\": \"distribution/desktop/session/native/main.omg\"}], \"programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}]}}";
+        !|compose|::verify_stock_defaults(bad_feat) && |compose|::verify_stock_defaults(good)
+    }
+
+    // Matrix-desktop pressure: sets dynamic_tasks=4 and appends spinner executable
+    machine test_pressure_matrix_desktop(
+        out: @mutable |buffer|::OutBuf
+    ) -> bool8
+        terminates? {
+        let src: @[u8] = "{\"name\": \"m\", \"startup\": {\"executables\": [{\"package\": \"a\"}], \"dynamic_tasks\": 2}}";
+        let outcome: |profile|::ComposeResult = |pressure|::apply_pressure_json(0, src, out);
+        let output_len: u64 = |buffer|::clamp_u64(out.len, |buffer|::BUF_CAP);
+        let res_s: @[u8] = @out.bytes[0..output_len];
+        let st_v: |json|::Span = |json|::obj_lookup(res_s, 0, output_len, "startup");
+        let ok_dt: bool8 = st_v.ok && check_dt(res_s, st_v.start, st_v.end_pos);
+        let bad_r: |profile|::ComposeResult = |pressure|::apply_pressure_json(0, "{\"name\": \"m\", \"startup\": {}}", out);
+        let stored: |profile|::ComposeResult = |pressure|::apply_pressure_json(
+            0,
+            "{\"startup\":{\"initial\":{\"entry\":\"distribution/desktop/lab/desktop/native-desktop/main.omg\"},\"programs\":[],\"dynamic_tasks\":5}}",
+            out
+        );
+        let length: u64 = |buffer|::clamp_u64(out.len, |buffer|::BUF_CAP);
+        let result: @[u8] = @out.bytes[0..length];
+        let startup: |json|::Span = |json|::obj_lookup(result, 0, length, "startup");
+        let correct: bool8 = startup.ok && stored_fields(result, startup.start, startup.end_pos);
+        let occupied: |profile|::ComposeResult = |pressure|::apply_pressure_json(
+            0,
+            "{\"startup\":{\"initial\":{\"entry\":\"unrelated/main.omg\"},\"programs\":[],\"dynamic_tasks\":5}}",
+            out
+        );
+        outcome.ok && ok_dt && !bad_r.ok && stored.ok && correct && !occupied.ok
+    }
+
+    machine stored_fields(
+        source: @[u8],
+        start: u64,
+        end: u64
+    ) -> bool8
+        requires start <= end && end <= source.length
+        terminates? {
+        let tasks: |json|::Span = |json|::obj_lookup(source, start, end, "dynamic_tasks");
+        let init: |json|::Span = |json|::obj_lookup(source, start, end, "initial");
+        let programs: |json|::Span = |json|::obj_lookup(source, start, end, "programs");
+        let arg: |json|::Span = |json|::obj_lookup(source, init.start, init.end_pos, "entry");
+        let matched: bool8 = init.ok && programs.ok && programs.start < programs.end_pos && arg.ok && tasks.ok && |buffer|::range_eq(
+            source,
+            arg.start,
+            arg.end_pos,
+            "\"distribution/desktop/lab/desktop/native-desktop-pressure/main.omg\""
+        ) && |buffer|::range_eq(source, tasks.start, tasks.end_pos, "5");
+        let ok: bool8 = match matched {
+            true -> {
+                let entry: |json|::Span = |json|::parse_jval_span(source, |json|::skip_ws(source, programs.start + 1));
+                let parent: |json|::Span = |json|::obj_lookup(source, entry.start, entry.end_pos, "inside");
+                let entry_path: |json|::Span = |json|::obj_lookup(source, entry.start, entry.end_pos, "entry");
+                entry.ok && parent.ok && entry_path.ok && |buffer|::range_eq(source, parent.start, parent.end_pos, "0") && |buffer|::range_eq(
+                    source,
+                    entry_path.start,
+                    entry_path.end_pos,
+                    "\"distribution/desktop/lab/spinner/native/main.omg\""
+                )
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine check_dt(
+        source: @[u8],
+        object_start: u64,
+        object_end: u64
+    ) -> bool8
+        requires object_start <= object_end && object_end <= source.length
+        terminates? {
+        let dt: |json|::Span = |json|::obj_lookup(source, object_start, object_end, "dynamic_tasks");
+        dt.ok && |buffer|::range_eq(source, dt.start, dt.end_pos, "4")
+    }
+
+    // Session pressure: increments initial & launches[0] budgets and appends pressure launch + link [6,1]
+    machine test_pressure_session(
+        out: @mutable |buffer|::OutBuf
+    ) -> bool8
+        terminates? {
+        let src: @[u8] = "{\"name\": \"s\", \"startup\": {\"initial\": {\"private_pages\": 5, \"shared_pages\": 5, \"ipc_channels\": 8}, \"launches\": [{\"private_pages\": 5, \"shared_pages\": 6, \"ipc_channels\": 5}], \"links\": [[2, 1]]}}";
+        let outcome: |profile|::ComposeResult = |pressure|::apply_pressure_json(1, src, out);
+        let output_len: u64 = |buffer|::clamp_u64(out.len, |buffer|::BUF_CAP);
+        let res_s: @[u8] = @out.bytes[0..output_len];
+        let st_v: |json|::Span = |json|::obj_lookup(res_s, 0, output_len, "startup");
+        let ok_b: bool8 = st_v.ok && check_bumped(res_s, st_v.start, st_v.end_pos);
+        let bad_r: |profile|::ComposeResult = |pressure|::apply_pressure_json(
+            1,
+            "{\"startup\": {\"initial\": {\"private_pages\": 5}, \"launches\": [], \"links\": []}}",
+            out
+        );
+        outcome.ok && ok_b && !bad_r.ok
+    }
+
+    machine check_bumped(
+        source: @[u8],
+        object_start: u64,
+        object_end: u64
+    ) -> bool8
+        requires object_start <= object_end && object_end <= source.length
+        terminates? {
+        let iv: |json|::Span = |json|::obj_lookup(source, object_start, object_end, "initial");
+        let ok: bool8 = match iv.ok {
+            true -> {
+                let pp: |json|::Span = |json|::obj_lookup(source, iv.start, iv.end_pos, "private_pages");
+                let sp: |json|::Span = |json|::obj_lookup(source, iv.start, iv.end_pos, "shared_pages");
+                let ic: |json|::Span = |json|::obj_lookup(source, iv.start, iv.end_pos, "ipc_channels");
+                pp.ok && |buffer|::range_eq(source, pp.start, pp.end_pos, "6") && sp.ok && |buffer|::range_eq(source, sp.start, sp.end_pos, "6")
+                    && ic.ok && |buffer|::range_eq(source, ic.start, ic.end_pos, "9")
+            },
+            false -> false
+        };
+        ok
+    }
+}

@@ -1,0 +1,698 @@
+// compose.omg delegates the startup object here. Keep entry emission in entries.omg.
+use buffer.omg;
+use json.omg;
+use profile.omg;
+use entries.omg;
+
+// Transform one array in `startup`: mode 0 = launches, 1 = programs, 2 = realm_programs.
+machine transform_array(
+    source: @[u8],
+    arr_start: u64,
+    arr_end: u64,
+    mode: u8,
+    out: @mutable |buffer|::OutBuf
+) -> u8
+    requires arr_start <= arr_end && arr_end <= source.length
+    reaches none
+    terminates? {
+    let cursor: u64 = |json|::skip_ws(@source[0..arr_end], arr_start);
+    transition cursor < arr_end {
+        true -> check_open(source, cursor, arr_end, mode, out),
+        false -> 1
+    }
+
+    machine check_open(
+        source: @[u8],
+        cursor: u64,
+        arr_end: u64,
+        mode: u8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor < arr_end && arr_end <= source.length
+        terminates? {
+        transition source[cursor] == 91 {
+            true -> begin_arr(source, cursor + 1, arr_end, mode, out),
+            false -> 1
+        }
+    }
+
+    machine begin_arr(
+        source: @[u8],
+        cursor: u64,
+        arr_end: u64,
+        mode: u8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= arr_end && arr_end <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(@source[0..arr_end], cursor);
+        transition token_pos < arr_end {
+            true -> check_empty(source, token_pos, arr_end, mode, out),
+            false -> 1
+        }
+    }
+
+    machine check_empty(
+        source: @[u8],
+        token_pos: u64,
+        arr_end: u64,
+        mode: u8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires token_pos < arr_end && arr_end <= source.length
+        terminates? {
+        transition source[token_pos] == 93 {
+            true -> finish_empty(mode, out),
+            false -> start_nonempty(source, token_pos, arr_end, mode, out)
+        }
+    }
+
+    machine finish_empty(
+        mode: u8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        terminates? {
+        |buffer|::out_slice(out, "[]");
+        transition mode == 0 {
+            true -> 2,
+            false -> check_prog_empty(mode)
+        }
+    }
+
+    machine check_prog_empty(
+        mode: u8
+    ) -> u8 {
+        transition mode == 1 {
+            true -> 3,
+            false -> 0
+        }
+    }
+
+    machine start_nonempty(
+        source: @[u8],
+        token_pos: u64,
+        arr_end: u64,
+        mode: u8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires token_pos < arr_end && arr_end <= source.length
+        terminates? {
+        |buffer|::out_slice(out, "[\n");
+        walk(source, token_pos, arr_end, mode, 0, 0, out)
+    }
+
+    machine walk(
+        source: @[u8],
+        cursor: u64,
+        arr_end: u64,
+        mode: u8,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= arr_end && arr_end <= source.length
+        terminates? {
+        let el: |json|::Span = |json|::parse_jval_span(@source[0..arr_end], cursor);
+        transition el.ok {
+            true -> handle_el(source, el, arr_end, mode, idx, replaced, out),
+            false -> 1
+        }
+    }
+
+    machine handle_el(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        mode: u8,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        maybe_comma(out, idx);
+        |buffer|::out_indent(out, 6);
+        dispatch_el(source, el, arr_end, mode, idx, replaced, out)
+    }
+
+    machine maybe_comma(
+        out: @mutable |buffer|::OutBuf,
+        idx: u64
+    )
+        terminates? {
+        transition idx > 0 {
+            true -> |buffer|::out_slice(out, ",\n"),
+            false -> {}
+        }
+    }
+
+    machine dispatch_el(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        mode: u8,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        transition mode == 0 {
+            true -> do_launch(source, el, arr_end, idx, replaced, out),
+            false -> check_mode1(source, el, arr_end, mode, idx, replaced, out)
+        }
+    }
+
+    machine do_launch(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        let cond: bool8 = |profile|::obj_pkg_is_session(source, el.start, el.end_pos);
+        transition cond {
+            true -> emit_l(source, el, arr_end, idx, replaced, out),
+            false -> copy_el(source, el, arr_end, 0, idx, replaced, out)
+        }
+    }
+
+    machine emit_l(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        let ok: bool8 = |entries|::emit_omega_launch(source, el.start, el.end_pos, out);
+        let next_idx: u64 = |buffer|::sat_add_u64(idx, 1);
+        let next_replaced: u64 = |buffer|::sat_add_u64(replaced, 1);
+        transition ok {
+            true -> after_el(source, el.next, arr_end, 0, next_idx, next_replaced, out),
+            false -> 1
+        }
+    }
+
+    machine check_mode1(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        mode: u8,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        transition mode == 1 {
+            true -> do_program(source, el, arr_end, idx, replaced, out),
+            false -> do_realm(source, el, arr_end, idx, replaced, out)
+        }
+    }
+
+    machine do_program(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        transition idx == 2 {
+            true -> emit_p2(source, el, arr_end, idx, replaced, out),
+            false -> copy_el(source, el, arr_end, 1, idx, replaced, out)
+        }
+    }
+
+    machine emit_p2(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        let err: u8 = |entries|::emit_omega_template(source, el.start, el.end_pos, out);
+        let next_idx: u64 = |buffer|::sat_add_u64(idx, 1);
+        let next_replaced: u64 = |buffer|::sat_add_u64(replaced, 1);
+        transition err == 0 {
+            true -> after_el(source, el.next, arr_end, 1, next_idx, next_replaced, out),
+            false -> err
+        }
+    }
+
+    machine do_realm(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        let cond: bool8 = |profile|::obj_pkg_is_stock_matrix(source, el.start, el.end_pos);
+        transition cond {
+            true -> emit_r(source, el, arr_end, idx, replaced, out),
+            false -> copy_el(source, el, arr_end, 2, idx, replaced, out)
+        }
+    }
+
+    machine emit_r(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        let ok: bool8 = |entries|::emit_omega_realm_entry(source, el.start, el.end_pos, out);
+        let next_idx: u64 = |buffer|::sat_add_u64(idx, 1);
+        let next_replaced: u64 = |buffer|::sat_add_u64(replaced, 1);
+        transition ok {
+            true -> after_el(source, el.next, arr_end, 2, next_idx, next_replaced, out),
+            false -> 1
+        }
+    }
+
+    machine copy_el(
+        source: @[u8],
+        el: |json|::Span,
+        arr_end: u64,
+        mode: u8,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= source.length
+        terminates? {
+        |buffer|::out_slice(out, @source[el.start..el.end_pos]);
+        after_el(source, el.next, arr_end, mode, |buffer|::sat_add_u64(idx, 1), replaced, out)
+    }
+
+    machine after_el(
+        source: @[u8],
+        cursor: u64,
+        arr_end: u64,
+        mode: u8,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= arr_end && arr_end <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(@source[0..arr_end], cursor);
+        transition token_pos < arr_end {
+            true -> sep(source, token_pos, arr_end, mode, idx, replaced, out),
+            false -> 1
+        }
+    }
+
+    machine sep(
+        source: @[u8],
+        token_pos: u64,
+        arr_end: u64,
+        mode: u8,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires token_pos < arr_end && arr_end <= source.length
+        terminates? {
+        let current_byte: u8 = source[token_pos];
+        transition current_byte == 93 {
+            true -> finish(mode, idx, replaced, out),
+            false -> comma(source, token_pos, current_byte, arr_end, mode, idx, replaced, out)
+        }
+    }
+
+    machine comma(
+        source: @[u8],
+        token_pos: u64,
+        current_byte: u8,
+        arr_end: u64,
+        mode: u8,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires token_pos < arr_end && arr_end <= source.length
+        terminates? {
+        transition current_byte == 44 {
+            true -> walk(source, token_pos + 1, arr_end, mode, idx, replaced, out),
+            false -> 1
+        }
+    }
+
+    machine finish(
+        mode: u8,
+        idx: u64,
+        replaced: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        terminates? {
+        |buffer|::out_slice(out, "\n    ]");
+        transition {
+            (mode == 0) && (replaced == 1) -> 0,
+            mode == 0 -> 2,
+            _ -> check_p(mode, idx)
+        }
+    }
+
+    machine check_p(
+        mode: u8,
+        idx: u64
+    ) -> u8 {
+        transition {
+            (mode == 1) && (idx >= 3) -> 0,
+            mode == 1 -> 3,
+            _ -> 0
+        }
+    }
+}
+
+// Transform the `startup` object at indent 2.
+public machine transform_startup(
+    source: @[u8],
+    obj_start: u64,
+    obj_end: u64,
+    out: @mutable |buffer|::OutBuf
+) -> u8
+    requires obj_start <= obj_end && obj_end <= source.length
+    reaches none
+    terminates? {
+    let cursor: u64 = |json|::skip_ws(@source[0..obj_end], obj_start);
+    transition cursor < obj_end {
+        true -> check_open(source, cursor, obj_end, out),
+        false -> 1
+    }
+
+    machine check_open(
+        source: @[u8],
+        cursor: u64,
+        obj_end: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor < obj_end && obj_end <= source.length
+        terminates? {
+        transition source[cursor] == 123 {
+            true -> begin_o(source, cursor + 1, obj_end, out),
+            false -> 1
+        }
+    }
+
+    machine begin_o(
+        source: @[u8],
+        cursor: u64,
+        obj_end: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= obj_end && obj_end <= source.length
+        terminates? {
+        |buffer|::out_slice(out, "{\n");
+        let token_pos: u64 = |json|::skip_ws(@source[0..obj_end], cursor);
+        transition token_pos < obj_end {
+            true -> check_empty(source, token_pos, obj_end, out),
+            false -> 1
+        }
+    }
+
+    machine check_empty(
+        source: @[u8],
+        token_pos: u64,
+        obj_end: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires token_pos < obj_end && obj_end <= source.length
+        terminates? {
+        transition source[token_pos] == 125 {
+            true -> 1,
+            false -> walk(source, token_pos, obj_end, 0, false, false, false, out)
+        }
+    }
+
+    machine walk(
+        source: @[u8],
+        cursor: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool8,
+        saw_p: bool8,
+        saw_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= obj_end && obj_end <= source.length
+        terminates? {
+        let key_span: |json|::Span = |json|::parse_jstr(@source[0..obj_end], cursor);
+        transition key_span.ok {
+            true -> colon(source, key_span.start, key_span.end_pos, key_span.next, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+
+    machine colon(
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        cursor: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool8,
+        saw_p: bool8,
+        saw_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires ks <= ke && ke <= obj_end && cursor <= obj_end && obj_end <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(@source[0..obj_end], cursor);
+        transition token_pos < obj_end {
+            true -> check_col(source, ks, ke, token_pos, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+
+    machine check_col(
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        token_pos: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool8,
+        saw_p: bool8,
+        saw_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires ks <= ke && ke <= obj_end && token_pos < obj_end && obj_end <= source.length
+        terminates? {
+        transition source[token_pos] == 58 {
+            true -> val(source, ks, ke, token_pos + 1, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+
+    machine val(
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        cursor: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool8,
+        saw_p: bool8,
+        saw_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires ks <= ke && ke <= obj_end && cursor <= obj_end && obj_end <= source.length
+        terminates? {
+        let value_span: |json|::Span = |json|::parse_jval_span(@source[0..obj_end], cursor);
+        transition value_span.ok {
+            true -> emit_field(source, ks, ke, value_span, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+
+    machine maybe_comma(
+        out: @mutable |buffer|::OutBuf,
+        emitted: u64
+    )
+        terminates? {
+        transition emitted > 0 {
+            true -> |buffer|::out_slice(out, ",\n"),
+            false -> {}
+        }
+    }
+
+    machine emit_field(
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        value_span: |json|::Span,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool8,
+        saw_p: bool8,
+        saw_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires ks <= ke
+            && ke <= obj_end
+            && value_span.start <= value_span.end_pos
+            && value_span.end_pos <= obj_end
+            && value_span.next <= obj_end
+            && obj_end <= source.length
+        terminates? {
+        maybe_comma(out, emitted);
+        |buffer|::out_slice(out, "    \"");
+        |buffer|::out_slice(out, @source[ks..ke]);
+        |buffer|::out_slice(out, "\": ");
+        let is_l: bool8 = |buffer|::range_eq(source, ks, ke, "launches");
+        let is_p: bool8 = |buffer|::range_eq(source, ks, ke, "programs");
+        let is_r: bool8 = |buffer|::range_eq(source, ks, ke, "realm_programs");
+        let err: u8 = emit_val(source, value_span, is_l, is_p, is_r, out);
+        let next_emitted: u64 = |buffer|::sat_add_u64(emitted, 1);
+        transition err == 0 {
+            true -> after_f(source, value_span.next, obj_end, next_emitted, saw_l || is_l, saw_p || is_p, saw_r || is_r, out),
+            false -> err
+        }
+    }
+
+    machine emit_val(
+        source: @[u8],
+        value_span: |json|::Span,
+        is_l: bool8,
+        is_p: bool8,
+        is_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires value_span.start <= value_span.end_pos && value_span.end_pos <= source.length
+        terminates? {
+        transition is_l {
+            true -> transform_array(source, value_span.start, value_span.end_pos, 0, out),
+            false -> check_p_r(source, value_span, is_p, is_r, out)
+        }
+    }
+
+    machine check_p_r(
+        source: @[u8],
+        value_span: |json|::Span,
+        is_p: bool8,
+        is_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires value_span.start <= value_span.end_pos && value_span.end_pos <= source.length
+        terminates? {
+        transition is_p {
+            true -> transform_array(source, value_span.start, value_span.end_pos, 1, out),
+            false -> check_r(source, value_span, is_r, out)
+        }
+    }
+
+    machine check_r(
+        source: @[u8],
+        value_span: |json|::Span,
+        is_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires value_span.start <= value_span.end_pos && value_span.end_pos <= source.length
+        terminates? {
+        transition is_r {
+            true -> transform_array(source, value_span.start, value_span.end_pos, 2, out),
+            false -> copy_raw(source, value_span, out)
+        }
+    }
+
+    machine copy_raw(
+        source: @[u8],
+        value_span: |json|::Span,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires value_span.start <= value_span.end_pos && value_span.end_pos <= source.length
+        terminates? {
+        |buffer|::out_slice(out, @source[value_span.start..value_span.end_pos]);
+        0
+    }
+
+    machine after_f(
+        source: @[u8],
+        cursor: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool8,
+        saw_p: bool8,
+        saw_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= obj_end && obj_end <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(@source[0..obj_end], cursor);
+        transition token_pos < obj_end {
+            true -> sep(source, token_pos, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+
+    machine sep(
+        source: @[u8],
+        token_pos: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool8,
+        saw_p: bool8,
+        saw_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires token_pos < obj_end && obj_end <= source.length
+        terminates? {
+        let current_byte: u8 = source[token_pos];
+        transition current_byte == 125 {
+            true -> finish(saw_l, saw_p, saw_r, out),
+            false -> comma(source, token_pos, current_byte, obj_end, emitted, saw_l, saw_p, saw_r, out)
+        }
+    }
+
+    machine comma(
+        source: @[u8],
+        token_pos: u64,
+        current_byte: u8,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool8,
+        saw_p: bool8,
+        saw_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires token_pos < obj_end && obj_end <= source.length
+        terminates? {
+        transition current_byte == 44 {
+            true -> walk(source, token_pos + 1, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+
+    machine finish(
+        saw_l: bool8,
+        saw_p: bool8,
+        saw_r: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        terminates? {
+        |buffer|::out_slice(out, "\n  }");
+        transition saw_l && saw_p && saw_r {
+            true -> 0,
+            false -> 1
+        }
+    }
+}
