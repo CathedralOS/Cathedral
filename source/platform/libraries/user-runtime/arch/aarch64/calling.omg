@@ -2,24 +2,31 @@
 // The first semantic parameter borrows the read-only Gate table solely for
 // dispatch; the remaining 0..=4 word-sized arguments pass in x0, x1, x2, x3
 // and the u64 result returns in x0.
-use {std}/calling.omg as abi;
+use {std}/calling/calling.omg as abi;
 
 public Arm64GateCalling satisfies |abi|::CallingPolicy {
-    machine plan(signature: |abi|::BoundarySignature) -> |abi|::BoundaryPlanResult {
+    machine plan(
+        signature: |abi|::BoundarySignature
+    ) -> |abi|::BoundaryPlanResult {
         gate_plan(signature)
     }
 }
 
-machine gate_plan(signature: |abi|::BoundarySignature) -> |abi|::BoundaryPlanResult {
-    transition signature.has_result && signature.parameter_count == signature.native_parameter_count &&
-        signature.callback_binder_count == 0 && signature.callback_demand_count == 0 &&
-        signature.parameter_count >= 1 && signature.parameter_count <= 5 && words(@signature) {
+machine gate_plan(
+    signature: |abi|::BoundarySignature
+) -> |abi|::BoundaryPlanResult {
+    let eligible: bool8 = signature.has_result && signature.parameter_count == signature.native_parameter_count && signature.callback_binder_count == 0
+        && signature.callback_demand_count == 0 && signature.parameter_count >= 1 && signature.parameter_count <= 5 && words(@signature);
+    transition eligible {
         true -> entry(signature),
         _ -> reject()
     }
 
-    machine entry(signature: |abi|::BoundarySignature) -> |abi|::BoundaryPlanResult
-    requires signature.parameter_count >= 1 && signature.parameter_count <= 5 {
+    machine entry(
+        signature: |abi|::BoundarySignature
+    ) -> |abi|::BoundaryPlanResult
+        requires signature.parameter_count >= 1 && signature.parameter_count <= 5
+    {
         mutable plan: |abi|::BoundaryEntryPlan;
         plan.table_arguments = |abi|::TableArguments::DispatchOnly { parameter: signature.native_parameters[0].identity };
         plan.call.has_result = true;
@@ -87,41 +94,60 @@ machine gate_plan(signature: |abi|::BoundarySignature) -> |abi|::BoundaryPlanRes
     }
 }
 
-machine words(signature: @|abi|::BoundarySignature) -> bool {
-    word_shape(signature, signature.result) && selector(signature, signature.parameters[0]) &&
-    (signature.parameter_count <= 1 || word_shape(signature, signature.parameters[1])) &&
-    (signature.parameter_count <= 2 || word_shape(signature, signature.parameters[2])) &&
-    (signature.parameter_count <= 3 || word_shape(signature, signature.parameters[3])) &&
-    (signature.parameter_count <= 4 || word_shape(signature, signature.parameters[4]))
+machine words(
+    signature: @|abi|::BoundarySignature
+) -> bool8 {
+    word_shape(signature, signature.result) && selector(signature, signature.parameters[0]) && (signature.parameter_count <= 1 || word_shape(
+        signature,
+        signature.parameters[1]
+    )) && (signature.parameter_count <= 2 || word_shape(signature, signature.parameters[2])) && (signature.parameter_count <= 3 || word_shape(
+        signature,
+        signature.parameters[3]
+    )) && (signature.parameter_count <= 4 || word_shape(signature, signature.parameters[4]))
 }
 
-machine selector(signature: @|abi|::BoundarySignature, root: u64) -> bool {
+machine selector(
+    signature: @|abi|::BoundarySignature,
+    root: u64
+) -> bool8 {
     transition root < signature.shape_count && root < 256 {
         true -> check(@signature.shapes[root], @signature.native_parameters[0], root),
         _ -> false
     }
 
-    machine check(value: @|abi|::ValueShape, parameter: @|abi|::NativeParameterIdentity, expected: u64) -> bool {
-        let reference: bool = match value.class { |abi|::ValueClass::Reference -> true, _ -> false };
-        let first_formal: bool = match parameter.origin {
+    machine check(
+        value: @|abi|::ValueShape,
+        parameter: @|abi|::NativeParameterIdentity,
+        expected: u64
+    ) -> bool8 {
+        let reference: bool8 = match value.class {
+            |abi|::ValueClass::Reference -> true,
+            _ -> false
+        };
+        let first_formal: bool8 = match parameter.origin {
             |abi|::NativeParameterOrigin::SemanticFormal { formal_ordinal } -> formal_ordinal == 0,
             _ -> false
         };
-        let same_shape: bool = match parameter.shape {
+        let same_shape: bool8 = match parameter.shape {
             |abi|::NativeParameterShape::Semantic { root } -> root == expected,
             _ -> false
         };
-        reference && value.byte_size == 8 && value.alignment == 8 &&
-        parameter.native_ordinal == 0 && first_formal && same_shape
+        reference && value.byte_size == 8 && value.alignment == 8 && parameter.native_ordinal == 0 && first_formal && same_shape
     }
 }
 
-machine word_shape(signature: @|abi|::BoundarySignature, root: u64) -> bool {
+machine word_shape(
+    signature: @|abi|::BoundarySignature,
+    root: u64
+) -> bool8 {
     transition root < signature.shape_count && root < 256 {
         true -> inspect(@signature.shapes[root]),
         _ -> false
     }
-    machine inspect(shape: @|abi|::ValueShape) -> bool {
+
+    machine inspect(
+        shape: @|abi|::ValueShape
+    ) -> bool8 {
         shape.byte_size == 8 && shape.alignment == 8 && match shape.class {
             |abi|::ValueClass::Integer -> true,
             |abi|::ValueClass::Reference -> true,
@@ -130,16 +156,25 @@ machine word_shape(signature: @|abi|::BoundarySignature, root: u64) -> bool {
     }
 }
 
-machine register_place(register: |abi|::MachineRegister) -> |abi|::ValuePlacement {
+machine register_place(
+    register: |abi|::MachineRegister
+) -> |abi|::ValuePlacement {
     mutable place: |abi|::ValuePlacement;
-    place.shape = |abi|::AbiValueShape { class: |abi|::AbiValueClass::Integer, byte_size: 8, alignment: 8 };
+    place.shape = |abi|::AbiValueShape {
+        class: |abi|::AbiValueClass::Integer,
+        byte_size: 8,
+        alignment: 8
+    };
     place.location_count = 1;
     place.locations[0] = |abi|::ValueLocation::Register { register: register, value_byte_offset: 0, byte_size: 8 };
     place
 }
 
-machine reject() -> |abi|::BoundaryPlanResult {
-    |abi|::BoundaryPlanResult::Rejected { reason: |abi|::CallingPolicyRejection {
-        reason: "expected a Cathedral AArch64 kernel gate signature" as + |abi|::Utf8
-    } }
+machine reject(
+) -> |abi|::BoundaryPlanResult {
+    |abi|::BoundaryPlanResult::Rejected {
+        reason: |abi|::CallingPolicyRejection {
+            reason: "expected a Cathedral AArch64 kernel gate signature" as + |abi|::Utf8
+        }
+    }
 }
