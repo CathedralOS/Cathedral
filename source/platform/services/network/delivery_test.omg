@@ -1,0 +1,86 @@
+use service.omg;
+use grants.omg;
+use {net}/channel.omg;
+
+public trait DeliveryTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine require(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+// A shared ancestor sees one copy of a page even when it authorizes both
+// endpoints. Releasing queue space does not refund the rate limit.
+machine charge_one_complete_page()
+    satisfies DeliveryTests::run
+{
+    mutable b: |service|::Broker;
+    let cap: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 1200, bytes_per_second: 1200 };
+    let root: u64 = |grants|::issue(@mutable b.grants, 1, 1, 3, 7, cap);
+    let a: u64 = |grants|::delegate(@mutable b.grants, 1, root, 2, |channel|::REACH, cap);
+    let z: u64 = |grants|::delegate(@mutable b.grants, 1, root, 3, |channel|::SERVE, cap);
+    let flow: u64 = |service|::connect(@mutable b, 2, a, 3, z);
+    require(flow != 0 && b.grants.slots[root % 16].open == 1);
+    mutable m: |channel|::Message;
+    m.size = 1201;
+    require(|service|::send(@mutable b, 2, flow, @m, 10) == |channel|::TOO_LARGE);
+    m.size = 1200;
+    m.bytes[1199] = 0x5a;
+    require(|service|::send(@mutable b, 2, flow, @m, 10) == |channel|::OK);
+    require(b.grants.slots[root % 16].queued == 1200 && b.grants.slots[root % 16].traffic == 1200);
+    require(|service|::receive(@mutable b, 3, flow, @mutable m) == |channel|::OK);
+    require(m.size == 1200 && m.bytes[1199] == 0x5a && b.grants.slots[root % 16].queued == 0);
+    m.size = 1;
+    require(|service|::send(@mutable b, 3, flow, @m, 9) == |channel|::BUSY);
+    require(|service|::send(@mutable b, 3, flow, @m, 10) == |channel|::BUSY);
+    require(|service|::send(@mutable b, 3, flow, @m, 11) == |channel|::OK);
+    require(|service|::receive(@mutable b, 2, flow, @mutable m) == |channel|::OK);
+    require(m.size == 1 && m.bytes[1199] == 0);
+}
+
+// Neither a queued response nor the old handle can follow a replacement
+// client into the same broker slot.
+machine replace_after_revocation()
+    satisfies DeliveryTests::run
+{
+    mutable b: |service|::Broker;
+    let cap: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 16, bytes_per_second: 16 };
+    let root: u64 = |grants|::issue(@mutable b.grants, 1, 1, 3, |channel|::REACH | |channel|::DELEGATE, cap);
+    let a: u64 = |grants|::delegate(@mutable b.grants, 1, root, 2, |channel|::REACH, cap);
+    let z: u64 = |grants|::issue(@mutable b.grants, 3, 1, 3, |channel|::SERVE, cap);
+    let old: u64 = |service|::connect(@mutable b, 2, a, 3, z);
+    require(old != 0);
+    mutable m: |channel|::Message;
+    m.size = 4;
+    m.bytes[3] = 0x42;
+    require(|service|::send(@mutable b, 2, old, @m, 10) == |channel|::OK);
+    require(|service|::send(@mutable b, 3, old, @m, 10) == |channel|::OK);
+    require(!|service|::revoke(@mutable b, 2, root, a));
+    require(|service|::revoke(@mutable b, 1, root, a));
+    require(b.grants.slots[z % 16].open == 0 && b.grants.slots[z % 16].queued == 0);
+    let fresh: u64 = |grants|::delegate(@mutable b.grants, 1, root, 4, |channel|::REACH, cap);
+    let next: u64 = |service|::connect(@mutable b, 4, fresh, 3, z);
+    require(next != 0 && next != old && next % 8 == old % 8);
+    require(|service|::send(@mutable b, 3, old, @m, 11) == |channel|::DENIED);
+    require(|service|::receive(@mutable b, 2, next, @mutable m) == |channel|::DENIED);
+    require(m.size == 0 && m.bytes[3] == 0);
+    require(|service|::receive(@mutable b, 4, next, @mutable m) == |channel|::EMPTY);
+    require(|service|::receive(@mutable b, 3, next, @mutable m) == |channel|::EMPTY);
+    |service|::disconnect(@mutable b, 1);
+    require(!|service|::close(@mutable b, 3, next) && b.grants.slots[z % 16].open == 0);
+}

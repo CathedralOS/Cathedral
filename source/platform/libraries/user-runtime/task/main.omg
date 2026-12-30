@@ -25,6 +25,7 @@ public machine launch(
 {
     |kernel|::Kernel::launch_at(gate, index)
 }
+
 // Startup bundle: at most five endpoints move into the child; at most fourteen
 // idle launches are lent until the child's subtree is reclaimed. Entries beyond
 // each count must be zero. Returns the child ticket, or an error with nothing moved.
@@ -49,7 +50,7 @@ public machine spawn(
 // When redirecting, endpoint zero must carry the caller-supplied send right.
 public data VirtualEnvironment [copy] {
     shift_ticks: u32;
-    redirect_writes: bool;
+    redirect_writes: bool8;
 }
 
 // Older kernels reject the tagged loan count before transferring anything.
@@ -102,13 +103,14 @@ public data Admission [copy] {
     // The observation itself failed; no terminal receipt was consumed.
     case Rejected(code: u64);
 }
+
 // A cancellation request prevents a still-private child from committing. Keep
 // polling until rollback finishes. If commit already won, Started returns the
 // real child; cancelling/collecting it remains the caller's responsibility.
 public machine poll_spawn(
     gate: @|kernel|::Gate,
     receipt: u64,
-    cancel: bool
+    cancel: bool8
 ) -> Admission
     reaches none
 {
@@ -122,8 +124,9 @@ public machine poll_spawn(
         _ -> (Admission::Failed { code: |kernel|::IO_ERROR })
     }
 }
+
 machine cancel_word(
-    cancel: bool
+    cancel: bool8
 ) -> u64
     ensures result <= 1u64
 {
@@ -132,6 +135,7 @@ machine cancel_word(
         _ -> (0u64)
     }
 }
+
 machine spawn_record(
     argument: u64,
     endpoints: @[u64; 5],
@@ -166,6 +170,7 @@ machine spawn_record(
     record[21] = loans[13];
     record
 }
+
 // The owner-side control pair for this launch's current child: a request sender
 // and a reply receiver. Connecting accepts the kernel-installed pair exactly once.
 public machine control(
@@ -179,6 +184,7 @@ public machine control(
         true -> connect(gate, port),
         _ -> (Control::Failed { code: port })
     }
+
     machine connect(
         gate: @|kernel|::Gate,
         port: u64
@@ -191,6 +197,7 @@ public machine control(
             _ -> (Control::Failed { code: first })
         }
     }
+
     machine named(
         gate: @|kernel|::Gate,
         first: u64,
@@ -206,6 +213,7 @@ public machine control(
         }
     }
 }
+
 // Stop and reclaim this exact child before returning; its outcome stays collectible.
 public machine cancel(
     gate: @|kernel|::Gate,
@@ -216,6 +224,7 @@ public machine cancel(
 {
     blocks? |kernel|::Kernel::task_cancel(gate, child)
 }
+
 // Owner-controlled subtree execution gate: suspending blocks the child and all
 // its owned descendants without relying on cooperation; resuming lifts only this
 // gate, preserving descendant gates, ancestor gates, and CPU budget accounting.
@@ -227,6 +236,7 @@ public machine suspend_subtree(
 {
     |kernel|::Kernel::task_suspend(gate, child)
 }
+
 public machine resume_subtree(
     gate: @|kernel|::Gate,
     child: u64
@@ -235,6 +245,7 @@ public machine resume_subtree(
 {
     |kernel|::Kernel::task_resume(gate, child)
 }
+
 // Returns only after address-space reclamation and consumes the outcome.
 public machine wait(
     gate: @|kernel|::Gate,
@@ -262,6 +273,7 @@ public machine image_at(
 {
     |kernel|::Kernel::image_at(gate, index)
 }
+
 public machine image_from_object(
     gate: @|kernel|::Gate,
     object: u64,
@@ -271,6 +283,7 @@ public machine image_from_object(
 {
     |kernel|::Kernel::image_from_object(gate, object, role)
 }
+
 // Drop an unused object image grant; a reservation consumes it instead.
 public machine image_release(
     gate: @|kernel|::Gate,
@@ -280,6 +293,7 @@ public machine image_release(
 {
     |kernel|::Kernel::image_release(gate, image)
 }
+
 // Reserve a launch for an image: private pages, reader pages, channels, child
 // slots, the per-load admission ceiling and the physical frames behind it all.
 // Returns the launch ticket, or an error with nothing reserved.
@@ -304,6 +318,7 @@ public machine reserve(
     request[5] = physical_frames;
     |kernel|::Kernel::task_reserve(gate, executable, @request)
 }
+
 // Only idle dynamic launches; fails while retained backing pins their funding.
 public machine release(
     gate: @|kernel|::Gate,
@@ -313,6 +328,7 @@ public machine release(
 {
     |kernel|::Kernel::task_release(gate, launch)
 }
+
 public machine assign_slots(
     gate: @|kernel|::Gate,
     launch: u64,
@@ -322,6 +338,7 @@ public machine assign_slots(
 {
     |kernel|::Kernel::pool_assign(gate, launch, count)
 }
+
 // Grow a launch, live or idle, by five increments (private pages, reader
 // pages, channels, descendant slots, physical frames) out of this account's
 // own; all or nothing.
@@ -335,11 +352,13 @@ public machine grow(
     let amounts: [u64; 5] = delta;
     |kernel|::Kernel::resource_grow(gate, launch, @amounts)
 }
+
 // What this account can still lend, in the same five amounts.
 public data Spare [copy] {
     case Known(amounts: [u64; 5]);
     case Failed(code: u64);
 }
+
 public machine spare(
     gate: @|kernel|::Gate
 ) -> Spare
@@ -350,7 +369,7 @@ public machine spare(
     let budgeted: u64 = |kernel|::Kernel::resource_budget(gate, @mutable budget);
     let measured: u64 = |kernel|::Kernel::physical_budget(gate, @mutable physical);
     let slots: u64 = |kernel|::Kernel::pool_available(gate);
-    transition {
+    let spare: Spare = match {
         budgeted >= 0x8000000000000000u64 -> (Spare::Failed { code: budgeted }),
         measured >= 0x8000000000000000u64 -> (Spare::Failed { code: measured }),
         slots >= 0x8000000000000000u64 -> (Spare::Failed { code: slots }),
@@ -364,8 +383,10 @@ public machine spare(
                     left(physical[0], physical[1])
                 ]
             })
-    }
+    };
+    spare
 }
+
 machine left(
     limit: u64,
     used: u64
@@ -375,6 +396,7 @@ machine left(
         _ -> (0u64)
     }
 }
+
 // Stage an executable the child may run from its own catalogue.
 public machine allow_image(
     gate: @|kernel|::Gate,
@@ -385,6 +407,7 @@ public machine allow_image(
 {
     |kernel|::Kernel::image_allow(gate, launch, image)
 }
+
 public machine assign_cpu(
     gate: @|kernel|::Gate,
     launch: u64,
@@ -394,6 +417,7 @@ public machine assign_cpu(
 {
     |kernel|::Kernel::cpu_assign(gate, launch, limit)
 }
+
 public machine assign_frames(
     gate: @|kernel|::Gate,
     launch: u64,
@@ -403,6 +427,7 @@ public machine assign_frames(
 {
     |kernel|::Kernel::physical_assign(gate, launch, frames)
 }
+
 // Absolute child limits: private pages, reader pages, channels. Unused
 // capacity moves between owner and child atomically, never minted.
 public machine assign_limits(
@@ -428,6 +453,7 @@ public data Completion [copy] {
     case Ready(outcome: Exit);
     case Failed(code: u64);
 }
+
 public machine cancel_begin(
     gate: @|kernel|::Gate,
     child: u64
@@ -436,6 +462,7 @@ public machine cancel_begin(
 {
     |kernel|::Kernel::task_cancel_begin(gate, child)
 }
+
 public machine try_wait(
     gate: @|kernel|::Gate,
     child: u64
@@ -444,12 +471,14 @@ public machine try_wait(
 {
     mutable record: [u64; 8];
     let status: u64 = |kernel|::Kernel::task_try_wait(gate, child, @mutable record);
-    transition {
+    let completion: Completion = match {
         status == 0u64 -> (Completion::Ready { outcome: decode_exit(record) }),
         status == |kernel|::WOULD_BLOCK -> (Completion::Pending),
         _ -> (Completion::Failed { code: status })
-    }
+    };
+    completion
 }
+
 machine decode_exit(
     record: [u64; 8]
 ) -> Exit {
