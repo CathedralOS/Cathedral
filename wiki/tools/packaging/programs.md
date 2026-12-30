@@ -95,7 +95,23 @@ a separate output directory and receipt. Neither route links a Linux runtime.
 omega-user-builder --self-test
 omega-user-builder build-cxe <repo> <compiler> linux_x86_64 <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
 omega-user-builder build-user <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
+omega-user-builder build-user-root-options <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
 ```
+
+For a compiler that reads optimization settings from the root Build,
+use `build-user-root-options` with the same arguments as `build-user`.
+The [builder](../../../tools/packaging/user/builder/main.omg) writes its
+component under `build/omega-root-component` and its image and receipt
+under `build/omega-root-user`. It applies the same import, resource, link
+and ELF checks. Existing `build-user`, `build-component` and `build-cxe`
+keep their x86-64 compiler switch and existing cache paths. A failed
+compile never triggers a fallback to another mode.
+
+Choose this route only for a reviewed application Build. The x86-64
+kernel saves FXSAVE state. The Network guest disables
+`SelectedPackedVectorPromotion` and `AutoVectorize` in its Build and
+checks the ELF disassembly before boot. The builder cannot establish
+that an arbitrary set of optimization choices fits that state.
 
 The four stock apps also have hosted tests at `source/distribution/applications/{background,chooser,colors,notes}/bridge/test` that call the shipped adapter with a host packet and verify state size, alignment, and protocol version. On Linux x86-64, set `OMEGA_BIN` and run from the Cathedral root:
 
