@@ -9,6 +9,7 @@
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/collections/byte_observation.omg as obs;
+use {omega}/language/core/collections/slice.omg as slice_ops;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
 use {system}/arguments/arguments.omg as args;
 use {system}/console/console.omg;
@@ -28,38 +29,11 @@ machine clamp_u64(
     hi: u64
 ) -> u64
     reaches none
-    ensures result <= v && result <= hi {
+    ensures result <= v && result <= hi
+{
     transition v <= hi {
         true -> v,
         false -> hi
-    }
-}
-
-machine bytes_eq(
-    a: @[u8],
-    b: @[u8]
-) -> bool8
-    reaches none {
-    transition a.length == b.length {
-        true -> walk(a, b, a.length),
-        false -> false
-    }
-
-    machine walk(
-        a: @[u8],
-        b: @[u8],
-        rem: u64
-    ) -> bool8
-        requires a.length == b.length && rem <= a.length
-        terminates by rem {
-        transition rem > 0 {
-            true ->
-                match a[rem - 1] == b[rem - 1] {
-                    true -> walk(a, b, rem - 1),
-                    false -> false
-                },
-            false -> true
-        }
     }
 }
 
@@ -68,44 +42,41 @@ machine basename_start(
     path: @[u8]
 ) -> u64
     reaches none
-    ensures result <= path.length {
-    walk(path, path.length)
-
-    machine walk(
-        path: @[u8],
-        pos: u64
-    ) -> u64
-        requires pos <= path.length
-        terminates by pos
-        ensures result <= path.length {
-        transition pos > 0 {
-            true -> {
-                let b: u8 = path[pos - 1];
-                match b == 47 || b == 92 {
-                    true -> pos,
-                    false -> walk(path, pos - 1)
-                }
-            },
-            false -> 0
-        }
+    ensures result <= path.length
+{
+    let last_slash: u64 = |slice_ops|::find_last_byte(path, 47u8);
+    let last_backslash: u64 = |slice_ops|::find_last_byte(path, 92u8);
+    let slash_start: u64 = match last_slash < path.length {
+        true -> last_slash + 1u64,
+        false -> 0u64
+    };
+    let backslash_start: u64 = match last_backslash < path.length {
+        true -> last_backslash + 1u64,
+        false -> 0u64
+    };
+    transition slash_start >= backslash_start {
+        true -> slash_start,
+        false -> backslash_start
     }
 }
 
 machine is_disposable_name(
     path: @[u8]
 ) -> bool8
-    reaches none {
+    reaches none
+{
     let start: u64 = basename_start(path);
-    bytes_eq(@path[start..path.length], "test-storage.raw")
+    |slice_ops|::bytes_equal(@path[start..path.length], "test-storage.raw")
 }
 
 machine parent_len(
     path: @[u8]
 ) -> u64
     reaches none
-    ensures result <= path.length {
+    ensures result <= path.length
+{
     let start: u64 = basename_start(path);
-    match start > 1 {
+    transition start > 1 {
         true -> start - 1,
         false -> 0
     }
@@ -116,16 +87,22 @@ machine read_arg_status(
     index: u64,
     out: @mutable ArgBuf
 ) -> u8
-    reaches |proc_auth|::ProcessArguments {
+    reaches |proc_auth|::ProcessArguments
+{
     out.len = 0;
     let res: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(index, @mutable out.bytes[..]);
     transition res {
-        |args|::ArgumentRead::Ok { length } -> {
-            out.len = clamp_u64(length, 4096);
-            1
-        },
+        |args|::ArgumentRead::Ok { length } -> store_length(out, length),
         |args|::ArgumentRead::End -> 0,
         _ -> 2
+    }
+
+    machine store_length(
+        target: @mutable ArgBuf,
+        length: u64
+    ) -> u8 {
+        target.len = clamp_u64(length, 4096);
+        1
     }
 }
 
@@ -134,7 +111,8 @@ machine write_all_zero_disk(
 ) -> bool8
     blocks?
     reaches |fs_auth|::FilesystemContentWrite
-    terminates? {
+    terminates?
+{
     mutable zeros: [u8; 65536];
     blocks? write_chunks(file, @zeros[..], ZERO_CHUNKS)
 
@@ -145,14 +123,28 @@ machine write_all_zero_disk(
     ) -> bool8
         blocks?
         reaches |fs_auth|::FilesystemContentWrite
-        terminates? {
+        terminates?
+    {
         transition rem > 0 {
-            true ->
-                match blocks? write_full(file, chunk, 0) {
-                    true -> blocks? write_chunks(file, chunk, rem - 1),
-                    false -> false
-                },
+            true -> blocks? write_one_chunk(file, chunk, rem),
             false -> true
+        }
+    }
+
+    machine write_one_chunk(
+        file: |fs|::File,
+        chunk: @[u8],
+        rem: u64
+    ) -> bool8
+        requires rem > 0
+        blocks?
+        reaches |fs_auth|::FilesystemContentWrite
+        terminates?
+    {
+        let wrote_chunk: bool8 = blocks? write_full(file, chunk, 0);
+        transition wrote_chunk {
+            true -> blocks? write_chunks(file, chunk, rem - 1),
+            false -> false
         }
     }
 
@@ -164,20 +156,45 @@ machine write_all_zero_disk(
         requires off <= chunk.length
         blocks?
         reaches |fs_auth|::FilesystemContentWrite
-        terminates? {
+        terminates?
+    {
         transition off < chunk.length {
-            true -> {
-                let wr: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @chunk[off..chunk.length]);
-                match wr {
-                    |fs|::IoResult::Ok { count } ->
-                        match count > 0 && count <= chunk.length - off {
-                            true -> blocks? write_full(file, chunk, off + count),
-                            false -> false
-                        },
-                    |fs|::IoResult::Error { .. } -> false
-                }
-            },
+            true -> blocks? write_step(file, chunk, off),
             false -> true
+        }
+    }
+
+    machine write_step(
+        file: |fs|::File,
+        chunk: @[u8],
+        off: u64
+    ) -> bool8
+        requires off < chunk.length
+        blocks?
+        reaches |fs_auth|::FilesystemContentWrite
+        terminates?
+    {
+        let wr: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @chunk[off..chunk.length]);
+        transition wr {
+            |fs|::IoResult::Ok { count } -> blocks? advance_write(file, chunk, off, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+
+    machine advance_write(
+        file: |fs|::File,
+        chunk: @[u8],
+        off: u64,
+        count: u64
+    ) -> bool8
+        requires off < chunk.length
+        blocks?
+        reaches |fs_auth|::FilesystemContentWrite
+        terminates?
+    {
+        transition count > 0 && count <= chunk.length - off {
+            true -> blocks? write_full(file, chunk, off + count),
+            false -> false
         }
     }
 }
@@ -188,8 +205,10 @@ machine prepare_disk(
 ) -> i32
     blocks?
     reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
-    transition path.length > 0 && |obs|::no_nul(path) {
+    terminates?
+{
+    let valid_path: bool8 = path.length > 0 && |obs|::no_nul(path);
+    transition valid_path {
         true -> blocks? checked(path, reset),
         false -> fail("Lab disk image path is invalid")
     }
@@ -197,7 +216,8 @@ machine prepare_disk(
     machine fail(
         msg: @[u8]
     ) -> i32
-        reaches |proc_auth|::StandardError {
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line(msg);
         1
     }
@@ -209,8 +229,10 @@ machine prepare_disk(
         requires path.length > 0 && |obs|::no_nul(path)
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
-        transition reset && !is_disposable_name(path) {
+        terminates?
+    {
+        let disallowed_reset: bool8 = reset && !is_disposable_name(path);
+        transition disallowed_reset {
             true -> fail("Only the harness's disposable test-storage.raw may be reset"),
             false -> blocks? ensure_parent(path, reset)
         }
@@ -223,7 +245,8 @@ machine prepare_disk(
         requires path.length > 0 && |obs|::no_nul(path)
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         let plen: u64 = parent_len(path);
         match plen > 0 {
             true -> {
@@ -242,28 +265,71 @@ machine prepare_disk(
         requires path.length > 0 && |obs|::no_nul(path)
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         let meta_res: |fs|::MetadataResult = blocks? |fs|::Filesystem::symlink_metadata(path as + |paths|::Path);
         transition meta_res {
-            |fs|::MetadataResult::Ok { meta } ->
-                match meta.kind {
-                    |fs|::FileKind::Symlink -> fail("Lab disk image must not be a symlink"),
-                    |fs|::FileKind::File ->
-                        match reset {
-                            true -> blocks? create_and_fill(path),
-                            false ->
-                                match meta.length == 4194304 {
-                                    true -> 0,
-                                    false -> fail("Expected a 4194304-byte lab disk image")
-                                }
-                        },
-                    _ -> fail("Lab disk image must be a regular file")
-                },
-            |fs|::MetadataResult::Error { kind } ->
-                match kind {
-                    |fs|::ErrorKind::NotFound -> blocks? create_and_fill(path),
-                    _ -> fail("Failed to query lab disk image metadata")
-                }
+            |fs|::MetadataResult::Ok { meta } -> blocks? inspect_existing(path, reset, meta),
+            |fs|::MetadataResult::Error { kind } -> blocks? inspect_missing(path, kind)
+        }
+    }
+
+    machine inspect_existing(
+        path: @[u8],
+        reset: bool8,
+        meta: |fs|::Metadata
+    ) -> i32
+        requires path.length > 0 && |obs|::no_nul(path)
+        blocks?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
+        transition meta.kind {
+            |fs|::FileKind::Symlink -> fail("Lab disk image must not be a symlink"),
+            |fs|::FileKind::File -> blocks? inspect_regular_file(path, reset, meta.length),
+            _ -> fail("Lab disk image must be a regular file")
+        }
+    }
+
+    machine inspect_regular_file(
+        path: @[u8],
+        reset: bool8,
+        length: i64
+    ) -> i32
+        requires path.length > 0 && |obs|::no_nul(path)
+        blocks?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
+        transition reset {
+            true -> blocks? create_and_fill(path),
+            false -> check_expected_length(length)
+        }
+    }
+
+    machine check_expected_length(
+        length: i64
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
+        transition length == 4194304i64 {
+            true -> 0,
+            false -> fail("Expected a 4194304-byte lab disk image")
+        }
+    }
+
+    machine inspect_missing(
+        path: @[u8],
+        kind: |fs|::ErrorKind
+    ) -> i32
+        requires path.length > 0 && |obs|::no_nul(path)
+        blocks?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
+        transition kind {
+            |fs|::ErrorKind::NotFound -> blocks? create_and_fill(path),
+            _ -> fail("Failed to query lab disk image metadata")
         }
     }
 
@@ -273,18 +339,29 @@ machine prepare_disk(
         requires path.length > 0 && |obs|::no_nul(path)
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         let cr: |fs|::OpenResult = blocks? |fs|::Filesystem::create(path as + |paths|::Path);
         transition cr {
-            |fs|::OpenResult::Ok { file } -> {
-                let ok: bool8 = blocks? write_all_zero_disk(file);
-                _ = blocks? |fs|::Filesystem::close(file);
-                match ok {
-                    true -> blocks? verify_size(path),
-                    false -> fail("Failed to write 4 MiB lab disk image")
-                }
-            },
+            |fs|::OpenResult::Ok { file } -> blocks? write_created_file(path, file),
             |fs|::OpenResult::Error { .. } -> fail("Failed to create lab disk image")
+        }
+    }
+
+    machine write_created_file(
+        path: @[u8],
+        file: |fs|::File
+    ) -> i32
+        requires path.length > 0 && |obs|::no_nul(path)
+        blocks?
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
+        let ok: bool8 = blocks? write_all_zero_disk(file);
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition ok {
+            true -> blocks? verify_size(path),
+            false -> fail("Failed to write 4 MiB lab disk image")
         }
     }
 
@@ -293,26 +370,31 @@ machine prepare_disk(
     ) -> i32
         requires path.length > 0 && |obs|::no_nul(path)
         blocks?
-        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery
+    {
         let meta_res: |fs|::MetadataResult = blocks? |fs|::Filesystem::symlink_metadata(path as + |paths|::Path);
         transition meta_res {
-            |fs|::MetadataResult::Ok { meta } ->
-                match meta.kind {
-                    |fs|::FileKind::File ->
-                        match meta.length == 4194304 {
-                            true -> 0,
-                            false -> fail("Expected a 4194304-byte lab disk image")
-                        },
-                    _ -> fail("Lab disk image must be a regular file")
-                },
+            |fs|::MetadataResult::Ok { meta } -> verify_regular_meta(meta),
             |fs|::MetadataResult::Error { .. } -> fail("Failed to verify lab disk image size")
+        }
+    }
+
+    machine verify_regular_meta(
+        meta: |fs|::Metadata
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
+        transition meta.kind {
+            |fs|::FileKind::File -> check_expected_length(meta.length),
+            _ -> fail("Lab disk image must be a regular file")
         }
     }
 }
 
 machine self_test(
 ) -> bool8
-    reaches none {
+    reaches none
+{
     is_disposable_name("build/boot-harness-rs/test-storage.raw") && is_disposable_name("C:\\cathedral\\test-storage.raw") && is_disposable_name("test-storage.raw")
         && !is_disposable_name("build/boot-harness-rs/persistent.raw") && parent_len("/tmp/a/test-storage.raw") == 6 && parent_len("test-storage.raw") == 0
 }
@@ -320,13 +402,15 @@ machine self_test(
 public machine main()
     blocks?
     reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |proc_exit|::ProcessExit + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    terminates?
+{
     let code: i32 = blocks? dispatch();
     |proc_exit|::ProcessExit::exit_process(code);
 
     machine usage(
     ) -> i32
-        reaches |proc_auth|::StandardError {
+        reaches |proc_auth|::StandardError
+    {
         |stderr|::ErrorConsole::write_line("usage: disk-image --self-test | <path> [--reset]");
         2
     }
@@ -335,47 +419,101 @@ public machine main()
     ) -> i32
         blocks?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
-        mutable a1: ArgBuf;
-        transition read_arg_status(1, @mutable a1) == 1 {
-            true -> {
-                let s1: @[u8] = @a1.bytes[0..clamp_u64(a1.len, 4096)];
-                mutable a2: ArgBuf;
-                let st2: u8 = read_arg_status(2, @mutable a2);
-                match bytes_eq(s1, "--self-test") {
-                    true ->
-                        match st2 == 0 {
-                            true ->
-                                match self_test() {
-                                    true -> {
-                                        |console|::Console::write_line("self-test ok");
-                                        0
-                                    },
-                                    false -> {
-                                        |stderr|::ErrorConsole::write_line("self-test failed");
-                                        1
-                                    }
-                                },
-                            false -> usage()
-                        },
-                    false ->
-                        match st2 == 0 {
-                            true -> blocks? prepare_disk(s1, false),
-                            false ->
-                                match st2 == 1 {
-                                    true -> {
-                                        mutable a3: ArgBuf;
-                                        let st3: u8 = read_arg_status(3, @mutable a3);
-                                        match st3 == 0 && bytes_eq(@a2.bytes[0..clamp_u64(a2.len, 4096)], "--reset") {
-                                            true -> blocks? prepare_disk(s1, true),
-                                            false -> usage()
-                                        }
-                                    },
-                                    false -> usage()
-                                }
-                        }
-                }
-            },
+        terminates?
+    {
+        mutable first_argument: ArgBuf;
+        let first_status: u8 = read_arg_status(1, @mutable first_argument);
+        transition first_status == 1 {
+            true -> blocks? dispatch_first(@first_argument),
+            false -> usage()
+        }
+    }
+
+    machine dispatch_first(
+        first_argument: @ArgBuf
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
+        let first_slice: @[u8] = @first_argument.bytes[0..clamp_u64(first_argument.len, 4096)];
+        mutable second_argument: ArgBuf;
+        let second_status: u8 = read_arg_status(2, @mutable second_argument);
+        let is_self_test: bool8 = |slice_ops|::bytes_equal(first_slice, "--self-test");
+        transition is_self_test {
+            true -> dispatch_self_test(second_status),
+            false -> blocks? dispatch_path(first_slice, second_status, @second_argument)
+        }
+    }
+
+    machine dispatch_self_test(
+        second_status: u8
+    ) -> i32
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    {
+        transition second_status == 0 {
+            true -> run_self_test(),
+            false -> usage()
+        }
+    }
+
+    machine run_self_test(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    {
+        let passed: bool8 = self_test();
+        transition passed {
+            true -> report_self_test_pass(),
+            false -> report_self_test_fail()
+        }
+    }
+
+    machine report_self_test_pass(
+    ) -> i32
+        reaches |proc_auth|::StandardOutput
+    {
+        |console|::Console::write_line("self-test ok");
+        0
+    }
+
+    machine report_self_test_fail(
+    ) -> i32
+        reaches |proc_auth|::StandardError
+    {
+        |stderr|::ErrorConsole::write_line("self-test failed");
+        1
+    }
+
+    machine dispatch_path(
+        target_path: @[u8],
+        second_status: u8,
+        second_argument: @ArgBuf
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
+        transition {
+            second_status == 0 -> blocks? prepare_disk(target_path, false),
+            second_status == 1 -> blocks? dispatch_reset_flag(target_path, second_argument),
+            _ -> usage()
+        }
+    }
+
+    machine dispatch_reset_flag(
+        target_path: @[u8],
+        second_argument: @ArgBuf
+    ) -> i32
+        blocks?
+        reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        terminates?
+    {
+        mutable third_argument: ArgBuf;
+        let third_status: u8 = read_arg_status(3, @mutable third_argument);
+        let second_slice: @[u8] = @second_argument.bytes[0..clamp_u64(second_argument.len, 4096)];
+        let is_reset: bool8 = third_status == 0 && |slice_ops|::bytes_equal(second_slice, "--reset");
+        transition is_reset {
+            true -> blocks? prepare_disk(target_path, true),
             false -> usage()
         }
     }

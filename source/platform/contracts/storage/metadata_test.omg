@@ -1,0 +1,86 @@
+use metadata.omg;
+
+public trait MetadataTests {
+    machine run()
+        crashes? Trap
+        terminates?;
+}
+
+machine require_true(
+    condition: bool8
+)
+    crashes? Trap
+    ensures condition
+{
+    transition condition {
+        true -> {},
+        false -> fail_assertion()
+    }
+
+    machine fail_assertion()
+        crashes? Trap
+        ensures false
+    {
+        crash Trap;
+    }
+}
+
+public machine metadata_utf8_and_round_trip()
+    satisfies MetadataTests::run
+    crashes? Trap
+    terminates?
+{
+    require_true(|metadata|::is_valid_utf8("notes.txt"));
+    require_true(|metadata|::is_valid_utf8("aΩ한😄"));
+    let overlong: [u8; 2] = [0xC0u8, 0xAFu8];
+    let surrogate: [u8; 3] = [0xEDu8, 0xA0u8, 0x80u8];
+    let truncated: [u8; 2] = [0xE2u8, 0x82u8];
+    let above_max: [u8; 4] = [0xF4u8, 0x90u8, 0x80u8, 0x80u8];
+    require_true(!|metadata|::is_valid_utf8(@overlong[..]));
+    require_true(!|metadata|::is_valid_utf8(@surrogate[..]));
+    require_true(!|metadata|::is_valid_utf8(@truncated[..]));
+    require_true(!|metadata|::is_valid_utf8(@above_max[..]));
+
+    let rejected_slash: |metadata|::MetadataOutcome = |metadata|::new_metadata("bad/name", "text/plain");
+    let rejected_dot: |metadata|::MetadataOutcome = |metadata|::new_metadata(".", "text/plain");
+    let rejected_dotdot: |metadata|::MetadataOutcome = |metadata|::new_metadata("..", "text/plain");
+    let control_name: [u8; 2] = [65u8, 10u8];
+    let rejected_control: |metadata|::MetadataOutcome = |metadata|::new_metadata(@control_name[..], "text/plain");
+    require_true(!is_valid_outcome(rejected_slash));
+    require_true(!is_valid_outcome(rejected_dot));
+    require_true(!is_valid_outcome(rejected_dotdot));
+    require_true(!is_valid_outcome(rejected_control));
+
+    let created: |metadata|::MetadataOutcome = |metadata|::new_metadata("report-Ω.txt", "text/plain");
+    let record: |metadata|::Metadata = match created {
+        |metadata|::MetadataOutcome::Valid { value } -> value,
+        |metadata|::MetadataOutcome::Invalid -> |metadata|::default_metadata()
+    };
+    require_true(is_valid_outcome(created));
+    require_true(|metadata|::text_len(@record.name) == 13u64);
+    require_true(|metadata|::text_len(@record.media_type) == 10u64);
+
+    let encoded: [u8; 64] = |metadata|::encode(@record);
+    let decoded: |metadata|::MetadataOutcome = |metadata|::decode(@encoded[..]);
+    let decoded_record: |metadata|::Metadata = match decoded {
+        |metadata|::MetadataOutcome::Valid { value } -> value,
+        |metadata|::MetadataOutcome::Invalid -> |metadata|::default_metadata()
+    };
+    require_true(is_valid_outcome(decoded));
+    require_true(|metadata|::metadata_equal(@record, @decoded_record));
+
+    mutable non_canonical: [u8; 64] = encoded;
+    non_canonical[31u64] = 65u8;
+    require_true(!is_valid_outcome(|metadata|::decode(@non_canonical[..])));
+}
+
+machine is_valid_outcome(
+    outcome: |metadata|::MetadataOutcome
+) -> bool8
+    reaches none
+{
+    transition outcome {
+        |metadata|::MetadataOutcome::Valid { .. } -> true,
+        |metadata|::MetadataOutcome::Invalid -> false
+    }
+}
