@@ -82,14 +82,19 @@ The coordinator in [mapping/mapping.omg](../../../source/kernel/boot/uefi/lab/me
 
 [Source](../../../source/kernel/boot/uefi/runtime/interrupts/)
 
-This package installs the 32 exception handlers and the bootstrap timer, then
+This package installs 32 exception handlers, three hardware IRQ handlers and
+three software entries. The smoke test then
 wakes ordinary kernel code on eight advancing ticks. It runs after the memory
 and segment checks in the [kernel continuation](../../../source/kernel/boot/uefi/lab/memory/main.omg).
 
-[Installation](../../../source/kernel/boot/uefi/lab/memory/install.omg) masks interrupts, initializes the table and shared
-context, and passes the exact handlers to the [registrar](../../../source/kernel/boot/uefi/runtime/interrupts/registrar.omg). The
-registrar checks all 33 entries before publishing the table. Its selected
+[Installation](../../../source/kernel/boot/uefi/lab/memory/install.omg) disables maskable interrupts,
+remaps the PIC, masks all lines and programs the PIT before publishing the IDT.
+It initializes the table and shared context, then passes the exact handlers
+to the [registrar](../../../source/kernel/boot/uefi/runtime/interrupts/registrar.omg).
+The registrar checks all 38 entries before publishing the table. Its selected
 calling policy matches each handler to the destination that requested it.
+Only the event loop receives the exclusive work state with the prepared
+timer provider. It unmasks IRQ0 once the table is live.
 
 The [timer handler and event loop](../../../source/kernel/boot/uefi/runtime/interrupts/timer.omg) have separate jobs. The handler
 records a tick, publishes pending work and acknowledges the controller. The
@@ -98,10 +103,14 @@ each dot. After eight dots it prints `Timer wakes 8`. Follow [the session loop](
 for a supplied bundle.
 Interrupt masking around the claim and `sti; hlt` closes the lost-wake window.
 
-[Exception handlers](../../../source/kernel/boot/uefi/runtime/interrupts/entries/fatal.omg) record their vector and stop. They
-never resume the interrupted code or read its opaque hardware frame. The
-[calling policies](../../../source/kernel/boot/uefi/runtime/interrupts/entries/calling.omg) describe their stack and state use;
-the timer's returning policy remains owned by the architecture package.
+[Fatal exceptions](../../../source/kernel/boot/uefi/runtime/interrupts/entries/fatal.omg) record their vector and stop.
+The [returning traps](../../../source/kernel/boot/uefi/runtime/interrupts/traps.omg)
+on vectors 0, 6, 13 and 14 and the three software entries consume their own
+acknowledgements without a device command. Each hardware IRQ handler sends
+one master PIC end-of-interrupt command before settling its acknowledgement.
+The [calling policies](../../../source/kernel/boot/uefi/runtime/interrupts/entries/calling.omg)
+describe stack and state use. The architecture package owns the timer's
+returning policy.
 
 The installation never returns. Its caller retains the boot memory owners and
 task-state storage; installation retains the interrupt table and shared context.
