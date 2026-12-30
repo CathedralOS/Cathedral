@@ -27,6 +27,12 @@ It requires successful validation and a single installation. It binds both
 records to the decoded entry, operation, vocabulary and program fingerprint.
 For standalone use, run `cathedral_omega_kernel --synthesize "$OMEGA_BIN" terminal.psi bootstrap.rec delivery.rec`.
 
+On [Omega #30190](https://github.com/CathedralOS/Omega/pull/30190) at
+`da243c3cd78`, record generation passes. The native build still uses two
+options removed in [Omega #28356](https://github.com/CathedralOS/Omega/pull/28356).
+See the [migration status](../../../TASKS_RUST.md#current-omega-migration)
+for the outstanding compiler work before QEMU can start.
+
 These records state the QEMU q35 and OVMF assumptions for a single vCPU.
 From entry through IDT publication, the guest assumes no asynchronous NMI,
 machine check or physical failure. During installation the guest owns the

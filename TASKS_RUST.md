@@ -54,9 +54,16 @@ that narrower ceiling. The Linux root canary passed, including rejection of
 all five invalid programs. The compiler now checks the enclosing IDT fields
 and the handler calling policies. The [kernel image tool](tools/boot/image/kernel/main.omg)
 uses validated `omega psi inspect` output for both installation records.
-Its native self-test passed. Replay still needs to preserve the pending
-acknowledgement after a shared loan, and native admission needs to resolve
-the completion provider from the program selection. Full smoke is pending.
+Its native self-test passed. With Omega `da243c3cd78`, the full kernel passes
+Psi replay, including the shared acknowledgement loan. The smoke harness
+produces both records, then stops before QEMU in the native image build.
+
+[Omega #28356](https://github.com/CathedralOS/Omega/pull/28356) removed the
+two assumption options used by the image tool. The [compiler request](https://github.com/CathedralOS/Omega/blob/da243c3cd78/wiki/spec/build/compiler_request.md#L142)
+does not assign admission kinds for the required conditions. A direct UEFI
+build without these options also fails to resolve the checked provider
+called by [`complete_shared`](source/kernel/arch/board/pc/timer/pic.omg).
+Keep the selected completion and the explicit hardware conditions intact.
 
 The merged tree passed formatting, source layout (957 Omega package edges),
 and the ELF and ABI boundary check. The allocation canary and timer wake test
