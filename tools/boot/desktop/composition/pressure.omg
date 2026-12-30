@@ -1,0 +1,897 @@
+// main.omg routes --apply-pressure here. Read the same spans as compose.omg via json.omg.
+use buffer.omg;
+use json.omg;
+use profile.omg;
+
+data NumRes [copy] {
+    ok: bool8;
+    val: u64;
+}
+
+machine parse_u64_exact(
+    source: @[u8],
+    start: u64,
+    end_pos: u64
+) -> NumRes
+    requires start <= end_pos && end_pos <= source.length
+    reaches none
+    terminates? {
+    transition start < end_pos {
+        true -> walk(source, start, end_pos, 0),
+        false -> NumRes { ok: false, val: 0 }
+    }
+
+    machine walk(
+        source: @[u8],
+        offset: u64,
+        end_pos: u64,
+        acc: u64
+    ) -> NumRes
+        requires offset <= end_pos && end_pos <= source.length
+        terminates? {
+        transition offset < end_pos {
+            true -> step(source, offset, end_pos, acc),
+            false -> NumRes { ok: true, val: acc }
+        }
+    }
+
+    machine step(
+        source: @[u8],
+        offset: u64,
+        end_pos: u64,
+        acc: u64
+    ) -> NumRes
+        requires offset < end_pos && end_pos <= source.length
+        terminates? {
+        let current_byte: u8 = source[offset];
+        transition current_byte >= 48 && current_byte <= 57 && acc <= 1844674407370955160 {
+            true -> walk(source, offset + 1, end_pos, acc * 10 + ((current_byte - 48) as u64)),
+            false -> NumRes { ok: false, val: 0 }
+        }
+    }
+}
+
+machine out_u64(
+    out: @mutable |buffer|::OutBuf,
+    val: u64
+)
+    reaches none
+    terminates? {
+    match val == 0 {
+        true -> |buffer|::out_byte(out, 48),
+        false -> {
+            mutable tmp: [u8; 24];
+            let pos: u64 = fmt(val, @mutable tmp, 24);
+            emit_rev(out, @tmp, pos)
+        }
+    };
+
+    machine fmt(
+        cur: u64,
+        tmp: @mutable [u8; 24],
+        pos: u64
+    ) -> u64
+        requires pos <= 24
+        ensures result <= 24
+        terminates? {
+        transition cur > 0 && pos > 0 {
+            true -> fmt_step(cur, tmp, pos),
+            false -> pos
+        }
+    }
+
+    machine fmt_step(
+        cur: u64,
+        tmp: @mutable [u8; 24],
+        pos: u64
+    ) -> u64
+        requires cur > 0 && pos > 0 && pos <= 24
+        ensures result <= 24
+        terminates? {
+        let np: u64 = pos - 1;
+        tmp[np] = ((cur % 10) + 48) as u8;
+        fmt(cur / 10, tmp, np)
+    }
+
+    machine emit_rev(
+        out: @mutable |buffer|::OutBuf,
+        tmp: @[u8; 24],
+        pos: u64
+    )
+        requires pos <= 24
+        terminates? {
+        |buffer|::out_slice(out, @tmp[pos..24]);
+    }
+}
+
+// Rewrite a JSON object, incrementing integer fields `private_pages`,
+// `shared_pages`, and `ipc_channels` by +1. Fails closed if any is missing or non-u64.
+machine rewrite_bump_budget_obj(
+    source: @[u8],
+    object_start: u64,
+    object_end: u64,
+    out: @mutable |buffer|::OutBuf
+) -> u8
+    requires object_start <= object_end && object_end <= source.length
+    reaches none
+    terminates? {
+    let cursor: u64 = |json|::skip_ws(@source[0..object_end], object_start);
+    transition cursor < object_end {
+        true -> check_open(source, cursor, object_end, out),
+        false -> 1
+    }
+
+    machine check_open(
+        source: @[u8],
+        cursor: u64,
+        object_end: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor < object_end && object_end <= source.length
+        terminates? {
+        transition source[cursor] == 123 {
+            true -> open_body(source, cursor, object_end, out),
+            false -> 1
+        }
+    }
+
+    machine open_body(
+        source: @[u8],
+        cursor: u64,
+        object_end: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor < object_end && object_end <= source.length
+        terminates? {
+        |buffer|::out_slice(out, "{\n");
+        let token_pos: u64 = |json|::skip_ws(@source[0..object_end], cursor + 1);
+        transition {
+            (token_pos < object_end) && (source[token_pos] == 125) -> 1,
+            token_pos < object_end -> walk(source, token_pos, object_end, 0, false, false, false, out),
+            _ -> 1
+        }
+    }
+
+    machine walk(
+        source: @[u8],
+        cursor: u64,
+        object_end: u64,
+        emitted: u64,
+        saw_priv: bool8,
+        saw_sh: bool8,
+        saw_ipc: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= object_end && object_end <= source.length
+        terminates? {
+        let key_span: |json|::Span = |json|::parse_jstr(@source[0..object_end], cursor);
+        transition key_span.ok {
+            true -> check_colon(source, key_span, object_end, emitted, saw_priv, saw_sh, saw_ipc, out),
+            false -> 1
+        }
+    }
+
+    machine check_colon(
+        source: @[u8],
+        key_span: |json|::Span,
+        object_end: u64,
+        emitted: u64,
+        saw_priv: bool8,
+        saw_sh: bool8,
+        saw_ipc: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires key_span.start <= key_span.end_pos && key_span.end_pos <= object_end && key_span.next <= object_end && object_end <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(@source[0..object_end], key_span.next);
+        transition token_pos < object_end && source[token_pos] == 58 {
+            true -> parse_val(source, key_span, token_pos, object_end, emitted, saw_priv, saw_sh, saw_ipc, out),
+            false -> 1
+        }
+    }
+
+    machine parse_val(
+        source: @[u8],
+        key_span: |json|::Span,
+        token_pos: u64,
+        object_end: u64,
+        emitted: u64,
+        saw_priv: bool8,
+        saw_sh: bool8,
+        saw_ipc: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires key_span.start <= key_span.end_pos && key_span.end_pos <= object_end && token_pos < object_end && object_end <= source.length
+        terminates? {
+        let value_span: |json|::Span = |json|::parse_jval_span(@source[0..object_end], token_pos + 1);
+        transition value_span.ok {
+            true -> emit_field(source, key_span.start, key_span.end_pos, value_span, object_end, emitted, saw_priv, saw_sh, saw_ipc, out),
+            false -> 1
+        }
+    }
+
+    machine emit_field(
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        value_span: |json|::Span,
+        object_end: u64,
+        emitted: u64,
+        saw_priv: bool8,
+        saw_sh: bool8,
+        saw_ipc: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires ks <= ke
+            && ke <= object_end
+            && value_span.start <= value_span.end_pos
+            && value_span.end_pos <= object_end
+            && value_span.next <= object_end
+            && object_end <= source.length
+        terminates? {
+        match emitted > 0 {
+            true -> |buffer|::out_slice(out, ",\n"),
+            false -> {}
+        };
+        |buffer|::out_slice(out, "        \"");
+        |buffer|::out_slice(out, @source[ks..ke]);
+        |buffer|::out_slice(out, "\": ");
+        let is_priv: bool8 = |buffer|::range_eq(source, ks, ke, "private_pages");
+        let is_sh: bool8 = |buffer|::range_eq(source, ks, ke, "shared_pages");
+        let is_ipc: bool8 = |buffer|::range_eq(source, ks, ke, "ipc_channels");
+        let ok_v: bool8 = match is_priv || is_sh || is_ipc {
+            true -> {
+                let budget: NumRes = parse_u64_exact(source, value_span.start, value_span.end_pos);
+                match budget.ok && budget.val < 0xFFFF_FFFF_FFFF_FFFF {
+                    true -> {
+                        out_u64(out, budget.val + 1);
+                        true
+                    },
+                    false -> false
+                }
+            },
+            false -> {
+                |buffer|::out_slice(out, @source[value_span.start..value_span.end_pos]);
+                true
+            }
+        };
+        let next_emitted: u64 = |buffer|::sat_add_u64(emitted, 1);
+        transition ok_v {
+            true -> after_f(source, value_span.next, object_end, next_emitted, saw_priv || is_priv, saw_sh || is_sh, saw_ipc || is_ipc, out),
+            false -> 1
+        }
+    }
+
+    machine after_f(
+        source: @[u8],
+        cursor: u64,
+        object_end: u64,
+        emitted: u64,
+        saw_priv: bool8,
+        saw_sh: bool8,
+        saw_ipc: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= object_end && object_end <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(@source[0..object_end], cursor);
+        transition {
+            token_pos < object_end && source[token_pos] == 125 -> finish_obj(saw_priv, saw_sh, saw_ipc, out),
+            token_pos < object_end && source[token_pos] == 44 -> walk(source, token_pos + 1, object_end, emitted, saw_priv, saw_sh, saw_ipc, out),
+            _ -> 1
+        }
+    }
+
+    machine finish_obj(
+        saw_priv: bool8,
+        saw_sh: bool8,
+        saw_ipc: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        terminates? {
+        |buffer|::out_slice(out, "\n      }");
+        transition saw_priv && saw_sh && saw_ipc {
+            true -> 0,
+            false -> 1
+        }
+    }
+}
+
+// Rewrite a JSON array, optionally bumping element 0's budget fields, and append `extra_item`.
+machine rewrite_array_append(
+    source: @[u8],
+    array_start: u64,
+    array_end: u64,
+    bump_first: bool8,
+    extra_item: @[u8],
+    out: @mutable |buffer|::OutBuf
+) -> u8
+    requires array_start <= array_end && array_end <= source.length
+    reaches none
+    terminates? {
+    let cursor: u64 = |json|::skip_ws(@source[0..array_end], array_start);
+    transition cursor < array_end && source[cursor] == 91 {
+        true -> open_arr(source, cursor, array_end, bump_first, extra_item, out),
+        false -> 1
+    }
+
+    machine open_arr(
+        source: @[u8],
+        cursor: u64,
+        array_end: u64,
+        bump_first: bool8,
+        extra_item: @[u8],
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor < array_end && array_end <= source.length
+        terminates? {
+        |buffer|::out_slice(out, "[\n");
+        let token_pos: u64 = |json|::skip_ws(@source[0..array_end], cursor + 1);
+        transition {
+            token_pos < array_end && source[token_pos] == 93 && bump_first -> 1,
+            token_pos < array_end && source[token_pos] == 93 -> emit_only_extra(extra_item, out),
+            token_pos < array_end -> walk(source, token_pos, array_end, 0, bump_first, extra_item, out),
+            _ -> 1
+        }
+    }
+
+    machine emit_only_extra(
+        extra_item: @[u8],
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        terminates? {
+        |buffer|::out_slice(out, "      ");
+        |buffer|::out_slice(out, extra_item);
+        |buffer|::out_slice(out, "\n    ]");
+        0
+    }
+
+    machine walk(
+        source: @[u8],
+        cursor: u64,
+        array_end: u64,
+        idx: u64,
+        bump_first: bool8,
+        extra_item: @[u8],
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= array_end && array_end <= source.length
+        terminates? {
+        let el: |json|::Span = |json|::parse_jval_span(@source[0..array_end], cursor);
+        transition el.ok {
+            true -> emit_el(source, el, array_end, idx, bump_first, extra_item, out),
+            false -> 1
+        }
+    }
+
+    machine emit_el(
+        source: @[u8],
+        el: |json|::Span,
+        array_end: u64,
+        idx: u64,
+        bump_first: bool8,
+        extra_item: @[u8],
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires el.start <= el.end_pos && el.end_pos <= array_end && el.next <= array_end && array_end <= source.length
+        terminates? {
+        match idx > 0 {
+            true -> |buffer|::out_slice(out, ",\n"),
+            false -> {}
+        };
+        |buffer|::out_slice(out, "      ");
+        let err: u8 = match bump_first && idx == 0 {
+            true -> rewrite_bump_budget_obj(source, el.start, el.end_pos, out),
+            false -> {
+                |buffer|::out_slice(out, @source[el.start..el.end_pos]);
+                0
+            }
+        };
+        let next_idx: u64 = |buffer|::sat_add_u64(idx, 1);
+        transition err == 0 {
+            true -> after_el(source, el.next, array_end, next_idx, bump_first, extra_item, out),
+            false -> err
+        }
+    }
+
+    machine after_el(
+        source: @[u8],
+        cursor: u64,
+        array_end: u64,
+        cnt: u64,
+        bump_first: bool8,
+        extra_item: @[u8],
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= array_end && array_end <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(@source[0..array_end], cursor);
+        transition {
+            token_pos < array_end && source[token_pos] == 93 -> finish_arr(cnt, extra_item, out),
+            token_pos < array_end && source[token_pos] == 44 -> walk(source, token_pos + 1, array_end, cnt, bump_first, extra_item, out),
+            _ -> 1
+        }
+    }
+
+    machine finish_arr(
+        cnt: u64,
+        extra_item: @[u8],
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        terminates? {
+        match cnt > 0 {
+            true -> |buffer|::out_slice(out, ",\n"),
+            false -> {}
+        };
+        |buffer|::out_slice(out, "      ");
+        |buffer|::out_slice(out, extra_item);
+        |buffer|::out_slice(out, "\n    ]");
+        0
+    }
+}
+
+machine transform_pressure_startup(
+    mode: u8,
+    source: @[u8],
+    startup_start: u64,
+    startup_end: u64,
+    out: @mutable |buffer|::OutBuf
+) -> u8
+    requires startup_start <= startup_end && startup_end <= source.length
+    reaches none
+    terminates? {
+    // Mode 2 installs the spinner beside the stored app under the nested Matrix.
+    let programs: |json|::Span = |json|::obj_lookup(source, startup_start, startup_end, "programs");
+    let layout: u8 = match mode == 0 && programs.ok {
+        true -> 2,
+        false -> mode
+    };
+    let cursor: u64 = |json|::skip_ws(@source[0..startup_end], startup_start);
+    transition cursor < startup_end && source[cursor] == 123 {
+        true -> open_st(layout, source, cursor, startup_end, out),
+        false -> 1
+    }
+
+    machine open_st(
+        layout: u8,
+        source: @[u8],
+        cursor: u64,
+        startup_end: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor < startup_end && startup_end <= source.length
+        terminates? {
+        |buffer|::out_slice(out, "{\n");
+        let token_pos: u64 = |json|::skip_ws(@source[0..startup_end], cursor + 1);
+        transition token_pos < startup_end && source[token_pos] != 125 {
+            true -> walk(layout, source, token_pos, startup_end, 0, false, false, false, false, false, out),
+            false -> 1
+        }
+    }
+
+    machine walk(
+        mode: u8,
+        source: @[u8],
+        cursor: u64,
+        startup_end: u64,
+        emitted: u64,
+        saw_dt: bool8,
+        saw_exec: bool8,
+        saw_init: bool8,
+        saw_l: bool8,
+        saw_links: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= startup_end && startup_end <= source.length
+        terminates? {
+        let key_span: |json|::Span = |json|::parse_jstr(@source[0..startup_end], cursor);
+        transition key_span.ok {
+            true -> check_colon(mode, source, key_span, startup_end, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
+            false -> 1
+        }
+    }
+
+    machine check_colon(
+        mode: u8,
+        source: @[u8],
+        key_span: |json|::Span,
+        startup_end: u64,
+        emitted: u64,
+        saw_dt: bool8,
+        saw_exec: bool8,
+        saw_init: bool8,
+        saw_l: bool8,
+        saw_links: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires key_span.start <= key_span.end_pos && key_span.end_pos <= startup_end && key_span.next <= startup_end && startup_end <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(@source[0..startup_end], key_span.next);
+        transition token_pos < startup_end && source[token_pos] == 58 {
+            true -> parse_val(mode, source, key_span, token_pos, startup_end, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
+            false -> 1
+        }
+    }
+
+    machine parse_val(
+        mode: u8,
+        source: @[u8],
+        key_span: |json|::Span,
+        token_pos: u64,
+        startup_end: u64,
+        emitted: u64,
+        saw_dt: bool8,
+        saw_exec: bool8,
+        saw_init: bool8,
+        saw_l: bool8,
+        saw_links: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires key_span.start <= key_span.end_pos && key_span.end_pos <= startup_end && token_pos < startup_end && startup_end <= source.length
+        terminates? {
+        let value_span: |json|::Span = |json|::parse_jval_span(@source[0..startup_end], token_pos + 1);
+        transition value_span.ok {
+            true ->
+                emit_field(mode, source, key_span.start, key_span.end_pos, value_span, startup_end, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
+            false -> 1
+        }
+    }
+
+    machine emit_field(
+        mode: u8,
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        value_span: |json|::Span,
+        startup_end: u64,
+        emitted: u64,
+        saw_dt: bool8,
+        saw_exec: bool8,
+        saw_init: bool8,
+        saw_l: bool8,
+        saw_links: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires ks <= ke
+            && ke <= startup_end
+            && value_span.start <= value_span.end_pos
+            && value_span.end_pos <= startup_end
+            && value_span.next <= startup_end
+            && startup_end <= source.length
+        terminates? {
+        match emitted > 0 {
+            true -> |buffer|::out_slice(out, ",\n"),
+            false -> {}
+        };
+        |buffer|::out_slice(out, "    \"");
+        |buffer|::out_slice(out, @source[ks..ke]);
+        |buffer|::out_slice(out, "\": ");
+        let is_dt: bool8 = mode != 1 && |buffer|::range_eq(source, ks, ke, "dynamic_tasks");
+        let is_exec: bool8 = (mode == 0 && |buffer|::range_eq(source, ks, ke, "executables")) || (mode == 2 && |buffer|::range_eq(source, ks, ke, "programs"));
+        let is_init: bool8 = mode != 0 && |buffer|::range_eq(source, ks, ke, "initial");
+        let is_l: bool8 = mode == 1 && |buffer|::range_eq(source, ks, ke, "launches");
+        let is_links: bool8 = mode == 1 && |buffer|::range_eq(source, ks, ke, "links");
+        let err: u8 = match is_dt {
+            true -> {
+                match mode == 2 {
+                    true -> |buffer|::out_slice(out, "5"),
+                    false -> |buffer|::out_slice(out, "4")
+                };
+                0
+            },
+            false ->
+                match is_exec {
+                    true ->
+                        match mode == 2 {
+                            true ->
+                                rewrite_array_append(
+                                    source,
+                                    value_span.start,
+                                    value_span.end_pos,
+                                    false,
+                                    "{\"package\": \"cathedral-desktop\", \"entry\": \"distribution/desktop/lab/spinner/native/main.omg\", \"target\": \"x86_64-unknown-none\", \"inside\": 0}",
+                                    out
+                                ),
+                            false ->
+                                rewrite_array_append(
+                                    source,
+                                    value_span.start,
+                                    value_span.end_pos,
+                                    false,
+                                    "{\"package\": \"cathedral-desktop\", \"entry\": \"distribution/desktop/lab/spinner/native/main.omg\", \"target\": \"x86_64-unknown-none\", \"argument\": 3}",
+                                    out
+                                )
+                        },
+                    false ->
+                        match is_init {
+                            true ->
+                                match mode == 2 {
+                                    true -> stored_initial(source, value_span.start, value_span.end_pos, out),
+                                    false -> rewrite_bump_budget_obj(source, value_span.start, value_span.end_pos, out)
+                                },
+                            false ->
+                                match is_l {
+                                    true ->
+                                        rewrite_array_append(
+                                            source,
+                                            value_span.start,
+                                            value_span.end_pos,
+                                            true,
+                                            "{\"package\": \"cathedral-compositor-lab\", \"entry\": \"distribution/lab/compositor/native/main.omg\", \"target\": \"x86_64-unknown-none\", \"clock\": true, \"argument\": 4, \"private_pages\": 514, \"shared_pages\": 2, \"ipc_channels\": 2}",
+                                            out
+                                        ),
+                                    false ->
+                                        match is_links {
+                                            true -> rewrite_array_append(source, value_span.start, value_span.end_pos, false, "[6, 1]", out),
+                                            false -> {
+                                                |buffer|::out_slice(out, @source[value_span.start..value_span.end_pos]);
+                                                0
+                                            }
+                                        }
+                                }
+                        }
+                }
+        };
+        let next_emitted: u64 = |buffer|::sat_add_u64(emitted, 1);
+        transition err == 0 {
+            true ->
+                after_f(
+                    mode,
+                    source,
+                    value_span.next,
+                    startup_end,
+                    next_emitted,
+                    saw_dt || is_dt,
+                    saw_exec || is_exec,
+                    saw_init || is_init,
+                    saw_l || is_l,
+                    saw_links || is_links,
+                    out
+                ),
+            false -> err
+        }
+    }
+
+    machine stored_initial(
+        source: @[u8],
+        start: u64,
+        end: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires start <= end && end <= source.length
+        terminates? {
+        let arg: |json|::Span = |json|::obj_lookup(source, start, end, "entry");
+        let matched: bool8 = arg.ok && start <= arg.start && arg.end_pos <= end && |buffer|::range_eq(
+            source,
+            arg.start,
+            arg.end_pos,
+            "\"distribution/desktop/lab/desktop/native-desktop/main.omg\""
+        );
+        let status: u8 = match matched {
+            true -> {
+                |buffer|::out_slice(out, @source[start..arg.start]);
+                |buffer|::out_slice(out, "\"distribution/desktop/lab/desktop/native-desktop-pressure/main.omg\"");
+                |buffer|::out_slice(out, @source[arg.end_pos..end]);
+                0
+            },
+            false -> 1
+        };
+        status
+    }
+
+    machine after_f(
+        mode: u8,
+        source: @[u8],
+        cursor: u64,
+        startup_end: u64,
+        emitted: u64,
+        saw_dt: bool8,
+        saw_exec: bool8,
+        saw_init: bool8,
+        saw_l: bool8,
+        saw_links: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        requires cursor <= startup_end && startup_end <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(@source[0..startup_end], cursor);
+        transition {
+            token_pos < startup_end && source[token_pos] == 125 -> finish_st(mode, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
+            token_pos < startup_end && source[token_pos] == 44 ->
+                walk(mode, source, token_pos + 1, startup_end, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
+            _ -> 1
+        }
+    }
+
+    machine finish_st(
+        mode: u8,
+        emitted: u64,
+        saw_dt: bool8,
+        saw_exec: bool8,
+        saw_init: bool8,
+        saw_l: bool8,
+        saw_links: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> u8
+        terminates? {
+        match mode == 0 && !saw_dt {
+            true -> {
+                match emitted > 0 {
+                    true -> |buffer|::out_slice(out, ",\n"),
+                    false -> {}
+                };
+                |buffer|::out_slice(out, "    \"dynamic_tasks\": 4");
+            },
+            false -> {}
+        };
+        |buffer|::out_slice(out, "\n  }");
+        let ok_req: bool8 = match mode {
+            0 -> saw_exec,
+            2 -> saw_dt && saw_exec && saw_init,
+            _ -> saw_init && saw_l && saw_links
+        };
+        transition ok_req {
+            true -> 0,
+            false -> 1
+        }
+    }
+}
+
+// Apply the `--pressure` profile transform for `mode == 0` (matrix-desktop) or `mode == 1` (session).
+public machine apply_pressure_json(
+    mode: u8,
+    source: @[u8],
+    out: @mutable |buffer|::OutBuf
+) -> |profile|::ComposeResult
+    reaches none
+    terminates? {
+    |buffer|::out_reset(out);
+    let p0: u64 = |json|::skip_ws(source, 0);
+    transition (mode == 0 || mode == 1) && p0 < source.length && source[p0] == 123 {
+        true -> start_root(mode, source, p0, out),
+        false -> |profile|::ComposeResult { ok: false, err_code: 1 }
+    }
+
+    machine start_root(
+        mode: u8,
+        source: @[u8],
+        p0: u64,
+        out: @mutable |buffer|::OutBuf
+    ) -> |profile|::ComposeResult
+        requires p0 < source.length
+        terminates? {
+        |buffer|::out_slice(out, "{\n");
+        let token_pos: u64 = |json|::skip_ws(source, p0 + 1);
+        transition token_pos < source.length && source[token_pos] != 125 {
+            true -> walk(mode, source, token_pos, 0, false, out),
+            false -> |profile|::ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+
+    machine walk(
+        mode: u8,
+        source: @[u8],
+        cursor: u64,
+        emitted: u64,
+        saw_st: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> |profile|::ComposeResult
+        requires cursor <= source.length
+        terminates? {
+        let key_span: |json|::Span = |json|::parse_jstr(source, cursor);
+        transition key_span.ok {
+            true -> check_colon(mode, source, key_span, emitted, saw_st, out),
+            false -> |profile|::ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+
+    machine check_colon(
+        mode: u8,
+        source: @[u8],
+        key_span: |json|::Span,
+        emitted: u64,
+        saw_st: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> |profile|::ComposeResult
+        requires key_span.start <= key_span.end_pos && key_span.end_pos <= source.length && key_span.next <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(source, key_span.next);
+        transition token_pos < source.length && source[token_pos] == 58 {
+            true -> parse_val(mode, source, key_span, token_pos, emitted, saw_st, out),
+            false -> |profile|::ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+
+    machine parse_val(
+        mode: u8,
+        source: @[u8],
+        key_span: |json|::Span,
+        token_pos: u64,
+        emitted: u64,
+        saw_st: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> |profile|::ComposeResult
+        requires key_span.start <= key_span.end_pos && key_span.end_pos <= source.length && token_pos < source.length
+        terminates? {
+        let value_span: |json|::Span = |json|::parse_jval_span(source, token_pos + 1);
+        transition value_span.ok {
+            true -> emit_root(mode, source, key_span.start, key_span.end_pos, value_span, emitted, saw_st, out),
+            false -> |profile|::ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+
+    machine emit_root(
+        mode: u8,
+        source: @[u8],
+        ks: u64,
+        ke: u64,
+        value_span: |json|::Span,
+        emitted: u64,
+        saw_st: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> |profile|::ComposeResult
+        requires ks <= ke
+            && ke <= source.length
+            && value_span.start <= value_span.end_pos
+            && value_span.end_pos <= source.length
+            && value_span.next <= source.length
+        terminates? {
+        match emitted > 0 {
+            true -> |buffer|::out_slice(out, ",\n"),
+            false -> {}
+        };
+        |buffer|::out_slice(out, "  \"");
+        |buffer|::out_slice(out, @source[ks..ke]);
+        |buffer|::out_slice(out, "\": ");
+        let is_st: bool8 = |buffer|::range_eq(source, ks, ke, "startup");
+        let err: u8 = match is_st {
+            true -> transform_pressure_startup(mode, source, value_span.start, value_span.end_pos, out),
+            false -> {
+                |buffer|::out_slice(out, @source[value_span.start..value_span.end_pos]);
+                0
+            }
+        };
+        let next_emitted: u64 = |buffer|::sat_add_u64(emitted, 1);
+        transition err == 0 {
+            true -> after_f(mode, source, value_span.next, next_emitted, saw_st || is_st, out),
+            false -> |profile|::ComposeResult { ok: false, err_code: err }
+        }
+    }
+
+    machine after_f(
+        mode: u8,
+        source: @[u8],
+        cursor: u64,
+        emitted: u64,
+        saw_st: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> |profile|::ComposeResult
+        requires cursor <= source.length
+        terminates? {
+        let token_pos: u64 = |json|::skip_ws(source, cursor);
+        transition {
+            token_pos < source.length && source[token_pos] == 125 -> finish_root(source, token_pos, saw_st, out),
+            token_pos < source.length && source[token_pos] == 44 -> walk(mode, source, token_pos + 1, emitted, saw_st, out),
+            _ -> |profile|::ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+
+    machine finish_root(
+        source: @[u8],
+        token_pos: u64,
+        saw_st: bool8,
+        out: @mutable |buffer|::OutBuf
+    ) -> |profile|::ComposeResult
+        requires token_pos < source.length
+        terminates? {
+        |buffer|::out_slice(out, "\n}");
+        let tail: u64 = |json|::skip_ws(source, token_pos + 1);
+        transition {
+            tail == source.length && saw_st && out.overflow -> |profile|::ComposeResult { ok: false, err_code: 4 },
+            tail == source.length && saw_st -> |profile|::ComposeResult { ok: true, err_code: 0 },
+            _ -> |profile|::ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+}
+
+// ---------- Self-tests (all pure tests from test_desktop_composition.py) ----------
