@@ -82,6 +82,30 @@ authentication. Use only the fixed synthetic messages in that lab.
 requires a live grant and authentication of the specified peer. The
 test does not add desktop network grants.
 
+### Reusing a dedicated broker channel
+
+The [control words](../../../source/platform/contracts/network/control.omg)
+describe one service supplied to an authenticated endpoint. The provider
+chooses its [binding](../../../source/platform/services/network/binding.omg),
+including the caller, listener and grants. The application never supplies a
+route or grant number in a control request.
+
+Use [conversation](../../../source/platform/services/network/ipc/conversation.omg)
+with one receive owner and one outstanding control operation. The client
+calls `call_until` with `OPEN` and flow zero. On `Ready`, tag each payload
+page with the returned flow. `CHECK` and `CLOSE` require that exact handle.
+Treat `Invalid` as terminal for the channel. After a timeout, a late reply
+could otherwise be mistaken for the next operation.
+
+On the provider side, `step` consumes control requests and charged payloads.
+Keep the handle from a `Message` event with any asynchronous work and pass
+it to `respond`. The reply path checks the handle against the active binding
+before charging or publishing the response. A stale page is dropped. A
+stale close cannot terminate the next conversation, even if the provider
+reuses a slot. The broker tests cover both outcomes of a live check before
+and after revocation and reject replies with reserved words or another
+operation or handle.
+
 ## Sibling Matrices in one Cathedral guest
 
 The [chat-siblings profile](../../../tools/boot/profiles/chat-siblings.json)

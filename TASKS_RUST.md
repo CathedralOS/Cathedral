@@ -376,6 +376,19 @@ Earlier Rust and migration results below are historical.
 
 ## Omega networking
 
+[Broker conversation control](wiki/tools/network/lab.md#reusing-a-dedicated-broker-channel)
+now checks and runs with Omega `e1b53fc4de4`. The four broker tests
+agreed on native and Psi on that revision and `b74e4359`. Format,
+source layout and the boundary checks passed. A separate Network
+guest trial used the unchanged `3f243d88` kernel and this platform.
+The two tasks opened, checked and closed flows over the same
+dedicated service. Checks on retired handles were denied. In each
+HTTP run, a late page on the old DNS handle was dropped before
+charging or opening TCP. A current page then completed the exchange.
+The expected fixture, denied address and altered body returned
+0, 12 and 14 respectively. The host packaging and standalone IPC
+build limitations below still apply.
+
 The [scoped client checks](wiki/tools/network/lab.md#a-scoped-client-on-linux-x86-64)
 passed on Linux x86-64 with Omega `e1b53fc4de4`. Both network broker
 tests agreed on native and Psi. The harness accepted 957 source edges

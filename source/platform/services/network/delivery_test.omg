@@ -1,3 +1,5 @@
+use binding.omg;
+use {net}/control.omg;
 use service.omg;
 use grants.omg;
 use {net}/channel.omg;
@@ -83,4 +85,50 @@ machine replace_after_revocation()
     require(|service|::receive(@mutable b, 3, next, @mutable m) == |channel|::EMPTY);
     |service|::disconnect(@mutable b, 1);
     require(!|service|::close(@mutable b, 3, next) && b.grants.slots[z % 16].open == 0);
+}
+
+// The channel chooses the grants. Only a handle the provider returned can
+// be checked or closed. An old request cannot affect a replacement flow.
+machine serial_controls_follow_the_active_binding()
+    satisfies DeliveryTests::run
+{
+    mutable b: |service|::Broker;
+    let cap: |channel|::Budget = |channel|::Budget { flows: 1, queued_bytes: 1200, bytes_per_second: 1200 };
+    let a: u64 = |grants|::issue(@mutable b.grants, 2, 1, 3, |channel|::REACH, cap);
+    let z: u64 = |grants|::issue(@mutable b.grants, 3, 1, 3, |channel|::SERVE, cap);
+    mutable link: |binding|::Binding = |binding|::Binding { caller: 2, reach: a, listener: 3, serve: z, flow: 0 };
+    let open: [u64; 8] = |control|::request(|control|::OPEN, 0);
+    let first: [u64; 8] = |binding|::dispatch(@mutable b, @mutable link, @open);
+    require(|control|::decode(@first, |control|::OPEN, 0) in |control|::Result::Ready && first[2] == link.flow);
+    let duplicate: [u64; 8] = |binding|::dispatch(@mutable b, @mutable link, @open);
+    require(|control|::decode(@duplicate, |control|::OPEN, 0) in |control|::Result::Denied);
+    let old: u64 = link.flow;
+    let close: [u64; 8] = |control|::request(|control|::CLOSE, old);
+    let closed: [u64; 8] = |binding|::dispatch(@mutable b, @mutable link, @close);
+    require(|control|::decode(@closed, |control|::CLOSE, old) in |control|::Result::Ready && link.flow == 0);
+    let second: [u64; 8] = |binding|::dispatch(@mutable b, @mutable link, @open);
+    require(|control|::decode(@second, |control|::OPEN, 0) in |control|::Result::Ready && link.flow != old);
+    let replay: [u64; 8] = |binding|::dispatch(@mutable b, @mutable link, @close);
+    require(|control|::decode(@replay, |control|::CLOSE, old) in |control|::Result::Denied && |binding|::active(@b, @link));
+    let check: [u64; 8] = |control|::request(|control|::CHECK, link.flow);
+    let current: [u64; 8] = |binding|::dispatch(@mutable b, @mutable link, @check);
+    require(|control|::decode(@current, |control|::CHECK, link.flow) in |control|::Result::Ready);
+    require(|service|::revoke(@mutable b, 2, a, a));
+    let revoked: [u64; 8] = |binding|::dispatch(@mutable b, @mutable link, @check);
+    require(|control|::decode(@revoked, |control|::CHECK, link.flow) in |control|::Result::Denied && !|binding|::active(@b, @link));
+}
+
+machine reject_ambiguous_control_words()
+    satisfies DeliveryTests::run
+{
+    mutable request: [u64; 8] = |control|::request(|control|::OPEN, 1);
+    require(!|control|::valid(@request));
+    request[2] = 0;
+    request[7] = 1;
+    require(!|control|::valid(@request));
+    mutable reply: [u64; 8] = |control|::response(|control|::CHECK, 15);
+    require(|control|::decode(@reply, |control|::CHECK, 7) in |control|::Result::Invalid);
+    require(|control|::decode(@reply, |control|::CLOSE, 15) in |control|::Result::Invalid);
+    reply[5] = 1;
+    require(|control|::decode(@reply, |control|::CHECK, 15) in |control|::Result::Invalid);
 }
