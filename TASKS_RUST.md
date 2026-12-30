@@ -376,6 +376,27 @@ Earlier Rust and migration results below are historical.
 
 ## Omega networking
 
+The [scoped client checks](wiki/tools/network/lab.md#a-scoped-client-on-linux-x86-64)
+passed on Linux x86-64 with Omega `e1b53fc4de4`. Both network broker
+tests agreed on native and Psi. The harness accepted 957 source edges
+and both 120-entry gate tables. The UEFI smoke passed W^X, timer,
+Ring 3 syscall and fault checks. The user-runtime build passed
+`--check --verify` for linux_x86_64 and linux_arm64. Only x86-64 booted.
+
+A separate guest bundle used the Network application from
+[Network #154](https://github.com/CathedralOS/Network/pull/154) on
+the newly built kernel. Its provider acquired a DHCP lease, performed
+three ARP probes, queried DNS and retransmitted an omitted TCP request.
+The client verified 8192 HTTP body bytes (return 0), refused a different
+DNS address (12) and rejected an altered final byte (14) in three
+separate boots. The isolated build copied Network sources beneath the
+lab root for inventory. The platform required no compatibility edits.
+The host ELF extractor, user builder, manifest, linker and bundle tool
+still used the older toolchain and builder patch described in Network.
+The IPC package alone reports overlapping roots with its parent broker
+under this compiler. Checking the consuming application succeeds.
+The stock desktop and Chat profiles were outside this run.
+
 The [two-guest Chat run](wiki/tools/network/lab.md#chat-between-two-cathedral-guests)
 passed twice on q35 TCG with QEMU 10.0.13, including Bob starting two seconds
 late. Both Cathedral bundles exited cleanly. Only each provider has a NIC.

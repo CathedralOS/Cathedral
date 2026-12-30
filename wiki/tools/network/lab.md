@@ -27,6 +27,61 @@ omega build --target windows_x86_64 --build-dir build/host/network-lab tools/net
 
 The Windows lab binds two ephemeral loopback datagram sockets. A short receive timeout makes missing replies fail the check. The guest desktop and Store receive no network authority.
 
+## A scoped client on Linux x86-64
+
+The [service](../../../source/platform/services/network/service.omg)
+authenticates each handle against the endpoint supplied by its owner.
+[Grants](../../../source/platform/services/network/grants.omg) scope
+connections to one interface and service. The [accounting path](../../../source/platform/services/network/account.omg)
+charges each shared ancestor once. Releasing a queued message restores
+queue space while its rate charge remains until the next second.
+
+Check the platform without a NIC or any peer using the compiler and
+library from [the migration notes](../../../TASKS_RUST.md#current-omega-migration).
+The [tests](../../../source/platform/services/network/delivery_test.omg)
+send a full page payload, check rate and flow limits and reuse a
+revoked slot. They cover both directions of a queued flow.
+
+```bash
+timeout 240 omega build --compare-tests --build-dir build/broker-tests source/platform/services/network/build.omg </dev/null
+```
+
+The [Network guest example](https://github.com/CathedralOS/Network/tree/3b52803fc47f615aab352f3a56a6037de2a61be7/examples/cathedral)
+adds the real [shared page](../../../source/platform/services/network/ipc/page.omg)
+and [VirtIO](../../../source/platform/drivers/virtio-net/driver.omg)
+paths. Check out that revision as `Network` beside `Cathedral` and run
+the following command from Cathedral's root. This checks the actual
+application's sources and bindings with the local platform packages.
+
+```bash
+(cd ../Network && timeout 180 omega --check --verify --target linux_x86_64 examples/cathedral/build.omg </dev/null)
+```
+
+Only the provider task receives the NIC grant. A client exchanges
+messages of at most 1200 bytes on dedicated channels. The provider
+supplies the caller identity and clock. A page tag identifies a
+conversation and confers no authority. The provider validates the
+permitted request and destination before touching a socket. The
+driver's `transmit` operation issues at most one submission, then
+polls completion within the caller's budget. A false result may mean
+the device has already accepted the frame. Do not repeat that
+submission on the assumption that nothing was sent.
+
+For the full [three-boot guest smoke test](https://github.com/CathedralOS/Network/pull/163),
+use the kernel and host utility instructions in that example. Substitute
+the Cathedral revision under test for the kernel checkout and pass
+`MIGRATE=0` to the final `smoke` target. This leaves the platform
+packages unchanged in the deployment archive. Keep the separate
+host utility pins.
+
+The guest lab uses synthetic peers on isolated loopback. It accepts
+one address for the test name and checks every body byte of a fixed
+HTTP response. DNS and HTTP in that example provide no server
+authentication. Use only the fixed synthetic messages in that lab.
+[Remote application data](../../spec/execution/components_and_matrices.md#remote-peer-identity)
+requires a live grant and authentication of the specified peer. The
+test does not add desktop network grants.
+
 ## Sibling Matrices in one Cathedral guest
 
 The [chat-siblings profile](../../../tools/boot/profiles/chat-siblings.json)
