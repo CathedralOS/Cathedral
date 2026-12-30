@@ -410,6 +410,16 @@ The IPC package alone reports overlapping roots with its parent broker
 under this compiler. Checking the consuming application succeeds.
 The stock desktop and Chat profiles were outside this run.
 
+The three host tools that [extract ELF components](tools/packaging/component/elf/),
+[encode process manifests](tools/packaging/user/manifest/) and
+[pack bundles](tools/boot/image/bundle/) now build and pass their own
+self-tests on Linux x86-64 with Omega `e1b53fc4de4` and `b74e4359739`.
+The harness passed format, 957 source edges and the gate boundary checks.
+A comparison against the earlier Cathedral `9594cd9f` utilities used
+the same Notes declaration and the same staged Network sharing image.
+The encoded imports, extracted component bytes, symbol and segment
+reports and boot bundle agreed byte for byte on all three tool sets.
+
 The [two-guest Chat run](wiki/tools/network/lab.md#chat-between-two-cathedral-guests)
 passed twice on q35 TCG with QEMU 10.0.13, including Bob starting two seconds
 late. Both Cathedral bundles exited cleanly. Only each provider has a NIC.
