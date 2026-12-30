@@ -21,12 +21,14 @@ public machine call_until(
 {
     let request: [u64; 8] = |control|::request(op, flow);
     mutable reply: [u64; 8];
-    transition {
+    let result: |control|::Result = match {
         !|control|::valid(@request) || !(blocks? send(g, tx, @request, 64)) -> |control|::Result::Invalid,
         (blocks? |kernel|::Kernel::ipc_receive_until(g, rx, @mutable reply, deadline)) != 64 -> |control|::Result::Invalid,
         _ -> |control|::decode(@reply, op, flow)
-    }
+    };
+    result
 }
+
 // A dedicated worker can wait to a deadline. A multiplexing owner can
 // instead supply the current tick and return to its own pump on Idle.
 // A typed attachment remains queued when the plain receive reports
@@ -34,10 +36,11 @@ public machine call_until(
 public data Event [copy] {
     case Failed;
     case Idle;
-    case Control(op: u64, accepted: bool);
+    case Control(op: u64, accepted: bool8);
     case Dropped;
     case Message(flow: u64);
 }
+
 public machine step(
     g: @|kernel|::Gate,
     rx: u64,
@@ -55,11 +58,11 @@ public machine step(
     m.size = 0;
     mutable request: [u64; 8];
     let status: u64 = blocks? |kernel|::Kernel::ipc_receive_until(g, rx, @mutable request, deadline);
-    transition {
+    let event: Event = match {
         status == |kernel|::TIMED_OUT -> Event::Idle,
         status == |kernel|::TOO_SMALL -> {
             let h: u64 = link.flow;
-            transition {
+            match {
                 !(blocks? |page|::take(g, rx, h, m)) -> Event::Dropped,
                 _ ->
                     match |time|::stamp(g, clock) {
@@ -71,20 +74,22 @@ public machine step(
         status != 64 || !|control|::valid(@request) -> Event::Failed,
         _ -> {
             let reply: [u64; 8] = |binding|::dispatch(b, link, @request);
-            transition {
+            match {
                 !(blocks? send(g, tx, @reply, 64)) -> Event::Failed,
                 _ -> Event::Control { op: request[1], accepted: reply[3] == |channel|::OK }
             }
         }
-    }
+    };
+    event
 }
+
 machine ingest(
     b: @mutable |service|::Broker,
     link: @|binding|::Binding,
     m: @mutable |channel|::Message,
     now: u64
 ) -> Event {
-    transition {
+    let event: Event = match {
         !|binding|::active(b, link) || |service|::send(b, link.caller, link.flow, m, now) != |channel|::OK -> {
             let blank: |channel|::Message;
             m.size = 0;
@@ -93,8 +98,10 @@ machine ingest(
         },
         |service|::receive(b, link.listener, link.flow, m) != |channel|::OK -> Event::Failed,
         _ -> Event::Message { flow: link.flow }
-    }
+    };
+    event
 }
+
 // Keep the handle from acceptance through any asynchronous backend work.
 // A replacement binding must never receive an earlier flow's completion.
 public machine respond(
@@ -105,32 +112,37 @@ public machine respond(
     expected: u64,
     clock: u64,
     m: @mutable |channel|::Message
-) -> bool
+) -> bool8
     blocks?
 {
-    match |time|::stamp(g, clock) {
+    let answer: bool8 = match |time|::stamp(g, clock) {
         |time|::Stamp::Read { ticks, micros, cpu } ->
             expected == link.flow && |binding|::active(b, link) && |service|::send(b, link.listener, link.flow, m, micros / 1000000) == |channel|::OK
                 && |service|::receive(b, link.caller, link.flow, m) == |channel|::OK && (blocks? |page|::publish(g, tx, link.flow, m)),
         _ -> false
-    }
+    };
+    answer
 }
+
 machine send(
     g: @|kernel|::Gate,
     tx: u64,
     w: @[u64; 8],
     fuel: u64
-) -> bool
+) -> bool8
     blocks?
     terminates by fuel
 {
     let result: u64 = |kernel|::Kernel::send(g, tx, w, 64);
-    transition {
-        result == 64 -> true,
-        result != |kernel|::WOULD_BLOCK || fuel == 0 -> false,
-        _ -> {
+    let retry: bool8 = result == |kernel|::WOULD_BLOCK && fuel > 0;
+    match retry {
+        true -> {
             _ = blocks? |kernel|::Kernel::yield_now(g);
-            blocks? send(g, tx, w, fuel - 1)
-        }
+        },
+        false -> {}
+    };
+    transition {
+        !retry || fuel == 0 -> result == 64,
+        _ -> blocks? send(g, tx, w, fuel - 1)
     }
 }
