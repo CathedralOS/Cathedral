@@ -36,14 +36,24 @@ still issues the reservation and the source page retains its separate owner.
 The [nine returning trap and IRQ roots](source/kernel/boot/uefi/runtime/interrupts/traps.omg)
 and the timer inherit the core `InterruptEntry` requirement. Omega rejected
 a test substitution of `TrapHandler00::enter` for `TrapHandler06::enter`.
-With the original [38 callback bindings](source/kernel/boot/uefi/runtime/interrupts/registrar.omg),
-Psi publication stops at synchronization admission, machine 0, tag 152.
-The installer lacks a checked registrar and slot record. Build selects the
-registrar provider, but the Omega spec leaves open how to designate the
-timer gate among ten acknowledgement handlers. Once that is settled, Omega
-still needs to associate executed layout calls with their resolved slot
-applications and check the registrar's calling plan. The smoke run stopped
-in `--emit-psi` before producing an EFI kernel or starting QEMU.
+That compiler stopped in `--emit-psi` because the installation lacked a
+checked registrar and slot record (tag 152).
+
+[Omega #30247](https://github.com/CathedralOS/Omega/pull/30247) specifies
+how the selected provider proves recovery of the active interrupt context.
+The [x86 registrar](source/kernel/boot/uefi/runtime/interrupts/registrar.omg)
+selects `InterruptGate` and `GateLayout32` from the [IDT layouts](source/kernel/boot/uefi/runtime/interrupts/table.omg).
+That layout places the private destination for vector 32. The other entries
+retain their own bindings and acknowledgement obligations. Only the work
+routine borrows the mutable kernel work state.
+
+With Omega `d3ac8f82025`, the compiler emits Psi for the complete UEFI
+kernel. The [root requirement](source/kernel/boot/policy/geometry/roots.omg)
+and its implementation both declare `reaches none`. The callers now publish
+that narrower ceiling. The Linux root canary passed, including rejection of
+all five invalid programs. Artifact inspection still reports a proof scope
+mismatch, and native compilation needs the enclosing IDT field identities.
+The full kernel has not yet booted at this checkpoint.
 
 The merged tree passed formatting, source layout (957 Omega package edges),
 and the ELF and ABI boundary check. The allocation canary and timer wake test
