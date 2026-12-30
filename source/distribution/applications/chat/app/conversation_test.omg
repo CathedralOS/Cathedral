@@ -1,0 +1,123 @@
+use conversation.omg;
+use {net}/channel.omg;
+
+public trait ConversationTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine require(
+    condition: bool8
+)
+    crashes? Trap
+{
+    transition condition {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+// A refused send does not invoke accepted. Editing and resubmitting the
+// same draft must leave just the accepted revision in local history.
+machine revise_after_refusal()
+    satisfies ConversationTests::run
+{
+    mutable sender: |conversation|::Chat;
+    mutable receiver: |conversation|::Chat;
+    mutable message: |channel|::Message;
+    |conversation|::edit(@mutable sender, 8);
+    |conversation|::edit(@mutable sender, 10);
+    |conversation|::edit(@mutable sender, 127);
+    require(!|conversation|::prepare(@sender, @mutable message));
+    |conversation|::edit(@mutable sender, 65);
+    |conversation|::edit(@mutable sender, 66);
+    require(|conversation|::prepare(@sender, @mutable message));
+    require(message.size == 2 && message.bytes[1] == 66 && sender.count == 0);
+    |conversation|::edit(@mutable sender, 8);
+    require(|conversation|::prepare(@sender, @mutable message));
+    require(message.size == 1 && message.bytes[0] == 65 && message.bytes[1] == 0);
+    |conversation|::accepted(@mutable sender);
+    require(sender.count == 1 && sender.history[0].mine && sender.history[0].length == 1 && sender.draft.length == 0);
+    require(|conversation|::deliver(@mutable receiver, @message));
+    require(receiver.count == 1 && !receiver.history[0].mine && receiver.history[0].bytes[0] == 65);
+    require(!|conversation|::prepare(@sender, @mutable message));
+    require(message.size == 0 && message.bytes[0] == 0);
+}
+
+// Invalid sizes must be rejected before indexing. A nonprintable suffix
+// cannot commit an otherwise printable prefix or consume a history slot.
+machine reject_malformed()
+    satisfies ConversationTests::run
+{
+    mutable receiver: |conversation|::Chat;
+    mutable message: |channel|::Message;
+    |conversation|::edit(@mutable receiver, 66);
+    require(!|conversation|::deliver(@mutable receiver, @message));
+    message.size = 1201;
+    require(!|conversation|::deliver(@mutable receiver, @message));
+    message.size = 2;
+    message.bytes[0] = 32;
+    message.bytes[1] = 31;
+    require(!|conversation|::deliver(@mutable receiver, @message));
+    message.bytes[1] = 127;
+    require(!|conversation|::deliver(@mutable receiver, @message));
+    require(receiver.count == 0 && receiver.next == 0 && receiver.draft.bytes[0] == 66);
+    message.bytes[1] = 126;
+    require(|conversation|::deliver(@mutable receiver, @message));
+    require(receiver.count == 1 && receiver.history[0].length == 2 && receiver.history[0].bytes[1] == 126);
+}
+
+machine bounded_draft_and_history()
+    satisfies ConversationTests::run
+{
+    mutable sender: |conversation|::Chat;
+    mutable message: |channel|::Message;
+    fill(@mutable sender, 0);
+    require(sender.draft.length == 34 && sender.draft.bytes[33] == 65);
+    require(|conversation|::prepare(@sender, @mutable message));
+    message.size = 35;
+    message.bytes[34] = 66;
+    require(!|conversation|::deliver(@mutable sender, @message));
+    message.size = 34;
+    require(|conversation|::deliver(@mutable sender, @message));
+    require(sender.history[0].bytes[33] == 65);
+    |conversation|::accepted(@mutable sender);
+    fill(@mutable sender, 0);
+    |conversation|::accepted(@mutable sender);
+    repeat(@mutable sender, @message, 6);
+    require(sender.count == 8 && sender.next == 1);
+    require(!sender.history[0].mine && sender.history[1].mine && sender.history[2].mine);
+
+    machine fill(
+        chat: @mutable |conversation|::Chat,
+        key_index: u64
+    )
+        terminates by 35u64 -| key_index
+    {
+        |conversation|::edit(chat, 65);
+        transition key_index < 34 {
+            true -> fill(chat, key_index + 1),
+            false -> {}
+        }
+    }
+
+    machine repeat(
+        chat: @mutable |conversation|::Chat,
+        message: @|channel|::Message,
+        remaining: u64
+    )
+        terminates by remaining
+    {
+        _ = |conversation|::deliver(chat, message);
+        transition remaining > 1 {
+            true -> repeat(chat, message, remaining - 1),
+            false -> {}
+        }
+    }
+}
