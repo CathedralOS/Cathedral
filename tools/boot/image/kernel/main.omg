@@ -306,9 +306,10 @@ machine run_synthesize<'a>(
             _ -> false
         };
         let end: u64 = |oi|::find_bytes(@prefix[0..|oi|::clamp_u64(n, 512)], 0, "\n");
-        transition success && end < 512 {
+        let reviewed: bool8 = success && end < 512 && |oi|::accepted_completion(@prefix[0..|oi|::clamp_u64(n, 512)], end + 1);
+        transition reviewed {
             true -> blocks? parse(boot_path, deliv_path, @prefix[0..end + 1]),
-            false -> fail("omega-kernel: could not inspect the saved program")
+            false -> fail("omega-kernel: expected the reviewed QEMU interrupt completion policy in the saved program")
         }
     }
 
@@ -322,8 +323,8 @@ machine run_synthesize<'a>(
         terminates?
     {
         let id: |oi|::PsiIdentity = |oi|::extract_from_buffer(header);
-        transition id.ok {
-            true -> blocks? write_records(boot_path, deliv_path, @id),
+        transition id.ok && header.length > 0 {
+            true -> blocks? write_records(boot_path, deliv_path, @id, @header[0..header.length - 1]),
             false -> fail("omega-kernel: expected exactly one checked interrupt installation")
         }
     }
@@ -340,7 +341,8 @@ machine run_synthesize<'a>(
     machine write_records(
         boot_path: @[u8],
         deliv_path: @[u8],
-        opt_st: @|oi|::PsiIdentity
+        opt_st: @|oi|::PsiIdentity,
+        source: @[u8]
     ) -> i32
         blocks?
         reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
@@ -348,8 +350,8 @@ machine run_synthesize<'a>(
     {
         mutable b_rec: |oi|::RecordBuf;
         mutable d_rec: |oi|::RecordBuf;
-        let ok_b: bool8 = |oi|::encode_omginst2(0, opt_st.vocab, @opt_st.fp, opt_st.entry, opt_st.install_op, @mutable b_rec);
-        let ok_d: bool8 = |oi|::encode_omginst2(1, opt_st.vocab, @opt_st.fp, opt_st.entry, opt_st.install_op, @mutable d_rec);
+        let ok_b: bool8 = |oi|::encode_omginst2(0, opt_st.vocab, @opt_st.fp, opt_st.entry, opt_st.install_op, source, @mutable b_rec);
+        let ok_d: bool8 = |oi|::encode_omginst2(1, opt_st.vocab, @opt_st.fp, opt_st.entry, opt_st.install_op, source, @mutable d_rec);
         let blen: u64 = |oi|::clamp_u64(b_rec.len, |oi|::RECORD_CAP);
         let dlen: u64 = |oi|::clamp_u64(d_rec.len, |oi|::RECORD_CAP);
         let wb: bool8 = ok_b && blocks? write_file_bytes(boot_path, @b_rec.bytes[0..blen]);
@@ -464,7 +466,7 @@ machine run_build(
         let env_arr: [@'p [u8]; 1] = [env_s];
 
         let outcome: i32 = match stage == 2 {
-            true -> blocks? step3_build(compiler, repo_root, entry_s, boot_s, deliv_s, out_s, @env_arr[..]),
+            true -> blocks? step3_build(compiler, repo_root, entry_s, out_s, @env_arr[..]),
             false -> {
                 // Step 1: emit Terminal Psi for the pure-Omega UEFI kernel.
                 let args1: [@'p [u8]; 5] = ["--emit-psi", psi_s, "--target", "uefi_x86_64", entry_s];
@@ -499,7 +501,7 @@ machine run_build(
             true ->
                 match stage == 1 {
                     true -> 0,
-                    false -> blocks? step3_build(compiler, repo_root, entry_s, boot_s, deliv_s, out_s, env_arr)
+                    false -> blocks? step3_build(compiler, repo_root, entry_s, out_s, env_arr)
                 },
             false -> rc_syn
         };
@@ -510,21 +512,16 @@ machine run_build(
         compiler: @[u8],
         repo_root: @[u8],
         entry_s: @'p [u8],
-        boot_s: @'p [u8],
-        deliv_s: @'p [u8],
         out_s: @'p [u8],
         env_arr: @[@'p [u8]]
     ) -> i32
         blocks?
         reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
     {
-        // Step 3: compile the PE32+ UEFI executable with the synthesized assumption records.
-        let args2: [@'p [u8]; 10] = [
+        // The selected boundary supplies the image's conditions. The two
+        // deployment records stay with the image for offline admission.
+        let args2: [@'p [u8]; 6] = [
             "build",
-            "--bootstrap-assumptions",
-            boot_s,
-            "--interrupt-delivery-assumptions",
-            deliv_s,
             "--build-dir",
             out_s,
             "--target",

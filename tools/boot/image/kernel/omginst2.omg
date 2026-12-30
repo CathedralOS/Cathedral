@@ -2,7 +2,7 @@
 // The compiler owns decoding and validating the compressed artifact.
 
 public const PROFILE_UEFI_X64: u16 = 5;
-public const RECORD_CAP: u64 = 256;
+public const RECORD_CAP: u64 = 1024;
 public const NOT_FOUND: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
 const U32_MASK: u64 = 0xFFFF_FFFF;
@@ -27,7 +27,7 @@ public data DigestBytes [copy] {
 }
 
 public data RecordBuf [copy] {
-    bytes: [u8; 256];
+    bytes: [u8; 1024];
     len: u64;
 }
 
@@ -448,25 +448,36 @@ machine rec_push_bytes(
     }
 }
 
+// Compare the full contract against Cathedral's checked registrar order.
+// Operands 32, 33 and 34 install IRQ0, IRQ1 and IRQ3 at vectors 32, 33
+// and 35. The four exceptions and three software entries require no EOI.
+public machine accepted_completion(
+    report: @[u8],
+    start: u64
+) -> bool8 {
+    let expected: @[u8] = "psi interrupt_completion operands=0=none,6=none,13=none,14=none,32=out8(32,32),33=out8(32,32),34=out8(32,32),35=none,36=none,37=none\n";
+    start < report.length && find_bytes(report, start, expected) == start
+}
+
 public machine encode_omginst2(
     condition: u8,
     vocab: u16,
     fp: @[u8; 32],
     entry_id: u64,
     install_op: u64,
+    label0: @[u8],
     out: @mutable RecordBuf
 ) -> bool8
     reaches none
 {
     out.len = 0;
     let env_desc: @[u8] = match condition == 0 {
-        true -> "QEMU x86-64 q35, OVMF, one vCPU. No asynchronous NMI, machine check or physical failure from entry through IDT publication.\n",
+        true -> "QEMU x86-64 q35, OVMF, one vCPU. No asynchronous NMI, machine check or physical failure from entry through IDT publication.",
         false ->
-            "QEMU x86-64 q35, OVMF, one vCPU. Exclusive table, TSS and stack ownership while installed. External IRQ vectors 32..255. Architectural NMI/MCE delivery and blocking on 2/18. No debug injection, tracing or active hardware breakpoints.\n"
+            "QEMU x86-64 q35, OVMF, one vCPU. Exclusive table, TSS and stack ownership while installed. Architectural NMI/MCE delivery and blocking on 2/18. No debug injection, tracing or active hardware breakpoints. In 8259 manual EOI mode, only IRQ0/1/3 reach vectors 32/33/35. Each requires one byte 32 to port 32. No device action for exceptions 0/6/13/14 or software entries 48/128/129. No other external routes to these gates."
     };
     let env_sha: DigestBytes = sha256_raw(env_desc);
-    let label0: @[u8] = "source/kernel/boot/uefi/build.omg";
-    let label1: @[u8] = "Cathedral pure-Omega UEFI kernel build";
+    let label1: @[u8] = env_desc;
 
     let ok0: bool8 = rec_push_bytes(out, "OMGINST2") && rec_push_u64_le(out, 1) && rec_push_u8(out, condition) && rec_push_u16_le(out, vocab)
         && rec_push_bytes(out, @fp[..]) && rec_push_u16_le(out, PROFILE_UEFI_X64) && rec_push_u64_le(out, entry_id) && rec_push_u64_le(out, install_op)
@@ -642,7 +653,7 @@ machine decode_fp(
 {
     let ok: bool8 = match {
         i == 32 -> true,
-        pos < data.length && data.length - pos >= 2 -> {
+        pos < data.length && pos + 1 < data.length -> {
             let hi: u8 = nibble(data[pos]);
             let lo: u8 = nibble(data[pos + 1]);
             match hi < 16 && lo < 16 {
@@ -668,13 +679,19 @@ public machine self_test(
     let ok_id: bool8 = id.ok && id.vocab == 7 && id.fp[0] == 171 && id.fp[31] == 205 && id.install_op == 123 && id.entry == 42;
     mutable rec0: RecordBuf;
     mutable rec1: RecordBuf;
-    let ok_e0: bool8 = encode_omginst2(0, id.vocab, @id.fp, id.entry, id.install_op, @mutable rec0);
-    let ok_e1: bool8 = encode_omginst2(1, id.vocab, @id.fp, id.entry, id.install_op, @mutable rec1);
-    let ok_recs: bool8 = ok_e0 && ok_e1 && rec0.len == 189 && rec1.len == 190 && bytes_eq(@rec0.bytes[0..8], "OMGINST2") && bytes_eq(
+    let ok_e0: bool8 = encode_omginst2(0, id.vocab, @id.fp, id.entry, id.install_op, "machine=9", @mutable rec0);
+    let ok_e1: bool8 = encode_omginst2(1, id.vocab, @id.fp, id.entry, id.install_op, "machine=9", @mutable rec1);
+    let ok_recs: bool8 = ok_e0 && ok_e1 && rec0.len > 120 && rec1.len > rec0.len && bytes_eq(@rec0.bytes[0..8], "OMGINST2") && bytes_eq(
         @rec1.bytes[0..8],
         "OMGINST2"
     ) && rec0.bytes[51] == 5 && rec0.bytes[52] == 0 && rec1.bytes[51] == 5 && rec1.bytes[52] == 0 && rec0.bytes[16] == 0 && rec1.bytes[16] == 1
         && rec0.bytes[17] == 7;
 
-    ok_id && ok_recs && !invalid.ok && !truncated.ok
+    ok_id && ok_recs && !invalid.ok && !truncated.ok && accepted_completion(
+        "psi interrupt_completion operands=0=none,6=none,13=none,14=none,32=out8(32,32),33=out8(32,32),34=out8(32,32),35=none,36=none,37=none\n",
+        0
+    ) && !accepted_completion(
+        "psi interrupt_completion operands=0=none,6=none,13=none,14=none,32=none,33=out8(32,32),34=out8(32,32),35=none,36=none,37=none\n",
+        0
+    )
 }

@@ -58,12 +58,34 @@ Its native self-test passed. With Omega `da243c3cd78`, the full kernel passes
 Psi replay, including the shared acknowledgement loan. The smoke harness
 produces both records, then stops before QEMU in the native image build.
 
-[Omega #28356](https://github.com/CathedralOS/Omega/pull/28356) removed the
-two assumption options used by the image tool. The [compiler request](https://github.com/CathedralOS/Omega/blob/da243c3cd78/wiki/spec/build/compiler_request.md#L142)
-does not assign admission kinds for the required conditions. A direct UEFI
-build without these options also fails to resolve the checked provider
-called by [`complete_shared`](source/kernel/arch/board/pc/timer/pic.omg).
-Keep the selected completion and the explicit hardware conditions intact.
+[Omega #30285](https://github.com/CathedralOS/Omega/pull/30285) specifies
+the scope of installation conditions and the effect required per arrival.
+The [root Build](source/kernel/boot/uefi/build.omg) selects and accepts
+the registrar and installed completion. The timer, keyboard and serial
+entries require one byte `0x20` at port `0x20`. Four exceptions and three
+software entries declare `NoDeviceAction`. Each arrival consumes its own
+`Pending` and permit. The diagnostic write to port `0x80` is gone.
+The session device paths check their port ranges before raw writes.
+
+The image builder checks the [registrar operand order](source/kernel/boot/uefi/runtime/interrupts/registrar.omg)
+and stores the independent QEMU conditions alongside the saved Psi.
+It no longer passes either option removed by [Omega #28356](https://github.com/CathedralOS/Omega/pull/28356).
+Use the matching compiler and library from
+[Omega #30190](https://github.com/CathedralOS/Omega/pull/30190) at
+[`e1b53fc4de4`](https://github.com/CathedralOS/Omega/commit/e1b53fc4de4).
+This includes the [upstream liveness fix](https://github.com/CathedralOS/Omega/pull/30292).
+The saved kernel passed Psi replay and native verification. The full
+[QEMU smoke run](wiki/tools/boot/harness.md) passed all 27 serial markers
+on x86-64 q35 with OVMF, one vCPU and 256 MiB. It reached W^X, eight timer
+wakes, a Ring-3 syscall and a contained Ring-3 fault.
+
+The masked PIC setup precedes IDT publication. Only the work routine
+can unmask the prepared timer through the exclusive state loan. Rebuilding
+with a missing or repeated timer EOI, an undeclared trap completion policy,
+or a missing registrar grant failed in each case. The image builder and
+harness passed their native self-tests. The library digest now accommodates
+the current package tree. Physical hardware and interactive and desktop
+profiles remain outside this smoke run.
 
 The merged tree passed formatting, source layout (957 Omega package edges),
 and the ELF and ABI boundary check. The allocation canary and timer wake test

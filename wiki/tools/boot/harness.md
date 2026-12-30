@@ -19,24 +19,35 @@ build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 mat
 build/host/harness/cathedral_harness --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
 ```
 
-A warm `--boot` verifies the UEFI image against the compiler and builder executables, the kernel’s local package sources, and the bundled Omega library sources and registry. Changing an input or replacing the EFI triggers a rebuild, caching the intermediate `--emit-psi` + `OMGINST2` assumption stage in `psi.inputs` so an interrupted native UEFI build resumes directly at `--build-efi`. The harness also rebuilds when it cannot measure those inputs.
+A warm `--boot` checks the compiler, builder, local kernel packages, Omega
+library and registry. The `psi.inputs` record also covers the saved Psi and
+both QEMU environment records. The `image.inputs` record adds the digest of
+the EFI image. The harness rebuilds when an input changes or cannot be
+measured. If only the EFI changed, the build can resume at `--build-efi`.
 
 The [kernel image tool](../../../tools/boot/image/kernel/main.omg) runs the
 same compiler's `psi inspect --artifact` before writing either record.
-It requires successful validation and a single installation. It binds both
-records to the decoded entry, operation, vocabulary and program fingerprint.
+It requires successful validation and a single installation. It checks
+the ten returning entries against the QEMU device policy, then binds both
+records to the decoded entry, registrar machine, operation, vocabulary
+and program fingerprint. The records retain readable launch conditions.
 For standalone use, run `cathedral_omega_kernel --synthesize "$OMEGA_BIN" terminal.psi bootstrap.rec delivery.rec`.
 
-On [Omega #30190](https://github.com/CathedralOS/Omega/pull/30190) at
-`da243c3cd78`, record generation passes. The native build still uses two
-options removed in [Omega #28356](https://github.com/CathedralOS/Omega/pull/28356).
-See the [migration status](../../../TASKS_RUST.md#current-omega-migration)
-for the outstanding compiler work before QEMU can start.
+The kernel's [root Build](../../../source/kernel/boot/uefi/build.omg)
+selects and accepts the registrar and completion provider. Omega derives
+the image requirements from that selection. The harness keeps its own
+deployment records for offline review. It passes no environment-assumption
+options to the compiler.
 
 These records state the QEMU q35 and OVMF assumptions for a single vCPU.
 From entry through IDT publication, the guest assumes no asynchronous NMI,
 machine check or physical failure. During installation the guest owns the
-table, TSS and stacks exclusively. External IRQs use vectors 32 through 255.
+table, TSS and stacks exclusively. In manual EOI mode the master PIC
+delivers IRQ0, IRQ1 and IRQ3 at vectors 32, 33 and 35. These correspond
+to registrar operands 32, 33 and 34. Each arrival requires one byte
+`0x20` written to port `0x20`. Exceptions 0, 6, 13 and 14 and software
+entries 48, 128 and 129 consume their acknowledgements without an EOI.
+The launch configuration must exclude other sources on those gates.
 Vectors 2 and 18 follow architectural NMI and machine check delivery and
 blocking. The run excludes debug injection, tracing and hardware breakpoints.
 

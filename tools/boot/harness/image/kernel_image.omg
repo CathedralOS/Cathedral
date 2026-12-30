@@ -67,55 +67,91 @@ machine reuse_or_build<'a>(
     let measured: bool8 = have_packager && (blocks? inputs(repo, compiler, builder, library, packager, @mutable before));
     mutable expected: |u|::PathBuf;
     mutable saved: |u|::PathBuf;
-    let hit: bool8 = measured && (blocks? |u|::read_file_small(stamp, @mutable saved)) && (blocks? |record|::artifact(
+    mutable reviewed: |u|::PathBuf;
+    let have_review: bool8 = measured && (blocks? review_inputs(repo, builder, work, @before, @mutable reviewed));
+    let hit: bool8 = have_review && (blocks? |u|::read_file_small(stamp, @mutable saved)) && (blocks? |record|::artifact(
         repo,
         builder,
         efi,
-        @before,
+        @reviewed,
         @mutable expected
     )) && |u|::bytes_eq(|u|::pslice(@saved), |u|::pslice(@expected));
     let outcome: bool8 = match hit {
         true -> true,
         false -> {
             mutable psi_stamp: |u|::PathBuf;
-            mutable boot_rec: |u|::PathBuf;
-            mutable deliv_rec: |u|::PathBuf;
-            let have_paths: bool8 = |u|::p_join(work, "psi.inputs", @mutable psi_stamp) && |u|::p_join(work, "bootstrap.rec", @mutable boot_rec)
-                && |u|::p_join(work, "delivery.rec", @mutable deliv_rec);
+            let have_paths: bool8 = |u|::p_join(work, "psi.inputs", @mutable psi_stamp);
             mutable saved_psi: |u|::PathBuf;
-            let psi_hit: bool8 = have_paths && measured && (blocks? |u|::is_regular_file(|u|::pslice(@boot_rec))) && (blocks? |u|::is_regular_file(|u|::pslice(@deliv_rec)))
-                && (blocks? |u|::read_file_small(|u|::pslice(@psi_stamp), @mutable saved_psi)) && |u|::bytes_eq(|u|::pslice(@saved_psi), |u|::pslice(@before));
+            let psi_hit: bool8 = have_paths && have_review && (blocks? |u|::read_file_small(|u|::pslice(@psi_stamp), @mutable saved_psi)) && |u|::bytes_eq(
+                |u|::pslice(@saved_psi),
+                |u|::pslice(@reviewed)
+            );
             let env: [@'a [u8]; 0] = [];
             let psi_ok: bool8 = match psi_hit {
                 true -> true,
                 false -> {
                     let argv1: [@'a [u8]; 5] = ["--build-psi", compiler, repo, work, library];
                     let ok1: bool8 = (blocks? |u|::spawn_inherit(builder, @argv1[..], repo, @env[..])) == 0;
-                    match ok1 && have_paths && measured {
+                    let accepted: bool8 = ok1 && (blocks? review_inputs(repo, builder, work, @before, @mutable reviewed));
+                    match accepted && have_paths && measured {
                         true -> {
-                            _ = blocks? |u|::write_file(|u|::pslice(@psi_stamp), |u|::pslice(@before));
+                            _ = blocks? |u|::write_file(|u|::pslice(@psi_stamp), |u|::pslice(@reviewed));
                         },
                         false -> {}
                     };
-                    ok1
+                    accepted
                 }
             };
             let argv2: [@'a [u8]; 5] = ["--build-efi", compiler, repo, work, library];
             let built: bool8 = psi_ok && (blocks? |u|::spawn_inherit(builder, @argv2[..], repo, @env[..])) == 0 && (blocks? |u|::is_regular_file(efi));
             mutable after: |u|::PathBuf;
-            match built && measured && (blocks? inputs(repo, compiler, builder, library, packager, @mutable after)) && |u|::bytes_eq(
-                    |u|::pslice(@before),
-                    |u|::pslice(@after)
-                ) && (blocks? |record|::artifact(repo, builder, efi, @after, @mutable expected)) {
+            mutable final_review: |u|::PathBuf;
+            let unchanged: bool8 = built && (!measured || ((blocks? inputs(repo, compiler, builder, library, packager, @mutable after)) && (blocks? review_inputs(
+                repo,
+                builder,
+                work,
+                @after,
+                @mutable final_review
+            )) && |u|::bytes_eq(|u|::pslice(@reviewed), |u|::pslice(@final_review))));
+            match unchanged && measured && (blocks? |record|::artifact(repo, builder, efi, @final_review, @mutable expected)) {
                 true -> {
                     _ = blocks? |u|::write_file(stamp, |u|::pslice(@expected));
                 },
                 false -> {}
             };
-            built
+            unchanged
         }
     };
     outcome
+}
+
+// An image cache hit must retain the reviewed program and both launch
+// records. The outer image record appends the digest of the actual EFI.
+machine review_inputs(
+    repo: @[u8],
+    builder: @[u8],
+    work: @[u8],
+    source: @|u|::PathBuf,
+    out: @mutable |u|::PathBuf
+) -> bool8
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery
+{
+    mutable psi: |u|::PathBuf;
+    mutable boot: |u|::PathBuf;
+    mutable delivery: |u|::PathBuf;
+    mutable program: |u|::PathBuf;
+    mutable boot_review: |u|::PathBuf;
+    |u|::p_join(work, "terminal.psi", @mutable psi) && |u|::p_join(work, "bootstrap.rec", @mutable boot) && |u|::p_join(work, "delivery.rec", @mutable delivery)
+        && (blocks? |u|::is_regular_file(|u|::pslice(@psi))) && (blocks? |u|::is_regular_file(|u|::pslice(@boot))) && (blocks? |u|::is_regular_file(|u|::pslice(@delivery)))
+        && (blocks? |record|::artifact(repo, builder, |u|::pslice(@psi), source, @mutable program)) && (blocks? |record|::artifact(
+        repo,
+        builder,
+        |u|::pslice(@boot),
+        @program,
+        @mutable boot_review
+    )) && (blocks? |record|::artifact(repo, builder, |u|::pslice(@delivery), @boot_review, out))
 }
 
 machine inputs<'a>(
