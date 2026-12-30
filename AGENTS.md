@@ -11,6 +11,8 @@ show real sequencing or dispatch at one level of detail. Descending into a
 subsystem reveals its next decisions. Split by responsibility, keep small
 leaves together, and avoid generic dumping grounds or forwarding-only layers.
 
+For the [desktop composition tool](tools/boot/desktop/composition/main.omg), follow the CLI dispatch to the selected transform. Keep JSON traversal shared, name spans and byte positions by role, and cover both profile rewrites in the tool's self-tests.
+
 The [repository layout](wiki/architecture/repository_layout.md) defines ownership
 and dependency direction. Keep the kernel, common platform and single replaceable
 distribution distinct. Shared protocols describe boundaries; they do not import

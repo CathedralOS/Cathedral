@@ -1,0 +1,165 @@
+// Shared output storage and bounded byte operations for main.omg and json.omg.
+
+use {omega}/language/core/collections/slice.omg as slice_ops;
+
+public const BUF_CAP: u64 = 131072;
+
+public data OutBuf {
+    bytes: [u8; 131072];
+    len: u64;
+    overflow: bool8;
+}
+
+public machine clamp_u64(
+    value: u64,
+    lim: u64
+) -> u64
+    ensures result <= value && result <= lim
+    reaches none
+{
+    transition value <= lim {
+        true -> value,
+        false -> lim
+    }
+}
+
+public machine sat_add_u64(
+    left: u64,
+    right: u64
+) -> u64
+    reaches none
+{
+    transition right <= 0xFFFF_FFFF_FFFF_FFFF - left {
+        true -> (left + right),
+        false -> 0xFFFF_FFFF_FFFF_FFFF
+    }
+}
+
+public machine out_reset(
+    out: @mutable OutBuf
+)
+    reaches none
+{
+    out.len = 0;
+    out.overflow = false;
+}
+
+public machine out_byte(
+    out: @mutable OutBuf,
+    current_byte: u8
+)
+    reaches none
+{
+    let cur: u64 = out.len;
+    transition cur < BUF_CAP {
+        true -> store(out, cur, current_byte),
+        false -> mark(out)
+    }
+
+    machine store(
+        out: @mutable OutBuf,
+        cur: u64,
+        current_byte: u8
+    )
+        requires cur < BUF_CAP
+    {
+        out.bytes[cur] = current_byte;
+        out.len = cur + 1;
+    }
+
+    machine mark(
+        out: @mutable OutBuf
+    ) {
+        out.overflow = true;
+    }
+}
+
+public machine out_slice(
+    out: @mutable OutBuf,
+    src: @[u8]
+)
+    reaches none
+    terminates?
+{
+    let current_length: u64 = out.len;
+    let byte_count: u64 = src.length;
+    let copied: bool8 = match current_length <= BUF_CAP && byte_count <= BUF_CAP - current_length {
+        true -> |slice_ops|::copy_bytes_range(src, @mutable out.bytes[..], 0u64, current_length, byte_count),
+        false -> false
+    };
+    match copied {
+        true -> {
+            out.len = current_length + byte_count;
+        },
+        false -> {
+            out.overflow = true;
+        }
+    };
+}
+
+public machine out_indent(
+    out: @mutable OutBuf,
+    spaces: u64
+)
+    reaches none
+    terminates?
+{
+    walk(out, spaces)
+
+    machine walk(
+        out: @mutable OutBuf,
+        rem: u64
+    )
+        terminates?
+    {
+        transition rem > 0 {
+            true -> step(out, rem - 1),
+            false -> {}
+        }
+    }
+
+    machine step(
+        out: @mutable OutBuf,
+        rem: u64
+    )
+        terminates?
+    {
+        out_byte(out, 32);
+        walk(out, rem)
+    }
+}
+
+public machine slice_eq(
+    left: @[u8],
+    right: @[u8]
+) -> bool8
+    reaches none
+    terminates?
+{
+    |slice_ops|::bytes_equal(left, right)
+}
+
+public machine range_eq(
+    hay: @[u8],
+    start: u64,
+    end_pos: u64,
+    lit: @[u8]
+) -> bool8
+    requires start <= end_pos && end_pos <= hay.length
+    reaches none
+    terminates?
+{
+    |slice_ops|::bytes_equal(@hay[start..end_pos], lit)
+}
+
+public machine starts_with_at(
+    hay: @[u8],
+    pos: u64,
+    needle: @[u8]
+) -> bool8
+    requires pos <= hay.length
+    reaches none
+    terminates?
+{
+    |slice_ops|::bytes_starts_with(@hay[pos..hay.length], needle)
+}
