@@ -396,6 +396,15 @@ and both 120-entry gate tables. The UEFI smoke passed W^X, timer,
 Ring 3 syscall and fault checks. The user-runtime build passed
 `--check --verify` for linux_x86_64 and linux_arm64. Only x86-64 booted.
 
+The [standalone linker](tools/packaging/user/linker/) and its imported
+declaration and presentation code now pass the native self-test with
+Omega `e1b53fc4de4` and `b74e4359739` on Linux x86-64. Checks include
+the hand-built CTHIMP05 record, a missing service, a duplicate contract,
+invalid length and nonzero padding. Both linkers and the older
+Cathedral `9594cd9f` host tool produced the identical 314736-byte
+sharing ELF from one Network component. Source layout and boundary
+checks passed. This run did not exercise the stock desktop.
+
 A separate guest bundle used the Network application from
 [Network #154](https://github.com/CathedralOS/Network/pull/154) on
 the newly built kernel. Its provider acquired a DHCP lease, performed

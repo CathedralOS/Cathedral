@@ -28,6 +28,7 @@ public data ImageScan {
     // The stack the image declares, in bytes; zero when it declares none.
     stack: u64;
 }
+
 public machine begin_image(
     length: u64,
     scan: @mutable ImageScan
@@ -47,6 +48,7 @@ public machine begin_image(
         _ -> malformed(scan)
     }
 }
+
 // Supply exactly the requested bytes from the same immutable image. Unused input
 // bytes are initialized padding. Terminal calls never accept further replies.
 public machine advance_image(
@@ -62,32 +64,37 @@ public machine advance_image(
         _ -> malformed(scan)
     }
 }
+
 machine header(
     scan: @mutable ImageScan,
     bytes: @[u8; 64],
     length: u64
 ) -> ImageRead {
-    transition length == 64 && |executable|::recognizes(@bytes[..]) {
+    let image: ImageRead = match length == 64 && |executable|::recognizes(@bytes[..]) {
         true -> native_header(scan, bytes),
         false -> elf_header(scan, bytes, length)
-    }
+    };
+    image
 }
+
 machine native_header(
     scan: @mutable ImageScan,
     bytes: @[u8; 64]
 ) -> ImageRead {
-    mutable h: |executable|::Header;
-    transition |executable|::decode(@bytes[..], scan.length, true, @mutable h) {
+    mutable header_fields: |executable|::Header;
+    let image: ImageRead = match |executable|::decode(@bytes[..], scan.length, true, @mutable header_fields) {
         true -> {
-            scan.stack = h.stack_pages *| |executable|::PAGE;
-            scan.segment = h.ro_offset;
-            scan.segment_bytes = h.ro;
+            scan.stack = header_fields.stack_pages *| |executable|::PAGE;
+            scan.segment = header_fields.ro_offset;
+            scan.segment_bytes = header_fields.ro;
             scan.phase = 4;
-            ImageRead { kind: IMAGE_READ, offset: h.ro_offset, bytes: 8 }
+            ImageRead { kind: IMAGE_READ, offset: header_fields.ro_offset, bytes: 8 }
         },
         false -> malformed(scan)
-    }
+    };
+    image
 }
+
 // A Cathedral app always declares imports. Never fall through to legacy
 // defaults when the declaration is missing, truncated or unknown.
 machine declaration(
@@ -96,17 +103,19 @@ machine declaration(
     length: u64
 ) -> ImageRead {
     let size: u64 = |record|::record_bytes(image_word(bytes, 0));
-    transition length == 8 && size != 0 && size <= scan.segment_bytes {
+    let declaration_state: ImageRead = match length == 8 && size != 0 && size <= scan.segment_bytes {
         true -> {
             scan.found = scan.segment;
             scan.found_bytes = size;
-            transition {
+            match {
                 _ -> finish(scan)
             }
         },
         false -> malformed(scan)
-    }
+    };
+    declaration_state
 }
+
 machine elf_header(
     scan: @mutable ImageScan,
     bytes: @[u8; 64],
@@ -116,6 +125,7 @@ machine elf_header(
         true -> table(scan, bytes),
         _ -> malformed(scan)
     }
+
     machine table(
         scan: @mutable ImageScan,
         bytes: @[u8; 64]
@@ -129,6 +139,7 @@ machine elf_header(
         }
     }
 }
+
 machine next_header(
     scan: @mutable ImageScan
 ) -> ImageRead {
@@ -136,6 +147,7 @@ machine next_header(
         true -> range(scan),
         _ -> malformed(scan)
     }
+
     machine range(
         scan: @mutable ImageScan
     ) -> ImageRead
@@ -146,6 +158,7 @@ machine next_header(
             _ -> malformed(scan)
         }
     }
+
     machine pending(
         scan: @mutable ImageScan
     ) -> ImageRead {
@@ -154,6 +167,7 @@ machine next_header(
             _ -> finish(scan)
         }
     }
+
     machine request(
         scan: @mutable ImageScan
     ) -> ImageRead {
@@ -164,6 +178,7 @@ machine next_header(
             _ -> malformed(scan)
         }
     }
+
     machine offset(
         scan: @mutable ImageScan,
         table: u64,
@@ -177,6 +192,7 @@ machine next_header(
             _ -> malformed(scan)
         }
     }
+
     machine read(
         scan: @mutable ImageScan,
         table: u64,
@@ -188,6 +204,7 @@ machine next_header(
         ImageRead { kind: IMAGE_READ, offset: table + delta, bytes: 56u64 }
     }
 }
+
 machine segment(
     scan: @mutable ImageScan,
     bytes: @[u8; 64],
@@ -197,6 +214,7 @@ machine segment(
         true -> kind(scan, bytes),
         _ -> malformed(scan)
     }
+
     machine kind(
         scan: @mutable ImageScan,
         bytes: @[u8; 64]
@@ -211,6 +229,7 @@ machine segment(
             _ -> consumed(scan)
         }
     }
+
     machine stack(
         scan: @mutable ImageScan,
         bytes: @[u8; 64]
@@ -218,6 +237,7 @@ machine segment(
         scan.stack = image_word(bytes, 40u64);
         consumed(scan)
     }
+
     machine load(
         scan: @mutable ImageScan,
         bytes: @[u8; 64]
@@ -229,6 +249,7 @@ machine segment(
             _ -> malformed(scan)
         }
     }
+
     machine range(
         scan: @mutable ImageScan
     ) -> ImageRead
@@ -239,6 +260,7 @@ machine segment(
             _ -> malformed(scan)
         }
     }
+
     machine readable(
         scan: @mutable ImageScan
     ) -> ImageRead {
@@ -247,6 +269,7 @@ machine segment(
             _ -> consumed(scan)
         }
     }
+
     machine request(
         scan: @mutable ImageScan
     ) -> ImageRead {
@@ -257,6 +280,7 @@ machine segment(
         }
     }
 }
+
 machine prefix(
     scan: @mutable ImageScan,
     bytes: @[u8; 64],
@@ -266,6 +290,7 @@ machine prefix(
         true -> marker(scan, bytes, length),
         _ -> malformed(scan)
     }
+
     machine marker(
         scan: @mutable ImageScan,
         bytes: @[u8; 64],
@@ -276,6 +301,7 @@ machine prefix(
             _ -> consumed(scan)
         }
     }
+
     machine version(
         scan: @mutable ImageScan,
         bytes: @[u8; 64],
@@ -287,6 +313,7 @@ machine prefix(
             _ -> malformed(scan)
         }
     }
+
     machine found(
         scan: @mutable ImageScan,
         size: u64
@@ -296,6 +323,7 @@ machine prefix(
         consumed(scan)
     }
 }
+
 machine consumed(
     scan: @mutable ImageScan
 ) -> ImageRead {
@@ -303,6 +331,7 @@ machine consumed(
         true -> advance(scan),
         _ -> malformed(scan)
     }
+
     machine advance(
         scan: @mutable ImageScan
     ) -> ImageRead
@@ -312,6 +341,7 @@ machine consumed(
         next_header(scan)
     }
 }
+
 machine finish(
     scan: @mutable ImageScan
 ) -> ImageRead {
@@ -321,12 +351,14 @@ machine finish(
         _ -> (ImageRead { kind: IMAGE_FOUND, offset: scan.found, bytes: scan.found_bytes })
     }
 }
+
 machine malformed(
     scan: @mutable ImageScan
 ) -> ImageRead {
     scan.phase = 0u64;
     ImageRead { kind: IMAGE_MALFORMED, offset: 0u64, bytes: 0u64 }
 }
+
 machine image_word(
     bytes: @[u8; 64],
     at: u64
@@ -334,6 +366,7 @@ machine image_word(
     transition {
         _ -> read(bytes, at, 0u64, 0u64)
     }
+
     machine read(
         bytes: @[u8; 64],
         at: u64,
@@ -347,6 +380,7 @@ machine image_word(
             _ -> (value)
         }
     }
+
     machine byte(
         bytes: @[u8; 64],
         at: u64,
