@@ -376,6 +376,16 @@ Earlier Rust and migration results below are historical.
 
 ## Omega networking
 
+The [user builder](wiki/tools/packaging/programs.md#lower-level-commands)
+can now build a restricted ELF with optimization choices in the root
+Build. The opt-in command keeps its component and link outputs separate
+from legacy jobs. The builder passed self-tests on Linux x86-64 with
+Omega `e1b53fc4de4` and `b74e4359739`. Both binaries rejected excess
+arguments. After a successful root-options build the legacy command
+still passed its x86-64 switch and failed on a compiler that lacks it.
+No cached root-options image was returned. The harness verified source
+layout and the ELF and gate boundaries.
+
 [Broker conversation control](wiki/tools/network/lab.md#reusing-a-dedicated-broker-channel)
 now checks and runs with Omega `e1b53fc4de4`. The four broker tests
 agreed on native and Psi on that revision and `b74e4359`. Format,
