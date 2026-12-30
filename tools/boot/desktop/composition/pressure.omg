@@ -2,6 +2,7 @@
 use buffer.omg;
 use json.omg;
 use profile.omg;
+use {strings}/integer.omg as strings_integer;
 
 data NumRes [copy] {
     ok: bool8;
@@ -15,39 +16,12 @@ machine parse_u64_exact(
 ) -> NumRes
     requires start <= end_pos && end_pos <= source.length
     reaches none
-    terminates? {
-    transition start < end_pos {
-        true -> walk(source, start, end_pos, 0),
-        false -> NumRes { ok: false, val: 0 }
-    }
-
-    machine walk(
-        source: @[u8],
-        offset: u64,
-        end_pos: u64,
-        acc: u64
-    ) -> NumRes
-        requires offset <= end_pos && end_pos <= source.length
-        terminates? {
-        transition offset < end_pos {
-            true -> step(source, offset, end_pos, acc),
-            false -> NumRes { ok: true, val: acc }
-        }
-    }
-
-    machine step(
-        source: @[u8],
-        offset: u64,
-        end_pos: u64,
-        acc: u64
-    ) -> NumRes
-        requires offset < end_pos && end_pos <= source.length
-        terminates? {
-        let current_byte: u8 = source[offset];
-        transition current_byte >= 48 && current_byte <= 57 && acc <= 1844674407370955160 {
-            true -> walk(source, offset + 1, end_pos, acc * 10 + ((current_byte - 48) as u64)),
-            false -> NumRes { ok: false, val: 0 }
-        }
+    terminates?
+{
+    let parsed: |strings_integer|::ParseUnsignedResult = |strings_integer|::parse_u64(@source[start..end_pos]);
+    transition parsed {
+        |strings_integer|::ParseUnsignedResult::Ok { value } -> NumRes { ok: true, val: value },
+        _ -> NumRes { ok: false, val: 0 }
     }
 }
 
@@ -56,52 +30,19 @@ machine out_u64(
     val: u64
 )
     reaches none
-    terminates? {
-    match val == 0 {
-        true -> |buffer|::out_byte(out, 48),
-        false -> {
-            mutable tmp: [u8; 24];
-            let pos: u64 = fmt(val, @mutable tmp, 24);
-            emit_rev(out, @tmp, pos)
+    terminates?
+{
+    mutable formatted: [u8; 20];
+    let outcome: |strings_integer|::FormatResult = |strings_integer|::format_u64(val, @mutable formatted[..]);
+    match outcome {
+        |strings_integer|::FormatResult::Ok { length } -> {
+            let safe_length: u64 = |buffer|::clamp_u64(length, 20u64);
+            |buffer|::out_slice(out, @formatted[0u64..safe_length]);
+        },
+        |strings_integer|::FormatResult::BufferTooSmall -> {
+            out.overflow = true;
         }
     };
-
-    machine fmt(
-        cur: u64,
-        tmp: @mutable [u8; 24],
-        pos: u64
-    ) -> u64
-        requires pos <= 24
-        ensures result <= 24
-        terminates? {
-        transition cur > 0 && pos > 0 {
-            true -> fmt_step(cur, tmp, pos),
-            false -> pos
-        }
-    }
-
-    machine fmt_step(
-        cur: u64,
-        tmp: @mutable [u8; 24],
-        pos: u64
-    ) -> u64
-        requires cur > 0 && pos > 0 && pos <= 24
-        ensures result <= 24
-        terminates? {
-        let np: u64 = pos - 1;
-        tmp[np] = ((cur % 10) + 48) as u8;
-        fmt(cur / 10, tmp, np)
-    }
-
-    machine emit_rev(
-        out: @mutable |buffer|::OutBuf,
-        tmp: @[u8; 24],
-        pos: u64
-    )
-        requires pos <= 24
-        terminates? {
-        |buffer|::out_slice(out, @tmp[pos..24]);
-    }
 }
 
 // Rewrite a JSON object, incrementing integer fields `private_pages`,
@@ -114,7 +55,8 @@ machine rewrite_bump_budget_obj(
 ) -> u8
     requires object_start <= object_end && object_end <= source.length
     reaches none
-    terminates? {
+    terminates?
+{
     let cursor: u64 = |json|::skip_ws(@source[0..object_end], object_start);
     transition cursor < object_end {
         true -> check_open(source, cursor, object_end, out),
@@ -128,7 +70,8 @@ machine rewrite_bump_budget_obj(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor < object_end && object_end <= source.length
-        terminates? {
+        terminates?
+    {
         transition source[cursor] == 123 {
             true -> open_body(source, cursor, object_end, out),
             false -> 1
@@ -142,7 +85,8 @@ machine rewrite_bump_budget_obj(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor < object_end && object_end <= source.length
-        terminates? {
+        terminates?
+    {
         |buffer|::out_slice(out, "{\n");
         let token_pos: u64 = |json|::skip_ws(@source[0..object_end], cursor + 1);
         transition {
@@ -163,7 +107,8 @@ machine rewrite_bump_budget_obj(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor <= object_end && object_end <= source.length
-        terminates? {
+        terminates?
+    {
         let key_span: |json|::Span = |json|::parse_jstr(@source[0..object_end], cursor);
         transition key_span.ok {
             true -> check_colon(source, key_span, object_end, emitted, saw_priv, saw_sh, saw_ipc, out),
@@ -182,7 +127,8 @@ machine rewrite_bump_budget_obj(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires key_span.start <= key_span.end_pos && key_span.end_pos <= object_end && key_span.next <= object_end && object_end <= source.length
-        terminates? {
+        terminates?
+    {
         let token_pos: u64 = |json|::skip_ws(@source[0..object_end], key_span.next);
         transition token_pos < object_end && source[token_pos] == 58 {
             true -> parse_val(source, key_span, token_pos, object_end, emitted, saw_priv, saw_sh, saw_ipc, out),
@@ -202,7 +148,8 @@ machine rewrite_bump_budget_obj(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires key_span.start <= key_span.end_pos && key_span.end_pos <= object_end && token_pos < object_end && object_end <= source.length
-        terminates? {
+        terminates?
+    {
         let value_span: |json|::Span = |json|::parse_jval_span(@source[0..object_end], token_pos + 1);
         transition value_span.ok {
             true -> emit_field(source, key_span.start, key_span.end_pos, value_span, object_end, emitted, saw_priv, saw_sh, saw_ipc, out),
@@ -228,7 +175,8 @@ machine rewrite_bump_budget_obj(
             && value_span.end_pos <= object_end
             && value_span.next <= object_end
             && object_end <= source.length
-        terminates? {
+        terminates?
+    {
         match emitted > 0 {
             true -> |buffer|::out_slice(out, ",\n"),
             false -> {}
@@ -273,7 +221,8 @@ machine rewrite_bump_budget_obj(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor <= object_end && object_end <= source.length
-        terminates? {
+        terminates?
+    {
         let token_pos: u64 = |json|::skip_ws(@source[0..object_end], cursor);
         transition {
             token_pos < object_end && source[token_pos] == 125 -> finish_obj(saw_priv, saw_sh, saw_ipc, out),
@@ -288,7 +237,8 @@ machine rewrite_bump_budget_obj(
         saw_ipc: bool8,
         out: @mutable |buffer|::OutBuf
     ) -> u8
-        terminates? {
+        terminates?
+    {
         |buffer|::out_slice(out, "\n      }");
         transition saw_priv && saw_sh && saw_ipc {
             true -> 0,
@@ -308,7 +258,8 @@ machine rewrite_array_append(
 ) -> u8
     requires array_start <= array_end && array_end <= source.length
     reaches none
-    terminates? {
+    terminates?
+{
     let cursor: u64 = |json|::skip_ws(@source[0..array_end], array_start);
     transition cursor < array_end && source[cursor] == 91 {
         true -> open_arr(source, cursor, array_end, bump_first, extra_item, out),
@@ -324,7 +275,8 @@ machine rewrite_array_append(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor < array_end && array_end <= source.length
-        terminates? {
+        terminates?
+    {
         |buffer|::out_slice(out, "[\n");
         let token_pos: u64 = |json|::skip_ws(@source[0..array_end], cursor + 1);
         transition {
@@ -339,7 +291,8 @@ machine rewrite_array_append(
         extra_item: @[u8],
         out: @mutable |buffer|::OutBuf
     ) -> u8
-        terminates? {
+        terminates?
+    {
         |buffer|::out_slice(out, "      ");
         |buffer|::out_slice(out, extra_item);
         |buffer|::out_slice(out, "\n    ]");
@@ -356,7 +309,8 @@ machine rewrite_array_append(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor <= array_end && array_end <= source.length
-        terminates? {
+        terminates?
+    {
         let el: |json|::Span = |json|::parse_jval_span(@source[0..array_end], cursor);
         transition el.ok {
             true -> emit_el(source, el, array_end, idx, bump_first, extra_item, out),
@@ -374,7 +328,8 @@ machine rewrite_array_append(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires el.start <= el.end_pos && el.end_pos <= array_end && el.next <= array_end && array_end <= source.length
-        terminates? {
+        terminates?
+    {
         match idx > 0 {
             true -> |buffer|::out_slice(out, ",\n"),
             false -> {}
@@ -404,7 +359,8 @@ machine rewrite_array_append(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor <= array_end && array_end <= source.length
-        terminates? {
+        terminates?
+    {
         let token_pos: u64 = |json|::skip_ws(@source[0..array_end], cursor);
         transition {
             token_pos < array_end && source[token_pos] == 93 -> finish_arr(cnt, extra_item, out),
@@ -418,7 +374,8 @@ machine rewrite_array_append(
         extra_item: @[u8],
         out: @mutable |buffer|::OutBuf
     ) -> u8
-        terminates? {
+        terminates?
+    {
         match cnt > 0 {
             true -> |buffer|::out_slice(out, ",\n"),
             false -> {}
@@ -439,7 +396,8 @@ machine transform_pressure_startup(
 ) -> u8
     requires startup_start <= startup_end && startup_end <= source.length
     reaches none
-    terminates? {
+    terminates?
+{
     // Mode 2 installs the spinner beside the stored app under the nested Matrix.
     let programs: |json|::Span = |json|::obj_lookup(source, startup_start, startup_end, "programs");
     let layout: u8 = match mode == 0 && programs.ok {
@@ -460,7 +418,8 @@ machine transform_pressure_startup(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor < startup_end && startup_end <= source.length
-        terminates? {
+        terminates?
+    {
         |buffer|::out_slice(out, "{\n");
         let token_pos: u64 = |json|::skip_ws(@source[0..startup_end], cursor + 1);
         transition token_pos < startup_end && source[token_pos] != 125 {
@@ -483,7 +442,8 @@ machine transform_pressure_startup(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor <= startup_end && startup_end <= source.length
-        terminates? {
+        terminates?
+    {
         let key_span: |json|::Span = |json|::parse_jstr(@source[0..startup_end], cursor);
         transition key_span.ok {
             true -> check_colon(mode, source, key_span, startup_end, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
@@ -505,7 +465,8 @@ machine transform_pressure_startup(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires key_span.start <= key_span.end_pos && key_span.end_pos <= startup_end && key_span.next <= startup_end && startup_end <= source.length
-        terminates? {
+        terminates?
+    {
         let token_pos: u64 = |json|::skip_ws(@source[0..startup_end], key_span.next);
         transition token_pos < startup_end && source[token_pos] == 58 {
             true -> parse_val(mode, source, key_span, token_pos, startup_end, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
@@ -528,7 +489,8 @@ machine transform_pressure_startup(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires key_span.start <= key_span.end_pos && key_span.end_pos <= startup_end && token_pos < startup_end && startup_end <= source.length
-        terminates? {
+        terminates?
+    {
         let value_span: |json|::Span = |json|::parse_jval_span(@source[0..startup_end], token_pos + 1);
         transition value_span.ok {
             true ->
@@ -558,7 +520,8 @@ machine transform_pressure_startup(
             && value_span.end_pos <= startup_end
             && value_span.next <= startup_end
             && startup_end <= source.length
-        terminates? {
+        terminates?
+    {
         match emitted > 0 {
             true -> |buffer|::out_slice(out, ",\n"),
             false -> {}
@@ -659,7 +622,8 @@ machine transform_pressure_startup(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires start <= end && end <= source.length
-        terminates? {
+        terminates?
+    {
         let arg: |json|::Span = |json|::obj_lookup(source, start, end, "entry");
         let matched: bool8 = arg.ok && start <= arg.start && arg.end_pos <= end && |buffer|::range_eq(
             source,
@@ -693,7 +657,8 @@ machine transform_pressure_startup(
         out: @mutable |buffer|::OutBuf
     ) -> u8
         requires cursor <= startup_end && startup_end <= source.length
-        terminates? {
+        terminates?
+    {
         let token_pos: u64 = |json|::skip_ws(@source[0..startup_end], cursor);
         transition {
             token_pos < startup_end && source[token_pos] == 125 -> finish_st(mode, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
@@ -713,7 +678,8 @@ machine transform_pressure_startup(
         saw_links: bool8,
         out: @mutable |buffer|::OutBuf
     ) -> u8
-        terminates? {
+        terminates?
+    {
         match mode == 0 && !saw_dt {
             true -> {
                 match emitted > 0 {
@@ -744,7 +710,8 @@ public machine apply_pressure_json(
     out: @mutable |buffer|::OutBuf
 ) -> |profile|::ComposeResult
     reaches none
-    terminates? {
+    terminates?
+{
     |buffer|::out_reset(out);
     let p0: u64 = |json|::skip_ws(source, 0);
     transition (mode == 0 || mode == 1) && p0 < source.length && source[p0] == 123 {
@@ -759,7 +726,8 @@ public machine apply_pressure_json(
         out: @mutable |buffer|::OutBuf
     ) -> |profile|::ComposeResult
         requires p0 < source.length
-        terminates? {
+        terminates?
+    {
         |buffer|::out_slice(out, "{\n");
         let token_pos: u64 = |json|::skip_ws(source, p0 + 1);
         transition token_pos < source.length && source[token_pos] != 125 {
@@ -777,7 +745,8 @@ public machine apply_pressure_json(
         out: @mutable |buffer|::OutBuf
     ) -> |profile|::ComposeResult
         requires cursor <= source.length
-        terminates? {
+        terminates?
+    {
         let key_span: |json|::Span = |json|::parse_jstr(source, cursor);
         transition key_span.ok {
             true -> check_colon(mode, source, key_span, emitted, saw_st, out),
@@ -794,7 +763,8 @@ public machine apply_pressure_json(
         out: @mutable |buffer|::OutBuf
     ) -> |profile|::ComposeResult
         requires key_span.start <= key_span.end_pos && key_span.end_pos <= source.length && key_span.next <= source.length
-        terminates? {
+        terminates?
+    {
         let token_pos: u64 = |json|::skip_ws(source, key_span.next);
         transition token_pos < source.length && source[token_pos] == 58 {
             true -> parse_val(mode, source, key_span, token_pos, emitted, saw_st, out),
@@ -812,7 +782,8 @@ public machine apply_pressure_json(
         out: @mutable |buffer|::OutBuf
     ) -> |profile|::ComposeResult
         requires key_span.start <= key_span.end_pos && key_span.end_pos <= source.length && token_pos < source.length
-        terminates? {
+        terminates?
+    {
         let value_span: |json|::Span = |json|::parse_jval_span(source, token_pos + 1);
         transition value_span.ok {
             true -> emit_root(mode, source, key_span.start, key_span.end_pos, value_span, emitted, saw_st, out),
@@ -835,7 +806,8 @@ public machine apply_pressure_json(
             && value_span.start <= value_span.end_pos
             && value_span.end_pos <= source.length
             && value_span.next <= source.length
-        terminates? {
+        terminates?
+    {
         match emitted > 0 {
             true -> |buffer|::out_slice(out, ",\n"),
             false -> {}
@@ -867,7 +839,8 @@ public machine apply_pressure_json(
         out: @mutable |buffer|::OutBuf
     ) -> |profile|::ComposeResult
         requires cursor <= source.length
-        terminates? {
+        terminates?
+    {
         let token_pos: u64 = |json|::skip_ws(source, cursor);
         transition {
             token_pos < source.length && source[token_pos] == 125 -> finish_root(source, token_pos, saw_st, out),
@@ -883,7 +856,8 @@ public machine apply_pressure_json(
         out: @mutable |buffer|::OutBuf
     ) -> |profile|::ComposeResult
         requires token_pos < source.length
-        terminates? {
+        terminates?
+    {
         |buffer|::out_slice(out, "\n}");
         let tail: u64 = |json|::skip_ws(source, token_pos + 1);
         transition {

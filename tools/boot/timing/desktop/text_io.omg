@@ -3,6 +3,10 @@
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/collections/slice.omg as slice_ops;
+use {strings}/ascii.omg as strings_ascii;
+use {strings}/integer.omg as strings_integer;
+use {strings}/search.omg as strings_search;
 use {system}/console/console.omg;
 use {system}/filesystem/filesystem.omg as fs;
 use {system}/filesystem/filesystem_host.omg as paths;
@@ -58,7 +62,8 @@ public machine clamp_u64(
     lim: u64
 ) -> u64
     ensures result <= v && result <= lim
-    reaches none {
+    reaches none
+{
     transition v <= lim {
         true -> v,
         false -> lim
@@ -69,7 +74,8 @@ public machine sat_add_u64(
     a: u64,
     b: u64
 ) -> u64
-    reaches none {
+    reaches none
+{
     transition b <= 0xFFFF_FFFF_FFFF_FFFF - a {
         true -> (a + b),
         false -> 0xFFFF_FFFF_FFFF_FFFF
@@ -79,7 +85,8 @@ public machine sat_add_u64(
 public machine out_reset(
     buf: @mutable OutBuf
 )
-    reaches none {
+    reaches none
+{
     buf.len = 0;
     buf.overflow = false;
 }
@@ -88,7 +95,8 @@ public machine out_byte(
     buf: @mutable OutBuf,
     b: u8
 )
-    reaches none {
+    reaches none
+{
     let cur: u64 = buf.len;
     transition cur < OUT_CAP {
         true -> store(buf, cur, b),
@@ -100,7 +108,8 @@ public machine out_byte(
         cur: u64,
         b: u8
     )
-        requires cur < OUT_CAP {
+        requires cur < OUT_CAP
+    {
         buf.bytes[cur] = b;
         buf.len = cur + 1;
     }
@@ -117,54 +126,22 @@ public machine out_slice(
     src: @[u8]
 )
     reaches none
-    terminates? {
-    let cur: u64 = buf.len;
-    let n: u64 = src.length;
-    transition cur <= OUT_CAP && n <= OUT_CAP - cur {
-        true -> loop (buf, src, cur, 0, n),
-        false -> mark(buf)
-    }
-
-    machine loop(
-        buf: @mutable OutBuf,
-        src: @[u8],
-        dst: u64,
-        i: u64,
-        n: u64
-    )
-        requires dst <= OUT_CAP && i <= n && n <= src.length && n <= OUT_CAP - dst
-        terminates? {
-        transition i < n {
-            true -> step(buf, src, dst, i, n),
-            false -> done(buf, dst + n)
+    terminates?
+{
+    let current_length: u64 = buf.len;
+    let byte_count: u64 = src.length;
+    let copied: bool8 = match current_length <= OUT_CAP && byte_count <= OUT_CAP - current_length {
+        true -> |slice_ops|::copy_bytes_range(src, @mutable buf.bytes[..], 0u64, current_length, byte_count),
+        false -> false
+    };
+    match copied {
+        true -> {
+            buf.len = current_length + byte_count;
+        },
+        false -> {
+            buf.overflow = true;
         }
-    }
-
-    machine step(
-        buf: @mutable OutBuf,
-        src: @[u8],
-        dst: u64,
-        i: u64,
-        n: u64
-    )
-        requires dst <= OUT_CAP && i < n && n <= src.length && n <= OUT_CAP - dst
-        terminates? {
-        buf.bytes[dst + i] = src[i];
-        loop (buf, src, dst, i + 1, n)
-    }
-
-    machine done(
-        buf: @mutable OutBuf,
-        nl: u64
-    ) {
-        buf.len = nl;
-    }
-
-    machine mark(
-        buf: @mutable OutBuf
-    ) {
-        buf.overflow = true;
-    }
+    };
 }
 
 public machine out_u64(
@@ -172,51 +149,19 @@ public machine out_u64(
     v: u64
 )
     reaches none
-    terminates? {
-    mutable digits: [u8; 20];
-    let n: u64 = fill(@mutable digits, v, 0);
-    emit(buf, @digits[..], n)
-
-    machine fill(
-        digits: @mutable [u8; 20],
-        rem: u64,
-        idx: u64
-    ) -> u64
-        requires idx < 20
-        ensures result >= 1 && result <= 20
-        terminates? {
-        digits[idx] = ((rem % 10) + 48) as u8;
-        let q: u64 = rem / 10;
-        let nxt: u64 = idx + 1;
-        transition q > 0 && nxt < 20 {
-            true -> fill(digits, q, nxt),
-            false -> nxt
+    terminates?
+{
+    mutable formatted: [u8; 20];
+    let outcome: |strings_integer|::FormatResult = |strings_integer|::format_u64(v, @mutable formatted[..]);
+    match outcome {
+        |strings_integer|::FormatResult::Ok { length } -> {
+            let safe_length: u64 = clamp_u64(length, 20u64);
+            out_slice(buf, @formatted[0u64..safe_length]);
+        },
+        |strings_integer|::FormatResult::BufferTooSmall -> {
+            buf.overflow = true;
         }
-    }
-
-    machine emit(
-        buf: @mutable OutBuf,
-        digits: @[u8],
-        rem: u64
-    )
-        requires rem <= digits.length
-        terminates? {
-        transition rem > 0 {
-            true -> step(buf, digits, rem - 1),
-            false -> {}
-        }
-    }
-
-    machine step(
-        buf: @mutable OutBuf,
-        digits: @[u8],
-        idx: u64
-    )
-        requires idx < digits.length
-        terminates? {
-        out_byte(buf, digits[idx]);
-        emit(buf, digits, idx)
-    }
+    };
 }
 
 // Format microsecond sum as milliseconds with 1 decimal digit (round half to even).
@@ -225,7 +170,8 @@ public machine out_us_as_ms1(
     us: u64
 )
     reaches none
-    terminates? {
+    terminates?
+{
     let tenths_raw: u64 = us / 100;
     let rem: u64 = us % 100;
     let round_up: bool8 = rem > 50 || (rem == 50 && (tenths_raw % 2) == 1);
@@ -241,7 +187,8 @@ public machine out_us_as_ms1(
 public machine flush_stdout(
     buf: @mutable OutBuf
 )
-    reaches |proc_auth|::StandardOutput {
+    reaches |proc_auth|::StandardOutput
+{
     let n: u64 = clamp_u64(buf.len, OUT_CAP);
     transition n > 0 {
         true -> do_flush(buf, n),
@@ -253,7 +200,8 @@ public machine flush_stdout(
         n: u64
     )
         requires n <= OUT_CAP
-        reaches |proc_auth|::StandardOutput {
+        reaches |proc_auth|::StandardOutput
+    {
         |console|::Console::write(@buf.bytes[0..n]);
         buf.len = 0;
     }
@@ -262,7 +210,8 @@ public machine flush_stdout(
 public machine flush_stdout_if_high(
     buf: @mutable OutBuf
 )
-    reaches |proc_auth|::StandardOutput {
+    reaches |proc_auth|::StandardOutput
+{
     transition buf.len >= 49152 {
         true -> flush_stdout(buf),
         false -> {}
@@ -275,7 +224,8 @@ public machine write_all_file(
 ) -> bool8
     blocks?
     reaches |fs_auth|::FilesystemContentWrite
-    terminates? {
+    terminates?
+{
     blocks? walk(file, data, 0)
 
     machine walk(
@@ -286,7 +236,8 @@ public machine write_all_file(
         requires off <= data.length
         blocks?
         reaches |fs_auth|::FilesystemContentWrite
-        terminates? {
+        terminates?
+    {
         transition off < data.length {
             true -> blocks? step(file, data, off),
             false -> true
@@ -301,8 +252,9 @@ public machine write_all_file(
         requires off < data.length
         blocks?
         reaches |fs_auth|::FilesystemContentWrite
-        terminates? {
-        let res: |fs|::IoResult = blocks? |fs|::Filesystem::write($file, @data [off..data.length]);
+        terminates?
+    {
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::write($file, @data[off..data.length]);
         transition res {
             |fs|::IoResult::Ok { count } -> blocks? advance(file, data, off, count),
             |fs|::IoResult::Error { .. } -> false
@@ -318,7 +270,8 @@ public machine write_all_file(
         requires off < data.length
         blocks?
         reaches |fs_auth|::FilesystemContentWrite
-        terminates? {
+        terminates?
+    {
         let rem: u64 = data.length - off;
         transition wrote > 0 && wrote <= rem {
             true -> blocks? walk(file, data, off + wrote),
@@ -333,7 +286,8 @@ public machine flush_file(
 ) -> bool8
     blocks?
     reaches |fs_auth|::FilesystemContentWrite
-    terminates? {
+    terminates?
+{
     let n: u64 = clamp_u64(buf.len, OUT_CAP);
     transition n > 0 {
         true -> blocks? do_write(file, buf, n),
@@ -348,7 +302,8 @@ public machine flush_file(
         requires n <= OUT_CAP
         blocks?
         reaches |fs_auth|::FilesystemContentWrite
-        terminates? {
+        terminates?
+    {
         let ok: bool8 = blocks? write_all_file(file, @buf.bytes[0..n]);
         buf.len = 0;
         ok
@@ -358,7 +313,8 @@ public machine flush_file(
 public machine path_reset(
     p: @mutable PathBuf
 )
-    reaches none {
+    reaches none
+{
     p.len = 0;
     p.overflow = false;
 }
@@ -367,7 +323,8 @@ public machine path_push_byte(
     p: @mutable PathBuf,
     b: u8
 )
-    reaches none {
+    reaches none
+{
     let cur: u64 = p.len;
     transition cur < PATH_CAP {
         true -> store(p, cur, b),
@@ -379,7 +336,8 @@ public machine path_push_byte(
         cur: u64,
         b: u8
     )
-        requires cur < PATH_CAP {
+        requires cur < PATH_CAP
+    {
         p.bytes[cur] = b;
         p.len = cur + 1;
     }
@@ -396,54 +354,22 @@ public machine path_push_slice(
     src: @[u8]
 )
     reaches none
-    terminates? {
-    let cur: u64 = p.len;
-    let n: u64 = src.length;
-    transition cur <= PATH_CAP && n <= PATH_CAP - cur {
-        true -> loop (p, src, cur, 0, n),
-        false -> mark(p)
-    }
-
-    machine loop(
-        p: @mutable PathBuf,
-        src: @[u8],
-        dst: u64,
-        i: u64,
-        n: u64
-    )
-        requires dst <= PATH_CAP && i <= n && n <= src.length && n <= PATH_CAP - dst
-        terminates? {
-        transition i < n {
-            true -> step(p, src, dst, i, n),
-            false -> done(p, dst + n)
+    terminates?
+{
+    let current_length: u64 = p.len;
+    let byte_count: u64 = src.length;
+    let copied: bool8 = match current_length <= PATH_CAP && byte_count <= PATH_CAP - current_length {
+        true -> |slice_ops|::copy_bytes_range(src, @mutable p.bytes[..], 0u64, current_length, byte_count),
+        false -> false
+    };
+    match copied {
+        true -> {
+            p.len = current_length + byte_count;
+        },
+        false -> {
+            p.overflow = true;
         }
-    }
-
-    machine step(
-        p: @mutable PathBuf,
-        src: @[u8],
-        dst: u64,
-        i: u64,
-        n: u64
-    )
-        requires dst <= PATH_CAP && i < n && n <= src.length && n <= PATH_CAP - dst
-        terminates? {
-        p.bytes[dst + i] = src[i];
-        loop (p, src, dst, i + 1, n)
-    }
-
-    machine done(
-        p: @mutable PathBuf,
-        nl: u64
-    ) {
-        p.len = nl;
-    }
-
-    machine mark(
-        p: @mutable PathBuf
-    ) {
-        p.overflow = true;
-    }
+    };
 }
 
 public machine path_push_u64(
@@ -451,51 +377,19 @@ public machine path_push_u64(
     v: u64
 )
     reaches none
-    terminates? {
-    mutable digits: [u8; 20];
-    let n: u64 = fill(@mutable digits, v, 0);
-    emit(p, @digits[..], n)
-
-    machine fill(
-        digits: @mutable [u8; 20],
-        rem: u64,
-        idx: u64
-    ) -> u64
-        requires idx < 20
-        ensures result >= 1 && result <= 20
-        terminates? {
-        digits[idx] = ((rem % 10) + 48) as u8;
-        let q: u64 = rem / 10;
-        let nxt: u64 = idx + 1;
-        transition q > 0 && nxt < 20 {
-            true -> fill(digits, q, nxt),
-            false -> nxt
+    terminates?
+{
+    mutable formatted: [u8; 20];
+    let outcome: |strings_integer|::FormatResult = |strings_integer|::format_u64(v, @mutable formatted[..]);
+    match outcome {
+        |strings_integer|::FormatResult::Ok { length } -> {
+            let safe_length: u64 = clamp_u64(length, 20u64);
+            path_push_slice(p, @formatted[0u64..safe_length]);
+        },
+        |strings_integer|::FormatResult::BufferTooSmall -> {
+            p.overflow = true;
         }
-    }
-
-    machine emit(
-        p: @mutable PathBuf,
-        digits: @[u8],
-        rem: u64
-    )
-        requires rem <= digits.length
-        terminates? {
-        transition rem > 0 {
-            true -> step(p, digits, rem - 1),
-            false -> {}
-        }
-    }
-
-    machine step(
-        p: @mutable PathBuf,
-        digits: @[u8],
-        idx: u64
-    )
-        requires idx < digits.length
-        terminates? {
-        path_push_byte(p, digits[idx]);
-        emit(p, digits, idx)
-    }
+    };
 }
 
 public machine path_join_sep(
@@ -503,7 +397,8 @@ public machine path_join_sep(
     dir: @[u8]
 )
     reaches none
-    terminates? {
+    terminates?
+{
     path_reset(p);
     path_push_slice(p, dir);
     let n: u64 = dir.length;
@@ -517,7 +412,8 @@ public machine path_join_sep(
         dir: @[u8],
         last: u64
     )
-        requires last < dir.length {
+        requires last < dir.length
+    {
         let b: u8 = dir[last];
         transition b == 47 || b == 92 {
             true -> {},
@@ -531,37 +427,9 @@ public machine slice_eq(
     b: @[u8]
 ) -> bool8
     reaches none
-    terminates? {
-    transition a.length == b.length {
-        true -> loop (a, b, 0),
-        false -> false
-    }
-
-    machine loop(
-        a: @[u8],
-        b: @[u8],
-        i: u64
-    ) -> bool8
-        requires a.length == b.length && i <= a.length
-        terminates? {
-        transition i < a.length {
-            true -> check(a, b, i),
-            false -> true
-        }
-    }
-
-    machine check(
-        a: @[u8],
-        b: @[u8],
-        i: u64
-    ) -> bool8
-        requires a.length == b.length && i < a.length
-        terminates? {
-        transition a[i] == b[i] {
-            true -> loop (a, b, i + 1),
-            false -> false
-        }
-    }
+    terminates?
+{
+    |slice_ops|::bytes_equal(a, b)
 }
 
 public machine slice_range_eq(
@@ -572,39 +440,9 @@ public machine slice_range_eq(
 ) -> bool8
     requires start <= end_pos && end_pos <= hay.length
     reaches none
-    terminates? {
-    transition end_pos - start == lit.length {
-        true -> loop (hay, start, lit, 0),
-        false -> false
-    }
-
-    machine loop(
-        hay: @[u8],
-        start: u64,
-        lit: @[u8],
-        i: u64
-    ) -> bool8
-        requires i <= lit.length && start <= hay.length && lit.length <= hay.length - start
-        terminates? {
-        transition i < lit.length {
-            true -> check(hay, start, lit, i),
-            false -> true
-        }
-    }
-
-    machine check(
-        hay: @[u8],
-        start: u64,
-        lit: @[u8],
-        i: u64
-    ) -> bool8
-        requires i < lit.length && start <= hay.length && lit.length <= hay.length - start
-        terminates? {
-        transition hay[start + i] == lit[i] {
-            true -> loop (hay, start, lit, i + 1),
-            false -> false
-        }
-    }
+    terminates?
+{
+    |slice_ops|::bytes_equal(@hay[start..end_pos], lit)
 }
 
 public machine starts_with_at(
@@ -614,39 +452,9 @@ public machine starts_with_at(
 ) -> bool8
     requires pos <= hay.length
     reaches none
-    terminates? {
-    transition needle.length <= hay.length - pos {
-        true -> loop (hay, pos, needle, 0),
-        false -> false
-    }
-
-    machine loop(
-        hay: @[u8],
-        pos: u64,
-        needle: @[u8],
-        i: u64
-    ) -> bool8
-        requires pos <= hay.length && needle.length <= hay.length - pos && i <= needle.length
-        terminates? {
-        transition i < needle.length {
-            true -> check(hay, pos, needle, i),
-            false -> true
-        }
-    }
-
-    machine check(
-        hay: @[u8],
-        pos: u64,
-        needle: @[u8],
-        i: u64
-    ) -> bool8
-        requires pos <= hay.length && needle.length <= hay.length - pos && i < needle.length
-        terminates? {
-        transition hay[pos + i] == needle[i] {
-            true -> loop (hay, pos, needle, i + 1),
-            false -> false
-        }
-    }
+    terminates?
+{
+    |slice_ops|::bytes_starts_with(@hay[pos..hay.length], needle)
 }
 
 public machine consume_lit(
@@ -657,25 +465,12 @@ public machine consume_lit(
     requires pos <= hay.length
     ensures result.next >= pos && result.next <= hay.length
     reaches none
-    terminates? {
-    transition needle.length <= hay.length - pos {
-        true -> check_match(hay, pos, needle),
+    terminates?
+{
+    let matched: bool8 = |slice_ops|::bytes_starts_with(@hay[pos..hay.length], needle);
+    transition matched && needle.length <= hay.length - pos {
+        true -> LitRes { ok: true, next: pos + needle.length },
         false -> LitRes { ok: false, next: pos }
-    }
-
-    machine check_match(
-        hay: @[u8],
-        pos: u64,
-        needle: @[u8]
-    ) -> LitRes
-        requires pos <= hay.length && needle.length <= hay.length - pos
-        ensures result.next >= pos && result.next <= hay.length
-        terminates? {
-        let cond: bool8 = starts_with_at(hay, pos, needle);
-        transition cond {
-            true -> LitRes { ok: true, next: pos + needle.length },
-            false -> LitRes { ok: false, next: pos }
-        }
     }
 }
 
@@ -687,54 +482,25 @@ public machine find_from(
     requires start <= hay.length
     ensures result.pos <= hay.length
     reaches none
-    terminates? {
+    terminates?
+{
     transition needle.length == 0 {
         true -> FindRes { found: true, pos: start },
-        false -> check_fit(hay, start, needle)
+        false -> search_non_empty(hay, start, needle)
     }
 
-    machine check_fit(
-        hay: @[u8],
-        start: u64,
-        needle: @[u8]
+    machine search_non_empty(
+        haystack: @[u8],
+        start_offset: u64,
+        target: @[u8]
     ) -> FindRes
-        requires start <= hay.length && needle.length > 0
-        ensures result.pos <= hay.length
-        terminates? {
-        transition needle.length <= hay.length - start {
-            true -> walk(hay, start, hay.length - needle.length, needle),
-            false -> FindRes { found: false, pos: hay.length }
-        }
-    }
-
-    machine walk(
-        hay: @[u8],
-        pos: u64,
-        lim: u64,
-        needle: @[u8]
-    ) -> FindRes
-        requires pos <= lim && needle.length <= hay.length && lim == hay.length - needle.length
-        ensures result.pos <= hay.length
-        terminates? {
-        let cond: bool8 = starts_with_at(hay, pos, needle);
-        transition cond {
-            true -> FindRes { found: true, pos: pos },
-            false -> next_step(hay, pos, lim, needle)
-        }
-    }
-
-    machine next_step(
-        hay: @[u8],
-        pos: u64,
-        lim: u64,
-        needle: @[u8]
-    ) -> FindRes
-        requires pos <= lim && needle.length <= hay.length && lim == hay.length - needle.length
-        ensures result.pos <= hay.length
-        terminates? {
-        transition pos < lim {
-            true -> walk(hay, pos + 1, lim, needle),
-            false -> FindRes { found: false, pos: hay.length }
+        requires start_offset <= haystack.length && target.length > 0
+        ensures result.pos <= haystack.length
+    {
+        let matched_offset: u64 = |strings_search|::find_bytes(haystack, target, start_offset);
+        transition matched_offset < haystack.length {
+            true -> FindRes { found: true, pos: matched_offset },
+            false -> FindRes { found: false, pos: haystack.length }
         }
     }
 }
@@ -745,7 +511,8 @@ public machine strip_lab_prefix(
     dst: @mutable LineBuf
 )
     reaches none
-    terminates? {
+    terminates?
+{
     dst.len = 0;
     dst.overflow = false;
     walk(src, 0, dst)
@@ -756,7 +523,8 @@ public machine strip_lab_prefix(
         dst: @mutable LineBuf
     )
         requires i <= src.length
-        terminates? {
+        terminates?
+    {
         transition i < src.length {
             true -> step(src, i, dst),
             false -> {}
@@ -769,7 +537,8 @@ public machine strip_lab_prefix(
         dst: @mutable LineBuf
     )
         requires i < src.length
-        terminates? {
+        terminates?
+    {
         let cond: bool8 = starts_with_at(src, i, "Cathedral Rust lab: ");
         transition cond {
             true -> skip_lit(src, i, dst),
@@ -783,7 +552,8 @@ public machine strip_lab_prefix(
         dst: @mutable LineBuf
     )
         requires i < src.length
-        terminates? {
+        terminates?
+    {
         transition src.length - i >= 20 {
             true -> walk(src, i + 20, dst),
             false -> walk(src, src.length, dst)
@@ -796,7 +566,8 @@ public machine strip_lab_prefix(
         dst: @mutable LineBuf
     )
         requires i < src.length
-        terminates? {
+        terminates?
+    {
         push_line_byte(dst, src[i]);
         walk(src, i + 1, dst)
     }
@@ -806,7 +577,8 @@ public machine push_line_byte(
     dst: @mutable LineBuf,
     b: u8
 )
-    reaches none {
+    reaches none
+{
     let cur: u64 = dst.len;
     transition cur < LINE_CAP {
         true -> store(dst, cur, b),
@@ -818,7 +590,8 @@ public machine push_line_byte(
         cur: u64,
         b: u8
     )
-        requires cur < LINE_CAP {
+        requires cur < LINE_CAP
+    {
         dst.bytes[cur] = b;
         dst.len = cur + 1;
     }
@@ -833,14 +606,16 @@ public machine push_line_byte(
 public machine is_digit(
     b: u8
 ) -> bool8
-    reaches none {
-    b >= 48 && b <= 57
+    reaches none
+{
+    |strings_ascii|::is_ascii_digit(b)
 }
 
 public machine is_ws(
     b: u8
 ) -> bool8
-    reaches none {
+    reaches none
+{
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
@@ -852,68 +627,41 @@ public machine parse_u64_at(
     requires pos <= s.length
     ensures result.next <= s.length
     reaches none
-    terminates? {
-    transition pos < s.length {
-        true -> check_first(s, pos),
-        false -> U64Res { ok: false, val: 0, next: pos }
+    terminates?
+{
+    let digit_end: u64 = scan_digits(s, pos);
+    let parsed: |strings_integer|::ParseUnsignedResult = |strings_integer|::parse_u64(@s[pos..digit_end]);
+    transition parsed {
+        |strings_integer|::ParseUnsignedResult::Ok { value } -> U64Res { ok: true, val: value, next: digit_end },
+        _ -> U64Res { ok: false, val: 0, next: pos }
     }
 
-    machine check_first(
-        s: @[u8],
-        pos: u64
-    ) -> U64Res
-        requires pos < s.length
-        ensures result.next <= s.length
-        terminates? {
-        let b: u8 = s[pos];
-        transition b >= 48 && b <= 57 {
-            true -> loop (s, pos + 1, (b - 48) as u64),
-            false -> U64Res { ok: false, val: 0, next: pos }
+    machine scan_digits(
+        input_bytes: @[u8],
+        byte_index: u64
+    ) -> u64
+        requires byte_index <= input_bytes.length
+        ensures result >= byte_index && result <= input_bytes.length
+        terminates by input_bytes.length - byte_index
+    {
+        transition byte_index < input_bytes.length {
+            true -> check_digit(input_bytes, byte_index),
+            false -> byte_index
         }
     }
 
-    machine loop(
-        s: @[u8],
-        pos: u64,
-        acc: u64
-    ) -> U64Res
-        requires pos <= s.length
-        ensures result.next <= s.length
-        terminates? {
-        transition pos < s.length {
-            true -> step(s, pos, acc),
-            false -> U64Res { ok: true, val: acc, next: pos }
-        }
-    }
-
-    machine step(
-        s: @[u8],
-        pos: u64,
-        acc: u64
-    ) -> U64Res
-        requires pos < s.length
-        ensures result.next <= s.length
-        terminates? {
-        let b: u8 = s[pos];
-        transition b >= 48 && b <= 57 {
-            true -> accum(s, pos, acc, (b - 48) as u64),
-            false -> U64Res { ok: true, val: acc, next: pos }
-        }
-    }
-
-    machine accum(
-        s: @[u8],
-        pos: u64,
-        acc: u64,
-        d: u64
-    ) -> U64Res
-        requires pos < s.length && d <= 9
-        ensures result.next <= s.length
-        terminates? {
-        let cond: bool8 = acc <= 1844674407370955160 || (acc == 1844674407370955161 && d <= 5);
-        transition cond {
-            true -> loop (s, pos + 1, acc * 10 + d),
-            false -> U64Res { ok: false, val: 0, next: pos }
+    machine check_digit(
+        input_bytes: @[u8],
+        byte_index: u64
+    ) -> u64
+        requires byte_index < input_bytes.length
+        ensures result >= byte_index && result <= input_bytes.length
+        terminates by input_bytes.length - byte_index
+    {
+        let is_digit_byte: bool8 = |strings_ascii|::is_ascii_digit(input_bytes[byte_index]);
+        transition is_digit_byte {
+            true -> scan_digits(input_bytes, byte_index + 1),
+            false -> byte_index
         }
     }
 }
@@ -922,11 +670,12 @@ public machine parse_u64_exact(
     s: @[u8]
 ) -> U64Res
     reaches none
-    terminates? {
-    let r: U64Res = parse_u64_at(s, 0);
-    transition r.ok && r.next == s.length {
-        true -> r,
-        false -> U64Res { ok: false, val: 0, next: r.next }
+    terminates?
+{
+    let parsed: |strings_integer|::ParseUnsignedResult = |strings_integer|::parse_u64(s);
+    transition parsed {
+        |strings_integer|::ParseUnsignedResult::Ok { value } -> U64Res { ok: true, val: value, next: s.length },
+        _ -> U64Res { ok: false, val: 0, next: 0 }
     }
 }
 
@@ -935,37 +684,21 @@ public machine basename_start(
 ) -> u64
     ensures result <= p.length
     reaches none
-    terminates? {
-    walk(p, 0, 0)
-
-    machine walk(
-        p: @[u8],
-        i: u64,
-        start: u64
-    ) -> u64
-        requires i <= p.length && start <= p.length
-        ensures result <= p.length
-        terminates? {
-        transition i < p.length {
-            true -> step(p, i, start),
-            false -> start
-        }
-    }
-
-    machine step(
-        p: @[u8],
-        i: u64,
-        start: u64
-    ) -> u64
-        requires i < p.length && start <= p.length
-        ensures result <= p.length
-        terminates? {
-        let b: u8 = p[i];
-        let next_start: u64 = match b == 47 || b == 92 {
-            true -> (i + 1),
-            false -> start
-        };
-        walk(p, i + 1, next_start)
+    terminates?
+{
+    let last_slash: u64 = |slice_ops|::find_last_byte(p, 47u8);
+    let last_backslash: u64 = |slice_ops|::find_last_byte(p, 92u8);
+    let slash_start: u64 = match last_slash < p.length {
+        true -> last_slash + 1u64,
+        false -> 0u64
+    };
+    let backslash_start: u64 = match last_backslash < p.length {
+        true -> last_backslash + 1u64,
+        false -> 0u64
+    };
+    transition slash_start >= backslash_start {
+        true -> slash_start,
+        false -> backslash_start
     }
 }
 
@@ -975,7 +708,8 @@ public machine read_json_file(
 ) -> bool8
     blocks?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-    terminates? {
+    terminates?
+{
     out.len = 0;
     out.overflow = false;
     let cond: bool8 = path.length > 0 && |byte_obs|::no_nul(path);
@@ -991,7 +725,8 @@ public machine read_json_file(
         requires |byte_obs|::no_nul(p)
         blocks?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
-        terminates? {
+        terminates?
+    {
         let open_res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
         transition open_res {
             |fs|::OpenResult::Ok { file } -> blocks? read_open(file, out),
@@ -1005,7 +740,8 @@ public machine read_json_file(
     ) -> bool8
         blocks?
         reaches |fs_auth|::FilesystemContentRead
-        terminates? {
+        terminates?
+    {
         let ok: bool8 = blocks? loop (@file, out);
         _ = blocks? |fs|::Filesystem::close(file);
         ok
@@ -1017,7 +753,8 @@ public machine read_json_file(
     ) -> bool8
         blocks?
         reaches |fs_auth|::FilesystemContentRead
-        terminates? {
+        terminates?
+    {
         let cur: u64 = clamp_u64(out.len, JSON_CAP);
         transition cur < JSON_CAP {
             true -> blocks? read_more(file, out, cur),
@@ -1033,7 +770,8 @@ public machine read_json_file(
         requires cur < JSON_CAP
         blocks?
         reaches |fs_auth|::FilesystemContentRead
-        terminates? {
+        terminates?
+    {
         let rem: u64 = JSON_CAP - cur;
         let res: |fs|::IoResult = blocks? |fs|::Filesystem::read($file, @mutable out.bytes[cur..JSON_CAP], rem);
         transition res {
@@ -1051,7 +789,8 @@ public machine read_json_file(
         requires cur < JSON_CAP
         blocks?
         reaches |fs_auth|::FilesystemContentRead
-        terminates? {
+        terminates?
+    {
         transition got == 0 {
             true -> true,
             false -> blocks? store_and_continue(file, out, cur, got)
@@ -1067,7 +806,8 @@ public machine read_json_file(
         requires cur < JSON_CAP && got > 0
         blocks?
         reaches |fs_auth|::FilesystemContentRead
-        terminates? {
+        terminates?
+    {
         transition got <= JSON_CAP - cur {
             true -> blocks? keep_going(file, out, cur + got),
             false -> false
@@ -1082,7 +822,8 @@ public machine read_json_file(
         requires next_len <= JSON_CAP
         blocks?
         reaches |fs_auth|::FilesystemContentRead
-        terminates? {
+        terminates?
+    {
         out.len = next_len;
         blocks? loop (file, out)
     }
@@ -1093,7 +834,8 @@ public machine read_json_file(
     ) -> bool8
         blocks?
         reaches |fs_auth|::FilesystemContentRead
-        terminates? {
+        terminates?
+    {
         mutable probe: [u8; 1];
         let res: |fs|::IoResult = blocks? |fs|::Filesystem::read($file, @mutable probe[0..1], 1);
         transition res {
@@ -1124,7 +866,8 @@ public machine file_exists(
     path: @[u8]
 ) -> bool8
     blocks?
-    reaches |fs_auth|::FilesystemMetadataQuery {
+    reaches |fs_auth|::FilesystemMetadataQuery
+{
     let cond: bool8 = path.length > 0 && |byte_obs|::no_nul(path);
     transition cond {
         true -> blocks? check_it(path),
@@ -1136,7 +879,8 @@ public machine file_exists(
     ) -> bool8
         requires |byte_obs|::no_nul(p)
         blocks?
-        reaches |fs_auth|::FilesystemMetadataQuery {
+        reaches |fs_auth|::FilesystemMetadataQuery
+    {
         let res: |fs|::ExistsResult = blocks? |fs|::Filesystem::try_exists(p as + |paths|::Path);
         transition res {
             |fs|::ExistsResult::Yes -> true,
