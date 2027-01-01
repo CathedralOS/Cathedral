@@ -1,0 +1,111 @@
+// The boot harness encodes run flags and soak arguments as fixed-length
+// lists of decimal fields. A misspelled switch must never disable a check.
+use qmp.omg;
+
+public data RunFlags [copy] {
+    ok: bool8;
+    reboot: bool8;
+    expected_abs: bool8;
+    fill_users: bool8;
+    margin: u64;
+    bar: u64;
+    pointer_stress: bool8;
+    check_frames: bool8;
+    healthy_fc: bool8;
+}
+
+public data Soak {
+    ok: bool8;
+    cycles: u64;
+    depth: u64;
+    pressure: bool8;
+}
+
+machine parse_fields(
+    csv: @[u8],
+    count: u64,
+    fields: @mutable [u64; 8]
+) -> bool8
+    reaches none
+{
+    scan(csv, fields, 0, 0, count)
+
+    machine scan(
+        csv: @[u8],
+        fields: @mutable [u64; 8],
+        start: u64,
+        index: u64,
+        remaining: u64
+    ) -> bool8
+        terminates by remaining
+    {
+        let end: u64 = |qmp|::find_byte(csv, start, 44);
+        let result: bool8 = match {
+            index >= 8 || start >= csv.length || remaining == 0 -> false,
+            remaining == 1 -> {
+                let value: u64 = |qmp|::parse_u64(@csv[start..csv.length]);
+                fields[index] = value;
+                value != |qmp|::NOT_FOUND
+            },
+            end > start && end < csv.length -> {
+                let value: u64 = |qmp|::parse_u64(@csv[start..end]);
+                fields[index] = value;
+                match value != |qmp|::NOT_FOUND {
+                    true -> scan(csv, fields, end + 1, index + 1, remaining - 1),
+                    false -> false
+                }
+            },
+            _ -> false
+        };
+        result
+    }
+}
+
+public machine parse_run_flags(
+    csv: @[u8]
+) -> RunFlags
+    reaches none
+{
+    mutable fields: [u64; 8];
+    let valid: bool8 = parse_fields(csv, 8, @mutable fields) && fields[0] <= 1 && fields[1] <= 1 && fields[2] <= 1 && fields[3] <= 100 && fields[4] >= 64
+        && fields[4] <= 200 && fields[5] <= 1 && fields[6] <= 1 && fields[7] <= 1;
+    RunFlags {
+        ok: valid,
+        reboot: fields[0] == 1,
+        expected_abs: fields[1] == 1,
+        fill_users: fields[2] == 1,
+        margin: fields[3],
+        bar: fields[4],
+        pointer_stress: fields[5] == 1,
+        check_frames: fields[6] == 1,
+        healthy_fc: fields[7] == 1
+    }
+}
+
+public machine parse_soak(
+    csv: @[u8]
+) -> Soak
+    reaches none
+{
+    mutable fields: [u64; 8];
+    let valid: bool8 = parse_fields(csv, 3, @mutable fields) && fields[0] >= 1 && fields[0] <= 100 && fields[1] >= 1 && fields[1] <= 4 && fields[2] <= 1;
+    Soak {
+        ok: valid,
+        cycles: fields[0],
+        depth: fields[1],
+        pressure: fields[2] == 1
+    }
+}
+
+public machine self_test(
+) -> bool8
+    reaches none
+{
+    let flags: RunFlags = parse_run_flags("1,0,1,24,96,0,1,0");
+    let soak: Soak = parse_soak("100,4,1");
+    flags.ok && flags.reboot && !flags.expected_abs && flags.fill_users && flags.margin == 24 && flags.bar == 96 && !flags.pointer_stress && flags.check_frames
+        && !flags.healthy_fc && parse_run_flags("0,1,0,100,64,1,1,1").ok && !parse_run_flags("1,0,1,24,96,0,2,0").ok && !parse_run_flags("1,0,1,24,96,0,1,0,0").ok
+        && !parse_run_flags("1,0,1,24,96,0,1,").ok && !parse_run_flags("1,,1,24,96,0,1,0").ok && !parse_run_flags("1,0,1,101,96,0,1,0").ok && !parse_run_flags("1,0,1,24,201,0,1,0").ok
+        && soak.ok && soak.cycles == 100 && soak.depth == 4 && soak.pressure && !parse_soak("0,2,1").ok && !parse_soak("1,5,1").ok && !parse_soak("1,2,yes").ok
+        && !parse_soak("1,2,0,1").ok
+}

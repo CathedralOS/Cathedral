@@ -6,6 +6,15 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Desktop test runner
+
+The runner [validates run flags and soak parameters](tools/boot/desktop/runner/scenario.omg)
+before using them. Its native self-test passed valid inputs, missing and
+extra fields, malformed switches and out-of-range values. The nine desktop
+workloads now dispatch through one match. The update workload passed both
+QEMU boots including refusal of the failed candidate. The retention workload
+verified both roots, content, guards and 24 live records at revision 25.
+
 ### Windows UI and storage watch checks
 
 The [Windows adapter and gallery](wiki/tools/hosted/ui.md#windows-adapter-and-gallery)

@@ -8,6 +8,7 @@
 
 use desktop_common.omg as dc;
 use png.omg;
+use scenario.omg;
 use ppm.omg;
 use qmp.omg;
 use session.omg as ses;
@@ -45,18 +46,6 @@ data ChildArgSlab {
     starts: [u64; 48];
     ends: [u64; 48];
     count: u64;
-}
-
-data RunFlags [copy] {
-    ok: bool8;
-    reboot: bool8;
-    expected_abs: bool8;
-    fill_users: bool8;
-    margin: u64;
-    bar: u64;
-    pointer_stress: bool8;
-    check_frames: bool8;
-    healthy_fc: bool8;
 }
 
 // --- Argument reading & slab helpers ---
@@ -331,84 +320,6 @@ machine spawn_child<'p>(
     blocks? |cp|::ConsoleProcessService::spawn(exe, @arr[0..n], cwd, @empty_env[0..0], stdio)
 }
 
-machine parse_run_flags(
-    csv: @[u8]
-) -> RunFlags
-    reaches none
-{
-    let bad: RunFlags = RunFlags {
-        ok: false,
-        reboot: false,
-        expected_abs: true,
-        fill_users: false,
-        margin: 8,
-        bar: 80,
-        pointer_stress: false,
-        check_frames: false,
-        healthy_fc: false
-    };
-    let c0: u64 = |qmp|::find_byte(csv, 0, 44);
-    let outcome: RunFlags = match c0 != |qmp|::NOT_FOUND && c0 + 1 < csv.length {
-        true -> {
-            let c1: u64 = |qmp|::find_byte(csv, c0 + 1, 44);
-            match c1 != |qmp|::NOT_FOUND && c1 + 1 < csv.length {
-                true -> {
-                    let c2: u64 = |qmp|::find_byte(csv, c1 + 1, 44);
-                    match c2 != |qmp|::NOT_FOUND && c2 + 1 < csv.length {
-                        true -> {
-                            let c3: u64 = |qmp|::find_byte(csv, c2 + 1, 44);
-                            match c3 != |qmp|::NOT_FOUND && c3 + 1 < csv.length {
-                                true -> {
-                                    let c4: u64 = |qmp|::find_byte(csv, c3 + 1, 44);
-                                    match c4 != |qmp|::NOT_FOUND && c4 + 1 < csv.length {
-                                        true -> {
-                                            let c5: u64 = |qmp|::find_byte(csv, c4 + 1, 44);
-                                            match c5 != |qmp|::NOT_FOUND && c5 + 1 < csv.length {
-                                                true -> {
-                                                    let c6: u64 = |qmp|::find_byte(csv, c5 + 1, 44);
-                                                    match c6 != |qmp|::NOT_FOUND && c6 + 1 < csv.length {
-                                                        true -> {
-                                                            let m: u64 = |qmp|::parse_u64(@csv[(c2 + 1)..c3]);
-                                                            let b: u64 = |qmp|::parse_u64(@csv[(c3 + 1)..c4]);
-                                                            match m <= 100 && b >= 64 && b <= 200 {
-                                                                true ->
-                                                                    RunFlags {
-                                                                        ok: true,
-                                                                        reboot: |qmp|::bytes_eq(@csv[0..c0], "1"),
-                                                                        expected_abs: |qmp|::bytes_eq(@csv[(c0 + 1)..c1], "1"),
-                                                                        fill_users: |qmp|::bytes_eq(@csv[(c1 + 1)..c2], "1"),
-                                                                        margin: m,
-                                                                        bar: b,
-                                                                        pointer_stress: |qmp|::bytes_eq(@csv[(c4 + 1)..c5], "1"),
-                                                                        check_frames: |qmp|::bytes_eq(@csv[(c5 + 1)..c6], "1"),
-                                                                        healthy_fc: |qmp|::bytes_eq(@csv[(c6 + 1)..csv.length], "1")
-                                                                    },
-                                                                false -> bad
-                                                            }
-                                                        },
-                                                        false -> bad
-                                                    }
-                                                },
-                                                false -> bad
-                                            }
-                                        },
-                                        false -> bad
-                                    }
-                                },
-                                false -> bad
-                            }
-                        },
-                        false -> bad
-                    }
-                },
-                false -> bad
-            }
-        },
-        false -> bad
-    };
-    outcome
-}
-
 machine drain_stderr(
     err_pipe: |cp|::PipeReader,
     log_s: @[u8]
@@ -482,7 +393,7 @@ machine run_desktop(
                     let p2: u64 = |qmp|::find_byte(spec, p1 + 1, 124);
                     match p2 != |qmp|::NOT_FOUND && p2 < spec.length {
                         true -> {
-                            let flags: RunFlags = parse_run_flags(@spec[0..p1]);
+                            let flags: |scenario|::RunFlags = |scenario|::parse_run_flags(@spec[0..p1]);
                             mutable arg1_b: |qmp|::SmallBuf;
                             mutable ap_b: |qmp|::SmallBuf;
                             arg1_b.len = 0;
@@ -533,7 +444,7 @@ machine run_desktop(
         slab: @ArgSlab,
         timeout_ms: u64,
         font: @|ppm|::FontTable,
-        flags: RunFlags,
+        flags: |scenario|::RunFlags,
         arg1: @[u8],
         allowed_panic: @[u8]
     ) -> i32
@@ -637,7 +548,7 @@ machine run_desktop(
         font: @|ppm|::FontTable,
         timing_tool: @[u8],
         workload: @[u8],
-        flags: RunFlags,
+        flags: |scenario|::RunFlags,
         arg1: @[u8],
         allowed_panic: @[u8],
         serial_s: @[u8],
@@ -734,7 +645,7 @@ machine run_desktop(
         font: @|ppm|::FontTable,
         timing_tool: @[u8],
         workload: @[u8],
-        flags: RunFlags,
+        flags: |scenario|::RunFlags,
         arg1: @[u8],
         allowed_panic: @[u8],
         serial_s: @[u8],
@@ -801,168 +712,133 @@ machine run_desktop(
                                     flags.bar,
                                     sbuf
                                 );
-                                let ran: bool8 = match entered {
-                                    true ->
-                                        match {
-                                            |qmp|::bytes_eq(workload, "default") ->
-                                                blocks? |wc|::run_default(
-                                                    @flow,
-                                                    qb,
-                                                    font,
-                                                    @mutable st,
-                                                    serial_s,
-                                                    ppm_s,
-                                                    png_s,
-                                                    out_dir,
-                                                    timing_tool,
-                                                    lat_s,
-                                                    allowed_panic,
-                                                    flags.reboot,
-                                                    sbuf
-                                                ),
-                                            |qmp|::bytes_eq(workload, "files") ->
-                                                blocks? |wf|::run_files(
-                                                    @flow,
-                                                    qb,
-                                                    font,
-                                                    @mutable st,
-                                                    serial_s,
-                                                    ppm_s,
-                                                    png_s,
-                                                    out_dir,
-                                                    allowed_panic,
-                                                    flags.reboot,
-                                                    sbuf
-                                                ),
-                                            _ ->
-                                                match |qmp|::bytes_eq(workload, "service-imports") {
-                                                    true ->
-                                                        blocks? |wc|::run_service_imports(
-                                                            @flow,
-                                                            qb,
-                                                            font,
-                                                            @mutable st,
-                                                            serial_s,
-                                                            ppm_s,
-                                                            png_s,
-                                                            out_dir,
-                                                            allowed_panic,
-                                                            flags.reboot,
-                                                            arg1,
-                                                            sbuf
-                                                        ),
-                                                    false ->
-                                                        match |qmp|::bytes_eq(workload, "storage-capacity") {
-                                                            true ->
-                                                                blocks? |wc|::run_storage_capacity(
-                                                                    @flow,
-                                                                    qb,
-                                                                    font,
-                                                                    @mutable st,
-                                                                    serial_s,
-                                                                    ppm_s,
-                                                                    png_s,
-                                                                    out_dir,
-                                                                    allowed_panic,
-                                                                    sbuf
-                                                                ),
-                                                            false ->
-                                                                match |qmp|::bytes_eq(workload, "omega-ui") {
-                                                                    true ->
-                                                                        blocks? |wc|::run_omega_ui(
-                                                                            @flow,
-                                                                            qb,
-                                                                            font,
-                                                                            @mutable st,
-                                                                            serial_s,
-                                                                            ppm_s,
-                                                                            png_s,
-                                                                            out_dir,
-                                                                            allowed_panic,
-                                                                            flags.reboot,
-                                                                            sbuf
-                                                                        ),
-                                                                    false ->
-                                                                        match |qmp|::bytes_eq(workload, "split") {
-                                                                            true ->
-                                                                                blocks? |wn|::run_split(
-                                                                                    @flow,
-                                                                                    qb,
-                                                                                    font,
-                                                                                    @mutable st,
-                                                                                    serial_s,
-                                                                                    ppm_s,
-                                                                                    png_s,
-                                                                                    out_dir,
-                                                                                    allowed_panic,
-                                                                                    flags.reboot,
-                                                                                    |qmp|::bytes_eq(arg1, "deep"),
-                                                                                    sbuf
-                                                                                ),
-                                                                            false ->
-                                                                                match |qmp|::bytes_eq(workload, "nested-desktop") {
-                                                                                    true ->
-                                                                                        blocks? dispatch_nested(
-                                                                                            @flow,
-                                                                                            qb,
-                                                                                            font,
-                                                                                            @mutable st,
-                                                                                            serial_s,
-                                                                                            ppm_s,
-                                                                                            png_s,
-                                                                                            out_dir,
-                                                                                            allowed_panic,
-                                                                                            flags.reboot,
-                                                                                            arg1,
-                                                                                            sbuf
-                                                                                        ),
-                                                                                    false ->
-                                                                                        match |qmp|::bytes_eq(workload, "latency") {
-                                                                                            true ->
-                                                                                                blocks? dispatch_latency(
-                                                                                                    @flow,
-                                                                                                    qb,
-                                                                                                    font,
-                                                                                                    @mutable st,
-                                                                                                    serial_s,
-                                                                                                    ppm_s,
-                                                                                                    png_s,
-                                                                                                    out_dir,
-                                                                                                    timing_tool,
-                                                                                                    lat_s,
-                                                                                                    allowed_panic,
-                                                                                                    flags.reboot,
-                                                                                                    arg1,
-                                                                                                    sbuf
-                                                                                                ),
-                                                                                            false ->
-                                                                                                match |qmp|::bytes_eq(workload, "soak") {
-                                                                                                    true ->
-                                                                                                        blocks? dispatch_soak(
-                                                                                                            @flow,
-                                                                                                            qb,
-                                                                                                            font,
-                                                                                                            @mutable st,
-                                                                                                            serial_s,
-                                                                                                            ppm_s,
-                                                                                                            png_s,
-                                                                                                            out_dir,
-                                                                                                            timing_tool,
-                                                                                                            allowed_panic,
-                                                                                                            flags.reboot,
-                                                                                                            arg1,
-                                                                                                            sbuf
-                                                                                                        ),
-                                                                                                    false -> |ses|::fail_msg("desktop-runner: unknown workload")
-                                                                                                }
-                                                                                        }
-                                                                                }
-                                                                        }
-                                                                }
-                                                        }
-                                                }
-                                        },
-                                    false -> false
+                                let ran: bool8 = match {
+                                    !entered -> false,
+                                    |qmp|::bytes_eq(workload, "default") ->
+                                        blocks? |wc|::run_default(
+                                            @flow,
+                                            qb,
+                                            font,
+                                            @mutable st,
+                                            serial_s,
+                                            ppm_s,
+                                            png_s,
+                                            out_dir,
+                                            timing_tool,
+                                            lat_s,
+                                            allowed_panic,
+                                            flags.reboot,
+                                            sbuf
+                                        ),
+                                    |qmp|::bytes_eq(workload, "files") ->
+                                        blocks? |wf|::run_files(
+                                            @flow,
+                                            qb,
+                                            font,
+                                            @mutable st,
+                                            serial_s,
+                                            ppm_s,
+                                            png_s,
+                                            out_dir,
+                                            allowed_panic,
+                                            flags.reboot,
+                                            sbuf
+                                        ),
+                                    |qmp|::bytes_eq(workload, "service-imports") ->
+                                        blocks? |wc|::run_service_imports(
+                                            @flow,
+                                            qb,
+                                            font,
+                                            @mutable st,
+                                            serial_s,
+                                            ppm_s,
+                                            png_s,
+                                            out_dir,
+                                            allowed_panic,
+                                            flags.reboot,
+                                            arg1,
+                                            sbuf
+                                        ),
+                                    |qmp|::bytes_eq(workload, "storage-capacity") ->
+                                        blocks? |wc|::run_storage_capacity(@flow, qb, font, @mutable st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf),
+                                    |qmp|::bytes_eq(workload, "omega-ui") ->
+                                        blocks? |wc|::run_omega_ui(
+                                            @flow,
+                                            qb,
+                                            font,
+                                            @mutable st,
+                                            serial_s,
+                                            ppm_s,
+                                            png_s,
+                                            out_dir,
+                                            allowed_panic,
+                                            flags.reboot,
+                                            sbuf
+                                        ),
+                                    |qmp|::bytes_eq(workload, "split") ->
+                                        blocks? |wn|::run_split(
+                                            @flow,
+                                            qb,
+                                            font,
+                                            @mutable st,
+                                            serial_s,
+                                            ppm_s,
+                                            png_s,
+                                            out_dir,
+                                            allowed_panic,
+                                            flags.reboot,
+                                            |qmp|::bytes_eq(arg1, "deep"),
+                                            sbuf
+                                        ),
+                                    |qmp|::bytes_eq(workload, "nested-desktop") ->
+                                        blocks? dispatch_nested(
+                                            @flow,
+                                            qb,
+                                            font,
+                                            @mutable st,
+                                            serial_s,
+                                            ppm_s,
+                                            png_s,
+                                            out_dir,
+                                            allowed_panic,
+                                            flags.reboot,
+                                            arg1,
+                                            sbuf
+                                        ),
+                                    |qmp|::bytes_eq(workload, "latency") ->
+                                        blocks? dispatch_latency(
+                                            @flow,
+                                            qb,
+                                            font,
+                                            @mutable st,
+                                            serial_s,
+                                            ppm_s,
+                                            png_s,
+                                            out_dir,
+                                            timing_tool,
+                                            lat_s,
+                                            allowed_panic,
+                                            flags.reboot,
+                                            arg1,
+                                            sbuf
+                                        ),
+                                    |qmp|::bytes_eq(workload, "soak") ->
+                                        blocks? dispatch_soak(
+                                            @flow,
+                                            qb,
+                                            font,
+                                            @mutable st,
+                                            serial_s,
+                                            ppm_s,
+                                            png_s,
+                                            out_dir,
+                                            timing_tool,
+                                            allowed_panic,
+                                            flags.reboot,
+                                            arg1,
+                                            sbuf
+                                        ),
+                                    _ -> |ses|::fail_msg("desktop-runner: unknown workload")
                                 };
                                 let rc: i32 = match ran {
                                     true -> blocks? finish_session(flow, qb, proc, err_pipe, log_s),
@@ -1090,42 +966,27 @@ machine run_desktop(
         terminates?
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
     {
-        // arg1 = "<cycles>,<depth>,<coll_pressure>"
-        let c0: u64 = |qmp|::find_byte(arg1, 0, 44);
-        let outcome: bool8 = match c0 != |qmp|::NOT_FOUND && c0 + 1 < arg1.length {
-            true -> {
-                let c1: u64 = |qmp|::find_byte(arg1, c0 + 1, 44);
-                match c1 != |qmp|::NOT_FOUND && c1 + 1 < arg1.length {
-                    true -> {
-                        let cyc: u64 = |qmp|::parse_u64(@arg1[0..c0]);
-                        let dep: u64 = |qmp|::parse_u64(@arg1[(c0 + 1)..c1]);
-                        let pres: bool8 = |qmp|::bytes_eq(@arg1[(c1 + 1)..arg1.length], "1");
-                        match cyc >= 1 && cyc <= 100 && dep >= 1 && dep <= 4 {
-                            true ->
-                                blocks? |wn|::run_soak(
-                                    flow,
-                                    qb,
-                                    font,
-                                    st,
-                                    serial_s,
-                                    ppm_s,
-                                    png_s,
-                                    out_dir,
-                                    soak_tool,
-                                    allowed_panic,
-                                    reboot,
-                                    cyc,
-                                    dep,
-                                    pres,
-                                    sbuf
-                                ),
-                            false -> |ses|::fail_msg("desktop-runner: soak expects cycles(1..100),depth(1..4),pressure(0|1)")
-                        }
-                    },
-                    false -> |ses|::fail_msg("desktop-runner: soak expects cycles,depth,pressure")
-                }
-            },
-            false -> |ses|::fail_msg("desktop-runner: soak expects cycles,depth,pressure")
+        let plan: |scenario|::Soak = |scenario|::parse_soak(arg1);
+        let outcome: bool8 = match plan.ok && plan.depth >= 1 && plan.depth <= 4 && plan.cycles >= 1 && plan.cycles <= 100 {
+            true ->
+                blocks? |wn|::run_soak(
+                    flow,
+                    qb,
+                    font,
+                    st,
+                    serial_s,
+                    ppm_s,
+                    png_s,
+                    out_dir,
+                    soak_tool,
+                    allowed_panic,
+                    reboot,
+                    plan.cycles,
+                    plan.depth,
+                    plan.pressure,
+                    sbuf
+                ),
+            false -> |ses|::fail_msg("desktop-runner: soak expects cycles(1..100),depth(1..4),pressure(0|1)")
         };
         outcome
     }
@@ -1200,9 +1061,7 @@ public machine main()
             let cmd: @[u8] = arg_at(@slab, 1);
             match |qmp|::bytes_eq(cmd, "--self-test") {
                 true -> {
-                    let f_ok: RunFlags = parse_run_flags("1,0,1,24,96,0,1,0");
-                    let ok_f: bool8 = f_ok.ok && f_ok.reboot && !f_ok.expected_abs && f_ok.fill_users && f_ok.margin == 24 && f_ok.bar == 96 && f_ok.check_frames;
-                    match |qmp|::qmp_self_test() && |png|::png_self_test() && |ppm|::ppm_self_test() && ok_f {
+                    match |qmp|::qmp_self_test() && |png|::png_self_test() && |ppm|::ppm_self_test() && |scenario|::self_test() {
                         true -> {
                             |console|::Console::write_line("self-test ok");
                             0
