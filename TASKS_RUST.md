@@ -6,6 +6,35 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Storage and desktop checks after b17ad346
+
+The [Colors recovery probe](source/distribution/desktop/lab/colors-probe/native/link.json)
+now requests 16 stack pages. The fault at 0x8000005192 was a write to
+0x80002fbec8, 312 bytes below the old stack. The rebuilt ELF requests
+65,536 non-executable stack bytes. `database-recovery-test` passed the
+live replacement sequence, including both precommit and lost-reply
+recovery, surviving siblings and exact revisions. The serial log records
+three provider replacements in one boot. The volume CLI verified both
+guard regions against the pre-compaction image.
+
+The pinned Linux toolchain passed full QEMU smoke and OsEmu's 27/27
+transcript checks. Both Files boots passed after the input change, including
+reviewed Folio content, Scratch and nested Notes. Both guard checks passed.
+All 20 installed components passed the machine-range disassembly check
+after the target policy change. The five memory budget phases passed.
+
+The separate volume rerun passed flush, reopen with one corrupt header,
+refusal with two corrupt headers, three exact comparisons and the guard
+check. The two database boots verified revisions 1 and 2 independently.
+Batch passed all three guarded boots, Matrix storage passed scope,
+revocation and replacement checks, and Notes recovery verified private
+content, history and quota for two users across 592 records.
+
+A new capacity run reached the full-volume fixture and lost its storage
+provider during a save. The replacement restored the grants. The draft
+remained visible and the disk matched the snapshot byte for byte, but
+the reconciliation check failed. A separate rerun is queued.
+
 ### Deletion recovery and installed Omega UI
 
 The [deletion image](source/distribution/lab/deletion/native/link.json)
@@ -32,7 +61,7 @@ and the two optimizer exclusions still needed on 7596166. The formatter,
 957 package edges and both 120-entry ABI tables passed. A probe for AVX,
 AVX2, AVX512F and AVX512BW with only AVX disabled compiled to a constant
 zero. Disassembly of the rebuilt Boot Matrix showed no VEX instructions.
-This checks one generated image. The wider desktop rebuild is in progress.
+The subsequent installed desktop scan is recorded above.
 
 Before this policy change, `desktop-service-imports` and
 `desktop-service-imports-incompatible` each passed two QEMU boots and both
@@ -74,7 +103,7 @@ held pointer channel. The regression failed on Psi with the earlier
 single-event block. The native and Psi Files checks passed with the fix,
 including release tracking, a changed row identity, an immediate decision
 and a subsequent fresh open. The Files CXE built with a v2 receipt. The
-two earlier QEMU Files boots predate this change.
+subsequent QEMU verification is recorded above.
 
 ### Component receipts and image admission
 
