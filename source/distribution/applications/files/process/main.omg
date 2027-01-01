@@ -23,45 +23,45 @@ public ProgramProvider satisfies |entry|::Program {
         blocks?
         terminates?
     {
-        mutable io: |service|::Link;
-        let status: u64 = blocks? |startup|::open(gate, @mutable io.context);
+        mutable link: |service|::Link;
+        let status: u64 = blocks? |startup|::open(gate, @mutable link.context);
         let result: u64 = match status == 0 {
-            true -> blocks? run_app(gate, @mutable io),
+            true -> blocks? run_app(gate, @mutable link),
             false -> status
         };
-        match io.context.text.handle != 0 {
+        match link.context.text.handle != 0 {
             true -> {
-                _ = blocks? |staging|::release(gate, @mutable io.context.text);
+                _ = blocks? |staging|::release(gate, @mutable link.context.text);
             },
             false -> {}
         };
-        blocks? |services|::close(gate, @mutable io.context.services);
-        blocks? |server|::close(gate, @mutable io.context.owner);
+        blocks? |services|::close(gate, @mutable link.context.services);
+        blocks? |server|::close(gate, @mutable link.context.owner);
         result
     }
 }
 
 machine run_app(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link
+    link: @mutable |service|::Link
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    mutable b: |presentation|::Panel;
+    mutable panel: |presentation|::Panel;
     mutable canvas: |presentation|::Canvas;
-    let condition: bool8 = blocks? |service|::send(gate, io, @b.display, |op|::Command::AcquireInteraction);
+    let condition: bool8 = blocks? |service|::send(gate, link, @panel.display, |op|::Command::AcquireInteraction);
     transition condition {
-        true -> blocks? poll(gate, io, @mutable b, @mutable canvas, 0),
-        false -> (io.result.event.transport_status)
+        true -> blocks? poll(gate, link, @mutable panel, @mutable canvas, 0),
+        false -> (link.result.event.transport_status)
     }
 }
 
 machine poll(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link,
-    b: @mutable |presentation|::Panel,
+    link: @mutable |service|::Link,
+    panel: @mutable |presentation|::Panel,
     canvas: @mutable |presentation|::Canvas,
     batch: u64
 ) -> u64
@@ -69,13 +69,13 @@ machine poll(
     blocks?
     terminates?
 {
-    let ok: bool8 = blocks? |service|::send(gate, io, @b.display, |op|::Command::Poll);
-    let outcome: u64 = match io.result.event.reply {
+    let ok: bool8 = blocks? |service|::send(gate, link, @panel.display, |op|::Command::Poll);
+    let outcome: u64 = match link.result.event.reply {
         |op|::Reply::View { view } -> {
             match {
-                !ok -> (io.result.event.transport_status),
-                view.status != 0 || view.epoch == 0 || view.width == 0 || view.height == 0 -> blocks? wait(gate, io, b, canvas),
-                _ -> blocks? interact(gate, io, b, canvas, view, batch)
+                !ok -> (link.result.event.transport_status),
+                view.status != 0 || view.epoch == 0 || view.width == 0 || view.height == 0 -> blocks? wait(gate, link, panel, canvas),
+                _ -> blocks? interact(gate, link, panel, canvas, view, batch)
             }
         },
         _ -> (|kernel|::IO_ERROR)
@@ -85,8 +85,8 @@ machine poll(
 
 machine interact(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link,
-    b: @mutable |presentation|::Panel,
+    link: @mutable |service|::Link,
+    panel: @mutable |presentation|::Panel,
     canvas: @mutable |presentation|::Canvas,
     view: |op|::View,
     batch: u64
@@ -95,54 +95,54 @@ machine interact(
     blocks?
     terminates?
 {
-    match b.display.epoch != view.epoch {
+    match panel.display.epoch != view.epoch {
         true -> {
-            b.display.scene = false;
-            b.display.epoch = view.epoch;
-            |input|::reset_channels(@mutable b.browser);
-            b.browser.armed = false;
+            panel.display.scene = false;
+            panel.display.epoch = view.epoch;
+            |input|::reset_channels(@mutable panel.browser);
+            panel.browser.armed = false;
         },
         false -> {}
     };
-    canvas.fresh = canvas.fresh || !b.display.scene || b.display.width != view.width || b.display.height != view.height;
-    b.browser.dirty = b.browser.dirty || canvas.fresh;
-    b.display.width = view.width;
-    b.display.height = view.height;
-    b.display.frames = view.frames;
-    b.display.requested = view.requested;
-    b.display.more = view.more;
-    let changed: bool8 = batch == 0 && (blocks? |directory|::refresh(gate, io, @b.display, @mutable b.browser, false));
-    let request: u64 = |input|::event(@mutable b.browser, view.input, view.width, view.height, changed);
+    canvas.fresh = canvas.fresh || !panel.display.scene || panel.display.width != view.width || panel.display.height != view.height;
+    panel.browser.dirty = panel.browser.dirty || canvas.fresh;
+    panel.display.width = view.width;
+    panel.display.height = view.height;
+    panel.display.frames = view.frames;
+    panel.display.requested = view.requested;
+    panel.display.more = view.more;
+    let changed: bool8 = batch == 0 && (blocks? |directory|::refresh(gate, link, @panel.display, @mutable panel.browser, false));
+    let request: u64 = |input|::queued_event(@mutable panel.browser, view.input, view.width, view.height, changed, view.more);
     match {
         request == |model|::RELOAD -> {
-            _ = blocks? |directory|::refresh(gate, io, @b.display, @mutable b.browser, true);
+            _ = blocks? |directory|::refresh(gate, link, @panel.display, @mutable panel.browser, true);
         },
-        request != 0 -> blocks? |directory|::submit(gate, io, @b.display, @mutable b.browser, request),
+        request != 0 -> blocks? |directory|::submit(gate, link, @panel.display, @mutable panel.browser, request),
         _ -> {}
     };
     let outcome: u64 = match {
-        view.more && batch < 7 -> blocks? poll(gate, io, b, canvas, batch + 1),
-        blocks? |presentation|::frame(gate, io, b, canvas) -> blocks? wait(gate, io, b, canvas),
-        _ -> blocks? recheck(gate, io, b, canvas)
+        view.more && batch < 7 -> blocks? poll(gate, link, panel, canvas, batch + 1),
+        blocks? |presentation|::frame(gate, link, panel, canvas) -> blocks? wait(gate, link, panel, canvas),
+        _ -> blocks? recheck(gate, link, panel, canvas)
     };
     outcome
 }
 
 machine recheck(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link,
-    b: @mutable |presentation|::Panel,
+    link: @mutable |service|::Link,
+    panel: @mutable |presentation|::Panel,
     canvas: @mutable |presentation|::Canvas
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    let ok: bool8 = blocks? |service|::send(gate, io, @b.display, |op|::Command::View);
-    let outcome: u64 = match io.result.event.reply {
+    let ok: bool8 = blocks? |service|::send(gate, link, @panel.display, |op|::Command::View);
+    let outcome: u64 = match link.result.event.reply {
         |op|::Reply::View { view } -> {
-            match ok && (view.epoch != b.display.epoch || view.status != 0) {
-                true -> blocks? poll(gate, io, b, canvas, 0),
+            match ok && (view.epoch != panel.display.epoch || view.status != 0) {
+                true -> blocks? poll(gate, link, panel, canvas, 0),
                 false -> (|kernel|::IO_ERROR)
             }
         },
@@ -153,17 +153,17 @@ machine recheck(
 
 machine wait(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link,
-    b: @mutable |presentation|::Panel,
+    link: @mutable |service|::Link,
+    panel: @mutable |presentation|::Panel,
     canvas: @mutable |presentation|::Canvas
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    let condition: bool8 = blocks? |service|::send(gate, io, @b.display, |op|::Command::Wait);
+    let condition: bool8 = blocks? |service|::send(gate, link, @panel.display, |op|::Command::Wait);
     transition condition {
-        true -> blocks? poll(gate, io, b, canvas, 0),
-        false -> (io.result.event.transport_status)
+        true -> blocks? poll(gate, link, panel, canvas, 0),
+        false -> (link.result.event.transport_status)
     }
 }

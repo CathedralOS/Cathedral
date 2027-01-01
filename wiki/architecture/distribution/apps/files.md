@@ -76,3 +76,8 @@ cancels unfinished forms. No operation is retried automatically.
 [three retained strips](../../../../source/distribution/applications/files/process/view.omg) of a centered 240 × 144 view.
 The [model check](../../../../source/distribution/applications/files/check/main.omg) exercises filtering, disabled actions,
 stale requests, folder navigation, pointer edges and painted pixels.
+After Files replaces a listing or submits a request, it consumes the rest
+of the queued input without activating another item. This continues across
+poll batches while the owner reports more input. Releases and cancellations
+still update the input channels. A lost listing clears the visible targets
+and preserves the state of a held button until its release.

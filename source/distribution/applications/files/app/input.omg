@@ -18,42 +18,61 @@ public machine top(
 }
 
 public machine first(
-    b: @|model|::State
+    browser: @|model|::State
 ) -> u64 {
-    b.cursor -| (b.cursor % |model|::ROWS)
+    browser.cursor -| (browser.cursor % |model|::ROWS)
 }
 
 public machine reset_channels(
-    b: @mutable |model|::State
+    browser: @mutable |model|::State
 ) {
-    b.pressed = false;
-    b.channel = 0;
-    b.armed = false;
-    |text_input|::clear(@mutable b.text_input);
+    browser.pressed = false;
+    browser.channel = 0;
+    browser.armed = false;
+    |text_input|::clear(@mutable browser.text_input);
+}
+
+public machine queued_event(
+    browser: @mutable |model|::State,
+    input: |op|::Input,
+    width: u64,
+    height: u64,
+    changed: bool8,
+    more: bool8
+) -> u64
+    terminates?
+{
+    // A refresh can replace the target under the cursor. Drain input
+    // already queued for the old view, including across poll batches.
+    // Still pass releases and cancellations through the channel tracker.
+    let blocked: bool8 = changed || browser.draining || browser.ticket != 0;
+    let request: u64 = event(browser, input, width, height, blocked);
+    browser.draining = more && (blocked || request != 0);
+    request
 }
 
 public machine event(
-    b: @mutable |model|::State,
+    browser: @mutable |model|::State,
     input: |op|::Input,
-    w: u64,
-    h: u64,
+    width: u64,
+    height: u64,
     blocked: bool8
 ) -> u64
     terminates?
 {
     // Even during review or a listing change, consume releases. Otherwise
     // the next click would be mistaken for a drag from the previous request.
-    let ready: bool8 = !blocked && b.ticket == 0;
+    let ready: bool8 = !blocked && browser.ticket == 0;
     let outcome: u64 = match input {
         |op|::Input::Key { channel, group, code, action } -> {
             let repeat: bool8 = action == 2 && (code == 1 || code == 2 || code >= 15);
             match (action == 1 || repeat) && ready {
                 true -> {
-                    b.armed = false;
-                    b.dirty = true;
-                    b.result = 0;
+                    browser.armed = false;
+                    browser.dirty = true;
+                    browser.result = 0;
                     match {
-                        _ -> typed(b, channel, group, code, action, repeat)
+                        _ -> typed(browser, channel, group, code, action, repeat)
                     }
                 },
                 _ -> (0)
@@ -61,41 +80,41 @@ public machine event(
         },
         |op|::Input::Pointer { channel, group, buttons, x, y } -> {
             let down: bool8 = buttons & 1 != 0;
-            let fresh: bool8 = down && !b.pressed;
+            let fresh: bool8 = down && !browser.pressed;
             match fresh {
-                true -> |text_input|::clear(@mutable b.text_input),
+                true -> |text_input|::clear(@mutable browser.text_input),
                 _ -> {}
             };
-            match fresh || b.channel == channel {
+            match fresh || browser.channel == channel {
                 true -> {
-                    b.channel = channel;
-                    b.pressed = down;
+                    browser.channel = channel;
+                    browser.pressed = down;
                 },
                 false -> {}
             };
-            let dx: u64 = left(w);
-            let dy: u64 = top(h);
-            match fresh && ready && x >= dx && y >= dy && x -| dx < 240 && y -| dy < 144 {
+            let left_edge: u64 = left(width);
+            let top_edge: u64 = top(height);
+            match fresh && ready && x >= left_edge && y >= top_edge && x -| left_edge < 240 && y -| top_edge < 144 {
                 true -> {
-                    b.result = 0;
-                    b.dirty = true;
+                    browser.result = 0;
+                    browser.dirty = true;
                     match {
-                        _ -> click(b, (x - dx) / 8, (y - dy) / 16)
+                        _ -> click(browser, (x - left_edge) / 8, (y - top_edge) / 16)
                     }
                 },
                 _ -> (0)
             }
         },
         |op|::Input::KeysCancelled { channel } -> {
-            |text_input|::cancel(@mutable b.text_input, channel);
+            |text_input|::cancel(@mutable browser.text_input, channel);
             0
         },
         |op|::Input::Cancel { channel, retire } -> {
-            |text_input|::cancel(@mutable b.text_input, channel);
-            match channel == b.channel {
+            |text_input|::cancel(@mutable browser.text_input, channel);
+            match channel == browser.channel {
                 true -> {
-                    b.pressed = false;
-                    b.armed = false;
+                    browser.pressed = false;
+                    browser.armed = false;
                 },
                 false -> {}
             };
@@ -107,7 +126,7 @@ public machine event(
 }
 
 machine typed(
-    b: @mutable |model|::State,
+    browser: @mutable |model|::State,
     channel: u64,
     group: u64,
     code: u64,
@@ -116,13 +135,13 @@ machine typed(
 ) -> u64
     terminates?
 {
-    let update: |text_input|::Update = |text_input|::feed(@mutable b.text_input, channel, group, code, action);
+    let update: |text_input|::Update = |text_input|::feed(@mutable browser.text_input, channel, group, code, action);
     let outcome: u64 = match {
-        code <= 12 || b.list.epoch == 0 || b.form == |api|::DELETE || b.form == |api|::MOVE -> key(b, code, repeat),
+        code <= 12 || browser.list.epoch == 0 || browser.form == |api|::DELETE || browser.form == |api|::MOVE -> key(browser, code, repeat),
         _ ->
             match update {
-                |text_input|::Update::Commit { scalar } -> type_key(b, scalar),
-                |text_input|::Update::Unhandled -> key(b, code, repeat),
+                |text_input|::Update::Commit { scalar } -> type_key(browser, scalar),
+                |text_input|::Update::Unhandled -> key(browser, code, repeat),
                 _ -> 0
             }
     };
@@ -130,61 +149,61 @@ machine typed(
 }
 
 machine key(
-    b: @mutable |model|::State,
+    browser: @mutable |model|::State,
     code: u64,
     repeat: bool8
 ) -> u64
     terminates?
 {
-    let can_move: bool8 = b.form == 0 || b.form == |api|::MOVE;
+    let can_move: bool8 = browser.form == 0 || browser.form == |api|::MOVE;
     let outcome: u64 = match {
-        code == 6 || b.list.epoch == 0 -> (|model|::RELOAD),
-        code == 5 -> |model|::submit(b),
-        code == 52 && b.used > 0 && b.used <= 24 -> {
-            let i: u64 = b.used - 1;
-            b.used = i;
-            b.field[i] = 0;
-            match b.form == 0 {
-                true -> |model|::filter(b),
+        code == 6 || browser.list.epoch == 0 -> (|model|::RELOAD),
+        code == 5 -> |model|::submit(browser),
+        code == 52 && browser.used > 0 && browser.used <= 24 -> {
+            let field_index: u64 = browser.used - 1;
+            browser.used = field_index;
+            browser.field[field_index] = 0;
+            match browser.form == 0 {
+                true -> |model|::filter(browser),
                 false -> {}
             };
             0
         },
-        code == 52 && !repeat -> back(b),
+        code == 52 && !repeat -> back(browser),
         can_move && code == 1 -> {
-            b.cursor = b.cursor -| 1;
+            browser.cursor = browser.cursor -| 1;
             0
         },
         can_move && code == 2 -> {
-            b.cursor = clamp(b.cursor +| 1, b.count);
+            browser.cursor = clamp(browser.cursor +| 1, browser.count);
             0
         },
-        code == 3 || code == 4 -> tab(b, code == 4),
-        b.form == |api|::DELETE || b.form == |api|::MOVE -> (0),
-        b.form == 0 && code == 7 -> |model|::begin(b, |api|::CREATE),
-        b.form == 0 && code == 9 -> |model|::begin(b, |api|::MKDIR),
-        b.form == 0 && code == 10 -> |model|::begin(b, |api|::RENAME),
-        b.form == 0 && code == 11 -> |model|::begin(b, |api|::COPY),
-        b.form == 0 && code == 12 -> |model|::begin(b, |api|::MOVE),
+        code == 3 || code == 4 -> tab(browser, code == 4),
+        browser.form == |api|::DELETE || browser.form == |api|::MOVE -> (0),
+        browser.form == 0 && code == 7 -> |model|::begin(browser, |api|::CREATE),
+        browser.form == 0 && code == 9 -> |model|::begin(browser, |api|::MKDIR),
+        browser.form == 0 && code == 10 -> |model|::begin(browser, |api|::RENAME),
+        browser.form == 0 && code == 11 -> |model|::begin(browser, |api|::COPY),
+        browser.form == 0 && code == 12 -> |model|::begin(browser, |api|::MOVE),
         _ -> (0)
     };
     outcome
 }
 
 machine type_key(
-    b: @mutable |model|::State,
-    ch: u64
+    browser: @mutable |model|::State,
+    character: u64
 ) -> u64
     terminates?
 {
-    let allowed: bool8 = (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 32;
-    let i: u64 = b.used;
-    let outcome: u64 = match i < 24 && allowed && (ch != 32 || i != 0) {
+    let allowed: bool8 = (character >= 97 && character <= 122) || (character >= 48 && character <= 57) || character == 32;
+    let field_index: u64 = browser.used;
+    let outcome: u64 = match field_index < 24 && allowed && (character != 32 || field_index != 0) {
         true -> {
-            b.field[i] = ch as u8;
-            b.used = i + 1;
-            match b.form == 0 {
-                true -> |model|::filter(b),
+            browser.field[field_index] = character as u8;
+            browser.used = field_index + 1;
+            match browser.form == 0 {
+                true -> |model|::filter(browser),
                 false -> {}
             };
             0
@@ -195,88 +214,88 @@ machine type_key(
 }
 
 machine clamp(
-    i: u64,
+    row_index: u64,
     count: u64
 ) -> u64 {
-    let outcome: u64 = match i < count {
-        true -> i,
+    let outcome: u64 = match row_index < count {
+        true -> row_index,
         false -> count -| 1
     };
     outcome
 }
 
 machine tab(
-    b: @mutable |model|::State,
+    browser: @mutable |model|::State,
     apps: bool8
 ) -> u64
     terminates?
 {
-    b.apps = apps;
-    |model|::reset(b);
+    browser.apps = apps;
+    |model|::reset(browser);
     0
 }
 
 machine back(
-    b: @mutable |model|::State
+    browser: @mutable |model|::State
 ) -> u64
     terminates?
 {
-    match b.form == 0 && b.used == 0 && !b.apps {
+    match browser.form == 0 && browser.used == 0 && !browser.apps {
         true -> {
-            b.folder = |model|::parent(b).parent;
+            browser.folder = |model|::parent(browser).parent;
         },
         false -> {}
     };
-    |model|::reset(b);
+    |model|::reset(browser);
     0
 }
 
 machine click(
-    b: @mutable |model|::State,
+    browser: @mutable |model|::State,
     x: u64,
     y: u64
 ) -> u64
     terminates?
 {
-    let i: u64 = first(b) +| (y -| 2);
-    let picking: bool8 = b.form == |api|::MOVE;
-    let armed: bool8 = b.armed;
-    b.armed = false;
+    let row_index: u64 = first(browser) +| (y -| 2);
+    let picking: bool8 = browser.form == |api|::MOVE;
+    let armed: bool8 = browser.armed;
+    browser.armed = false;
     let outcome: u64 = match {
-        b.list.epoch == 0 -> (|model|::RELOAD),
-        y == 0 -> tab(b, x >= 15),
-        y == 1 && x < 4 -> back(b),
-        b.form == 0 && y == 1 && x >= 27 -> (|model|::RELOAD),
-        (b.form == 0 || picking) && y >= 2 && y < 7 && i < b.count -> {
-            let activate: bool8 = (armed || x >= 27) && b.cursor == i;
-            b.cursor = i;
-            b.armed = true;
+        browser.list.epoch == 0 -> (|model|::RELOAD),
+        y == 0 -> tab(browser, x >= 15),
+        y == 1 && x < 4 -> back(browser),
+        browser.form == 0 && y == 1 && x >= 27 -> (|model|::RELOAD),
+        (browser.form == 0 || picking) && y >= 2 && y < 7 && row_index < browser.count -> {
+            let activate: bool8 = (armed || x >= 27) && browser.cursor == row_index;
+            browser.cursor = row_index;
+            browser.armed = true;
             match activate {
-                true -> |model|::submit(b),
+                true -> |model|::submit(browser),
                 false -> (0)
             }
         },
-        b.form != 0 && y == 7 && x < 10 -> back(b),
-        b.form != 0 && y == 7 && x >= 20 -> |model|::submit(b),
-        b.form != 0 && (!picking || y != 8) -> (0),
-        y == 7 && (x >= 20 || b.apps) -> |model|::submit(b),
-        y == 7 && x < 10 -> |model|::begin(b, |api|::CREATE),
-        y == 7 -> |model|::begin(b, |api|::MKDIR),
+        browser.form != 0 && y == 7 && x < 10 -> back(browser),
+        browser.form != 0 && y == 7 && x >= 20 -> |model|::submit(browser),
+        browser.form != 0 && (!picking || y != 8) -> (0),
+        y == 7 && (x >= 20 || browser.apps) -> |model|::submit(browser),
+        y == 7 && x < 10 -> |model|::begin(browser, |api|::CREATE),
+        y == 7 -> |model|::begin(browser, |api|::MKDIR),
         y != 8 -> (0),
-        x >= 24 && b.count <= |model|::ROWS -> (0),
+        x >= 24 && browser.count <= |model|::ROWS -> (0),
         x >= 27 -> {
-            b.cursor = clamp(b.cursor +| |model|::ROWS, b.count);
+            browser.cursor = clamp(browser.cursor +| |model|::ROWS, browser.count);
             0
         },
         x >= 24 -> {
-            b.cursor = b.cursor -| |model|::ROWS;
+            browser.cursor = browser.cursor -| |model|::ROWS;
             0
         },
-        b.apps || picking -> (0),
-        x < 7 -> |model|::begin(b, |api|::RENAME),
-        x < 12 -> |model|::begin(b, |api|::COPY),
-        x < 17 -> |model|::begin(b, |api|::MOVE),
-        _ -> |model|::begin(b, |api|::DELETE)
+        browser.apps || picking -> (0),
+        x < 7 -> |model|::begin(browser, |api|::RENAME),
+        x < 12 -> |model|::begin(browser, |api|::COPY),
+        x < 17 -> |model|::begin(browser, |api|::MOVE),
+        _ -> |model|::begin(browser, |api|::DELETE)
     };
     outcome
 }

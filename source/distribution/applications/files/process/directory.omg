@@ -8,33 +8,33 @@ use {notes}/state.omg as display;
 
 public machine refresh(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link,
-    s: @|display|::State,
-    b: @mutable |model|::State,
+    link: @mutable |service|::Link,
+    display_state: @|display|::State,
+    browser: @mutable |model|::State,
     force: bool8
 ) -> bool8
     reaches none
     blocks?
     terminates?
 {
-    let waiting: bool8 = b.ticket != 0;
+    let waiting: bool8 = browser.ticket != 0;
     match waiting {
-        true -> blocks? status(gate, io, s, b),
+        true -> blocks? status(gate, link, display_state, browser),
         false -> {}
     };
     // The owner can reserve the current listing until it decides the
     // request. Do not ask it to publish another snapshot during review.
-    transition b.ticket == 0 {
-        true -> blocks? listing(gate, io, s, b, force, waiting),
+    transition browser.ticket == 0 {
+        true -> blocks? listing(gate, link, display_state, browser, force, waiting),
         false -> (true)
     }
 }
 
 machine listing(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link,
-    s: @|display|::State,
-    b: @mutable |model|::State,
+    link: @mutable |service|::Link,
+    display_state: @|display|::State,
+    browser: @mutable |model|::State,
     force: bool8,
     waiting: bool8
 ) -> bool8
@@ -43,27 +43,26 @@ machine listing(
     terminates?
 {
     let query: [u64; 8] = [|api|::LIST, 0, 0, 0, 0, 0, 0, 0];
-    let f: [u64; 8] = blocks? |service|::message(gate, io, s, @query);
-    let stale: bool8 = b.list.epoch != 0 && b.list.epoch != f[1];
-    let valid: bool8 = f[0] == 0 && f[1] != 0 && f[2] <= 48 && f[4] == 0 && f[5] == 0 && f[6] == 0 && f[7] == 0;
+    let reply: [u64; 8] = blocks? |service|::message(gate, link, display_state, @query);
+    let valid: bool8 = reply[0] == 0 && reply[1] != 0 && reply[2] <= 48 && reply[4] == 0 && reply[5] == 0 && reply[6] == 0 && reply[7] == 0;
     let outcome: bool8 = match {
         !valid -> {
-            unavailable(b);
+            |model|::unavailable(browser);
             true
         },
-        !force && f[1] == b.list.epoch && f[2] == b.list.count && f[3] == b.list.flags -> (waiting),
+        !force && reply[1] == browser.list.epoch && reply[2] == browser.list.count && reply[3] == browser.list.flags -> (waiting),
         _ -> {
             mutable snapshot: |api|::Catalogue;
-            snapshot.epoch = f[1];
-            snapshot.count = f[2];
-            snapshot.flags = f[3];
-            match blocks? read(gate, io, s, @mutable snapshot, 0) {
+            snapshot.epoch = reply[1];
+            snapshot.count = reply[2];
+            snapshot.flags = reply[3];
+            match blocks? read(gate, link, display_state, @mutable snapshot, 0) {
                 true -> {
-                    |model|::publish(b, @snapshot);
-                    stale || waiting
+                    |model|::publish(browser, @snapshot);
+                    true
                 },
                 false -> {
-                    unavailable(b);
+                    |model|::unavailable(browser);
                     true
                 }
             }
@@ -72,36 +71,28 @@ machine listing(
     outcome
 }
 
-machine unavailable(
-    b: @mutable |model|::State
-) {
-    let empty: |model|::State;
-    $b = empty;
-    b.dirty = true;
-}
-
 machine read(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link,
-    s: @|display|::State,
+    link: @mutable |service|::Link,
+    display_state: @|display|::State,
     data: @mutable |api|::Catalogue,
-    i: u64
+    catalogue_index: u64
 ) -> bool8
     reaches none
     blocks?
     terminates?
 {
     let outcome: bool8 = match {
-        i == data.count -> (true),
-        i < 48 -> {
-            let query: [u64; 8] = [|api|::ITEM, data.epoch, i, 0, 0, 0, 0, 0];
-            let f: [u64; 8] = blocks? |service|::message(gate, io, s, @query);
-            let e: |api|::Entry = |api|::decode(@f);
-            match f[1] == data.epoch && e.id != 0 && |api|::find(data, e.id).id == 0 {
+        catalogue_index == data.count -> (true),
+        catalogue_index < 48 -> {
+            let query: [u64; 8] = [|api|::ITEM, data.epoch, catalogue_index, 0, 0, 0, 0, 0];
+            let reply: [u64; 8] = blocks? |service|::message(gate, link, display_state, @query);
+            let item: |api|::Entry = |api|::decode(@reply);
+            match reply[1] == data.epoch && item.id != 0 && |api|::find(data, item.id).id == 0 {
                 true -> {
-                    data.items[i] = e;
+                    data.items[catalogue_index] = item;
                     match {
-                        _ -> blocks? read(gate, io, s, data, i + 1)
+                        _ -> blocks? read(gate, link, display_state, data, catalogue_index + 1)
                     }
                 },
                 _ -> (false)
@@ -114,58 +105,58 @@ machine read(
 
 public machine submit(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link,
-    s: @|display|::State,
-    b: @mutable |model|::State,
+    link: @mutable |service|::Link,
+    display_state: @|display|::State,
+    browser: @mutable |model|::State,
     verb: u64
 )
     reaches none
     blocks?
     terminates?
 {
-    let query: [u64; 8] = |model|::request(b, verb);
-    let f: [u64; 8] = blocks? |service|::message(gate, io, s, @query);
-    b.armed = false;
-    b.dirty = true;
-    match b.form != 0 {
-        true -> |model|::reset(b),
+    let query: [u64; 8] = |model|::request(browser, verb);
+    let reply: [u64; 8] = blocks? |service|::message(gate, link, display_state, @query);
+    browser.armed = false;
+    browser.dirty = true;
+    match browser.form != 0 {
+        true -> |model|::reset(browser),
         false -> {}
     };
-    match f[0] == 0 && f[1] != 0 && f[2] == 0 && f[3] == 0 && f[4] == 0 && f[5] == 0 && f[6] == 0 && f[7] == 0 {
+    match reply[0] == 0 && reply[1] != 0 && reply[2] == 0 && reply[3] == 0 && reply[4] == 0 && reply[5] == 0 && reply[6] == 0 && reply[7] == 0 {
         true -> {
-            b.ticket = f[1];
-            b.result = |api|::PENDING;
+            browser.ticket = reply[1];
+            browser.result = |api|::PENDING;
             // Some owners finish a launch before returning its ticket.
             // Otherwise leave it pending until the next Interaction wake.
-            blocks? status(gate, io, s, b);
+            blocks? status(gate, link, display_state, browser);
         },
         false -> {
-            b.result = |api|::REFUSED;
+            browser.result = |api|::REFUSED;
         }
     };
 }
 
 machine status(
     gate: @|kernel|::Gate,
-    io: @mutable |service|::Link,
-    s: @|display|::State,
-    b: @mutable |model|::State
+    link: @mutable |service|::Link,
+    display_state: @|display|::State,
+    browser: @mutable |model|::State
 )
     reaches none
     blocks?
     terminates?
 {
-    let query: [u64; 8] = [|api|::STATUS, b.ticket, 0, 0, 0, 0, 0, 0];
-    let f: [u64; 8] = blocks? |service|::message(gate, io, s, @query);
-    let valid: bool8 = f[0] == 0 && f[2] == 0 && f[3] == 0 && f[4] == 0 && f[5] == 0 && f[6] == 0 && f[7] == 0;
-    match !valid || f[1] != |api|::PENDING {
+    let query: [u64; 8] = [|api|::STATUS, browser.ticket, 0, 0, 0, 0, 0, 0];
+    let reply: [u64; 8] = blocks? |service|::message(gate, link, display_state, @query);
+    let valid: bool8 = reply[0] == 0 && reply[2] == 0 && reply[3] == 0 && reply[4] == 0 && reply[5] == 0 && reply[6] == 0 && reply[7] == 0;
+    match !valid || reply[1] != |api|::PENDING {
         true -> {
-            b.ticket = 0;
-            b.result = match valid && f[1] == |api|::DONE {
+            browser.ticket = 0;
+            browser.result = match valid && reply[1] == |api|::DONE {
                 true -> |api|::DONE,
                 false -> |api|::REFUSED
             };
-            b.dirty = true;
+            browser.dirty = true;
         },
         false -> {}
     };

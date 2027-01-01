@@ -6,6 +6,17 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Files input during catalogue changes
+
+[Files input](source/distribution/applications/files/app/input.omg) now
+drains stale actions across poll batches, including after an immediate
+review result. A failed listing clears the targets without losing the
+held pointer channel. The regression failed on Psi with the earlier
+single-event block. The native and Psi Files checks passed with the fix,
+including release tracking, a changed row identity, an immediate decision
+and a subsequent fresh open. The Files CXE built with a v2 receipt. The
+two earlier QEMU Files boots predate this change.
+
 ### Component receipts and image admission
 
 The [packager](tools/packaging/component/packager/main.omg) now writes

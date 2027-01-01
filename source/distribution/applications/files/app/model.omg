@@ -22,27 +22,28 @@ public data State {
     destination: u64;
     ticket: u64;
     result: u64;
+    draining: bool8;
     pressed: bool8;
     channel: u64;
     dirty: bool8;
 }
 
 public machine selected(
-    b: @State
+    browser: @State
 ) -> |api|::Entry {
-    at(b, b.cursor)
+    at(browser, browser.cursor)
 }
 
 public machine at(
-    b: @State,
+    browser: @State,
     index: u64
 ) -> |api|::Entry {
     let empty: |api|::Entry;
-    let outcome: |api|::Entry = match index < 49 && index < b.count {
+    let outcome: |api|::Entry = match index < 49 && index < browser.count {
         true -> {
-            let i: u64 = b.rows[index];
-            match i < 48 && i < b.list.count {
-                true -> (b.list.items[i]),
+            let catalogue_index: u64 = browser.rows[index];
+            match catalogue_index < 48 && catalogue_index < browser.list.count {
+                true -> (browser.list.items[catalogue_index]),
                 _ -> (empty)
             }
         },
@@ -52,104 +53,116 @@ public machine at(
 }
 
 public machine parent(
-    b: @State
+    browser: @State
 ) -> |api|::Entry {
-    |api|::find(@b.list, b.folder)
+    |api|::find(@browser.list, browser.folder)
+}
+
+// Forget the snapshot and any form, but keep tracking input until release.
+public machine unavailable(
+    browser: @mutable State
+) {
+    mutable empty: State;
+    empty.channel = browser.channel;
+    empty.pressed = browser.pressed;
+    empty.draining = browser.draining;
+    empty.dirty = true;
+    $browser = empty;
 }
 
 public machine publish(
-    b: @mutable State,
+    browser: @mutable State,
     data: @|api|::Catalogue
 )
     terminates?
 {
-    let initial: bool8 = b.list.epoch == 0;
-    let changed: bool8 = b.form != 0;
-    let folder: |api|::Entry = |api|::find(data, b.folder);
-    b.list.items = data.items;
-    b.list.epoch = data.epoch;
-    b.list.flags = data.flags;
-    b.list.count = data.count;
-    b.folder = match folder.kind == |api|::FOLDER {
+    let initial: bool8 = browser.list.epoch == 0;
+    let changed: bool8 = browser.form != 0;
+    let folder: |api|::Entry = |api|::find(data, browser.folder);
+    browser.list.items = data.items;
+    browser.list.epoch = data.epoch;
+    browser.list.flags = data.flags;
+    browser.list.count = data.count;
+    browser.folder = match folder.kind == |api|::FOLDER {
         true -> folder.id,
         false -> 0
     };
-    reset(b);
-    match initial && b.count == 0 && data.count > 0 {
+    reset(browser);
+    match initial && browser.count == 0 && data.count > 0 {
         true -> {
-            b.apps = true;
-            filter(b);
+            browser.apps = true;
+            filter(browser);
         },
         false -> {}
     };
     match changed {
         true -> {
-            b.result = CHANGED;
+            browser.result = CHANGED;
         },
         false -> {}
     };
 }
 
 public machine reset(
-    b: @mutable State
+    browser: @mutable State
 )
     terminates?
 {
     let empty: |api|::Entry;
     let blank: [u8; 24];
-    |text_input|::clear(@mutable b.text_input);
-    b.field = blank;
-    b.used = 0;
-    b.form = 0;
-    b.target = empty;
-    b.destination = 0;
-    filter(b)
+    |text_input|::clear(@mutable browser.text_input);
+    browser.field = blank;
+    browser.used = 0;
+    browser.form = 0;
+    browser.target = empty;
+    browser.destination = 0;
+    filter(browser)
 }
 
 // The extra MOVE row denotes the root. It never becomes a launch target.
 public machine filter(
-    b: @mutable State
+    browser: @mutable State
 )
     terminates?
 {
-    b.armed = false;
-    b.count = 0;
-    b.cursor = 0;
-    b.dirty = true;
-    match b.form == |api|::MOVE && b.target.parent != 0 {
+    browser.armed = false;
+    browser.count = 0;
+    browser.cursor = 0;
+    browser.dirty = true;
+    match browser.form == |api|::MOVE && browser.target.parent != 0 {
         true -> {
-            b.rows[0] = LIMIT;
-            b.count = 1;
+            browser.rows[0] = LIMIT;
+            browser.count = 1;
         },
         false -> {}
     };
-    collect(b, 0)
+    collect(browser, 0)
 }
 
 machine collect(
-    b: @mutable State,
-    i: u64
+    browser: @mutable State,
+    catalogue_index: u64
 )
     terminates?
 {
-    match i < b.list.count && i < 48 {
+    match catalogue_index < browser.list.count && catalogue_index < 48 {
         true -> {
-            let e: |api|::Entry = b.list.items[i];
+            let item: |api|::Entry = browser.list.items[catalogue_index];
             let visible: bool8 = match {
-                b.form == |api|::MOVE -> e.kind == |api|::FOLDER && e.id != b.target.id && e.id != b.target.parent,
-                b.apps -> e.kind == |api|::PROGRAM || e.kind == |api|::EXECUTABLE,
-                _ -> e.kind != |api|::PROGRAM && e.parent == b.folder
+                browser.form == |api|::MOVE -> item.kind == |api|::FOLDER && item.id != browser.target.id && item.id != browser.target.parent,
+                browser.apps -> item.kind == |api|::PROGRAM || item.kind == |api|::EXECUTABLE,
+                _ -> item.kind != |api|::PROGRAM && item.parent == browser.folder
             };
-            let j: u64 = b.count;
-            match visible && j < 49 && (b.form != 0 || matches(b, @e, 0)) {
+            let row_index: u64 = browser.count;
+            match visible && row_index < 49 && (browser.form != 0 || matches(browser, @item, 0)) {
                 true -> {
-                    b.rows[j] = i;
-                    b.count = j + 1;
+                    browser.rows[row_index] = catalogue_index;
+                    browser.count = row_index + 1;
                 },
                 false -> {}
             };
             match {
-                _ -> collect(b, i + 1)
+                _ -> collect(browser, catalogue_index + 1)
             }
         },
         false -> {}
@@ -157,80 +170,80 @@ machine collect(
 }
 
 machine matches(
-    b: @State,
-    e: @|api|::Entry,
-    i: u64
+    browser: @State,
+    item: @|api|::Entry,
+    name_index: u64
 ) -> bool8
     terminates?
 {
     let outcome: bool8 = match {
-        i >= b.used -> (true),
-        i < 24 && i < e.length && lower(e.name[i]) == b.field[i] -> matches(b, e, i + 1),
+        name_index >= browser.used -> (true),
+        name_index < 24 && name_index < item.length && lower(item.name[name_index]) == browser.field[name_index] -> matches(browser, item, name_index + 1),
         _ -> (false)
     };
     outcome
 }
 
 machine lower(
-    c: u8
+    character: u8
 ) -> u8 {
-    let outcome: u8 = match c >= 65 && c <= 90 {
-        true -> c +| 32,
-        false -> c
+    let outcome: u8 = match character >= 65 && character <= 90 {
+        true -> character +| 32,
+        false -> character
     };
     outcome
 }
 
 public machine can(
-    b: @State,
+    browser: @State,
     verb: u64
 ) -> bool8 {
-    let e: |api|::Entry = selected(b);
+    let item: |api|::Entry = selected(browser);
     let outcome: bool8 = match {
-        b.ticket != 0 || b.list.epoch == 0 -> (false),
-        verb == |api|::OPEN && e.kind == |api|::FOLDER -> (true),
-        !|api|::supports(b.list.flags, verb) -> (false),
-        verb == |api|::CREATE || verb == |api|::MKDIR -> (!b.apps),
-        e.id == 0 -> (false),
+        browser.ticket != 0 || browser.list.epoch == 0 -> (false),
+        verb == |api|::OPEN && item.kind == |api|::FOLDER -> (true),
+        !|api|::supports(browser.list.flags, verb) -> (false),
+        verb == |api|::CREATE || verb == |api|::MKDIR -> (!browser.apps),
+        item.id == 0 -> (false),
         verb == |api|::OPEN -> (true),
-        verb == |api|::COPY -> (!b.apps && (e.kind == |api|::TEXT || e.kind == |api|::EXECUTABLE)),
-        _ -> (!b.apps && e.kind != |api|::PROGRAM)
+        verb == |api|::COPY -> (!browser.apps && (item.kind == |api|::TEXT || item.kind == |api|::EXECUTABLE)),
+        _ -> (!browser.apps && item.kind != |api|::PROGRAM)
     };
     outcome
 }
 
 public machine begin(
-    b: @mutable State,
+    browser: @mutable State,
     verb: u64
 ) -> u64
     terminates?
 {
-    let e: |api|::Entry = selected(b);
+    let item: |api|::Entry = selected(browser);
     let outcome: u64 = match {
-        !can(b, verb) -> (0),
-        verb == |api|::OPEN && e.kind == |api|::FOLDER -> {
-            b.folder = e.id;
-            reset(b);
+        !can(browser, verb) -> (0),
+        verb == |api|::OPEN && item.kind == |api|::FOLDER -> {
+            browser.folder = item.id;
+            reset(browser);
             0
         },
         verb == |api|::OPEN -> {
-            b.target = e;
+            browser.target = item;
             verb
         },
         _ -> {
             let target: |api|::Entry = match verb == |api|::CREATE || verb == |api|::MKDIR {
-                true -> parent(b),
-                false -> e
+                true -> parent(browser),
+                false -> item
             };
             let blank: [u8; 24];
-            b.target = target;
-            b.form = verb;
-            b.field = blank;
-            b.used = 0;
-            b.armed = false;
-            b.dirty = true;
+            browser.target = target;
+            browser.form = verb;
+            browser.field = blank;
+            browser.used = 0;
+            browser.armed = false;
+            browser.dirty = true;
             match verb == |api|::MOVE {
-                true -> filter(b),
+                true -> filter(browser),
                 false -> {}
             };
             0
@@ -240,33 +253,33 @@ public machine begin(
 }
 
 public machine submit(
-    b: @mutable State
+    browser: @mutable State
 ) -> u64
     terminates?
 {
-    let e: |api|::Entry = selected(b);
+    let item: |api|::Entry = selected(browser);
     let outcome: u64 = match {
-        b.ticket != 0 -> (0),
-        b.form == 0 -> begin(b, |api|::OPEN),
-        b.form == |api|::MOVE && b.count != 0 -> {
-            b.destination = e.id;
-            b.form
+        browser.ticket != 0 -> (0),
+        browser.form == 0 -> begin(browser, |api|::OPEN),
+        browser.form == |api|::MOVE && browser.count != 0 -> {
+            browser.destination = item.id;
+            browser.form
         },
-        b.form == |api|::DELETE -> (b.form),
-        b.form != |api|::MOVE && b.used > 0 && b.used <= 24 && b.field[b.used - 1] != 32 -> (b.form),
+        browser.form == |api|::DELETE -> (browser.form),
+        browser.form != |api|::MOVE && browser.used > 0 && browser.used <= 24 && browser.field[browser.used - 1] != 32 -> (browser.form),
         _ -> (0)
     };
     outcome
 }
 
 public machine request(
-    b: @State,
+    browser: @State,
     verb: u64
 ) -> [u64; 8] {
-    let n: u64 = match b.form != 0 && b.used <= 24 {
-        true -> b.used,
+    let name_length: u64 = match browser.form != 0 && browser.used <= 24 {
+        true -> browser.used,
         false -> 0
     };
-    let name: [u8; 24] = b.field;
-    |api|::request(b.list.epoch, verb, b.target, @name[0..n], b.destination)
+    let name: [u8; 24] = browser.field;
+    |api|::request(browser.list.epoch, verb, browser.target, @name[0..name_length], browser.destination)
 }
