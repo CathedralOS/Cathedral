@@ -115,7 +115,7 @@ public machine dispatch_desktop<'a>(
                 false -> |u|::p_set(@mutable aux_bin, "-")
             }
     };
-    let ok_vc: bool8 = match staged.has_verify || |u|::bytes_eq(mode, "desktop-omega-ui") || |u|::bytes_eq(mode, "desktop-storage-capacity") {
+    let ok_vc: bool8 = match staged.has_disk || staged.has_verify {
         true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, "volume-cli", @mutable vcli_bin),
         false -> true
     };
@@ -158,6 +158,49 @@ public machine dispatch_desktop<'a>(
     outcome
 }
 
+// Compare both guards against the freshly formatted image before proceeding
+// to a fixture change, an upgrade, or another boot on this disk.
+machine run_guarded_boot<'a>(
+    repo: @[u8],
+    runner: @[u8],
+    volume_cli: @[u8],
+    out_dir: @[u8],
+    arguments: @[@'a [u8]],
+    memory_mib: @'a [u8],
+    qemu_exe: @'a [u8],
+    oa: @'a |qemu|::OvmfArgs,
+    staged: @|bnd|::StageResult,
+    disk_arg: @'a [u8]
+) -> i32
+    requires arguments.length <= 7 && (oa.count == 2 || oa.count == 4)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+{
+    let status: i32 = blocks? |qemu|::spawn_with_qemu(runner, arguments, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+    mutable baseline: |u|::PathBuf;
+    let result: i32 = match {
+        status != 0 || !staged.has_disk -> status,
+        |u|::p_join(out_dir, "expected.raw", @mutable baseline) -> blocks? verify(repo, volume_cli, |u|::pslice(@baseline), |u|::pslice(@staged.disk_path)),
+        _ -> |u|::fail("boot: failed to locate the desktop guard baseline")
+    };
+    result
+
+    machine verify<'b>(
+        repo: @[u8],
+        volume_cli: @[u8],
+        baseline: @'b [u8],
+        disk: @'b [u8]
+    ) -> i32
+        blocks?
+        terminates?
+    {
+        let arguments: [@'b [u8]; 5] = ["verify-guards", baseline, disk, "4096", "33554432"];
+        let environment: [@'b [u8]; 0] = [];
+        blocks? |u|::spawn_inherit(volume_cli, @arguments[..], repo, @environment[..])
+    }
+}
+
 machine run_storage_capacity_boots<'a>(
     repo: @[u8],
     dr_bin: @[u8],
@@ -186,7 +229,7 @@ machine run_storage_capacity_boots<'a>(
         "default",
         "0,1,0,8,80,0,0,0||"
     ];
-    let rc0: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre0[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+    let rc0: i32 = blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre0[..], memory_mib, qemu_exe, oa, staged, disk_arg);
     let outcome: i32 = match rc0 == 0 {
         true -> {
             mutable full_p: |u|::PathBuf;
@@ -206,10 +249,10 @@ machine run_storage_capacity_boots<'a>(
                         "storage-capacity",
                         "1,1,0,8,80,0,0,0||"
                     ];
-                    let rc1: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre1[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+                    let rc1: i32 = blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre1[..], memory_mib, qemu_exe, oa, staged, disk_arg);
                     match rc1 == 0 {
                         true -> {
-                            let rc2: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre1[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+                            let rc2: i32 = blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre1[..], memory_mib, qemu_exe, oa, staged, disk_arg);
                             match rc2 == 0 {
                                 true -> blocks? run_vcli_unchanged(repo, vcli_bin, |u|::pslice(@full_p), dp),
                                 false -> rc2
@@ -278,7 +321,7 @@ machine run_desktop_boots<'a>(
     let wl: @'a [u8] = |modes|::desktop_workload_name(mode);
     let sp1: @'a [u8] = |modes|::desktop_spec_for_mode(mode, false);
     let pre1: [@'a [u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp1];
-    let rc1: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre1[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+    let rc1: i32 = blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre1[..], memory_mib, qemu_exe, oa, staged, disk_arg);
     let outcome: i32 = match {
         rc1 != 0 -> rc1,
         |u|::bytes_eq(mode, "desktop-omega-ui") && !(blocks? |stock_upgrade|::apply(repo, vcli_bin, out_dir, |u|::pslice(@staged.disk_path))) ->
@@ -288,7 +331,7 @@ machine run_desktop_boots<'a>(
         _ -> {
             let sp2: @'a [u8] = |modes|::desktop_spec_for_mode(mode, true);
             let pre2: [@'a [u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp2];
-            let rc2: i32 = blocks? |qemu|::spawn_with_qemu(dr_bin, @pre2[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+            let rc2: i32 = blocks? run_guarded_boot(repo, dr_bin, vcli_bin, out_dir, @pre2[..], memory_mib, qemu_exe, oa, staged, disk_arg);
             match rc2 == 0 && staged.has_verify {
                 true -> blocks? run_verify_desktop(repo, vcli_bin, |u|::pslice(@staged.verify_args_path)),
                 false -> rc2

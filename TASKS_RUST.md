@@ -6,6 +6,21 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Installed desktop at storage capacity
+
+The [desktop harness](tools/boot/harness/workloads/desktop.omg) compares
+both disk guards with the pre-install image after each successful disk boot.
+The runner now opens a sibling through Apps. A click on the pinned Notes
+tile only focused the existing draft. The harness and desktop runner
+self-tests passed. A change inside the volume passed the guard comparison
+and changes on either side failed.
+
+On Omega 7596166, QEMU 10.0.13 and 256 MiB, `desktop-storage-capacity`
+passed the setup boot and both full-disk boots with 82 live filler objects.
+Each full-disk run exercised repeated save failures, close protection,
+a sibling reading the committed value and explicit reload. All three
+guard checks passed. The full image differed by zero bytes after both runs.
+
 ### Launcher notices after task retirement
 
 The [chooser](source/distribution/applications/chooser/app/session/session.omg)
