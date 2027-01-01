@@ -1,4 +1,4 @@
-// Bounded hierarchy metadata codec matching source-rs/platform/contracts/storage_metadata.rs.
+// Hierarchy metadata shared by the installer and guest storage service.
 // Empty fields represent legacy/unknown metadata. Names are exact UTF-8 bytes;
 // no slash, control character, dot, or parent component is a valid name.
 use {omega}/language/core/collections/slice.omg as slice_ops;
@@ -87,16 +87,36 @@ public machine metadata_equal(
     field_equal(@a.name, @b.name) && field_equal(@a.media_type, @b.media_type)
 }
 
-// Strict RFC 3629 UTF-8 validation over any bounded byte slice.
+// A storage field is at most 32 bytes. Use the Strings scalar decoder
+// directly so validation needs no runtime AVX dispatch in a guest.
 public machine is_valid_utf8(
     bytes: @[u8]
 ) -> bool8
     reaches none
 {
-    let total: u64 = bytes.length;
-    transition total <= 0x0000ffffffffffffu64 {
-        true -> |strings_utf8|::validate_utf8(bytes),
-        _ -> false
+    transition bytes.length <= 0x0000ffffffffffffu64 {
+        true -> scan(bytes, 0),
+        false -> false
+    }
+
+    machine scan(
+        bytes: @[u8],
+        offset: u64
+    ) -> bool8
+        requires offset <= bytes.length
+        reaches none
+        terminates by bytes.length - offset
+    {
+        let decoded: |strings_utf8|::DecodeScalarResult = |strings_utf8|::decode_utf8_scalar(bytes, offset);
+        let width: u64 = match decoded {
+            |strings_utf8|::DecodeScalarResult::Ok { byte_length,.. } -> byte_length,
+            _ -> 0
+        };
+        transition {
+            offset == bytes.length -> true,
+            width == 0 || width > bytes.length - offset -> false,
+            _ -> scan(bytes, offset + width)
+        }
     }
 }
 

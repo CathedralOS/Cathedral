@@ -7,6 +7,7 @@ use {omega}/language/core/process/program_launch.omg as launch_auth;
 use {system}/console/console.omg;
 use {system}/console/stderr.omg;
 use projects/tools.omg as reg;
+use projects/resolver.omg;
 use util.omg as u;
 use image/preview_disk.omg;
 use image/stock.omg;
@@ -82,6 +83,9 @@ data ToolPaths {
     clang: |u|::PathBuf;
     ld_lld: |u|::PathBuf;
     lib_dir: |u|::PathBuf;
+    compiler_cache: |u|::PathBuf;
+    compiler_search: [u8; 8192];
+    search_length: u64;
 }
 
 public data StageResult {
@@ -761,7 +765,9 @@ machine ensure_user_tools(
         true -> |u|::p_set(@mutable tp.lib_dir, lib_root),
         false -> |u|::p_join(repo, "../Omega/source/library", @mutable tp.lib_dir)
     };
-    ok_lib && (blocks? resolve_llvm(target, llvm_dir, tp)) && (blocks? |reg|::ensure_tool(
+    tp.search_length = |resolver|::search(@mutable tp.compiler_search);
+    ok_lib && tp.search_length >= 5 && tp.search_length <= tp.compiler_search.length && |resolver|::cache(target, @mutable tp.compiler_cache)
+        && (blocks? resolve_llvm(target, llvm_dir, tp)) && (blocks? |reg|::ensure_tool(
         repo,
         compiler,
         target,
@@ -910,7 +916,10 @@ machine build_one_user<'a>(
         terminates?
         reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery
     {
-        let env: [@'b [u8]; 0] = [];
+        let env: [@'b [u8]; 2] = [
+            @tp.compiler_search[0..|u|::clamp_u64(tp.search_length, tp.compiler_search.length)],
+            |u|::pslice(@tp.compiler_cache)
+        ];
         let av: [@'b [u8]; 12] = [
             match cxe {
                 true -> "build-cxe",

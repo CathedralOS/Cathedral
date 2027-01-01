@@ -6,6 +6,21 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Reproducible freestanding builds
+
+The [program builder](wiki/tools/packaging/programs.md) passes the selected
+library and cache to child builds. Guest roots select optimization policy in
+build.omg. The kernel saves FXSAVE state, so automatic packed promotion and
+vectorization are disabled. A feature mask alone still emitted VEX instructions
+in Matrix on 7596166 ([Omega #30938](https://github.com/CathedralOS/Omega/issues/30938)).
+Storage metadata validates bounded names with the Strings scalar decoder.
+The metadata tests passed under Psi and native execution. Disassembly of the
+20 installed components showed no AVX in machine ranges. Omega UI contains
+encoded image data after its final machine.
+
+The installed image reached login after the Matrix fix. The storage service
+then disconnected. The desktop-files rerun with scalar validation is pending.
+
 ### Host and editor entry points
 
 The [editor launch profiles](.vscode/launch.json) pass the chosen install

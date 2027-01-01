@@ -10,7 +10,7 @@ Cathedral root on Windows with Omega and LLVM installed, run
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/host/harness tools/boot/harness/build.omg
-.\build\host\harness\omega-program.exe --build-cxe "$PWD" (Get-Command omega.exe).Source windows_x86_64 distribution/applications/notes/native
+.\build\host\harness\cathedral_harness.exe --build-cxe "$PWD" (Get-Command omega.exe).Source windows_x86_64 distribution/applications/notes/native
 ```
 
 On Linux x86-64 use
@@ -98,20 +98,22 @@ omega-user-builder build-user <repo> <compiler> <target> <source-dir> <clang> <l
 omega-user-builder build-user-root-options <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
 ```
 
-For a compiler that reads optimization settings from the root Build,
-use `build-user-root-options` with the same arguments as `build-user`.
-The [builder](../../../tools/packaging/user/builder/main.omg) writes its
-component under `build/omega-root-component` and its image and receipt
-under `build/omega-root-user`. It applies the same import, resource, link
-and ELF checks. Existing `build-user`, `build-component` and `build-cxe`
-keep their x86-64 compiler switch and existing cache paths. A failed
-compile never triggers a fallback to another mode.
+The [builder](../../../tools/packaging/user/builder/main.omg) lets each
+guest root select optimizations in `build.omg`. All modes use the same
+compiler interface. `build-user-root-options` keeps its separate outputs
+in `build/omega-root-component` and `build/omega-root-user` for comparisons.
+The harness passes the compiler its library path, executable search path
+and package cache. When invoking the user builder directly, export
+`OMEGA_CACHE_DIR` for dependencies pinned to Git.
 
-Choose this route only for a reviewed application Build. The x86-64
-kernel saves FXSAVE state. The Network guest disables
-`SelectedPackedVectorPromotion` and `AutoVectorize` in its Build and
-checks the ELF disassembly before boot. The builder cannot establish
-that an arbitrary set of optimization choices fits that state.
+The x86-64 guest saves [FXSAVE state](../../../source/kernel/arch/isa/x86_64/context.omg).
+Use the [boot Matrix build](../../../source/distribution/matrix/boot/native/build.omg)
+as a reference for new guest roots. Disable `SelectedPackedVectorPromotion`
+and `AutoVectorize` before exporting the component. Omega 7596166 can still
+emit VEX instructions with AVX disabled in the target feature policy
+([Omega #30938](https://github.com/CathedralOS/Omega/issues/30938)).
+Check generated code and run a user workload after compiler changes.
+The kernel-only smoke test uses its own Ring-3 probe.
 
 The four stock apps also have hosted tests at `source/distribution/applications/{background,chooser,colors,notes}/bridge/test` that call the shipped adapter with a host packet and verify state size, alignment, and protocol version. On Linux x86-64, set `OMEGA_BIN` and run from the Cathedral root:
 

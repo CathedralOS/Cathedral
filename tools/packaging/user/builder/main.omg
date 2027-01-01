@@ -1,12 +1,12 @@
 // Pure-Omega component + standalone user-ELF builder (`cathedral_omega_user_builder`).
-// Replaces `tools/omega-component/build.py` and `tools/omega-user/build.py` by driving
-// the pure-Omega `packager`, `elf`, `manifest`, and `linker` tools directly.
+// Uses the component packager, ELF reader, manifest publisher and linker.
 //
 // Usage:
 //   omega-user-builder --self-test
 //   omega-user-builder build-component <repo> <compiler> <target> <source-dir> <packager> <elf> [omega-lib-root]
 //   omega-user-builder build-user|build-user-root-options|build-cxe <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
 
+use {omega}/language/core/collections/slice.omg as slices;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/collections/byte_observation.omg as byte_obs;
@@ -692,9 +692,8 @@ machine spawn_inherit<'a>(
 
 // --- Core component builder ---
 
-// The caller explicitly selects which compiler owns optimization policy.
-// Keep both the component cache and linked image separate. A cached
-// legacy build cannot certify the options selected by another root.
+// Omega reads optimization policy from the build root. Keep separate
+// output paths for callers comparing different root configurations.
 data UserBuild [copy] {
     case Elf;
     case RootOptionsElf;
@@ -720,11 +719,28 @@ machine program_root(
     }
 }
 
-machine use_promotion_switch(
-    mode: UserBuild,
-    is_x64: bool8
-) -> bool8 {
-    is_x64 && !(mode in UserBuild::RootOptionsElf)
+// Only the compiler can see the resolver settings. Keep the packager,
+// ELF inspector, linker and resulting guest environment independent of them.
+machine compiler_variable(
+    name: @[u8],
+    prefix: @[u8],
+    buffer: @mutable [u8; 8192]
+) -> u64
+    reaches |proc_auth|::ProcessArguments
+    requires prefix.length <= 8192
+{
+    let copied: bool8 = |slices|::copy_bytes_range(prefix, @mutable buffer[..], 0, 0, prefix.length);
+    let read: |args|::EnvironmentRead = |args|::ProcessEnvironmentReader::read_variable(name, @mutable buffer[prefix.length..]);
+    let total: u64 = match read {
+        |args|::EnvironmentRead::Ok { length } -> (length +| prefix.length),
+        |args|::EnvironmentRead::Missing -> prefix.length,
+        |args|::EnvironmentRead::Unsupported -> prefix.length,
+        _ -> 0
+    };
+    transition copied {
+        true -> total,
+        false -> 0
+    }
 }
 
 machine do_build_component(
@@ -740,7 +756,7 @@ machine do_build_component(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardError + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
 {
     let is_x64: bool8 = bytes_eq(target, "linux_x86_64");
     let is_a64: bool8 = bytes_eq(target, "linux_arm64");
@@ -760,12 +776,26 @@ machine do_build_component(
     mutable prof_p: PathBuf;
     mutable env_b: PathBuf;
     env_b.len = 0;
+    mutable search: [u8; 8192];
+    mutable cache: [u8; 8192];
+    let search_length: u64 = compiler_variable("PATH", "PATH=", @mutable search);
+    let cache_length: u64 = compiler_variable("OMEGA_CACHE_DIR", "OMEGA_CACHE_DIR=", @mutable cache);
     let ok_env: bool8 = match lib_root.length > 0 && !bytes_eq(lib_root, "-") {
         true -> p_append(@mutable env_b, "OMEGA_LIBRARY_ROOT=") && p_append(@mutable env_b, lib_root),
         false -> true
     };
-    let ok_p: bool8 = (is_x64 || is_a64) && ok_env && rel_under_source(repo, src_dir, @mutable rel) && p_join(repo, "source", @mutable src_root)
-        && p_join(repo, component_root(mode), @mutable base_comp) && match is_x64 {
+    let entries: [@[u8]; 3] = [
+        @search[0..clamp_u64(search_length, search.length)],
+        @cache[0..clamp_u64(cache_length, cache.length)],
+        pslice(@env_b)
+    ];
+    let count: u64 = match env_b.len > 0 {
+        true -> 3,
+        false -> 2
+    };
+    let ok_p: bool8 = (is_x64 || is_a64) && ok_env && search_length > 0 && search_length <= search.length && cache_length > 0 && cache_length <= cache.length
+        && rel_under_source(repo, src_dir, @mutable rel) && p_join(repo, "source", @mutable src_root) && p_join(repo, component_root(mode), @mutable base_comp)
+        && match is_x64 {
         true -> p_join(pslice(@base_comp), pslice(@rel), out_comp_dir),
         false -> p_join(pslice(@base_comp), target, @mutable target_comp) && p_join(pslice(@target_comp), pslice(@rel), out_comp_dir)
     } && p_join(pslice(out_comp_dir), "inputs.tsv", @mutable tsv_p) && p_join(pslice(out_comp_dir), "native", @mutable native_d) && p_join(
@@ -785,7 +815,6 @@ machine do_build_component(
                 compiler,
                 target,
                 machine_s,
-                use_promotion_switch(mode, is_x64),
                 src_dir,
                 packager,
                 elf_tool,
@@ -797,7 +826,7 @@ machine do_build_component(
                 pslice(@prog_p),
                 pslice(@app_bin),
                 pslice(@prof_p),
-                pslice(@env_b)
+                @entries[0..clamp_u64(count, 3)]
             )
     };
     packaged
@@ -807,7 +836,6 @@ machine do_build_component(
         compiler: @'a [u8],
         target: @'a [u8],
         machine_s: @'a [u8],
-        promotion_switch: bool8,
         src_dir: @'a [u8],
         packager: @[u8],
         elf_tool: @[u8],
@@ -819,18 +847,13 @@ machine do_build_component(
         prog_p: @'a [u8],
         app_bin: @'a [u8],
         prof_p: @'a [u8],
-        env_entry: @'a [u8]
+        comp_env: @[@'a [u8]]
     ) -> bool8
         blocks?
         terminates?
         reaches |proc_auth|::StandardError + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
     {
         let empty_env: [@'a [u8]; 1] = [""];
-        let env_arr: [@'a [u8]; 1] = [env_entry];
-        let comp_env: @[@'a [u8]] = match env_entry.length > 0 {
-            true -> @env_arr[0..1],
-            false -> @env_arr[0..0]
-        };
         let deps_args: [@'a [u8]; 4] = ["deps", src_root, src_dir, compiler];
         mutable raw_deps: OutBuf;
         mutable tsv_buf: OutBuf;
@@ -852,7 +875,6 @@ machine do_build_component(
                             compiler,
                             target,
                             machine_s,
-                            promotion_switch,
                             src_dir,
                             packager,
                             elf_tool,
@@ -878,7 +900,6 @@ machine do_build_component(
         compiler: @'a [u8],
         target: @'a [u8],
         machine_s: @'a [u8],
-        promotion_switch: bool8,
         src_dir: @'a [u8],
         packager: @[u8],
         elf_tool: @[u8],
@@ -897,26 +918,6 @@ machine do_build_component(
         terminates?
         reaches |proc_auth|::StandardError + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
     {
-        let legacy_arguments: [@'a [u8]; 18] = [
-            "build",
-            "--target",
-            target,
-            "--disable-optimization",
-            "SelectedPackedVectorPromotion",
-            "--build-dir",
-            native_d,
-            build_omg,
-            "--build-input",
-            "build.omg",
-            "--optional-build-input",
-            "main.omg",
-            "--optional-build-input",
-            "link.json",
-            "--optional-build-input",
-            "process.json",
-            "--optional-build-input",
-            ".gitignore"
-        ];
         let build_arguments: [@'a [u8]; 16] = [
             "build",
             "--target",
@@ -935,22 +936,12 @@ machine do_build_component(
             "--optional-build-input",
             ".gitignore"
         ];
-        let rc_bld: i32 = match promotion_switch {
-            true ->
-                blocks? spawn_inherit(
-                    compiler,
-                    @legacy_arguments[0..match wrapper { true -> 18, false -> 8 }],
-                    src_dir,
-                    comp_env
-                ),
-            false ->
-                blocks? spawn_inherit(
-                    compiler,
-                    @build_arguments[0..match wrapper { true -> 16, false -> 6 }],
-                    src_dir,
-                    comp_env
-                )
-        };
+        let rc_bld: i32 = blocks? spawn_inherit(
+            compiler,
+            @build_arguments[0..match wrapper { true -> 16, false -> 6 }],
+            src_dir,
+            comp_env
+        );
         let compiled: bool8 = match rc_bld == 0 {
             false -> false,
             true -> {
@@ -1059,7 +1050,7 @@ machine do_build_user(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
 {
     let cxe: bool8 = mode in UserBuild::Cxe;
     mutable comp_dir: PathBuf;
@@ -1188,13 +1179,11 @@ machine self_test(
         pslice(@ent),
         "4096"
     );
-    let legacy: bool8 = use_promotion_switch(UserBuild::Elf, true) && use_promotion_switch(UserBuild::Cxe, true) && !use_promotion_switch(UserBuild::Elf, false);
-    let planned: bool8 = !use_promotion_switch(UserBuild::RootOptionsElf, true) && !use_promotion_switch(UserBuild::RootOptionsElf, false);
     let distinct: bool8 = !bytes_eq(component_root(UserBuild::RootOptionsElf), component_root(UserBuild::Elf)) && !bytes_eq(
         program_root(UserBuild::RootOptionsElf),
         program_root(UserBuild::Elf)
     ) && !bytes_eq(program_root(UserBuild::RootOptionsElf), program_root(UserBuild::Cxe));
-    ok1 && ok2 && ok3 && wrapper_ok && ok4 && ok5 && legacy && planned && distinct
+    ok1 && ok2 && ok3 && wrapper_ok && ok4 && ok5 && distinct
 }
 
 // --- CLI Entry ---
