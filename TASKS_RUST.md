@@ -6,6 +6,25 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Empty launcher and full-volume recovery
+
+The launcher could retain TRY AGAIN after all three Notes processes were
+reclaimed. Two failed runs ended on the same stale screen. The
+[notice policy](source/distribution/applications/chooser/policy/outcomes.omg)
+now also retires a displayed task refusal after a complete refresh
+reports three empty APP_ENTRY rows. It preserves unshown notices,
+copy and unsaved-draft errors, live tasks, refusals and malformed rows.
+The two policy tests agreed on Psi and native. Hosted Chooser passed
+on both engines, including five malformed catalogues.
+
+The rebuilt `desktop-storage-capacity` run passed all three boots. Setup
+protected three independent drafts, refused a fourth and reused a slot.
+The next two boots exercised repeated full-volume refusal, draft and
+close protection, sibling reads and explicit reload. All three guard
+checks passed. The final offline comparison verified all tables, records,
+volume identity and guard bytes with zero differing physical bytes.
+The test deadlines and application quotas are unchanged.
+
 ### Matrix composition and supervision
 
 The [standalone driver](source/distribution/lab/matrix-composition/driver/native/link.json)
