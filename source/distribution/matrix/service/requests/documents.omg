@@ -21,20 +21,20 @@ public data Path [copy] {
 public machine prepend(
     path: @mutable Path,
     name: @[u8; 24],
-    n: u64
+    length: u64
 ) -> bool8 {
     let gap: u64 = match path.length == 0 {
         true -> 0,
         false -> 1
     };
-    let size: u64 = n +| gap +| path.length;
+    let size: u64 = length +| gap +| path.length;
     let outcome: bool8 = match {
-        size > 24 || path.depth >= 8 || !named(name, n) -> (false),
+        size > 24 || path.depth >= 8 || !named(name, length) -> (false),
         _ -> {
             mutable result: Path;
             result.length = size;
             result.depth = path.depth + 1;
-            join(@mutable result.bytes, name, n, @path.bytes, size, 0);
+            join(@mutable result.bytes, name, length, @path.bytes, size, 0);
             $path = result;
             true
         }
@@ -44,22 +44,22 @@ public machine prepend(
     machine join(
         out: @mutable [u8; 24],
         name: @[u8; 24],
-        n: u64,
+        length: u64,
         tail: @[u8; 24],
         size: u64,
-        i: u64
+        index: u64
     )
-        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        match i < size && i < 24 {
+        match index < size && index < 24 {
             true -> {
-                out[i] = match {
-                    i < n -> name[i],
-                    i == n -> 47,
-                    _ -> tail[(i -| n) -| 1]
+                out[index] = match {
+                    index < length -> name[index],
+                    index == length -> 47,
+                    _ -> tail[(index -| length) -| 1]
                 };
                 match {
-                    _ -> join(out, name, n, tail, size, i + 1)
+                    _ -> join(out, name, length, tail, size, index + 1)
                 }
             },
             false -> {}
@@ -81,56 +81,56 @@ public data Question {
 // unambiguously. No slash, leading/trailing space or invisible suffix.
 public machine named(
     name: @[u8; 24],
-    n: u64
+    length: u64
 ) -> bool8 {
-    n > 0 && n <= 24 && name[0] != 32 && name[n - 1] != 32 && visible(name, n, 0)
+    length > 0 && length <= 24 && name[0] != 32 && name[length - 1] != 32 && visible(name, length, 0)
 
     machine visible(
         name: @[u8; 24],
-        n: u64,
-        i: u64
+        length: u64,
+        index: u64
     ) -> bool8
-        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by index -> |nat|::Nat::IncreasingTo(24u64)
     {
         transition {
-            i >= n || i >= 24 -> (true),
-            (name[i] >= 97 && name[i] <= 122) || (name[i] >= 48 && name[i] <= 57) || name[i] == 32 -> visible(name, n, i + 1),
+            index >= length || index >= 24 -> (true),
+            (name[index] >= 97 && name[index] <= 122) || (name[index] >= 48 && name[index] <= 57) || name[index] == 32 -> visible(name, length, index + 1),
             _ -> (false)
         }
     }
 }
 
 public machine ask(
-    q: @mutable Question,
+    question: @mutable Question,
     slot: u64,
     holder: u64,
     action: u64,
     request: u64,
     title: [u8; 24],
-    n: u64
+    length: u64
 ) -> bool8 {
     mutable path: Path;
-    prepend(@mutable path, @title, n) && ask_path(q, slot, holder, action, request, @path)
+    prepend(@mutable path, @title, length) && ask_path(question, slot, holder, action, request, @path)
 }
 
 public machine ask_path(
-    q: @mutable Question,
+    question: @mutable Question,
     slot: u64,
     holder: u64,
     action: u64,
     request: u64,
     path: @Path
 ) -> bool8 {
-    let outcome: bool8 = match request != 0 && q.action == 0 && q.serial < 0xffffffffffffffff && slot > 0 && slot <= 3 && holder != 0 && action >= CREATE
-            && action <= MKDIR && path.length > 0 && path.length <= 24 && path.depth > 0 && path.depth <= 8 {
+    let outcome: bool8 = match request != 0 && question.action == 0 && question.serial < 0xffffffffffffffff && slot > 0 && slot <= 3 && holder != 0
+            && action >= CREATE && action <= MKDIR && path.length > 0 && path.length <= 24 && path.depth > 0 && path.depth <= 8 {
         true -> {
-            q.serial = q.serial + 1;
-            q.action = action;
-            q.request = request;
-            q.slot = slot;
-            q.holder = holder;
-            q.title = path.bytes;
-            q.length = path.length;
+            question.serial = question.serial + 1;
+            question.action = action;
+            question.request = request;
+            question.slot = slot;
+            question.holder = holder;
+            question.title = path.bytes;
+            question.length = path.length;
             true
         },
         false -> (false)
@@ -138,34 +138,50 @@ public machine ask_path(
     outcome
 }
 
+// A peer can cancel only its own still-visible request. Slot numbers and
+// peer-local request serials can both recur after a process is replaced.
+public machine withdraw(
+    question: @mutable Question,
+    slot: u64,
+    incarnation: u64,
+    request: u64
+) -> bool8 {
+    let accepted: bool8 = question.action != 0 && question.slot == slot && question.holder == incarnation && question.request == request;
+    match accepted {
+        true -> clear(question),
+        false -> {}
+    };
+    accepted
+}
+
 public machine clear(
-    q: @mutable Question
+    question: @mutable Question
 ) {
-    let serial: u64 = q.serial;
+    let serial: u64 = question.serial;
     let empty: Question;
-    $q = empty;
-    q.serial = serial;
+    $question = empty;
+    question.serial = serial;
 }
 
 public machine matches(
-    q: @Question,
+    question: @Question,
     serial: u64,
     slot: u64,
     holder: u64
 ) -> bool8 {
-    q.action != 0 && q.serial == serial && q.slot == slot && q.holder == holder
+    question.action != 0 && question.serial == serial && question.slot == slot && question.holder == holder
 }
 
 public machine describe(
-    q: @Question
+    question: @Question
 ) -> [u64; 8] {
     mutable words: [u64; 8];
-    match q.action != 0 {
+    match question.action != 0 {
         true -> {
-            words[1] = q.serial;
-            words[2] = q.action;
-            words[3] = q.length;
-            let title: [u64; 4] = encoded(@q.title, q.length);
+            words[1] = question.serial;
+            words[2] = question.action;
+            words[3] = question.length;
+            let title: [u64; 4] = encoded(@question.title, question.length);
             words[4] = title[0];
             words[5] = title[1];
             words[6] = title[2];
@@ -179,25 +195,25 @@ public machine describe(
 // The unused bytes and fourth word remain zero.
 public machine encoded(
     name: @[u8; 24],
-    n: u64
+    length: u64
 ) -> [u64; 4] {
     mutable words: [u64; 4];
-    pack(@mutable words, name, n, 0);
+    pack(@mutable words, name, length, 0);
     words
 
     machine pack(
         words: @mutable [u64; 4],
         name: @[u8; 24],
-        n: u64,
-        i: u64
+        length: u64,
+        index: u64
     )
-        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        match i < 24 && i < n {
+        match index < 24 && index < length {
             true -> {
-                words[i / 8] = words[i / 8] | ((name[i] as u64) << ((i % 8) * 8));
+                words[index / 8] = words[index / 8] | ((name[index] as u64) << ((index % 8) * 8));
                 match {
-                    _ -> pack(words, name, n, i + 1)
+                    _ -> pack(words, name, length, index + 1)
                 }
             },
             false -> {}

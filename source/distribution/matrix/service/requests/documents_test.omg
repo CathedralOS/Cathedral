@@ -1,0 +1,66 @@
+use requests/documents.omg;
+use children/launch/files.omg;
+
+public trait ReviewTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine replaced_peer()
+    satisfies ReviewTests::run
+    crashes? Trap
+{
+    mutable grant: |files|::Grant;
+    mutable review: |documents|::Question;
+    mutable path: |documents|::Path;
+    let name: [u8; 24] = "chapter                 ";
+    let folder: [u8; 24] = "drafts                  ";
+    check(|documents|::prepend(@mutable path, @name, 7));
+    check(|documents|::prepend(@mutable path, @folder, 6));
+    check(path.length == 14 && path.bytes[6] == 47);
+    check(!|documents|::prepend(@mutable path, @name, 24));
+    check(path.length == 14 && path.depth == 2);
+
+    check(|files|::issue(@mutable grant, 2, 71, 9, 12));
+    check(!|files|::issue(@mutable grant, 2, 72, 9, 12));
+    check(!|files|::current(@grant, 2, 71, 10));
+    check(|documents|::ask_path(@mutable review, 2, 71, |documents|::EDIT, 1, @path));
+    let old_serial: u64 = review.serial;
+    check(!|documents|::withdraw(@mutable review, 1, 71, 1));
+    check(!|documents|::withdraw(@mutable review, 2, 71, 2));
+    check(|documents|::matches(@review, old_serial, 2, 71));
+    check(|documents|::withdraw(@mutable review, 2, 71, 1));
+    check(!|documents|::withdraw(@mutable review, 2, 71, 1));
+    check(!|files|::retire(@mutable grant, 1));
+    check(|files|::retire(@mutable grant, 2));
+
+    // Same slot, realm, program and peer-local request number. The old
+    // chrome answer and old peer cancellation must both be ineffective.
+    check(|files|::issue(@mutable grant, 2, 72, 9, 12));
+    check(!|files|::current(@grant, 2, 71, 9));
+    check(|files|::current(@grant, 2, 72, 9));
+    check(|documents|::ask_path(@mutable review, 2, 72, |documents|::EDIT, 1, @path));
+    check(!|documents|::matches(@review, old_serial, 2, 72));
+    check(!|documents|::withdraw(@mutable review, 2, 71, 1));
+    check(|documents|::matches(@review, review.serial, 2, 72));
+    |documents|::clear(@mutable review);
+    review.serial = 0xffffffffffffffff;
+    check(!|documents|::ask_path(@mutable review, 2, 72, |documents|::EDIT, 2, @path))
+}

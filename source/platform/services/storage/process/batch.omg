@@ -19,7 +19,7 @@ use {runtime}/kernel.omg;
 use {disk_eng}/volume.omg;
 use {disk_eng}/engine.omg as eng;
 use store_ops.omg as db_ops;
-use objects/query.omg as object_query;
+use batches/scopes.omg as batch_scopes;
 use crypto_keys.omg as ckeys;
 
 const MAX_U64: u64 = 0xffffffffffffffffu64;
@@ -44,12 +44,6 @@ data OutcomeLookup [copy] {
     case Found(record: |db_rec|::BatchOutcomeRecord);
     case NotFound;
     case Err(error: |db_err|::StoreError);
-}
-
-data ScopeCheck [copy] {
-    case Allowed;
-    case Refused(status: u64);
-    case Fatal(error: |db_err|::StoreError);
 }
 
 data ManifestPrep [copy] {
@@ -425,236 +419,6 @@ machine lookup_batch_outcome(
         transition decode_outcome {
             |db_rec|::BatchOutcomeDecode::Valid { record } -> (OutcomeLookup::Found { record: record }),
             |db_rec|::BatchOutcomeDecode::Err { error } -> (OutcomeLookup::Err { error: error })
-        }
-    }
-}
-
-// Enforce scopes across EVERY prerequisite (observation) and EVERY mutation (write).
-// Checking a hidden or foreign object returns DENIED with zero existence oracle.
-// Observing the scope root in a prerequisite is allowed; mutating the scope root is DENIED.
-machine check_batch_scopes(
-    engine: @|eng|::Engine,
-    gate: @|kernel|::Gate,
-    clock: u64,
-    vol: @mutable |volume|::DiskVolume,
-    root: u8,
-    scopes: @[u64; 2],
-    desc: @|batch_wire|::BatchDescriptor
-) -> ScopeCheck
-    requires desc.precond_count <= |batch_wire|::MAX_BATCH_PRECONDS && desc.mutation_count >= 1u64 && desc.mutation_count <= |batch_wire|::MAX_BATCH_MUTATIONS
-    reaches none
-    blocks?
-    terminates?
-{
-    blocks? loop_scope(engine, gate, clock, vol, root, scopes, desc, 0u64)
-
-    machine loop_scope(
-        engine: @|eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        scopes: @[u64; 2],
-        desc: @|batch_wire|::BatchDescriptor,
-        si: u64
-    ) -> ScopeCheck
-        requires si <= 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        transition si < 2u64 {
-            true -> blocks? check_one_scope(engine, gate, clock, vol, root, scopes, desc, si),
-            _ -> (ScopeCheck::Allowed)
-        }
-    }
-
-    machine check_one_scope(
-        engine: @|eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        scopes: @[u64; 2],
-        desc: @|batch_wire|::BatchDescriptor,
-        si: u64
-    ) -> ScopeCheck
-        requires si < 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        let scope: u64 = scopes[si];
-        transition scope == 0u64 {
-            true -> blocks? loop_scope(engine, gate, clock, vol, root, scopes, desc, si + 1u64),
-            _ -> blocks? check_preconds(engine, gate, clock, vol, root, scopes, desc, si, scope, 0u64)
-        }
-    }
-
-    machine check_within_scope(
-        engine: @|eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        obj: u64,
-        scope: u64
-    ) -> ScopeCheck
-        reaches none
-        blocks?
-        terminates?
-    {
-        let w: |db_ops|::BoolOutcome = blocks? |object_query|::store_within(engine, gate, clock, vol, root, obj, scope);
-        transition w {
-            |db_ops|::BoolOutcome::Ok { value } -> check_bool(value),
-            |db_ops|::BoolOutcome::Err { error } -> map_within_err(error)
-        }
-
-        machine check_bool(
-            inside: bool8
-        ) -> ScopeCheck
-            reaches none
-        {
-            transition inside {
-                true -> (ScopeCheck::Allowed),
-                _ -> (ScopeCheck::Refused { status: |abi_user|::DENIED })
-            }
-        }
-
-        machine map_within_err(
-            error: |db_err|::StoreError
-        ) -> ScopeCheck
-            reaches none
-        {
-            transition error {
-                |db_err|::StoreError::Missing -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
-                |db_err|::StoreError::Invalid -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
-                |db_err|::StoreError::Corrupt -> (ScopeCheck::Fatal { error: |db_err|::StoreError::Corrupt }),
-                |db_err|::StoreError::Engine -> (ScopeCheck::Fatal { error: |db_err|::StoreError::Engine }),
-                _ -> (ScopeCheck::Refused { status: |abi_user|::DENIED })
-            }
-        }
-    }
-
-    machine check_preconds(
-        engine: @|eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        scopes: @[u64; 2],
-        desc: @|batch_wire|::BatchDescriptor,
-        si: u64,
-        scope: u64,
-        pi: u64
-    ) -> ScopeCheck
-        requires si < 2u64 && desc.precond_count <= 16u64 && pi <= desc.precond_count && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        transition pi < desc.precond_count {
-            true -> blocks? check_one_precond(engine, gate, clock, vol, root, scopes, desc, si, scope, pi),
-            _ -> blocks? check_muts(engine, gate, clock, vol, root, scopes, desc, si, scope, 0u64)
-        }
-    }
-
-    machine check_one_precond(
-        engine: @|eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        scopes: @[u64; 2],
-        desc: @|batch_wire|::BatchDescriptor,
-        si: u64,
-        scope: u64,
-        pi: u64
-    ) -> ScopeCheck
-        requires si < 2u64 && desc.precond_count <= 16u64 && pi < desc.precond_count && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        let sc: ScopeCheck = blocks? check_within_scope(engine, gate, clock, vol, root, desc.preconds[pi].object, scope);
-        transition sc {
-            ScopeCheck::Allowed -> blocks? check_preconds(engine, gate, clock, vol, root, scopes, desc, si, scope, pi + 1u64),
-            ScopeCheck::Refused { status } -> (ScopeCheck::Refused { status: status }),
-            ScopeCheck::Fatal { error } -> (ScopeCheck::Fatal { error: error })
-        }
-    }
-
-    machine check_muts(
-        engine: @|eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        scopes: @[u64; 2],
-        desc: @|batch_wire|::BatchDescriptor,
-        si: u64,
-        scope: u64,
-        mi: u64
-    ) -> ScopeCheck
-        requires si < 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64 && mi <= desc.mutation_count
-        reaches none
-        blocks?
-        terminates?
-    {
-        transition mi < desc.mutation_count {
-            true -> blocks? check_one_mut(engine, gate, clock, vol, root, scopes, desc, si, scope, mi),
-            _ -> blocks? loop_scope(engine, gate, clock, vol, root, scopes, desc, si + 1u64)
-        }
-    }
-
-    machine check_one_mut(
-        engine: @|eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        scopes: @[u64; 2],
-        desc: @|batch_wire|::BatchDescriptor,
-        si: u64,
-        scope: u64,
-        mi: u64
-    ) -> ScopeCheck
-        requires si < 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64 && mi < desc.mutation_count
-        reaches none
-        blocks?
-        terminates?
-    {
-        let m: |batch_wire|::BatchMutation = desc.mutations[mi];
-        let mutates_root: bool8 = (m.kind == |batch_wire|::BATCH_OP_REPLACE || m.kind == |batch_wire|::BATCH_OP_SET_METADATA) && m.target == scope;
-        transition mutates_root {
-            true -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
-            _ -> blocks? check_mut_within(engine, gate, clock, vol, root, scopes, desc, si, scope, mi, m.target)
-        }
-    }
-
-    machine check_mut_within(
-        engine: @|eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        scopes: @[u64; 2],
-        desc: @|batch_wire|::BatchDescriptor,
-        si: u64,
-        scope: u64,
-        mi: u64,
-        target: u64
-    ) -> ScopeCheck
-        requires si < 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64 && mi < desc.mutation_count
-        reaches none
-        blocks?
-        terminates?
-    {
-        let sc: ScopeCheck = blocks? check_within_scope(engine, gate, clock, vol, root, target, scope);
-        transition sc {
-            ScopeCheck::Allowed -> blocks? check_muts(engine, gate, clock, vol, root, scopes, desc, si, scope, mi + 1u64),
-            ScopeCheck::Refused { status } -> (ScopeCheck::Refused { status: status }),
-            ScopeCheck::Fatal { error } -> (ScopeCheck::Fatal { error: error })
         }
     }
 }
@@ -2744,11 +2508,11 @@ public machine handle_batch(
         blocks?
         terminates?
     {
-        let sc: ScopeCheck = blocks? check_batch_scopes(engine, gate, clock, vol, root, @r.scopes, desc);
-        transition sc {
-            ScopeCheck::Refused { status } -> set_err(out_pkt, status),
-            ScopeCheck::Fatal { error } -> (BatchReply::Fatal { error: error }),
-            ScopeCheck::Allowed -> blocks? begin_tx(engine, gate, clock, vol, root, r, obj_handle, desc, digest, rbuf, out_pkt)
+        let decision: |batch_scopes|::ScopeCheck = blocks? |batch_scopes|::check(engine, gate, clock, vol, root, @r.scopes, desc);
+        transition decision {
+            |batch_scopes|::ScopeCheck::Refused { status } -> set_err(out_pkt, status),
+            |batch_scopes|::ScopeCheck::Fatal { error } -> (BatchReply::Fatal { error: error }),
+            |batch_scopes|::ScopeCheck::Allowed -> blocks? begin_tx(engine, gate, clock, vol, root, r, obj_handle, desc, digest, rbuf, out_pkt)
         }
     }
 

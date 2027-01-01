@@ -1,5 +1,4 @@
-// Opt-in bounded first-fit coalescing heap allocator matching
-// source-rs/platform/libraries/user-heap/lib.rs.
+// Bounded first-fit allocator for application-owned memory grants.
 // Manages up to MAX_EXTENTS explicitly supplied, non-overlapping memory grants
 // with sorted coalescing free lists and live/peak/largest/failure statistics.
 use {omega}/language/core/math/nat.omg;
@@ -730,9 +729,13 @@ machine free_in_extent(
         reaches none
         terminates by idx -> |nat|::Nat::IncreasingTo(count)
     {
-        transition ext.blocks[idx].base < addr {
-            true -> find_pos(ext, addr, size, end, idx + 1u64, count),
-            _ -> insert_and_coalesce(ext, addr, size, end, idx, count)
+        // Half-open ranges may touch at either end. Reject overlap before
+        // changing the list, including when a return spans a free block.
+        let free: FreeBlock = ext.blocks[idx];
+        transition {
+            end <= free.base -> insert_and_coalesce(ext, addr, size, end, idx, count),
+            free.base < addr && free.size <= addr - free.base -> find_pos(ext, addr, size, end, idx + 1u64, count),
+            _ -> (HeapOutcome::Err { error: HeapError::InvalidLayout })
         }
     }
 
@@ -996,6 +999,8 @@ machine free_in_extent(
     }
 }
 
+// The caller owns the exact allocation. The free list detects duplicate
+// and overlapping returns but cannot identify a subrange of a live block.
 public machine dealloc(
     heap: @mutable Heap,
     addr: u64,
@@ -1006,6 +1011,7 @@ public machine dealloc(
     let installed: u64 = heap.installed;
     transition {
         size == 0u64 || addr > 0xffffffffffffffffu64 - size || installed > MAX_EXTENTS -> (HeapOutcome::Err { error: HeapError::InvalidLayout }),
+        size > heap.stats.live -> (HeapOutcome::Err { error: HeapError::InvalidLayout }),
         _ -> find_holder(heap, addr, size, addr + size, 0u64, installed)
     }
 

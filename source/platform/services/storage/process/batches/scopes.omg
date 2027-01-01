@@ -1,0 +1,269 @@
+// Check all observation and mutation targets before opening a batch transaction.
+use {abi}/user.omg as abi_user;
+use {wire}/batch.omg as batch_wire;
+use {db}/error.omg as db_err;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as db_ops;
+use objects/query.omg as object_query;
+
+public data ScopeCheck [copy] {
+    case Allowed;
+    case Refused(status: u64);
+    case Fatal(error: |db_err|::StoreError);
+}
+
+// Enforce scopes across EVERY prerequisite (observation) and EVERY mutation (write).
+// Checking a hidden or foreign object returns DENIED with zero existence oracle.
+// Observing the scope root in a prerequisite is allowed; mutating the scope root is DENIED.
+public machine check(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    disk_volume: @mutable |volume|::DiskVolume,
+    root: u8,
+    scopes: @[u64; 2],
+    descriptor: @|batch_wire|::BatchDescriptor
+) -> ScopeCheck
+    requires descriptor.precond_count <= |batch_wire|::MAX_BATCH_PRECONDS
+        && descriptor.mutation_count >= 1u64
+        && descriptor.mutation_count <= |batch_wire|::MAX_BATCH_MUTATIONS
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? check_scopes(engine, gate, clock, disk_volume, root, scopes, descriptor, 0u64)
+
+    machine check_scopes(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        descriptor: @|batch_wire|::BatchDescriptor,
+        scope_index: u64
+    ) -> ScopeCheck
+        requires scope_index <= 2u64 && descriptor.precond_count <= 16u64 && descriptor.mutation_count >= 1u64 && descriptor.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition scope_index < 2u64 {
+            true -> blocks? check_one_scope(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index),
+            _ -> (ScopeCheck::Allowed)
+        }
+    }
+
+    machine check_one_scope(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        descriptor: @|batch_wire|::BatchDescriptor,
+        scope_index: u64
+    ) -> ScopeCheck
+        requires scope_index < 2u64 && descriptor.precond_count <= 16u64 && descriptor.mutation_count >= 1u64 && descriptor.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let scope: u64 = scopes[scope_index];
+        transition scope == 0u64 {
+            true -> blocks? check_scopes(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index + 1u64),
+            _ -> blocks? check_prerequisites(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index, scope, 0u64)
+        }
+    }
+
+    machine check_within_scope(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        root: u8,
+        object_id: u64,
+        scope: u64
+    ) -> ScopeCheck
+        reaches none
+        blocks?
+        terminates?
+    {
+        let membership: |db_ops|::BoolOutcome = blocks? |object_query|::store_within(engine, gate, clock, disk_volume, root, object_id, scope);
+        transition membership {
+            |db_ops|::BoolOutcome::Ok { value } -> check_bool(value),
+            |db_ops|::BoolOutcome::Err { error } -> map_within_err(error)
+        }
+
+        machine check_bool(
+            inside: bool8
+        ) -> ScopeCheck
+            reaches none
+        {
+            transition inside {
+                true -> (ScopeCheck::Allowed),
+                _ -> (ScopeCheck::Refused { status: |abi_user|::DENIED })
+            }
+        }
+
+        machine map_within_err(
+            error: |db_err|::StoreError
+        ) -> ScopeCheck
+            reaches none
+        {
+            transition error {
+                |db_err|::StoreError::Missing -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
+                |db_err|::StoreError::Invalid -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
+                |db_err|::StoreError::Corrupt -> (ScopeCheck::Fatal { error: |db_err|::StoreError::Corrupt }),
+                |db_err|::StoreError::Engine -> (ScopeCheck::Fatal { error: |db_err|::StoreError::Engine }),
+                _ -> (ScopeCheck::Refused { status: |abi_user|::DENIED })
+            }
+        }
+    }
+
+    machine check_prerequisites(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        descriptor: @|batch_wire|::BatchDescriptor,
+        scope_index: u64,
+        scope: u64,
+        prerequisite_index: u64
+    ) -> ScopeCheck
+        requires scope_index < 2u64
+            && descriptor.precond_count <= 16u64
+            && prerequisite_index <= descriptor.precond_count
+            && descriptor.mutation_count >= 1u64
+            && descriptor.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition prerequisite_index < descriptor.precond_count {
+            true -> blocks? check_prerequisite(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index, scope, prerequisite_index),
+            _ -> blocks? check_mutations(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index, scope, 0u64)
+        }
+    }
+
+    machine check_prerequisite(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        descriptor: @|batch_wire|::BatchDescriptor,
+        scope_index: u64,
+        scope: u64,
+        prerequisite_index: u64
+    ) -> ScopeCheck
+        requires scope_index < 2u64
+            && descriptor.precond_count <= 16u64
+            && prerequisite_index < descriptor.precond_count
+            && descriptor.mutation_count >= 1u64
+            && descriptor.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let decision: ScopeCheck = blocks? check_within_scope(engine, gate, clock, disk_volume, root, descriptor.preconds[prerequisite_index].object, scope);
+        transition decision {
+            ScopeCheck::Allowed ->
+                blocks? check_prerequisites(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index, scope, prerequisite_index + 1u64),
+            ScopeCheck::Refused { status } -> (ScopeCheck::Refused { status: status }),
+            ScopeCheck::Fatal { error } -> (ScopeCheck::Fatal { error: error })
+        }
+    }
+
+    machine check_mutations(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        descriptor: @|batch_wire|::BatchDescriptor,
+        scope_index: u64,
+        scope: u64,
+        mutation_index: u64
+    ) -> ScopeCheck
+        requires scope_index < 2u64
+            && descriptor.precond_count <= 16u64
+            && descriptor.mutation_count >= 1u64
+            && descriptor.mutation_count <= 8u64
+            && mutation_index <= descriptor.mutation_count
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition mutation_index < descriptor.mutation_count {
+            true -> blocks? check_mutation(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index, scope, mutation_index),
+            _ -> blocks? check_scopes(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index + 1u64)
+        }
+    }
+
+    machine check_mutation(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        descriptor: @|batch_wire|::BatchDescriptor,
+        scope_index: u64,
+        scope: u64,
+        mutation_index: u64
+    ) -> ScopeCheck
+        requires scope_index < 2u64
+            && descriptor.precond_count <= 16u64
+            && descriptor.mutation_count >= 1u64
+            && descriptor.mutation_count <= 8u64
+            && mutation_index < descriptor.mutation_count
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mutation: |batch_wire|::BatchMutation = descriptor.mutations[mutation_index];
+        let mutates_root: bool8 = (mutation.kind == |batch_wire|::BATCH_OP_REPLACE || mutation.kind == |batch_wire|::BATCH_OP_SET_METADATA) && mutation.target == scope;
+        transition mutates_root {
+            true -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
+            _ -> blocks? check_mutation_target(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index, scope, mutation_index, mutation.target)
+        }
+    }
+
+    machine check_mutation_target(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        descriptor: @|batch_wire|::BatchDescriptor,
+        scope_index: u64,
+        scope: u64,
+        mutation_index: u64,
+        target: u64
+    ) -> ScopeCheck
+        requires scope_index < 2u64
+            && descriptor.precond_count <= 16u64
+            && descriptor.mutation_count >= 1u64
+            && descriptor.mutation_count <= 8u64
+            && mutation_index < descriptor.mutation_count
+        reaches none
+        blocks?
+        terminates?
+    {
+        let decision: ScopeCheck = blocks? check_within_scope(engine, gate, clock, disk_volume, root, target, scope);
+        transition decision {
+            ScopeCheck::Allowed ->
+                blocks? check_mutations(engine, gate, clock, disk_volume, root, scopes, descriptor, scope_index, scope, mutation_index + 1u64),
+            ScopeCheck::Refused { status } -> (ScopeCheck::Refused { status: status }),
+            ScopeCheck::Fatal { error } -> (ScopeCheck::Fatal { error: error })
+        }
+    }
+}

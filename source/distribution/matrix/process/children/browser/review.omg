@@ -31,7 +31,7 @@ public machine handles(
 
 public machine request(
     gate: @|kernel|::Gate,
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     now: u64,
     slot: u64,
     holder: u64,
@@ -43,72 +43,70 @@ public machine request(
     terminates?
 {
     let outcome: |present_submission|::Submission = match {
-        words[0] == |transfer|::READ || |edit|::handles(words[0]) -> editor(s, slot, holder, words),
-        !|workspace|::chrome(s, slot, holder) -> denied(),
-        words[0] == |documents|::RETURN_FOCUS && |geometry|::zeros_from(words, 3) && |layout|::allowed(@s.world, slot, holder, words[1]) -> {
-            match |focus|::restore(s, words[2]) {
+        words[0] == |transfer|::READ || |edit|::handles(words[0]) -> editor(state, slot, holder, words),
+        !|workspace|::chrome(state, slot, holder) -> denied(),
+        words[0] == |documents|::RETURN_FOCUS && |geometry|::zeros_from(words, 3) && |layout|::allowed(@state.world, slot, holder, words[1]) -> {
+            match |focus|::restore(state, words[2]) {
                 true -> ok(),
                 false -> denied()
             }
         },
         words[0] == |documents|::REVIEW && |geometry|::zeros_from(words, 1) -> {
-            let reply: [u64; 8] = |documents|::describe(@s.review);
+            let reply: [u64; 8] = |documents|::describe(@state.review);
             |present_submission|::Submission::Answer { words: reply }
         },
-        words[0] == |documents|::DECIDE && words[2] <= 1 && |geometry|::zeros_from(words, 4) && |layout|::allowed(@s.world, slot, holder, words[3]) && s.launch.purpose.question == 0 ->
-            blocks? decide(gate, s, now, holder, words[1], words[2] == 1),
+        words[0] == |documents|::DECIDE && words[2] <= 1 && |geometry|::zeros_from(words, 4) && |layout|::allowed(@state.world, slot, holder, words[3]) && state.launch.purpose.question == 0 ->
+            blocks? decide(gate, state, now, holder, words[1], words[2] == 1),
         _ -> denied()
     };
     outcome
 }
 
 public machine propose(
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     slot: u64,
     holder: u64,
     item: |browser|::Entry
 ) {
-    let a: |browser|::Intent = s.browser_session.intent;
-    let creating: bool8 = a.verb == |browser|::CREATE || a.verb == |browser|::MKDIR;
+    let intent: |browser|::Intent = state.browser_session.intent;
+    let creating: bool8 = intent.verb == |browser|::CREATE || intent.verb == |browser|::MKDIR;
     let path: |documents|::Path = match creating {
-        true -> |catalogue|::path_for(@s.browser_session.catalogue, a.id, @a.name, a.length),
-        false -> |catalogue|::path_for(@s.browser_session.catalogue, item.parent, @item.name, item.length)
+        true -> |catalogue|::path_for(@state.browser_session.catalogue, intent.id, @intent.name, intent.length),
+        false -> |catalogue|::path_for(@state.browser_session.catalogue, item.parent, @item.name, item.length)
     };
-    let action: u64 = match a.verb == |browser|::MKDIR {
+    let action: u64 = match intent.verb == |browser|::MKDIR {
         true -> |documents|::MKDIR,
         false -> |documents|::CREATE
     };
     let asked: bool8 = match {
-        creating && s.directories.documents != 0 -> |documents|::ask_path(@mutable s.review, slot, holder, action, s.browser_session.request.serial, @path),
-        a.verb == |browser|::OPEN && item.kind == |browser|::TEXT && s.editor.slot == 0 ->
-            |documents|::ask_path(@mutable s.review, slot, holder, |documents|::EDIT, s.browser_session.request.serial, @path),
+        creating && state.directories.documents != 0 ->
+            |documents|::ask_path(@mutable state.review, slot, holder, action, state.browser_session.request.serial, @path),
+        intent.verb == |browser|::OPEN && item.kind == |browser|::TEXT && state.editor.slot == 0 ->
+            |documents|::ask_path(@mutable state.review, slot, holder, |documents|::EDIT, state.browser_session.request.serial, @path),
         _ -> false
     };
     match asked {
-        true -> |level|::notify(@mutable s.world, 0),
-        false -> |browser|::finish(@mutable s.browser_session, false)
+        true -> |level|::notify(@mutable state.world, 0),
+        false -> |browser|::finish(@mutable state.browser_session, false)
     };
 }
 
 // Called only after the bound session accepted a matching withdrawal.
 // A review belonging to a different peer must remain undisturbed.
 public machine withdraw(
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     slot: u64,
     holder: u64,
     request: u64
 ) {
-    match s.review.action != 0 && s.review.slot == slot && s.review.holder == holder && s.review.request == request {
-        true -> {
-            |documents|::clear(@mutable s.review);
-            |level|::notify(@mutable s.world, 0);
-        },
+    match |documents|::withdraw(@mutable state.review, slot, holder, request) {
+        true -> |level|::notify(@mutable state.world, 0),
         false -> {}
     };
 }
 
 machine editor(
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     slot: u64,
     holder: u64,
     words: @[u64; 8]
@@ -116,32 +114,32 @@ machine editor(
     requires slot <= 4
 {
     let outcome: |present_submission|::Submission = match {
-        slot == 0 || slot != s.editor.slot || holder != s.editor.incarnation || !s.desktop || !s.slots[slot].live || s.retire_after_present[slot] || s.slots[slot].listener.incarnation != holder ->
+        slot == 0 || slot != state.editor.slot || holder != state.editor.incarnation || !state.desktop || !state.slots[slot].live || state.retire_after_present[slot] || state.slots[slot].listener.incarnation != holder ->
             denied(),
         words[0] == |transfer|::READ -> {
-            let reply: [u64; 8] = |transfer|::take(@mutable s.editor.copy, words, |kernel|::DENIED);
+            let reply: [u64; 8] = |transfer|::take(@mutable state.editor.copy, words, |kernel|::DENIED);
             |present_submission|::Submission::Answer { words: reply }
         },
         _ -> {
-            let reply: [u64; 8] = |edit|::handle(@mutable s.editor.session, words, |kernel|::DENIED);
+            let reply: [u64; 8] = |edit|::handle(@mutable state.editor.session, words, |kernel|::DENIED);
             match words[0] == |edit|::WITHDRAW && reply[0] == 0 {
-                true -> withdraw(s, slot, holder, words[1]),
+                true -> withdraw(state, slot, holder, words[1]),
                 false -> {}
             };
-            match words[0] == |edit|::PUBLISH && reply[0] == 0 && s.editor.session.request.pending {
+            match words[0] == |edit|::PUBLISH && reply[0] == 0 && state.editor.session.request.pending {
                 true -> {
-                    match |disk|::valid(@s.editor.session.candidate) && |documents|::ask_path(
-                            @mutable s.review,
+                    match |disk|::valid(@state.editor.session.candidate) && |documents|::ask_path(
+                            @mutable state.review,
                             slot,
                             holder,
                             |documents|::SAVE,
-                            s.editor.session.request.serial,
-                            @s.editor.path
+                            state.editor.session.request.serial,
+                            @state.editor.path
                         ) {
-                        true -> |level|::notify(@mutable s.world, 0),
+                        true -> |level|::notify(@mutable state.world, 0),
                         false -> {
-                            _ = |edit|::finish(@mutable s.editor.session, |edit|::DENIED, 0);
-                            |level|::notify(@mutable s.world, slot);
+                            _ = |edit|::finish(@mutable state.editor.session, |edit|::DENIED, 0);
+                            |level|::notify(@mutable state.world, slot);
                         }
                     };
                 },
@@ -155,7 +153,7 @@ machine editor(
 
 machine decide(
     gate: @|kernel|::Gate,
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     now: u64,
     chrome: u64,
     serial: u64,
@@ -165,17 +163,17 @@ machine decide(
     blocks?
     terminates?
 {
-    let slot: u64 = s.review.slot;
+    let slot: u64 = state.review.slot;
     let outcome: |present_submission|::Submission = match {
-        slot == 0 || slot > 3 || !|documents|::matches(@s.review, serial, slot, s.review.holder) -> denied(),
-        _ -> blocks? current(gate, s, now, chrome, slot, approve)
+        slot == 0 || slot > 3 || !|documents|::matches(@state.review, serial, slot, state.review.holder) -> denied(),
+        _ -> blocks? current(gate, state, now, chrome, slot, approve)
     };
     outcome
 }
 
 machine current(
     gate: @|kernel|::Gate,
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     now: u64,
     chrome: u64,
     slot: u64,
@@ -186,35 +184,32 @@ machine current(
     blocks?
     terminates?
 {
-    let holder: u64 = s.review.holder;
-    let live: bool8 = s.slots[slot].live && !s.retire_after_present[slot] && s.slots[slot].listener.incarnation == holder;
+    let holder: u64 = state.review.holder;
+    let live: bool8 = state.slots[slot].live && !state.retire_after_present[slot] && state.slots[slot].listener.incarnation == holder;
     let outcome: |present_submission|::Submission = match {
         !live -> denied(),
-        s.review.action == |documents|::SAVE && s.editor.slot == slot && s.editor.incarnation == holder && |consent|::available(@s.editor.session.request, s.review.request) -> {
-            let allowed: bool8 = approve && |consent|::redeem(@mutable s.editor.session.request, s.review.request);
-            match {
-                _ -> blocks? publish(gate, s, now, slot, allowed)
-            }
+        state.review.action == |documents|::SAVE && state.editor.slot == slot && state.editor.incarnation == holder && |consent|::available(@state.editor.session.request, state.review.request) -> {
+            let allowed: bool8 = approve && |consent|::redeem(@mutable state.editor.session.request, state.review.request);
+            blocks? publish(gate, state, now, slot, allowed)
         },
-        s.review.action == |documents|::SAVE || !|authority|::browser_bound(s, slot, holder) || !|consent|::available(@s.browser_session.request, s.review.request) ->
+        state.review.action == |documents|::SAVE || !|authority|::browser_bound(state, slot, holder) || !|consent|::available(@state.browser_session.request, state.review.request) ->
             denied(),
-        !approve || !(blocks? |catalogue|::list(gate, s, now)) || !|browser|::valid(@s.browser_session.catalogue, s.browser_session.intent) -> done(s, false),
-        !|consent|::redeem(@mutable s.browser_session.request, s.review.request) -> done(s, false),
-        s.review.action == |documents|::CREATE || s.review.action == |documents|::MKDIR -> {
-            let ok: bool8 = blocks? |disk|::create(gate, s, now);
-            match {
-                _ -> done(s, ok)
-            }
+        !approve || !(blocks? |catalogue|::list(gate, state, now)) || !|browser|::valid(@state.browser_session.catalogue, state.browser_session.intent) ->
+            done(state, false),
+        !|consent|::redeem(@mutable state.browser_session.request, state.review.request) -> done(state, false),
+        state.review.action == |documents|::CREATE || state.review.action == |documents|::MKDIR -> {
+            let ok: bool8 = blocks? |disk|::create(gate, state, now);
+            done(state, ok)
         },
-        s.review.action == |documents|::EDIT && s.editor.slot == 0 -> blocks? invite(gate, s, now, chrome),
-        _ -> done(s, false)
+        state.review.action == |documents|::EDIT && state.editor.slot == 0 -> blocks? invite(gate, state, now, chrome),
+        _ -> done(state, false)
     };
     outcome
 }
 
 machine publish(
     gate: @|kernel|::Gate,
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     now: u64,
     slot: u64,
     approve: bool8
@@ -224,27 +219,27 @@ machine publish(
     blocks?
     terminates?
 {
-    let e: |browser|::Entry = s.editor.file;
-    let root: u64 = s.editor.root;
+    let document: |browser|::Entry = state.editor.file;
+    let root: u64 = state.editor.root;
     // Re-resolve both paths in this Matrix. Storage checks the exact
     // revision again on PUBLISH. An editor may outlive the browser.
     let dir: [u64; 4] = [0x746e656d75636f44, 0x73, 0, 0];
-    let text: [u64; 4] = |documents|::encoded(@s.editor.path.bytes, s.editor.path.length);
-    let parent: u64 = |listing|::realm(s);
+    let text: [u64; 4] = |documents|::encoded(@state.editor.path.bytes, state.editor.path.length);
+    let parent: u64 = |listing|::realm(state);
     match {
         !approve -> {
-            _ = |edit|::finish(@mutable s.editor.session, |edit|::DENIED, 0);
+            _ = |edit|::finish(@mutable state.editor.session, |edit|::DENIED, 0);
         },
-        root == 0 || (blocks? |listing|::find(gate, s, now, parent, @dir)) != root || (blocks? |listing|::find_path(gate, s, now, root, @text)) != e.id || s.editor.source_revision != s.store.revision || parent != |listing|::realm(s) -> {
-            _ = |edit|::finish(@mutable s.editor.session, |edit|::CONFLICT, 0);
+        root == 0 || (blocks? |listing|::find(gate, state, now, parent, @dir)) != root || (blocks? |listing|::find_path(gate, state, now, root, @text)) != document.id || state.editor.source_revision != state.store.revision || parent != |listing|::realm(state) -> {
+            _ = |edit|::finish(@mutable state.editor.session, |edit|::CONFLICT, 0);
         },
-        _ -> blocks? |disk|::save(gate, s, now)
+        _ -> blocks? |disk|::save(gate, state, now)
     };
-    |documents|::clear(@mutable s.review);
-    |level|::notify(@mutable s.world, slot);
-    let browser: u64 = s.browser_grant.slot;
+    |documents|::clear(@mutable state.review);
+    |level|::notify(@mutable state.world, slot);
+    let browser: u64 = state.browser_grant.slot;
     match browser > 0 && browser <= 3 {
-        true -> |level|::notify(@mutable s.world, browser),
+        true -> |level|::notify(@mutable state.world, browser),
         false -> {}
     };
     ok()
@@ -252,7 +247,7 @@ machine publish(
 
 machine invite(
     gate: @|kernel|::Gate,
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     now: u64,
     chrome: u64
 ) -> |present_submission|::Submission
@@ -263,66 +258,66 @@ machine invite(
     // Only the owner's configured editor may receive this edition. Its
     // app instance has Interaction only, including after a successful save.
     let path: [u64; 4] = [0x2f726573776f7242, 0x6f696c6f46, 0, 0];
-    let root: u64 = |listing|::realm(s);
-    let program: u64 = blocks? |listing|::find_path(gate, s, now, root, @path);
-    let outcome: |present_submission|::Submission = match program != 0 && (blocks? |disk|::prepare(gate, s, now)) {
+    let root: u64 = |listing|::realm(state);
+    let program: u64 = blocks? |listing|::find_path(gate, state, now, root, @path);
+    let outcome: |present_submission|::Submission = match program != 0 && (blocks? |disk|::prepare(gate, state, now)) {
         true -> {
             let mask: u64 = |services|::SLOT_IMPORTS & ~|services|::INTERACTION;
             let purpose: |files|::Purpose = |files|::Purpose {
                 assign: false,
                 delegated: false,
-                question: s.review.serial,
+                question: state.review.serial,
                 revision: 0
             };
-            let result: |present_submission|::Submission = |launch|::begin(gate, s, 0, chrome, [|ui|::LAUNCH, program, mask, 0, 0, 0, 0, 0], purpose);
+            let result: |present_submission|::Submission = |launch|::begin(gate, state, 0, chrome, [|ui|::LAUNCH, program, mask, 0, 0, 0, 0, 0], purpose);
             match result {
                 |present_submission|::Submission::Pending -> (|present_submission|::Submission::Pending),
-                _ -> done(s, false)
+                _ -> done(state, false)
             }
         },
-        false -> done(s, false)
+        false -> done(state, false)
     };
     outcome
 }
 
 machine done(
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     success: bool8
 ) -> |present_submission|::Submission {
-    finish(s, success);
+    finish(state, success);
     ok()
 }
 
 public machine finish(
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     success: bool8
 ) {
-    let slot: u64 = s.review.slot;
-    |browser|::finish(@mutable s.browser_session, success);
-    |documents|::clear(@mutable s.review);
-    |transfer|::discard(@mutable s.invitation);
+    let slot: u64 = state.review.slot;
+    |browser|::finish(@mutable state.browser_session, success);
+    |documents|::clear(@mutable state.review);
+    |transfer|::discard(@mutable state.invitation);
     match slot > 0 && slot <= 3 {
-        true -> |level|::notify(@mutable s.world, slot),
+        true -> |level|::notify(@mutable state.world, slot),
         false -> {}
     };
 }
 
 public machine install(
-    s: @mutable |desktop|::State,
+    state: @mutable |desktop|::State,
     slot: u64
 )
     requires slot <= 4
 {
-    let file: |browser|::Entry = |browser|::find(@s.browser_session.catalogue, s.browser_session.intent.id);
-    s.editor.slot = slot;
-    s.editor.incarnation = s.slots[slot].listener.incarnation;
-    s.editor.root = s.directories.documents;
-    s.editor.source_revision = s.browser_source_revision;
-    s.editor.path = |catalogue|::path_for(@s.browser_session.catalogue, file.parent, @file.name, file.length);
-    s.editor.file = file;
-    s.editor.copy.length = s.invitation.length;
-    s.editor.copy.bytes = s.invitation.bytes;
-    |edit|::open(@mutable s.editor.session, file.revision);
+    let file: |browser|::Entry = |browser|::find(@state.browser_session.catalogue, state.browser_session.intent.id);
+    state.editor.slot = slot;
+    state.editor.incarnation = state.slots[slot].listener.incarnation;
+    state.editor.root = state.directories.documents;
+    state.editor.source_revision = state.browser_source_revision;
+    state.editor.path = |catalogue|::path_for(@state.browser_session.catalogue, file.parent, @file.name, file.length);
+    state.editor.file = file;
+    state.editor.copy.length = state.invitation.length;
+    state.editor.copy.bytes = state.invitation.bytes;
+    |edit|::open(@mutable state.editor.session, file.revision);
 }
 
 machine denied(

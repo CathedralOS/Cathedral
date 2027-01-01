@@ -93,7 +93,11 @@ This adapter pays kernel map/validation calls per word batch rather than caching
 Opt-in first-fit coalescing heap allocator over up to `MAX_EXTENTS = 4`
 explicitly funded, non-overlapping memory grants. Performs zero hidden
 growth or syscalls, enforces alignment, overlap, and extent bounds, and
-tracks live/peak/largest/failure accounting.
+tracks live/peak/largest/failure accounting. The caller must return the
+exact live allocation. A duplicate return or any overlap with free space
+fails before the free list or statistics change. The allocator does not
+keep a per-allocation ledger. See the [overlap and coalescing
+test](../../../source/platform/libraries/user-heap/heap_test.omg).
 
 ## Cathedral Ordinary Backing
 

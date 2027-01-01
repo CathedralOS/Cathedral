@@ -10,56 +10,56 @@ use {protocol}/main.omg as protocol;
 public machine start(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    b: @mutable |files|::Cabinet
+    cabinet: @mutable |files|::Cabinet
 )
     reaches none
     blocks?
     terminates?
 {
-    let connected: bool8 = blocks? |service|::send(gate, io, @b.editor, |op|::Command::AcquireStorage);
+    let connected: bool8 = blocks? |service|::send(gate, io, @cabinet.editor, |op|::Command::AcquireStorage);
     match {
         !connected && io.result.event.transport_status == |protocol|::UNAVAILABLE -> {
-            b.editor.temporary = true;
-            b.editor.loaded = true;
-            b.editor.dirty = true;
+            cabinet.editor.temporary = true;
+            cabinet.editor.loaded = true;
+            cabinet.editor.dirty = true;
         },
-        !connected -> |files|::failed(b),
-        _ -> blocks? reload(gate, io, b)
+        !connected -> |files|::failed(cabinet),
+        _ -> blocks? reload(gate, io, cabinet)
     };
 }
 
 public machine reload(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    b: @mutable |files|::Cabinet
+    cabinet: @mutable |files|::Cabinet
 )
     reaches none
     blocks?
     terminates?
 {
-    let selected: u64 = b.editor.current;
+    let selected: u64 = cabinet.editor.current;
     mutable candidate: |files|::Shelf;
     match {
-        b.editor.temporary -> |files|::open(b, selected),
-        b.editor.realm == 0 && !(blocks? bind(gate, io, @mutable b.editor)) -> |files|::failed(b),
-        blocks? list(gate, io, @b.editor, @mutable candidate, 0) -> {
-            |files|::loaded(b, @candidate);
+        cabinet.editor.temporary -> |files|::open(cabinet, selected),
+        cabinet.editor.realm == 0 && !(blocks? bind(gate, io, @mutable cabinet.editor)) -> |files|::failed(cabinet),
+        blocks? list(gate, io, @cabinet.editor, @mutable candidate, 0) -> {
+            |files|::loaded(cabinet, @candidate);
             io.context.pending_loss = false;
         },
-        _ -> |files|::failed(b)
+        _ -> |files|::failed(cabinet)
     };
 }
 
 machine bind(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    s: @mutable |editor_state|::State
+    editor: @mutable |editor_state|::State
 ) -> bool8
     reaches none
     blocks?
     terminates?
 {
-    let sent: bool8 = blocks? |service|::send(gate, io, s, |op|::Command::BindStorage);
+    let sent: bool8 = blocks? |service|::send(gate, io, editor, |op|::Command::BindStorage);
     let outcome: bool8 = match io.result.event.reply {
         |op|::Reply::Storage { reply } -> {
             match reply.result {
@@ -67,7 +67,7 @@ machine bind(
                     let ok: bool8 = sent && reply.status == 0 && realm > 0;
                     match ok {
                         true -> {
-                            s.realm = realm;
+                            editor.realm = realm;
                         },
                         false -> {}
                     };
@@ -84,7 +84,7 @@ machine bind(
 machine list(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    s: @|editor_state|::State,
+    editor: @|editor_state|::State,
     shelf: @mutable |files|::Shelf,
     after: u64
 ) -> bool8
@@ -92,13 +92,13 @@ machine list(
     blocks?
     terminates?
 {
-    let sent: bool8 = blocks? |service|::send(gate, io, s, |op|::Command::List { realm: s.realm, after: after });
+    let sent: bool8 = blocks? |service|::send(gate, io, editor, |op|::Command::List { realm: editor.realm, after: after });
     let outcome: bool8 = match io.result.event.reply {
         |op|::Reply::Storage { reply } -> {
             match reply.result {
                 |op|::StorageResult::Listed { count, entries } -> {
                     match sent && reply.status == 0 && count <= 6 && shelf.count +| count <= 8 {
-                        true -> blocks? batch(gate, io, s, shelf, @entries, count, 0),
+                        true -> blocks? batch(gate, io, editor, shelf, entries, count, 0),
                         false -> (false)
                     }
                 },
@@ -113,21 +113,22 @@ machine list(
 machine batch(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    s: @|editor_state|::State,
+    editor: @|editor_state|::State,
     shelf: @mutable |files|::Shelf,
-    ids: @[u64; 6],
+    // Each Head request overwrites the link reply. Own this page of IDs.
+    ids: [u64; 6],
     count: u64,
-    i: u64
+    index: u64
 ) -> bool8
     reaches none
     blocks?
     terminates?
 {
     let outcome: bool8 = match {
-        i == count && count == 6 -> blocks? list(gate, io, s, shelf, ids[5]),
-        i == count -> (true),
-        i >= 6 || ids[i] == 0 -> (false),
-        blocks? head(gate, io, s, shelf, ids[i]) -> blocks? batch(gate, io, s, shelf, ids, count, i + 1),
+        index == count && count == 6 -> blocks? list(gate, io, editor, shelf, ids[5]),
+        index == count -> (true),
+        index >= 6 || ids[index] == 0 -> (false),
+        blocks? head(gate, io, editor, shelf, ids[index]) -> blocks? batch(gate, io, editor, shelf, ids, count, index + 1),
         _ -> (false)
     };
     outcome
@@ -136,7 +137,7 @@ machine batch(
 machine head(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    s: @|editor_state|::State,
+    editor: @|editor_state|::State,
     shelf: @mutable |files|::Shelf,
     id: u64
 ) -> bool8
@@ -144,13 +145,13 @@ machine head(
     blocks?
     terminates?
 {
-    let sent: bool8 = blocks? |service|::send(gate, io, s, |op|::Command::Head { object: id });
+    let sent: bool8 = blocks? |service|::send(gate, io, editor, |op|::Command::Head { object: id });
     let outcome: bool8 = match io.result.event.reply {
         |op|::Reply::Storage { reply } -> {
             match reply.result {
                 |op|::StorageResult::Head { revision, length } -> {
                     match sent && reply.status == 0 && revision > 0 && length >= 4 && length <= 244 {
-                        true -> blocks? read(gate, io, s, shelf, id, revision, length),
+                        true -> blocks? read(gate, io, editor, shelf, id, revision, length),
                         false -> (false)
                     }
                 },
@@ -165,7 +166,7 @@ machine head(
 machine read(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    s: @|editor_state|::State,
+    editor: @|editor_state|::State,
     shelf: @mutable |files|::Shelf,
     id: u64,
     expected: u64,
@@ -175,7 +176,7 @@ machine read(
     blocks?
     terminates?
 {
-    let sent: bool8 = blocks? |service|::send(gate, io, s, |op|::Command::Read { object: id, revision: expected, length: length });
+    let sent: bool8 = blocks? |service|::send(gate, io, editor, |op|::Command::Read { object: id, revision: expected, length: length });
     let outcome: bool8 = match io.result.event.reply {
         |op|::Reply::Storage { reply } -> {
             match reply.result {
@@ -195,36 +196,36 @@ machine read(
 public machine save(
     gate: @|kernel|::Gate,
     io: @mutable |service|::Link,
-    b: @mutable |files|::Cabinet
+    cabinet: @mutable |files|::Cabinet
 )
     reaches none
     blocks?
     terminates?
 {
-    let id: u64 = b.editor.current +| 1;
-    let rev: u64 = b.editor.revision +| 1;
-    match |files|::writable(b) {
+    let id: u64 = cabinet.editor.current +| 1;
+    let rev: u64 = cabinet.editor.revision +| 1;
+    match |files|::writable(cabinet) {
         true -> {
             // Control can arrive during the exchange. Even an empty create
             // has a publication at risk before any draft bytes differ.
             io.context.pending_loss = true;
             match {
-                b.editor.temporary -> {
-                    _ = |files|::saved(b, id, rev);
+                cabinet.editor.temporary -> {
+                    _ = |files|::saved(cabinet, id, rev);
                 },
-                blocks? |service|::send(gate, io, @b.editor, |files|::publication(b)) -> accept(b, io.result.event.reply),
-                _ -> |files|::failed(b)
+                blocks? |service|::send(gate, io, @cabinet.editor, |files|::publication(cabinet)) -> accept(cabinet, io.result.event.reply),
+                _ -> |files|::failed(cabinet)
             };
             // An in-memory shelf is lost on exit even when the visible
             // editor is clean. A failed write stays pending until readback.
-            io.context.pending_loss = b.editor.temporary || b.blocked;
+            io.context.pending_loss = cabinet.editor.temporary || cabinet.blocked;
         },
         false -> {}
     };
 }
 
 machine accept(
-    b: @mutable |files|::Cabinet,
+    cabinet: @mutable |files|::Cabinet,
     answer: |op|::Reply
 )
     terminates?
@@ -235,14 +236,14 @@ machine accept(
                 |op|::StorageResult::Saved { object, revision } -> {
                     match reply.status == 0 {
                         true -> {
-                            _ = |files|::saved(b, object, revision);
+                            _ = |files|::saved(cabinet, object, revision);
                         },
-                        false -> |files|::failed(b)
+                        false -> |files|::failed(cabinet)
                     }
                 },
-                _ -> |files|::failed(b)
+                _ -> |files|::failed(cabinet)
             }
         },
-        _ -> |files|::failed(b)
+        _ -> |files|::failed(cabinet)
     };
 }

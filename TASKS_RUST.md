@@ -6,6 +6,18 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Application lifetimes and storage scope checks
+
+[Review tests](source/distribution/matrix/service/requests/documents_test.omg)
+exercise process replacement in the same slot, stale cancellations and
+serial exhaustion. Folio copies the list of IDs before reusing its reply
+buffer. The [user heap test](source/platform/libraries/user-heap/heap_test.omg)
+failed on both Psi and native before the overlap check. Both test groups
+now pass on both engines. [Batch authorization](source/platform/services/storage/process/batches/scopes.omg)
+checks every prerequisite and mutation before opening a transaction.
+The guest storage service and all eleven desktop applications built on
+Omega 7596166. Full installed desktop verification is still in progress.
+
 ### Volume recovery
 
 [Envelope recovery](source/platform/libraries/storage-volume/header.omg)

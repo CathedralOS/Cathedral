@@ -1,0 +1,60 @@
+use heap.omg;
+
+public trait HeapTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine allocated(
+    result_value: |heap|::AllocOutcome,
+    expected: u64
+) -> bool8 {
+    transition result_value {
+        |heap|::AllocOutcome::Allocated { addr } -> addr == expected,
+        _ -> false
+    }
+}
+
+machine overlapping_returns()
+    satisfies HeapTests::run
+    crashes? Trap
+{
+    mutable arena: |heap|::Heap = |heap|::empty();
+    check(|heap|::initialize(@mutable arena, 4096, 256) in |heap|::HeapOutcome::Ok);
+    check(allocated(|heap|::alloc(@mutable arena, 64, 16), 4096));
+    check(allocated(|heap|::alloc(@mutable arena, 64, 16), 4160));
+    check(allocated(|heap|::alloc(@mutable arena, 128, 16), 4224));
+    check(|heap|::dealloc(@mutable arena, 4160, 64) in |heap|::HeapOutcome::Ok);
+
+    // The live byte count alone cannot distinguish these invalid ranges.
+    check(|heap|::dealloc(@mutable arena, 4160, 64) in |heap|::HeapOutcome::Err);
+    check(|heap|::dealloc(@mutable arena, 4152, 16) in |heap|::HeapOutcome::Err);
+    check(|heap|::dealloc(@mutable arena, 4216, 16) in |heap|::HeapOutcome::Err);
+    check(|heap|::dealloc(@mutable arena, 4168, 8) in |heap|::HeapOutcome::Err);
+    check(arena.stats.live == 192 && arena.extents[0].block_count == 1);
+
+    check(allocated(|heap|::alloc(@mutable arena, 64, 16), 4160));
+    check(|heap|::alloc(@mutable arena, 1, 1) in |heap|::AllocOutcome::Exhausted);
+    check(|heap|::dealloc(@mutable arena, 4096, 64) in |heap|::HeapOutcome::Ok);
+    check(|heap|::dealloc(@mutable arena, 4224, 128) in |heap|::HeapOutcome::Ok);
+    check(|heap|::dealloc(@mutable arena, 4160, 64) in |heap|::HeapOutcome::Ok);
+    check(arena.stats.live == 0 && arena.stats.peak == 256);
+    check(allocated(|heap|::alloc(@mutable arena, 256, 16), 4096))
+}
