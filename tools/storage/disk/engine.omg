@@ -1473,17 +1473,17 @@ machine flush_freed(
     }
 }
 
-machine maybe_free_ov(
+machine release_replaced_overflow(
     engine: @mutable Engine,
     vol: @mutable |volume|::HostVolume,
-    old_ov: u64
+    old_overflow_page: u64
 )
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
-    transition old_ov != 0u64 {
-        true -> blocks? free_overflow_chain(engine, vol, old_ov),
+    transition old_overflow_page != 0u64 {
+        true -> blocks? free_overflow_chain(engine, vol, old_overflow_page),
         _ -> done()
     }
 
@@ -2178,7 +2178,7 @@ machine finish_tree_update(
     path: @TreePath,
     start_depth: u64,
     step: @mutable UpStep,
-    old_ov: u64
+    old_overflow_page: u64
 ) -> TxOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -2188,7 +2188,7 @@ machine finish_tree_update(
     let prop: PropagateOutcome = blocks? propagate_up(engine, vol, pages, path, start_depth, step);
     transition prop {
         PropagateOutcome::Err { error } -> (TxOutcome::Err { error: error }),
-        PropagateOutcome::Done { new_root } -> blocks? commit_state(engine, vol, step, new_root, old_ov)
+        PropagateOutcome::Done { new_root } -> blocks? commit_state(engine, vol, step, new_root, old_overflow_page)
     }
 
     machine commit_state(
@@ -2196,14 +2196,14 @@ machine finish_tree_update(
         vol: @mutable |volume|::HostVolume,
         step: @UpStep,
         new_root: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> TxOutcome
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
         flush_freed(engine, vol, step);
-        blocks? maybe_free_ov(engine, vol, old_ov);
+        blocks? release_replaced_overflow(engine, vol, old_overflow_page);
         engine.staged.root_page = new_root;
         TxOutcome::Ok
     }
@@ -2213,79 +2213,79 @@ public machine engine_put(
     engine: @mutable Engine,
     vol: @mutable |volume|::HostVolume,
     key: @[u8],
-    val: @[u8]
+    value: @[u8]
 ) -> PutOutcome
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     blocks?
     terminates?
 {
-    let pages: u64 = engine.staged.page_count;
+    let volume_page_count: u64 = engine.staged.page_count;
     transition {
         engine.poisoned -> (PutOutcome::Err { error: |error|::EngineError::Poisoned }),
         !engine.in_tx -> (PutOutcome::Err { error: |error|::EngineError::NoTransaction }),
-        key.length > |page|::MAX_KEY_BYTES || val.length > |page|::MAX_VALUE_BYTES -> (PutOutcome::Err { error: |error|::EngineError::Invalid }),
-        pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES -> (PutOutcome::Err { error: |error|::EngineError::Corrupt }),
-        _ -> blocks? check_backing(engine, vol, pages, key, val)
+        key.length > |page|::MAX_KEY_BYTES || value.length > |page|::MAX_VALUE_BYTES -> (PutOutcome::Err { error: |error|::EngineError::Invalid }),
+        volume_page_count < |superblock|::MIN_PAGES || volume_page_count > |superblock|::MAX_PAGES -> (PutOutcome::Err { error: |error|::EngineError::Corrupt }),
+        _ -> blocks? check_backing(engine, vol, volume_page_count, key, value)
     }
 
     machine check_backing(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8],
-        val: @[u8]
+        value: @[u8]
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && val.length <= |page|::MAX_VALUE_BYTES
+            && value.length <= |page|::MAX_VALUE_BYTES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        transition (pages <= vol.engine_pages) {
-            true -> blocks? with_snapshot(engine, vol, pages, key, val),
+        transition (volume_page_count <= vol.engine_pages) {
+            true -> blocks? put_with_staged_snapshot(engine, vol, volume_page_count, key, value),
             _ -> (PutOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
 
-    machine with_snapshot(
+    machine put_with_staged_snapshot(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8],
-        val: @[u8]
+        value: @[u8]
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && val.length <= |page|::MAX_VALUE_BYTES
+            && value.length <= |page|::MAX_VALUE_BYTES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        mutable saved: |superblock|::Superblock;
-        |superblock|::superblock_copy(@mutable saved, @engine.staged);
-        let attempted: PutOutcome = blocks? run_put(engine, vol, pages, key, val);
-        let res: PutOutcome = match engine.poisoned {
+        mutable staged_superblock_snapshot: |superblock|::Superblock;
+        |superblock|::superblock_copy(@mutable staged_superblock_snapshot, @engine.staged);
+        let attempted: PutOutcome = blocks? run_put(engine, vol, volume_page_count, key, value);
+        let put_result: PutOutcome = match engine.poisoned {
             true -> PutOutcome::Err { error: |error|::EngineError::Corrupt },
             false -> attempted
         };
-        transition res {
-            PutOutcome::Err { error } -> rollback_put(engine, vol, @saved, error),
-            _ -> (res)
+        transition put_result {
+            PutOutcome::Err { error } -> rollback_put(engine, vol, @staged_superblock_snapshot, error),
+            _ -> (put_result)
         }
     }
 
     machine rollback_put(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        saved: @|superblock|::Superblock,
+        staged_superblock_snapshot: @|superblock|::Superblock,
         error: |error|::EngineError
     ) -> PutOutcome
         reaches none
     {
-        |superblock|::superblock_copy(@mutable engine.staged, saved);
+        |superblock|::superblock_copy(@mutable engine.staged, staged_superblock_snapshot);
         |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
         PutOutcome::Err { error: error }
     }
@@ -2293,69 +2293,92 @@ public machine engine_put(
     machine run_put(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8],
-        val: @[u8]
+        value: @[u8]
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && val.length <= |page|::MAX_VALUE_BYTES
+            && value.length <= |page|::MAX_VALUE_BYTES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        transition val.length > |page|::INLINE_VALUE_LIMIT {
-            true -> blocks? put_overflow(engine, vol, pages, key, val),
-            _ -> blocks? put_with_desc(engine, vol, pages, key, val, |leaf|::ValueDesc { is_overflow: false, total_len: val.length, overflow_page: 0u64 })
+        transition value.length > |page|::INLINE_VALUE_LIMIT {
+            true -> blocks? put_overflow(engine, vol, volume_page_count, key, value),
+            _ ->
+                blocks? put_with_descriptor(
+                    engine,
+                    vol,
+                    volume_page_count,
+                    key,
+                    value,
+                    |leaf|::ValueDesc {
+                        is_overflow: false,
+                        total_len: value.length,
+                        overflow_page: 0u64
+                    }
+                )
         }
     }
 
     machine put_overflow(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8],
-        val: @[u8]
+        value: @[u8]
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && val.length > |page|::INLINE_VALUE_LIMIT
-            && val.length <= |page|::MAX_VALUE_BYTES
+            && value.length > |page|::INLINE_VALUE_LIMIT
+            && value.length <= |page|::MAX_VALUE_BYTES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        let ov: WriteOvOutcome = blocks? write_overflow_chain(engine, vol, val);
-        transition ov {
+        let overflow_write: WriteOvOutcome = blocks? write_overflow_chain(engine, vol, value);
+        transition overflow_write {
             WriteOvOutcome::Err { error } -> (PutOutcome::Err { error: error }),
             WriteOvOutcome::Written { first_page } ->
-                blocks? put_with_desc(engine, vol, pages, key, val, |leaf|::ValueDesc { is_overflow: true, total_len: val.length, overflow_page: first_page })
+                blocks? put_with_descriptor(
+                    engine,
+                    vol,
+                    volume_page_count,
+                    key,
+                    value,
+                    |leaf|::ValueDesc {
+                        is_overflow: true,
+                        total_len: value.length,
+                        overflow_page: first_page
+                    }
+                )
         }
     }
 
-    machine put_with_desc(
+    machine put_with_descriptor(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc
+        value: @[u8],
+        value_descriptor: |leaf|::ValueDesc
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && desc.total_len <= |page|::MAX_VALUE_BYTES
-            && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
+            && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+            && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= value.length))
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        let root: u64 = engine.staged.root_page;
-        transition root == 0u64 {
-            true -> blocks? create_first_leaf(engine, vol, key, val, desc),
-            _ -> blocks? check_root_and_descend(engine, vol, pages, root, key, val, desc)
+        let root_page_index: u64 = engine.staged.root_page;
+        transition root_page_index == 0u64 {
+            true -> blocks? create_first_leaf(engine, vol, key, value, value_descriptor),
+            _ -> blocks? check_root_and_descend(engine, vol, volume_page_count, root_page_index, key, value, value_descriptor)
         }
     }
 
@@ -2363,20 +2386,20 @@ public machine engine_put(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
         key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc
+        value: @[u8],
+        value_descriptor: |leaf|::ValueDesc
     ) -> PutOutcome
         requires key.length <= |page|::MAX_KEY_BYTES
-            && desc.total_len <= |page|::MAX_VALUE_BYTES
-            && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
+            && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+            && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= value.length))
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        mutable lbuf: [u8; 4096];
-        |leaf|::leaf_init_single(key, desc, val, @mutable lbuf);
-        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, 0u64, false, @lbuf);
-        transition a {
+        mutable first_leaf: [u8; 4096];
+        |leaf|::leaf_init_single(key, value_descriptor, value, @mutable first_leaf);
+        let allocation: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, 0u64, false, @first_leaf);
+        transition allocation {
             |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> finish_first_leaf(engine, page_index)
         }
@@ -2396,23 +2419,23 @@ public machine engine_put(
     machine check_root_and_descend(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
-        root: u64,
+        volume_page_count: u64,
+        root_page_index: u64,
         key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc
+        value: @[u8],
+        value_descriptor: |leaf|::ValueDesc
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && desc.total_len <= |page|::MAX_VALUE_BYTES
-            && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
+            && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+            && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= value.length))
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        transition root >= 2u64 && root < pages {
-            true -> blocks? descend_and_upsert(engine, vol, pages, root, key, val, desc),
+        transition root_page_index >= 2u64 && root_page_index < volume_page_count {
+            true -> blocks? descend_and_upsert(engine, vol, volume_page_count, root_page_index, key, value, value_descriptor),
             _ -> (PutOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -2420,56 +2443,56 @@ public machine engine_put(
     machine descend_and_upsert(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
-        root: u64,
+        volume_page_count: u64,
+        root_page_index: u64,
         key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc
+        value: @[u8],
+        value_descriptor: |leaf|::ValueDesc
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && root >= 2u64
-            && root < pages
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && root_page_index >= 2u64
+            && root_page_index < volume_page_count
             && key.length <= |page|::MAX_KEY_BYTES
-            && desc.total_len <= |page|::MAX_VALUE_BYTES
-            && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
+            && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+            && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= value.length))
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
         mutable old_leaf: [u8; 4096];
         mutable path: TreePath;
-        let d: DescendOutcome = blocks? descend_to_leaf(vol, pages, root, key, @mutable old_leaf, @mutable path);
-        transition d {
+        let descent: DescendOutcome = blocks? descend_to_leaf(vol, volume_page_count, root_page_index, key, @mutable old_leaf, @mutable path);
+        transition descent {
             DescendOutcome::Err { error } -> (PutOutcome::Err { error: error }),
             DescendOutcome::Leaf { entry_count, used_bytes } ->
-                blocks? try_leaf_upsert(engine, vol, pages, @path, @old_leaf, entry_count, used_bytes, key, val, desc)
+                blocks? try_leaf_upsert(engine, vol, volume_page_count, @path, @old_leaf, entry_count, used_bytes, key, value, value_descriptor)
         }
     }
 
     machine try_leaf_upsert(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         path: @TreePath,
         old_leaf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
+        entry_count: u64,
+        used_bytes: u64,
         key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc
+        value: @[u8],
+        value_descriptor: |leaf|::ValueDesc
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && desc.total_len <= |page|::MAX_VALUE_BYTES
-            && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
+            && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+            && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= value.length))
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        transition ec >= 1u64 && ec <= |leaf|::MAX_LEAF_ENTRIES && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE {
-            true -> blocks? do_leaf_upsert(engine, vol, pages, path, old_leaf, ec, ub, key, val, desc),
+        transition entry_count >= 1u64 && entry_count <= |leaf|::MAX_LEAF_ENTRIES && used_bytes >= |leaf|::LEAF_HEADER_BYTES && used_bytes <= |page|::PAGE_USABLE {
+            true -> blocks? do_leaf_upsert(engine, vol, volume_page_count, path, old_leaf, entry_count, used_bytes, key, value, value_descriptor),
             _ -> (PutOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -2477,121 +2500,123 @@ public machine engine_put(
     machine do_leaf_upsert(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         path: @TreePath,
         old_leaf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
+        entry_count: u64,
+        used_bytes: u64,
         key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc
+        value: @[u8],
+        value_descriptor: |leaf|::ValueDesc
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && ec >= 1u64
-            && ec <= |leaf|::MAX_LEAF_ENTRIES
-            && ub >= |leaf|::LEAF_HEADER_BYTES
-            && ub <= |page|::PAGE_USABLE
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && entry_count >= 1u64
+            && entry_count <= |leaf|::MAX_LEAF_ENTRIES
+            && used_bytes >= |leaf|::LEAF_HEADER_BYTES
+            && used_bytes <= |page|::PAGE_USABLE
             && key.length <= |page|::MAX_KEY_BYTES
-            && desc.total_len <= |page|::MAX_VALUE_BYTES
-            && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
+            && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+            && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= value.length))
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
         mutable new_leaf: [u8; 4096];
-        let u: |leaf|::LeafUpsertOutcome = |leaf|::leaf_upsert(old_leaf, ec, ub, key, desc, val, @mutable new_leaf);
-        transition u {
+        let upsert: |leaf|::LeafUpsertOutcome = |leaf|::leaf_upsert(old_leaf, entry_count, used_bytes, key, value_descriptor, value, @mutable new_leaf);
+        transition upsert {
             |leaf|::LeafUpsertOutcome::Done { replaced, old_overflow_page } ->
-                blocks? commit_single_leaf(engine, vol, pages, path, @new_leaf, replaced, old_overflow_page),
-            |leaf|::LeafUpsertOutcome::NeedsSplit -> blocks? do_split_leaf(engine, vol, pages, path, old_leaf, ec, ub, key, val, desc)
+                blocks? commit_single_leaf(engine, vol, volume_page_count, path, @new_leaf, replaced, old_overflow_page),
+            |leaf|::LeafUpsertOutcome::NeedsSplit ->
+                blocks? do_split_leaf(engine, vol, volume_page_count, path, old_leaf, entry_count, used_bytes, key, value, value_descriptor)
         }
     }
 
     machine commit_single_leaf(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         path: @TreePath,
         new_leaf: @[u8; 4096],
         replaced: bool8,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
         transition !replaced && engine.staged.record_count >= 0xfffffffffffffffeu64 {
             true -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-            _ -> blocks? write_single_leaf(engine, vol, pages, path, new_leaf, replaced, old_ov)
+            _ -> blocks? write_single_leaf(engine, vol, volume_page_count, path, new_leaf, replaced, old_overflow_page)
         }
     }
 
     machine write_single_leaf(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         path: @TreePath,
         new_leaf: @[u8; 4096],
         replaced: bool8,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, path.leaf_page, true, new_leaf);
-        transition a {
+        let allocation: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, path.leaf_page, true, new_leaf);
+        transition allocation {
             |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? after_single_leaf(engine, vol, pages, path, page_index, replaced, old_ov)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                blocks? after_single_leaf(engine, vol, volume_page_count, path, page_index, replaced, old_overflow_page)
         }
     }
 
     machine after_single_leaf(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         path: @TreePath,
-        new_p: u64,
+        replacement_page: u64,
         replaced: bool8,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        transition new_p == path.leaf_page {
-            true -> blocks? finish_in_place(engine, vol, replaced, old_ov),
-            _ -> blocks? finish_cow(engine, vol, pages, path, new_p, replaced, old_ov)
+        transition replacement_page == path.leaf_page {
+            true -> blocks? finish_in_place(engine, vol, replaced, old_overflow_page),
+            _ -> blocks? finish_cow(engine, vol, volume_page_count, path, replacement_page, replaced, old_overflow_page)
         }
 
         machine finish_in_place(
             engine: @mutable Engine,
             vol: @mutable |volume|::HostVolume,
             replaced: bool8,
-            old_ov: u64
+            old_overflow_page: u64
         ) -> PutOutcome
             reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
-            blocks? maybe_free_ov(engine, vol, old_ov);
+            blocks? release_replaced_overflow(engine, vol, old_overflow_page);
             finish_count(engine, replaced)
         }
 
         machine finish_cow(
             engine: @mutable Engine,
             vol: @mutable |volume|::HostVolume,
-            pages: u64,
+            volume_page_count: u64,
             path: @TreePath,
-            new_p: u64,
+            replacement_page: u64,
             replaced: bool8,
-            old_ov: u64
+            old_overflow_page: u64
         ) -> PutOutcome
-            requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+            requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
             reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
@@ -2599,128 +2624,139 @@ public machine engine_put(
             mutable step: UpStep;
             step.is_split = false;
             step.done_in_place = false;
-            step.left_page = new_p;
+            step.left_page = replacement_page;
             step.right_page = 0u64;
             step.freed_count = 0u64;
             record_freed(@mutable step, path.leaf_page);
-            let res: TxOutcome = blocks? finish_tree_update(engine, vol, pages, path, path.depth, @mutable step, old_ov);
-            finish_tx_put(engine, res, replaced)
+            let tree_update: TxOutcome = blocks? finish_tree_update(engine, vol, volume_page_count, path, path.depth, @mutable step, old_overflow_page);
+            finish_tx_put(engine, tree_update, replaced)
         }
     }
 
     machine do_split_leaf(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         path: @TreePath,
         old_leaf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
+        entry_count: u64,
+        used_bytes: u64,
         key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc
+        value: @[u8],
+        value_descriptor: |leaf|::ValueDesc
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && ec >= 1u64
-            && ec <= |leaf|::MAX_LEAF_ENTRIES
-            && ub >= |leaf|::LEAF_HEADER_BYTES
-            && ub <= |page|::PAGE_USABLE
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && entry_count >= 1u64
+            && entry_count <= |leaf|::MAX_LEAF_ENTRIES
+            && used_bytes >= |leaf|::LEAF_HEADER_BYTES
+            && used_bytes <= |page|::PAGE_USABLE
             && key.length <= |page|::MAX_KEY_BYTES
-            && desc.total_len <= |page|::MAX_VALUE_BYTES
-            && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
+            && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+            && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= value.length))
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
-        mutable ll: [u8; 4096];
-        mutable rl: [u8; 4096];
-        let sp: |leaf|::LeafSplitOutcome = |leaf|::leaf_split_upsert(old_leaf, ec, ub, key, desc, val, @mutable ll, @mutable rl);
-        transition sp {
+        mutable left_leaf: [u8; 4096];
+        mutable right_leaf: [u8; 4096];
+        let split: |leaf|::LeafSplitOutcome = |leaf|::leaf_split_upsert(
+            old_leaf,
+            entry_count,
+            used_bytes,
+            key,
+            value_descriptor,
+            value,
+            @mutable left_leaf,
+            @mutable right_leaf
+        );
+        transition split {
             |leaf|::LeafSplitOutcome::Split { sep_key, replaced, old_overflow_page } ->
-                blocks? alloc_left_leaf(engine, vol, pages, path, @ll, @rl, sep_key, replaced, old_overflow_page)
+                blocks? alloc_left_leaf(engine, vol, volume_page_count, path, @left_leaf, @right_leaf, sep_key, replaced, old_overflow_page)
         }
     }
 
     machine alloc_left_leaf(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
-        pages: u64,
+        volume_page_count: u64,
         path: @TreePath,
-        ll: @[u8; 4096],
-        rl: @[u8; 4096],
+        left_leaf: @[u8; 4096],
+        right_leaf: @[u8; 4096],
         sep_key: |page|::KeyBuf,
         replaced: bool8,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
         terminates?
     {
         transition !replaced && engine.staged.record_count >= 0xfffffffffffffffeu64 {
             true -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-            _ -> blocks? write_pair(engine, vol, pages, path, ll, rl, sep_key, replaced, old_ov)
+            _ -> blocks? write_pair(engine, vol, volume_page_count, path, left_leaf, right_leaf, sep_key, replaced, old_overflow_page)
         }
 
         machine write_pair(
             engine: @mutable Engine,
             vol: @mutable |volume|::HostVolume,
-            pages: u64,
+            volume_page_count: u64,
             path: @TreePath,
-            ll: @[u8; 4096],
-            rl: @[u8; 4096],
+            left_leaf: @[u8; 4096],
+            right_leaf: @[u8; 4096],
             sep_key: |page|::KeyBuf,
             replaced: bool8,
-            old_ov: u64
+            old_overflow_page: u64
         ) -> PutOutcome
-            requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+            requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
             reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
-            let a1: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, 0u64, false, ll);
-            transition a1 {
+            let left_allocation: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, 0u64, false, left_leaf);
+            transition left_allocation {
                 |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-                |superblock|::AllocOutcome::Page { page_index } -> blocks? write_right(engine, vol, pages, path, rl, page_index, sep_key, replaced, old_ov)
+                |superblock|::AllocOutcome::Page { page_index } ->
+                    blocks? write_right(engine, vol, volume_page_count, path, right_leaf, page_index, sep_key, replaced, old_overflow_page)
             }
         }
 
         machine write_right(
             engine: @mutable Engine,
             vol: @mutable |volume|::HostVolume,
-            pages: u64,
+            volume_page_count: u64,
             path: @TreePath,
-            rl: @[u8; 4096],
-            left_p: u64,
+            right_leaf: @[u8; 4096],
+            left_page_index: u64,
             sep_key: |page|::KeyBuf,
             replaced: bool8,
-            old_ov: u64
+            old_overflow_page: u64
         ) -> PutOutcome
-            requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+            requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
             reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
-            let a2: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, 0u64, false, rl);
-            transition a2 {
+            let right_allocation: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, 0u64, false, right_leaf);
+            transition right_allocation {
                 |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-                |superblock|::AllocOutcome::Page { page_index } -> blocks? prop_split(engine, vol, pages, path, left_p, page_index, sep_key, replaced, old_ov)
+                |superblock|::AllocOutcome::Page { page_index } ->
+                    blocks? propagate_split(engine, vol, volume_page_count, path, left_page_index, page_index, sep_key, replaced, old_overflow_page)
             }
         }
 
-        machine prop_split(
+        machine propagate_split(
             engine: @mutable Engine,
             vol: @mutable |volume|::HostVolume,
-            pages: u64,
+            volume_page_count: u64,
             path: @TreePath,
-            left_p: u64,
-            right_p: u64,
+            left_page_index: u64,
+            right_page_index: u64,
             sep_key: |page|::KeyBuf,
             replaced: bool8,
-            old_ov: u64
+            old_overflow_page: u64
         ) -> PutOutcome
-            requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+            requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
             reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
@@ -2728,24 +2764,24 @@ public machine engine_put(
             mutable step: UpStep;
             step.is_split = true;
             step.done_in_place = false;
-            step.left_page = left_p;
+            step.left_page = left_page_index;
             step.sep_key = sep_key;
-            step.right_page = right_p;
+            step.right_page = right_page_index;
             step.freed_count = 0u64;
             record_freed(@mutable step, path.leaf_page);
-            let res: TxOutcome = blocks? finish_tree_update(engine, vol, pages, path, path.depth, @mutable step, old_ov);
-            finish_tx_put(engine, res, replaced)
+            let tree_update: TxOutcome = blocks? finish_tree_update(engine, vol, volume_page_count, path, path.depth, @mutable step, old_overflow_page);
+            finish_tx_put(engine, tree_update, replaced)
         }
     }
 
     machine finish_tx_put(
         engine: @mutable Engine,
-        res: TxOutcome,
+        tree_update: TxOutcome,
         replaced: bool8
     ) -> PutOutcome
         reaches none
     {
-        transition res {
+        transition tree_update {
             TxOutcome::Err { error } -> (PutOutcome::Err { error: error }),
             TxOutcome::Ok -> finish_count(engine, replaced)
         }
@@ -2759,11 +2795,11 @@ public machine engine_put(
     {
         transition {
             replaced -> (PutOutcome::Replaced),
-            engine.staged.record_count < 0xfffffffffffffffeu64 -> do_inc(engine),
+            engine.staged.record_count < 0xfffffffffffffffeu64 -> increment_count(engine),
             _ -> (PutOutcome::Err { error: |error|::EngineError::Capacity })
         }
 
-        machine do_inc(
+        machine increment_count(
             engine: @mutable Engine
         ) -> PutOutcome
             requires engine.staged.record_count < 0xfffffffffffffffeu64
@@ -2946,7 +2982,7 @@ public machine engine_remove(
         path: @TreePath,
         new_leaf: @[u8; 4096],
         empty: bool8,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -2954,8 +2990,8 @@ public machine engine_remove(
         terminates?
     {
         transition empty {
-            true -> blocks? prune_empty_leaf(engine, vol, pages, path, old_ov),
-            _ -> blocks? replace_nonempty_leaf(engine, vol, pages, path, new_leaf, old_ov)
+            true -> blocks? prune_empty_leaf(engine, vol, pages, path, old_overflow_page),
+            _ -> blocks? replace_nonempty_leaf(engine, vol, pages, path, new_leaf, old_overflow_page)
         }
     }
 
@@ -2965,7 +3001,7 @@ public machine engine_remove(
         pages: u64,
         path: @TreePath,
         new_leaf: @[u8; 4096],
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -2975,7 +3011,7 @@ public machine engine_remove(
         let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, path.leaf_page, true, new_leaf);
         transition a {
             |superblock|::AllocOutcome::Full -> (RemoveOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? after_rm_leaf(engine, vol, pages, path, page_index, old_ov)
+            |superblock|::AllocOutcome::Page { page_index } -> blocks? after_rm_leaf(engine, vol, pages, path, page_index, old_overflow_page)
         }
     }
 
@@ -2985,7 +3021,7 @@ public machine engine_remove(
         pages: u64,
         path: @TreePath,
         new_p: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -2993,20 +3029,20 @@ public machine engine_remove(
         terminates?
     {
         transition new_p == path.leaf_page {
-            true -> blocks? finish_in_place(engine, vol, old_ov),
-            _ -> blocks? propagate_rm_leaf(engine, vol, pages, path, new_p, old_ov)
+            true -> blocks? finish_in_place(engine, vol, old_overflow_page),
+            _ -> blocks? propagate_rm_leaf(engine, vol, pages, path, new_p, old_overflow_page)
         }
 
         machine finish_in_place(
             engine: @mutable Engine,
             vol: @mutable |volume|::HostVolume,
-            old_ov: u64
+            old_overflow_page: u64
         ) -> RemoveOutcome
             reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
             blocks?
             terminates?
         {
-            blocks? maybe_free_ov(engine, vol, old_ov);
+            blocks? release_replaced_overflow(engine, vol, old_overflow_page);
             dec_count_only(engine)
         }
 
@@ -3016,7 +3052,7 @@ public machine engine_remove(
             pages: u64,
             path: @TreePath,
             new_p: u64,
-            old_ov: u64
+            old_overflow_page: u64
         ) -> RemoveOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
             reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -3030,7 +3066,7 @@ public machine engine_remove(
             step.right_page = 0u64;
             step.freed_count = 0u64;
             record_freed(@mutable step, path.leaf_page);
-            let res: TxOutcome = blocks? finish_tree_update(engine, vol, pages, path, path.depth, @mutable step, old_ov);
+            let res: TxOutcome = blocks? finish_tree_update(engine, vol, pages, path, path.depth, @mutable step, old_overflow_page);
             finish_tx_rm(engine, res)
         }
     }
@@ -3040,7 +3076,7 @@ public machine engine_remove(
         vol: @mutable |volume|::HostVolume,
         pages: u64,
         path: @TreePath,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -3048,8 +3084,8 @@ public machine engine_remove(
         terminates?
     {
         transition {
-            path.depth == 0u64 -> blocks? clear_tree(engine, vol, path.leaf_page, old_ov),
-            path.depth <= MAX_TREE_DEPTH -> blocks? prune_parent(engine, vol, pages, path, path.depth - 1u64, old_ov),
+            path.depth == 0u64 -> blocks? clear_tree(engine, vol, path.leaf_page, old_overflow_page),
+            path.depth <= MAX_TREE_DEPTH -> blocks? prune_parent(engine, vol, pages, path, path.depth - 1u64, old_overflow_page),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -3058,7 +3094,7 @@ public machine engine_remove(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
         leaf_page: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
@@ -3066,7 +3102,7 @@ public machine engine_remove(
     {
         free_page_staged(engine, leaf_page);
         |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
-        blocks? maybe_free_ov(engine, vol, old_ov);
+        blocks? release_replaced_overflow(engine, vol, old_overflow_page);
         engine.staged.root_page = 0u64;
         engine.staged.record_count = 0u64;
         RemoveOutcome::Removed
@@ -3078,7 +3114,7 @@ public machine engine_remove(
         pages: u64,
         path: @TreePath,
         lvl: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -3088,7 +3124,7 @@ public machine engine_remove(
         let bp: u64 = path.branch_pages[lvl];
         let slot: u64 = path.child_slots[lvl];
         transition bp >= 2u64 && bp < pages {
-            true -> blocks? load_prune_parent(engine, vol, pages, path, lvl, bp, slot, old_ov),
+            true -> blocks? load_prune_parent(engine, vol, pages, path, lvl, bp, slot, old_overflow_page),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -3101,7 +3137,7 @@ public machine engine_remove(
         lvl: u64,
         bp: u64,
         slot: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && bp >= 2u64 && bp < pages && lvl < MAX_TREE_DEPTH
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -3114,7 +3150,8 @@ public machine engine_remove(
         let v: |branch|::BranchValidateOutcome = |branch|::branch_validate_checked(@old_b, pages, verified);
         transition v {
             |branch|::BranchValidateOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
-            |branch|::BranchValidateOutcome::Valid { key_count } -> blocks? do_prune(engine, vol, pages, path, lvl, bp, slot, key_count, @old_b, old_ov)
+            |branch|::BranchValidateOutcome::Valid { key_count } ->
+                blocks? do_prune(engine, vol, pages, path, lvl, bp, slot, key_count, @old_b, old_overflow_page)
         }
     }
 
@@ -3128,7 +3165,7 @@ public machine engine_remove(
         slot: u64,
         kc: u64,
         old_b: @[u8; 4096],
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -3136,7 +3173,7 @@ public machine engine_remove(
         terminates?
     {
         transition kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc {
-            true -> blocks? run_branch_rm(engine, vol, pages, path, lvl, bp, slot, kc, old_b, old_ov),
+            true -> blocks? run_branch_rm(engine, vol, pages, path, lvl, bp, slot, kc, old_b, old_overflow_page),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -3151,7 +3188,7 @@ public machine engine_remove(
         slot: u64,
         kc: u64,
         old_b: @[u8; 4096],
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES
             && pages <= |superblock|::MAX_PAGES
@@ -3166,8 +3203,9 @@ public machine engine_remove(
         mutable nb: [u8; 4096];
         let br: |branch|::BranchRemoveOutcome = |branch|::branch_remove_child(old_b, kc, slot, @mutable nb);
         transition br {
-            |branch|::BranchRemoveOutcome::Collapsed { sole_child } -> blocks? propagate_pruned(engine, vol, pages, path, lvl, bp, sole_child, old_ov),
-            |branch|::BranchRemoveOutcome::Updated -> blocks? commit_pruned_branch(engine, vol, pages, path, lvl, bp, @nb, old_ov)
+            |branch|::BranchRemoveOutcome::Collapsed { sole_child } ->
+                blocks? propagate_pruned(engine, vol, pages, path, lvl, bp, sole_child, old_overflow_page),
+            |branch|::BranchRemoveOutcome::Updated -> blocks? commit_pruned_branch(engine, vol, pages, path, lvl, bp, @nb, old_overflow_page)
         }
     }
 
@@ -3179,7 +3217,7 @@ public machine engine_remove(
         lvl: u64,
         bp: u64,
         nb: @[u8; 4096],
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -3189,7 +3227,7 @@ public machine engine_remove(
         let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, vol, bp, true, nb);
         transition a {
             |superblock|::AllocOutcome::Full -> (RemoveOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? after_pruned_branch(engine, vol, pages, path, lvl, bp, page_index, old_ov)
+            |superblock|::AllocOutcome::Page { page_index } -> blocks? after_pruned_branch(engine, vol, pages, path, lvl, bp, page_index, old_overflow_page)
         }
     }
 
@@ -3201,7 +3239,7 @@ public machine engine_remove(
         lvl: u64,
         bp: u64,
         new_bp: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -3209,8 +3247,8 @@ public machine engine_remove(
         terminates?
     {
         transition new_bp == bp {
-            true -> blocks? finish_in_place_prune(engine, vol, path.leaf_page, old_ov),
-            _ -> blocks? propagate_pruned(engine, vol, pages, path, lvl, bp, new_bp, old_ov)
+            true -> blocks? finish_in_place_prune(engine, vol, path.leaf_page, old_overflow_page),
+            _ -> blocks? propagate_pruned(engine, vol, pages, path, lvl, bp, new_bp, old_overflow_page)
         }
     }
 
@@ -3218,7 +3256,7 @@ public machine engine_remove(
         engine: @mutable Engine,
         vol: @mutable |volume|::HostVolume,
         leaf_page: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
         blocks?
@@ -3226,7 +3264,7 @@ public machine engine_remove(
     {
         free_page_staged(engine, leaf_page);
         |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
-        blocks? maybe_free_ov(engine, vol, old_ov);
+        blocks? release_replaced_overflow(engine, vol, old_overflow_page);
         dec_count_only(engine)
     }
 
@@ -3238,7 +3276,7 @@ public machine engine_remove(
         lvl: u64,
         bp: u64,
         next_child: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -3253,7 +3291,7 @@ public machine engine_remove(
         step.freed_count = 0u64;
         record_freed(@mutable step, path.leaf_page);
         record_freed(@mutable step, bp);
-        let res: TxOutcome = blocks? finish_tree_update(engine, vol, pages, path, lvl, @mutable step, old_ov);
+        let res: TxOutcome = blocks? finish_tree_update(engine, vol, pages, path, lvl, @mutable step, old_overflow_page);
         finish_tx_rm(engine, res)
     }
 

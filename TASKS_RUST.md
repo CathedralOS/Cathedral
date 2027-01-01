@@ -6,6 +6,16 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Storage write path naming
+
+The [memory](source/platform/libraries/storage-engine/engine.omg),
+[service](source/platform/libraries/storage-engine/disk/engine.omg) and
+[host](tools/storage/disk/engine.omg) put paths now name the value
+descriptor, leaf buffers, allocation and split results, page indexes and
+overflow release by role. A token comparison after formatting found only
+the intended substitutions. The three transaction checks passed on Psi
+and native. The guest service and volume CLI passed source checking.
+
 ### Overflow reclamation on replacement and deletion
 
 The [transaction tests](source/platform/libraries/storage-engine/transaction_test.omg)
