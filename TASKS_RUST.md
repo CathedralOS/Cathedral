@@ -6,6 +6,26 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Linux application, storage and memory verification
+
+See the [toolchain instructions](wiki/tools/boot/harness.md#omega-toolchain)
+for the exact compiler and library pair. `7596166` is the head of the
+interrupt implementation PR, separate from Omega main. The kernel and
+installed desktop results here use this pair unless specified.
+
+The runner at `129d51c7` passed all five live-recovery boots. Input and
+display replacement preserved unsaved drafts and the cold boots
+confirmed the F1 saves. Session recovery reconnected display and input,
+verified AC97 output and tested a bounded retry. All three guard checks
+passed. `objects-test` independently verified both roots and exact live
+record counts of 24 and 32 at revisions 1 and 2. Retention verified
+revision 9 with 34 live records. Admission passed recursive pool exhaustion,
+sibling allocation, failed-load rollback and stale grant checks.
+
+The hosted application sweep exposed a missing resolver environment.
+The guest Notes fixture also failed its save expectation at step 45.
+Both are under investigation separately from the tool self-tests.
+
 ### QEMU command and suite dispatch
 
 The [runner](tools/boot/qemu/main.omg) uses a closed CaptureMode for

@@ -2,6 +2,8 @@
 
 [Tools](../index.md) · [Source](../../../tools/boot/harness/) · [OsEmu replay](osemu.md)
 
+Start with the [tested compiler and library](#omega-toolchain).
+
 The Cathedral host harness and every supporting tool under `tools/boot/`
 are written in pure Omega (zero Python, zero Rust). Build and run
 [harness/build.omg](../../../tools/boot/harness/build.omg):
@@ -93,8 +95,36 @@ Use the [command line](#choosing-a-test) for automated tests and hosted
 checks. The kernel smoke test has no data disk. Guest tests use their own
 directories. Hosted checks run in the terminal with simulated services.
 
-Use an up-to-date Omega compiler and its matching library. The Windows
-launches use PowerShell and prefer `build/omega-compiler/release/omega.exe`
+## Omega toolchain
+
+The tested Linux x86-64 pair is Rust-built Omega
+[`759616677ecea7dd245f66ebfa406ae6cf7ba023`](https://github.com/CathedralOS/Omega/commit/759616677ecea7dd245f66ebfa406ae6cf7ba023)
+and its own `source/library`. It includes the static interrupt installer
+from [#30190](https://github.com/CathedralOS/Omega/pull/30190). The stock
+release predates this interface. A successful host tool build alone
+does not verify interrupt support.
+
+Point `OMEGA_ROOT` at an isolated checkout of that revision. From
+Cathedral, verify the printed commit before building. The commands
+assume Cargo's default target directory.
+
+```sh
+export OMEGA_ROOT="$(cd ../Omega && pwd)"
+git -C "$OMEGA_ROOT" rev-parse HEAD
+(cd "$OMEGA_ROOT" && cargo build --locked --release -p omega)
+export OMEGA_BIN="$OMEGA_ROOT/target/release/omega"
+export OMEGA_LIBRARY_ROOT="$OMEGA_ROOT/source/library"
+export PATH="$OMEGA_ROOT/target/release:$PATH"
+```
+
+When updating the pair, run both `smoke` and an installed workload such
+as `desktop-files`. Smoke checks the kernel. The two Files boots also
+exercise component compilation, installation, user interaction and
+persistent document access.
+
+### Compiler discovery
+
+The Windows launches use PowerShell and prefer `build/omega-compiler/release/omega.exe`
 over `omega` on PATH. For both F5 profiles, an explicit `OMEGA_LIBRARY_ROOT`
 overrides the default. Otherwise the harness looks for `lib/omega/library`
 under the selected compiler's installation root before falling back to

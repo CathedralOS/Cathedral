@@ -155,7 +155,10 @@ with Interaction and no storage. F9 adds private storage in memory.
 Try a standalone x86-64 Notes or Colors build.
 For a full kernel run, [try the app in QEMU](wiki/tools/boot/harness.md#try-an-independently-built-app).
 
-Use a current Omega compiler and matching library. The kernel requires
+Use the [tested Omega compiler and library](wiki/tools/boot/harness.md#omega-toolchain)
+for kernel builds. The tested revision includes the interrupt installation
+and acknowledgement checks from [Omega #30190](https://github.com/CathedralOS/Omega/pull/30190).
+The kernel also requires
 [nested assembly machines and assembly trait implementations](https://github.com/CathedralOS/Omega/pull/18548)
 with [ordinary arguments for privilege transfers](https://github.com/CathedralOS/Omega/pull/18585).
 The stock 0.1.0-alpha.5 release predates both changes.
