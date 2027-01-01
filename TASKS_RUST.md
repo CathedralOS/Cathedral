@@ -6,6 +6,16 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Launcher notices after task retirement
+
+The [chooser](source/distribution/applications/chooser/app/session/session.omg)
+now retires selection and launch refusal notices when a live task ticket
+disappears or changes. An unrelated copy failure, stopped application or
+unsaved draft keeps its notice. The policy regression passed on native and
+Psi. The installed desktop refused a fourth Notes instance, protected the
+three drafts, returned to its empty dock and reused a slot. Save, discard,
+cancel and replacement checks passed on this boot.
+
 ### Desktop test runner
 
 The runner [validates run flags and soak parameters](tools/boot/desktop/runner/scenario.omg)
