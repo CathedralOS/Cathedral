@@ -6,6 +6,24 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Matrix composition and supervision
+
+The [standalone driver](source/distribution/lab/matrix-composition/driver/native/link.json)
+now requests the same 24 stack pages as the supervised driver. QEMU
+reported a user-mode write at 0x80002fb8c0 on the 12-page build and
+another at 0x80002f7e28 with 16 pages. The final ELF requests 98,304
+bytes with RW permissions. Both `omega-matrix-test` and
+`omega-matrix-upstream-test` passed. The first verified interrupted
+handoffs, scoped acquisition, rollback and subtree reclamation. The
+second reclaimed standard and compact instances, a stalled subtree and
+the restored Matrix. The three process source files had unused imports.
+Their remaining tokens matched after formatting.
+
+On a loaded host, a further capacity attempt refused user start with
+BUSY. A second attempt reclaimed all three Notes instances and the
+launcher still showed TRY AGAIN when the runner expected an empty dock.
+A separate run without competing QEMU boots is in progress.
+
 ### Hosted replay and task suspension
 
 The rebuilt harness completed `--hosted ... all both` in one run. Two
