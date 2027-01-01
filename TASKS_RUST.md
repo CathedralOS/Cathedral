@@ -31,7 +31,11 @@ allocation maps previously mounted on both engines. Recovery now rejects
 them. Tests also cover every sector prefix of a superblock replacement,
 allocation across old and staged maps, and exact contents on reopening
 a multi-page replacement before commit, after abort and after commit.
-The storage metadata contract suite passed on both engines. This covers
+On a five-page volume a failed overflow insert preserves the prior
+staged write and its bitmap. A smaller retry commits both records.
+The [storage metadata checks](source/platform/contracts/storage/metadata_test.omg)
+passed on both engines, including full-width names, overlong fields,
+truncated directory rows and nonzero padding. This covers
 in-memory disk bytes. The physical controller and its flush semantics
 remain outside these checks.
 

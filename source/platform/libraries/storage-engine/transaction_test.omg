@@ -1,3 +1,4 @@
+use {format}/error.omg;
 use engine.omg as kv;
 use {omega}/language/core/collections/slice.omg as slices;
 
@@ -88,4 +89,34 @@ machine replace_overflow_value()
     check(|kv|::engine_put(@mutable db, @mutable disk[..], "record", @value[..]) in |kv|::PutOutcome::Replaced);
     check(|kv|::engine_commit(@mutable db, @mutable disk[..]) in |kv|::TxOutcome::Ok);
     verify_reopened(@disk[..], 3, @value);
+}
+
+// After the first insert there are only two pages for a three-page
+// overflow chain. Roll back this one put, preserving earlier staged work.
+machine retry_after_capacity()
+    satisfies TransactionTests::run
+    crashes? Trap
+{
+    mutable disk: [u8; 20480];
+    mutable db: |kv|::Engine = ready(|kv|::engine_format(@mutable disk[..], @ID, 5));
+    check(|kv|::engine_begin_write(@mutable db) in |kv|::TxOutcome::Ok);
+    check(|kv|::engine_put(@mutable db, @mutable disk[..], "a", "old") in |kv|::PutOutcome::Inserted);
+    let before: |kv|::Engine = db;
+    let large: [u8; 8193];
+    let failed: |kv|::PutOutcome = |kv|::engine_put(@mutable db, @mutable disk[..], "b", @large[..]);
+    let full: bool8 = match failed {
+        |kv|::PutOutcome::Err { error } -> error in |error|::EngineError::Capacity,
+        _ -> false
+    };
+    check(full && db.in_tx && db.staged.root_page == before.staged.root_page && db.staged.record_count == 1);
+    check(|slices|::bytes_equal(@db.staged.bitmap[..], @before.staged.bitmap[..]));
+    check(|kv|::engine_get_len(@db, @disk[..], "b") in |kv|::GetOutcome::NotFound);
+    check(|kv|::engine_put(@mutable db, @mutable disk[..], "b", "new") in |kv|::PutOutcome::Inserted);
+    check(|kv|::engine_commit(@mutable db, @mutable disk[..]) in |kv|::TxOutcome::Ok);
+    let reopened: |kv|::Engine = ready(|kv|::engine_open(@disk[..], @ID, 5));
+    mutable out: [u8; 3];
+    check(|kv|::engine_get(@reopened, @disk[..], "a", @mutable out[..]) in |kv|::GetOutcome::Found);
+    check(|slices|::bytes_equal(@out[..], "old"));
+    check(|kv|::engine_get(@reopened, @disk[..], "b", @mutable out[..]) in |kv|::GetOutcome::Found);
+    check(|slices|::bytes_equal(@out[..], "new"));
 }

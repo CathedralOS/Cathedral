@@ -1,3 +1,4 @@
+use entry.omg as rows;
 use metadata.omg;
 
 public trait MetadataTests {
@@ -83,4 +84,36 @@ machine is_valid_outcome(
         |metadata|::MetadataOutcome::Valid { .. } -> true,
         |metadata|::MetadataOutcome::Invalid -> false
     }
+}
+
+public machine directory_row_boundaries()
+    satisfies MetadataTests::run
+    crashes? Trap
+    terminates?
+{
+    let name: [u8; 33] = "012345678901234567890123456789012";
+    require_true(!is_valid_outcome(|metadata|::new_metadata(@name[..], "inode/directory")));
+    require_true(!is_valid_outcome(|metadata|::new_metadata("folder", @name[..])));
+    let created: |metadata|::MetadataOutcome = |metadata|::new_metadata(@name[0..32], "inode/directory");
+    require_true(is_valid_outcome(created));
+    let fields: |metadata|::Metadata = match created {
+        |metadata|::MetadataOutcome::Valid { value } -> value,
+        _ -> |metadata|::default_metadata()
+    };
+    let original: |rows|::Entry = |rows|::Entry {
+        object: 0xffffffffffff,
+        revision: 0xfedcba9876543210,
+        metadata: fields
+    };
+    mutable wire: [u8; 80] = |rows|::encode_entry(@original);
+    let decoded: |rows|::EntryOutcome = |rows|::decode_entry(@wire[..]);
+    let same: bool8 = match decoded {
+        |rows|::EntryOutcome::Valid { entry } ->
+            entry.object == original.object && entry.revision == original.revision && |metadata|::metadata_equal(@entry.metadata, @fields),
+        _ -> false
+    };
+    require_true(same);
+    require_true(|rows|::decode_entry(@wire[0..79]) in |rows|::EntryOutcome::Invalid);
+    wire[79] = 1;
+    require_true(|rows|::decode_entry(@wire[..]) in |rows|::EntryOutcome::Invalid);
 }
