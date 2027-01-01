@@ -6,6 +6,20 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Verification baseline on 7596166
+
+Use the Rust-built Omega at `759616677ecea7dd245f66ebfa406ae6cf7ba023`
+with its matching library. Linux x86-64 verification includes all 25 host
+tool self-tests, 957 package edges, ABI boundary checks, full kernel smoke
+(27/27 OsEmu markers), the two installed Files boots, three batch recovery
+boots and five budget phases. The changed-file formatter check passed
+against `1abf9c5d`. The [rendering benchmark](wiki/tools/hosted/rendering.md)
+verified 36 outputs. The Linux [EDU canary](wiki/tools/checks/devices/edu-register.md)
+and both RAM callback controls passed. The separate EDU firmware probe
+remains blocked on [Omega #30983](https://github.com/CathedralOS/Omega/issues/30983).
+The Windows gallery, Windows adapter and native Windows host test remain
+outside this qualification and still use earlier Omega APIs.
+
 ### Hosted pages and firmware declarations
 
 The rendering benchmark now uses linear PageBuffer values. Its seven
@@ -17,7 +31,7 @@ The physical entry declaration no longer implies a storage grant.
 
 The separate EDU firmware probe now selects the kernel's identity mapping
 and uses the mediated register layout. Omega 7596166 stops lowering the
-borrowed register view in guest_registers.omg. No probe EFI or live EDU
+borrowed register view in guest_registers.omg ([Omega #30983](https://github.com/CathedralOS/Omega/issues/30983)). No probe EFI or live EDU
 result is claimed. Stock kernel smoke, source layout and ABI checks passed.
 
 ### Memory budget and ordinary backing
@@ -89,7 +103,7 @@ The metadata tests passed under Psi and native execution. Disassembly of the
 encoded image data after its final machine.
 
 The installed image reached login after the Matrix fix. The storage service
-then disconnected. The desktop-files rerun with scalar validation is pending.
+then disconnected. Both desktop-files boots passed with scalar validation and updated application stack sizes.
 
 ### Host and editor entry points
 
@@ -112,7 +126,7 @@ failed on both Psi and native before the overlap check. Both test groups
 now pass on both engines. [Batch authorization](source/platform/services/storage/process/batches/scopes.omg)
 checks every prerequisite and mutation before opening a transaction.
 The guest storage service and all eleven desktop applications built on
-Omega 7596166. Full installed desktop verification is still in progress.
+Omega 7596166. The two-boot Files verification passed.
 
 ### Volume recovery
 
@@ -135,7 +149,7 @@ the storage service passed source checking and the harness verified 957
 package edges plus both ABI boundaries. The rebuilt x86-64 UEFI kernel
 passed QEMU smoke and the independent OsEmu full serial check (27/27).
 Syntax coverage does not certify each package builds. Installed desktop
-verification continues separately.
+results are recorded above.
 
 ### Host tool rebuilds
 
@@ -147,7 +161,7 @@ appending bytes forced a rebuild, substituting a failing compiler failed,
 and invalid syntax in the imported kernel executable contract reached the
 compiler. Missing record producers cause uncached builds. Removed the retired
 Python and Cargo UI commands and obsolete Rust checkout setup. The installed
-desktop still needs a build with the current compiler.
+desktop passed the Files workload on Omega 7596166.
 
 ### Files and storage on the installed desktop
 

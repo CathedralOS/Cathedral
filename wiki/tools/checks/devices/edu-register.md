@@ -9,9 +9,15 @@ truncated aperture, an unassigned BAR, an I/O BAR, an unexpected memory BAR
 type, oversized offsets and partial transfers.
 
 ```sh
-omega --target linux_x86_64 --build-dir build/edu-register-canary tools/checks/devices/edu-register/build.omg
-build/edu-register-canary/omega-program
+omega build --target linux_x86_64 --build-dir build/edu-register-canary tools/checks/devices/edu-register/build.omg
+build/edu-register-canary/cathedral_edu_register_canary
 ```
+
+On Linux x86-64 with Omega 7596166 this control and the owned and
+borrowed callback controls passed. The separate firmware probe stops
+during lowering of the qualified BAR borrow
+([Omega #30983](https://github.com/CathedralOS/Omega/issues/30983)).
+The QEMU observations below are from earlier builds.
 
 ## Device observations
 
@@ -59,7 +65,7 @@ the supervisor translation check through GSI 16, all five IPC phases and
 the zero return. This exercises the existing supervisor register check.
 
 ```sh
-build/edu-register-canary/omega-program madt < madt.bin
+build/edu-register-canary/cathedral_edu_register_canary madt < madt.bin
 ```
 
 With a second CPU, OVMF supplied another processor record and the EFI check
@@ -128,7 +134,7 @@ direct GSI each fail the original three-route check.
 [Original DSDT and route assertions](../../../../tools/checks/devices/edu-register/routing/pinned_link_objects.omg)
 
 ~~~sh
-build/edu-register-canary/omega-program links < /tmp/prt-links.aml
+build/edu-register-canary/cathedral_edu_register_canary links < /tmp/prt-links.aml
 ~~~
 
 The canary loads the complete table, decodes the named _PRT Package from its
@@ -157,8 +163,8 @@ capture offset below is only needed to reproduce the raw-package test. The
 command accepts up to 16 KiB on standard input.
 
 ```sh
-build/edu-register-canary/omega-program - < dsdt.aml
-dd if=dsdt.aml bs=1 skip=2673 count=1852 status=none | build/edu-register-canary/omega-program -
+build/edu-register-canary/cathedral_edu_register_canary - < dsdt.aml
+dd if=dsdt.aml bs=1 skip=2673 count=1852 status=none | build/edu-register-canary/cathedral_edu_register_canary -
 ```
 
 The extracted package has SHA-256
@@ -215,8 +221,8 @@ The native query takes a decimal device, zero-based pin and expected GSI.
 For example, read INTA for PCI devices 1 and 25 from the same table.
 
 ```sh
-build/edu-register-canary/omega-program route 1 0 21 < dsdt.aml
-build/edu-register-canary/omega-program route 25 0 16 < dsdt.aml
+build/edu-register-canary/cathedral_edu_register_canary route 1 0 21 < dsdt.aml
+build/edu-register-canary/cathedral_edu_register_canary route 25 0 16 < dsdt.aml
 ```
 
 The q35 query builds its namespace from the firmware's PCI0 Device and
@@ -474,8 +480,8 @@ the run and returns the page. It ran on Linux with Omega `f57df1e5d5c` and
 `bc8c9a65642`. [Control](../../../../tools/checks/devices/edu-register/owned-work/main.omg)
 
 ```sh
-omega --target linux_x86_64 --build-dir build/edu-owned-work tools/checks/devices/edu-register/owned-work/build.omg
-build/edu-owned-work/omega-program
+omega build --target linux_x86_64 --build-dir build/edu-owned-work tools/checks/devices/edu-register/owned-work/build.omg
+build/edu-owned-work/cathedral_owned_work_control
 ```
 
 To reproduce the compiler dependency, copy that package into a temporary
@@ -637,8 +643,8 @@ both results. To run it from
 the Cathedral root, use the selected compiler and its library.
 
 ```sh
-omega --target linux_x86_64 --build-dir build/edu-borrowed-work tools/checks/devices/edu-register/borrowed-work/build.omg
-build/edu-borrowed-work/omega-program
+omega build --target linux_x86_64 --build-dir build/edu-borrowed-work tools/checks/devices/edu-register/borrowed-work/build.omg
+build/edu-borrowed-work/borrowed_edu_work
 ```
 
 The firmware comparison used Cathedral `26406a21`. The direct EDU firmware

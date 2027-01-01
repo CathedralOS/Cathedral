@@ -6,8 +6,8 @@ Build and run the pure-Omega native host benchmark directly from the repository 
 
 ```sh
 "$OMEGA_BIN" build --target linux_x86_64 --build-dir build/rendering-lab-cli source/distribution/lab/rendering/host/build.omg
-./build/rendering-lab-cli/omega-program --test
-./build/rendering-lab-cli/omega-program --output build/rendering-lab --compiler "$OMEGA_BIN" --target linux_x86_64
+./build/rendering-lab-cli/cathedral_rendering_bench --test
+./build/rendering-lab-cli/cathedral_rendering_bench --output build/rendering-lab --compiler "$OMEGA_BIN" --target linux_x86_64
 ```
 
 It runs the pure-Omega native host benchmark, verifies all 36 outputs, and saves
