@@ -6,6 +6,24 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Files input and launcher readiness on the rebased interrupt branch
+
+Files accepts lowercase letters, digits and non-leading spaces in its
+24-byte field. The branch that writes a byte now proves the upper bound
+directly. The exact cast stays checked. On a cold boot the user matrix
+can still be configuring its realm when the picker retires. Sign-in now
+retries a busy or timed-out health reply against one monotonic configuration
+deadline. It still requires a successful reply before installing fallback
+or granting recovery. The session drops a late reply before reusing the
+forwarding slot.
+
+On Linux x86-64 the Rust build of Omega #30190 at `19de945972d` with its
+matching library passed full smoke and all 27 OsEmu markers. Both boots
+of `desktop` and `desktop-files` passed, including the host volume check
+and both disk guards. A loaded run missed the Notes focus-change check.
+The rerun used separate CPUs for QEMU and the compiler and kept the
+original assertions. Main qualification follows the Omega merge.
+
 ### Verified roadmap checkpoints
 
 Use [the pinned toolchain](wiki/tools/boot/harness.md#omega-toolchain) for

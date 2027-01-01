@@ -62,17 +62,22 @@ public machine enter_user(
     {
         let msg: [u8; 57] = "Cathedral desktop: picker stopped; loading user launcher\n";
         |diagnostic|::write_line(gate, @msg[..]);
-        blocks? wait_user_ready(gate, session_peer, clock, 100u64)
+        let start: |time|::Tick = |time|::read(gate, clock);
+        let outcome: u64 = match start {
+            |time|::Tick::Read { value } -> blocks? wait_user_ready(gate, session_peer, clock, |time|::after(value, |protocol|::CONFIGURE_DEADLINE_TICKS)),
+            |time|::Tick::Failed { code } -> (code)
+        };
+        outcome
     }
 
-    // A user matrix may still be completing its initial realm self-configure
-    // when the picker retires; wait for it to answer a forwarded HEALTH before
-    // sending LAUNCHER_FALLBACK (whose session forwarding deadline is 100 ticks).
+    // Initial realm configuration can outlast a forwarded HEALTH request.
+    // While the session drains a late reply it returns BUSY. Retry only the
+    // probe, within one configuration budget shared by all attempts.
     machine wait_user_ready(
         gate: @|kernel|::Gate,
         session_peer: @mutable |conn|::Peer,
         clock: u64,
-        remaining: u64
+        ready_until: u64
     ) -> u64
         reaches none
         blocks?
@@ -81,7 +86,7 @@ public machine enter_user(
         let health: [u64; 8] = |protocol|::route([|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 1u64);
         let reply: |control|::PacketResult = blocks? |control|::request(gate, session_peer, clock, @health);
         transition reply {
-            |control|::PacketResult::Ok { words } -> blocks? check_user_health(gate, session_peer, clock, remaining, words[0]),
+            |control|::PacketResult::Ok { words } -> blocks? check_user_health(gate, session_peer, clock, ready_until, words[0]),
             |control|::PacketResult::Failed { code } -> (code)
         }
     }
@@ -90,7 +95,7 @@ public machine enter_user(
         gate: @|kernel|::Gate,
         session_peer: @mutable |conn|::Peer,
         clock: u64,
-        remaining: u64,
+        ready_until: u64,
         status: u64
     ) -> u64
         reaches none
@@ -99,8 +104,7 @@ public machine enter_user(
     {
         transition {
             status == 0u64 -> blocks? install_fallback(gate, session_peer, clock),
-            (status == |kernel|::TIMED_OUT || status == |kernel|::BUSY) && remaining > 0u64 ->
-                blocks? pause_user_ready(gate, session_peer, clock, remaining - 1u64),
+            status == |kernel|::TIMED_OUT || status == |kernel|::BUSY -> blocks? pause_user_ready(gate, session_peer, clock, ready_until),
             _ -> (status)
         }
     }
@@ -109,7 +113,7 @@ public machine enter_user(
         gate: @|kernel|::Gate,
         session_peer: @mutable |conn|::Peer,
         clock: u64,
-        remaining: u64
+        ready_until: u64
     ) -> u64
         reaches none
         blocks?
@@ -117,7 +121,11 @@ public machine enter_user(
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
         let outcome: u64 = match tick {
-            |time|::Tick::Read { value } -> blocks? idle_user_ready(gate, session_peer, clock, remaining, |time|::after(value, |protocol|::IDLE_TICKS)),
+            |time|::Tick::Read { value } ->
+                match |time|::reached(value, ready_until) {
+                    true -> (|kernel|::TIMED_OUT),
+                    false -> blocks? idle_user_ready(gate, session_peer, clock, ready_until, |time|::after(value, |protocol|::IDLE_TICKS))
+                },
             |time|::Tick::Failed { code } -> (code)
         };
         outcome
@@ -127,15 +135,40 @@ public machine enter_user(
         gate: @|kernel|::Gate,
         session_peer: @mutable |conn|::Peer,
         clock: u64,
-        remaining: u64,
+        ready_until: u64,
         deadline: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let ignored: u64 = blocks? |control|::idle(gate, session_peer, deadline);
-        blocks? wait_user_ready(gate, session_peer, clock, remaining)
+        let status: u64 = blocks? |control|::idle(gate, session_peer, deadline);
+        transition status == |kernel|::TIMED_OUT {
+            true -> blocks? retry_health(gate, session_peer, clock, ready_until),
+            _ -> (|kernel|::IO_ERROR)
+        }
+    }
+
+    machine retry_health(
+        gate: @|kernel|::Gate,
+        session_peer: @mutable |conn|::Peer,
+        clock: u64,
+        ready_until: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        let outcome: u64 = match tick {
+            |time|::Tick::Read { value } ->
+                match |time|::reached(value, ready_until) {
+                    true -> (|kernel|::TIMED_OUT),
+                    false -> blocks? wait_user_ready(gate, session_peer, clock, ready_until)
+                },
+            |time|::Tick::Failed { code } -> (code)
+        };
+        outcome
     }
 
     machine install_fallback(
