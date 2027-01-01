@@ -1,0 +1,129 @@
+use page.omg;
+use superblock.omg as sb;
+
+public trait RecoveryTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine conflicting_allocations()
+    satisfies RecoveryTests::run
+    crashes? Trap
+{
+    let id: [u8; 16] = "recovery-fixture";
+    mutable state: |sb|::Superblock = |sb|::superblock_new(@id, 8192);
+    state.generation = 2;
+    state.root_page = 2;
+    state.record_count = 1;
+    |sb|::bitmap_set(@mutable state.bitmap, 2);
+    mutable first: [u8; 4096];
+    mutable second: [u8; 4096];
+    mutable selected: |sb|::Superblock;
+    |sb|::superblock_encode(@state, @mutable first);
+    check(|sb|::superblock_select_into(@first, @first, @id, 8192, @mutable selected) == 0);
+    // Same volume, generation, root and count. Only the last in-range
+    // page differs. Both images have valid, independently computed seals.
+    |sb|::bitmap_set(@mutable state.bitmap, 8191);
+    |sb|::superblock_encode(@state, @mutable second);
+    check(|sb|::superblock_select_into(@first, @second, @id, 8192, @mutable selected) == 2);
+    check(|sb|::superblock_select_into(@second, @first, @id, 8192, @mutable selected) == 2);
+}
+
+// Write a third generation over slot one, sector by sector. At every
+// interrupted prefix, recovery must use the untouched second generation.
+machine interrupted_publication()
+    satisfies RecoveryTests::run
+    crashes? Trap
+{
+    let id: [u8; 16] = "recovery-fixture";
+    mutable state: |sb|::Superblock = |sb|::superblock_new(@id, 8192);
+    mutable target: [u8; 4096];
+    mutable committed: [u8; 4096];
+    mutable replacement: [u8; 4096];
+    |sb|::superblock_encode(@state, @mutable target);
+    state.generation = 2;
+    state.root_page = 2;
+    state.record_count = 1;
+    |sb|::bitmap_set(@mutable state.bitmap, 2);
+    |sb|::superblock_encode(@state, @mutable committed);
+    state.generation = 3;
+    state.root_page = 8191;
+    |sb|::bitmap_clear(@mutable state.bitmap, 2);
+    |sb|::bitmap_set(@mutable state.bitmap, 8191);
+    |sb|::superblock_encode(@state, @mutable replacement);
+    interrupt(@id, @committed, @replacement, @mutable target, 8);
+
+    machine interrupt(
+        id: @[u8; 16],
+        committed: @[u8; 4096],
+        replacement: @[u8; 4096],
+        target: @mutable [u8; 4096],
+        remaining: u64
+    )
+        requires remaining <= 8
+        crashes? Trap
+        terminates by remaining
+    {
+        mutable selected: |sb|::Superblock;
+        check(|sb|::superblock_select_into(committed, target, id, 8192, @mutable selected) == 0);
+        let newest: bool8 = remaining == 0;
+        check(|sb|::bitmap_is_allocated(@selected.bitmap, 8191) == newest);
+        check(|sb|::bitmap_is_allocated(@selected.bitmap, 2) != newest);
+        transition newest {
+            true -> check(selected.generation == 3 && selected.root_page == 8191),
+            false -> write_sector(id, committed, replacement, target, remaining, selected.generation, selected.root_page)
+        }
+    }
+
+    machine write_sector(
+        id: @[u8; 16],
+        committed: @[u8; 4096],
+        replacement: @[u8; 4096],
+        target: @mutable [u8; 4096],
+        remaining: u64,
+        generation: u64,
+        root: u64
+    )
+        requires remaining > 0 && remaining <= 8
+        crashes? Trap
+        terminates by remaining
+    {
+        check(generation == 2 && root == 2);
+        let offset: u64 = (8 - remaining) * 512;
+        |page|::copy_page_bytes(target, offset, replacement, offset, 512);
+        interrupt(id, committed, replacement, target, remaining - 1)
+    }
+}
+
+machine allocation_during_replacement()
+    satisfies RecoveryTests::run
+    crashes? Trap
+{
+    mutable committed: [u8; 2048];
+    mutable staged: [u8; 2048];
+    // Freeing an old page in the staged map cannot make it available
+    // before publication. Nor may we allocate a staged page twice.
+    |sb|::bitmap_set(@mutable committed, 2);
+    |sb|::bitmap_set(@mutable staged, 3);
+    check(|sb|::bitmap_alloc_cow(@committed, @mutable staged, 4) in |sb|::AllocOutcome::Full);
+    check(|sb|::bitmap_alloc_cow(@committed, @mutable staged, 5) in |sb|::AllocOutcome::Page);
+    check(|sb|::bitmap_is_allocated(@staged, 4));
+    check(|sb|::bitmap_alloc_cow(@committed, @mutable staged, 5) in |sb|::AllocOutcome::Full);
+}

@@ -6,6 +6,19 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Storage engine recovery
+
+On Linux x86-64 with Omega `759616677ecea7dd245f66ebfa406ae6cf7ba023`,
+the [engine and format checks](wiki/architecture/platform/storage.md#crash-safe-copy-on-write-transactions-engineomg)
+passed on Psi and native. Equal-generation slots with conflicting
+allocation maps previously mounted on both engines. Recovery now rejects
+them. Tests also cover every sector prefix of a superblock replacement,
+allocation across old and staged maps, and exact contents on reopening
+a multi-page replacement before commit, after abort and after commit.
+The storage metadata contract suite passed on both engines. This covers
+in-memory disk bytes. The physical controller and its flush semantics
+remain outside these checks.
+
 ### Replay and application integration
 
 The [OsEmu procedure](wiki/tools/boot/osemu.md) passed on the same

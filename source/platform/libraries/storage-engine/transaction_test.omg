@@ -1,0 +1,91 @@
+use engine.omg as kv;
+use {omega}/language/core/collections/slice.omg as slices;
+
+public trait TransactionTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+const ID: [u8; 16] = "transaction-test";
+
+machine ready(
+    result: |kv|::EngineOutcome
+) -> |kv|::Engine
+    crashes? Trap
+{
+    transition result {
+        |kv|::EngineOutcome::Ready { engine } -> engine,
+        _ -> fail()
+    }
+
+    machine fail(
+    ) -> |kv|::Engine
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine verify_reopened(
+    disk: @[u8],
+    generation: u64,
+    expected: @[u8; 8193]
+)
+    crashes? Trap
+{
+    let reopened: |kv|::Engine = ready(|kv|::engine_open(disk, @ID, 16));
+    check(|kv|::committed_generation(@reopened) == generation);
+    mutable bytes: [u8; 8193];
+    let read: |kv|::GetOutcome = |kv|::engine_get(@reopened, disk, "record", @mutable bytes[..]);
+    let length: u64 = match read {
+        |kv|::GetOutcome::Found { len } -> len,
+        _ -> 0
+    };
+    check(length == bytes.length && |slices|::bytes_equal(@bytes[..], @expected[..]));
+}
+
+// Reopen solely from disk bytes to model the loss of all runtime state.
+machine replace_overflow_value()
+    satisfies TransactionTests::run
+    crashes? Trap
+{
+    mutable disk: [u8; 65536];
+    mutable db: |kv|::Engine = ready(|kv|::engine_format(@mutable disk[..], @ID, 16));
+    mutable value: [u8; 8193];
+    value[0] = 1;
+    value[4032] = 1;
+    value[8192] = 1;
+    check(|kv|::engine_begin_write(@mutable db) in |kv|::TxOutcome::Ok);
+    check(|kv|::engine_put(@mutable db, @mutable disk[..], "record", @value[..]) in |kv|::PutOutcome::Inserted);
+    check(|kv|::engine_commit(@mutable db, @mutable disk[..]) in |kv|::TxOutcome::Ok);
+    let original: [u8; 8193] = value;
+    value[0] = 2;
+    value[4032] = 2;
+    value[8192] = 2;
+    check(|kv|::engine_begin_write(@mutable db) in |kv|::TxOutcome::Ok);
+    check(|kv|::engine_put(@mutable db, @mutable disk[..], "record", @value[..]) in |kv|::PutOutcome::Replaced);
+    verify_reopened(@disk[..], 2, @original);
+    check(|kv|::engine_abort(@mutable db) in |kv|::TxOutcome::Ok);
+    verify_reopened(@disk[..], 2, @original);
+    check(|kv|::engine_begin_write(@mutable db) in |kv|::TxOutcome::Ok);
+    check(|kv|::engine_put(@mutable db, @mutable disk[..], "record", @value[..]) in |kv|::PutOutcome::Replaced);
+    check(|kv|::engine_commit(@mutable db, @mutable disk[..]) in |kv|::TxOutcome::Ok);
+    verify_reopened(@disk[..], 3, @value);
+}

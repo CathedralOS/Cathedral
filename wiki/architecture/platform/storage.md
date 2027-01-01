@@ -152,6 +152,28 @@ loss before superblock flush discards uncommitted state with zero log replay.
 `commit` bumps `generation`, seals the staged superblock, and writes it to slot
 `generation & 1`.
 
+If both slots have valid checksums and the same generation, their
+allocation maps, root and record count must agree. A disagreement returns
+`Corrupt`. Treating a live page as free would let the next writer overwrite
+committed data. A torn slot with an invalid checksum can still fall back
+to the other intact slot.
+
+Run the [recovery](../../../source/platform/libraries/storage-engine/format/recovery_test.omg)
+and [transaction](../../../source/platform/libraries/storage-engine/transaction_test.omg)
+tests from the repository root.
+
+```sh
+omega build --tests --psi-work-budget 1000000000 source/platform/libraries/storage-engine/format/build.omg
+omega build --tests --psi-work-budget 1000000000 source/platform/libraries/storage-engine/build.omg
+```
+
+The first suite interrupts a simulated 4 KiB publication after each
+512-byte sector. It checks selection against both allocation maps. The
+second reopens a 16-page byte array while an 8,193-byte replacement is
+staged, after abort, and after commit. These are in-memory recovery
+checks. Device write ordering, cache flushes and power loss on physical
+media need separate tests.
+
 ## Storage volume envelope and byte-region translation
 
 [Source](../../../source/platform/libraries/storage-volume/)

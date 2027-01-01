@@ -16,8 +16,8 @@ public const MAX_TREE_DEPTH: u64 = 4u64;
 public data Engine [copy] {
     committed: |superblock|::Superblock;
     staged: |superblock|::Superblock;
-    in_tx: bool;
-    poisoned: bool;
+    in_tx: bool8;
+    poisoned: bool8;
 }
 
 public data EngineOutcome [copy] {
@@ -72,7 +72,7 @@ data WriteOvOutcome [copy] {
 }
 
 data UpStep [copy] {
-    is_split: bool;
+    is_split: bool8;
     left_page: u64;
     sep_key: |page|::KeyBuf;
     right_page: u64;
@@ -137,7 +137,7 @@ public machine page_count(
 machine backing_covers(
     backing_len: u64,
     pages: u64
-) -> bool
+) -> bool8
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none
 {
@@ -151,10 +151,12 @@ public machine engine_format(
 ) -> EngineOutcome
     reaches none
 {
-    transition pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES || |superblock|::bytes16_is_zero(volume_id) {
+    let invalid: bool8 = pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES || |superblock|::bytes16_is_zero(volume_id);
+    transition invalid {
         true -> (EngineOutcome::Err { error: |error|::EngineError::Invalid }),
         _ -> check_backing(backing, volume_id, pages)
     }
+
     machine check_backing(
         backing: @mutable [u8],
         volume_id: @[u8; 16],
@@ -163,11 +165,13 @@ public machine engine_format(
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
-        transition backing_covers(backing.length, pages) {
+        let covered: bool8 = backing_covers(backing.length, pages);
+        transition covered {
             true -> do_format(backing, volume_id, pages),
             _ -> (EngineOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
+
     machine do_format(
         backing: @mutable [u8],
         volume_id: @[u8; 16],
@@ -199,10 +203,12 @@ public machine engine_open(
 ) -> EngineOutcome
     reaches none
 {
-    transition pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES || |superblock|::bytes16_is_zero(expected_volume_id) {
+    let invalid: bool8 = pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES || |superblock|::bytes16_is_zero(expected_volume_id);
+    transition invalid {
         true -> (EngineOutcome::Err { error: |error|::EngineError::Invalid }),
         _ -> check_backing(backing, expected_volume_id, pages)
     }
+
     machine check_backing(
         backing: @[u8],
         expected_volume_id: @[u8; 16],
@@ -211,11 +217,13 @@ public machine engine_open(
         requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
     {
-        transition backing_covers(backing.length, expected_page_count) {
+        let covered: bool8 = backing_covers(backing.length, expected_page_count);
+        transition covered {
             true -> read_superblock_slots(backing, expected_volume_id, expected_page_count),
             _ -> (EngineOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
+
     machine read_superblock_slots(
         backing: @[u8],
         expected_volume_id: @[u8; 16],
@@ -239,6 +247,7 @@ public machine engine_open(
             |superblock|::SuperSelectOutcome::Selected { sb } -> verify_root(backing, sb, expected_page_count)
         }
     }
+
     machine verify_root(
         backing: @[u8],
         selected_superblock: |superblock|::Superblock,
@@ -252,6 +261,7 @@ public machine engine_open(
             _ -> validate_root_page_index(backing, selected_superblock, expected_page_count)
         }
     }
+
     machine validate_root_page_index(
         backing: @[u8],
         selected_superblock: |superblock|::Superblock,
@@ -265,6 +275,7 @@ public machine engine_open(
             _ -> read_and_validate_root_page(backing, selected_superblock, expected_page_count)
         }
     }
+
     machine read_and_validate_root_page(
         backing: @[u8],
         selected_superblock: |superblock|::Superblock,
@@ -279,13 +290,15 @@ public machine engine_open(
         mutable root_page_buffer: [u8; 4096];
         |page|::load_page_from_backing(backing, selected_superblock.root_page, @mutable root_page_buffer);
         let root_page_kind: u64 = |page|::get_u64_le(@root_page_buffer, 0u64);
-        transition {
+        let validated: EngineOutcome = match {
             root_page_kind == |page|::KIND_LEAF -> finish_leaf_validation(selected_superblock, |leaf|::leaf_validate(@root_page_buffer, expected_page_count)),
             root_page_kind == |page|::KIND_BRANCH ->
                 finish_branch_validation(selected_superblock, |branch|::branch_validate(@root_page_buffer, expected_page_count)),
             _ -> (EngineOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
+        };
+        validated
     }
+
     machine finish_leaf_validation(
         selected_superblock: |superblock|::Superblock,
         validation_result: |leaf|::LeafValidateOutcome
@@ -298,6 +311,7 @@ public machine engine_open(
                 (EngineOutcome::Ready { engine: Engine { committed: selected_superblock, staged: selected_superblock, in_tx: false, poisoned: false } })
         }
     }
+
     machine finish_branch_validation(
         selected_superblock: |superblock|::Superblock,
         validation_result: |branch|::BranchValidateOutcome
@@ -322,6 +336,7 @@ public machine engine_begin_write(
         engine.in_tx -> (TxOutcome::Err { error: |error|::EngineError::TransactionActive }),
         _ -> start(engine)
     }
+
     machine start(
         engine: @mutable Engine
     ) -> TxOutcome
@@ -343,6 +358,7 @@ public machine engine_abort(
         !engine.in_tx -> (TxOutcome::Err { error: |error|::EngineError::NoTransaction }),
         _ -> drop_tx(engine)
     }
+
     machine drop_tx(
         engine: @mutable Engine
     ) -> TxOutcome
@@ -368,6 +384,7 @@ public machine engine_commit(
         engine.committed.generation >= 0xfffffffffffffffeu64 -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
         _ -> check_and_write(engine, backing, pages)
     }
+
     machine check_and_write(
         engine: @mutable Engine,
         backing: @mutable [u8],
@@ -376,11 +393,13 @@ public machine engine_commit(
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && engine.committed.generation < 0xfffffffffffffffeu64
         reaches none
     {
-        transition backing_covers(backing.length, pages) {
+        let covered: bool8 = backing_covers(backing.length, pages);
+        transition covered {
             true -> publish(engine, backing),
             _ -> (TxOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
+
     machine publish(
         engine: @mutable Engine,
         backing: @mutable [u8]
@@ -446,6 +465,7 @@ machine descend_to_leaf(
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine validate_leaf_page(
         current_page_index: u64,
         page_buffer: @[u8; 4096],
@@ -461,6 +481,7 @@ machine descend_to_leaf(
             |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } -> record_validated_leaf(current_page_index, path, depth, entry_count, used_bytes)
         }
     }
+
     machine record_validated_leaf(
         current_page_index: u64,
         path: @mutable TreePath,
@@ -482,6 +503,7 @@ machine descend_to_leaf(
             used_bytes: leaf_used_byte_count
         }
     }
+
     machine validate_branch_page(
         backing: @[u8],
         volume_page_count: u64,
@@ -507,6 +529,7 @@ machine descend_to_leaf(
                 validate_branch_key_count(backing, volume_page_count, current_page_index, key, page_buffer, path, depth, key_count)
         }
     }
+
     machine validate_branch_key_count(
         backing: @[u8],
         volume_page_count: u64,
@@ -529,6 +552,7 @@ machine descend_to_leaf(
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine descend_to_child(
         backing: @[u8],
         volume_page_count: u64,
@@ -573,6 +597,7 @@ machine read_entry_value(
         true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
         _ -> check_destination_capacity(backing, volume_page_count, leaf_page_buffer, entry, destination_bytes)
     }
+
     machine check_destination_capacity(
         backing: @[u8],
         volume_page_count: u64,
@@ -588,6 +613,7 @@ machine read_entry_value(
             _ -> read_inline_or_overflow(backing, volume_page_count, leaf_page_buffer, entry, destination_bytes)
         }
     }
+
     machine read_inline_or_overflow(
         backing: @[u8],
         volume_page_count: u64,
@@ -606,6 +632,7 @@ machine read_entry_value(
             _ -> read_inline(leaf_page_buffer, entry.val_offset, entry.val_len, destination_bytes)
         }
     }
+
     machine read_inline(
         leaf_page_buffer: @[u8; 4096],
         value_byte_offset: u64,
@@ -620,6 +647,7 @@ machine read_entry_value(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine copy_inline_value(
         leaf_page_buffer: @[u8; 4096],
         value_byte_offset: u64,
@@ -632,6 +660,7 @@ machine read_entry_value(
         |page|::copy_page_to_slice(destination_bytes, 0u64, leaf_page_buffer, value_byte_offset, value_byte_count);
         GetOutcome::Found { len: value_byte_count }
     }
+
     machine read_overflow_chain(
         backing: @[u8],
         volume_page_count: u64,
@@ -648,6 +677,7 @@ machine read_entry_value(
         mutable overflow_page_buffer: [u8; 4096];
         read_remaining_overflow_pages(backing, volume_page_count, first_page, 0u64, value_byte_count, 0u64, @mutable overflow_page_buffer, destination_bytes)
     }
+
     machine read_remaining_overflow_pages(
         backing: @[u8],
         volume_page_count: u64,
@@ -682,6 +712,7 @@ machine read_entry_value(
                 )
         }
     }
+
     machine check_complete_overflow_read(
         copied_byte_count: u64,
         value_byte_count: u64
@@ -693,6 +724,7 @@ machine read_entry_value(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine check_overflow_page_index(
         backing: @[u8],
         volume_page_count: u64,
@@ -727,6 +759,7 @@ machine read_entry_value(
                 )
         }
     }
+
     machine load_and_validate_overflow_page(
         backing: @[u8],
         volume_page_count: u64,
@@ -766,6 +799,7 @@ machine read_entry_value(
                 )
         }
     }
+
     machine check_overflow_chunk_bounds(
         backing: @[u8],
         volume_page_count: u64,
@@ -789,7 +823,7 @@ machine read_entry_value(
         transition chunk_byte_count == 0u64 || chunk_byte_count > |overflow|::OVERFLOW_PAYLOAD_CAPACITY || chunk_byte_count > value_byte_count - copied_byte_count {
             true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
             _ ->
-                check_destination_capacity(
+                copy_overflow_chunk_and_continue(
                     backing,
                     volume_page_count,
                     next_overflow_page,
@@ -802,45 +836,7 @@ machine read_entry_value(
                 )
         }
     }
-    machine check_destination_capacity(
-        backing: @[u8],
-        volume_page_count: u64,
-        next_overflow_page: u64,
-        chunk_byte_count: u64,
-        copied_byte_count: u64,
-        value_byte_count: u64,
-        visited_page_count: u64,
-        overflow_page_buffer: @mutable [u8; 4096],
-        destination_bytes: @mutable [u8]
-    ) -> GetOutcome
-        requires volume_page_count >= |superblock|::MIN_PAGES
-            && volume_page_count <= |superblock|::MAX_PAGES
-            && value_byte_count <= |page|::MAX_VALUE_BYTES
-            && copied_byte_count <= value_byte_count
-            && destination_bytes.length >= value_byte_count
-            && chunk_byte_count >= 1u64
-            && chunk_byte_count <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
-            && chunk_byte_count <= value_byte_count - copied_byte_count
-            && visited_page_count < |page|::MAX_OVERFLOW_PAGES
-        reaches none
-        terminates by visited_page_count -> |nat|::Nat::IncreasingTo(|page|::MAX_OVERFLOW_PAGES)
-    {
-        transition copied_byte_count <= destination_bytes.length && chunk_byte_count <= destination_bytes.length - copied_byte_count {
-            true ->
-                copy_overflow_chunk_and_continue(
-                    backing,
-                    volume_page_count,
-                    next_overflow_page,
-                    chunk_byte_count,
-                    copied_byte_count,
-                    value_byte_count,
-                    visited_page_count,
-                    overflow_page_buffer,
-                    destination_bytes
-                ),
-            _ -> (GetOutcome::Err { error: |error|::EngineError::Capacity })
-        }
-    }
+
     machine copy_overflow_chunk_and_continue(
         backing: @[u8],
         volume_page_count: u64,
@@ -907,7 +903,7 @@ machine engine_get_impl(
     engine: @Engine,
     backing: @[u8],
     key: @[u8],
-    read_value: bool,
+    read_value: bool8,
     destination_bytes: @mutable [u8]
 ) -> GetOutcome
     reaches none
@@ -921,28 +917,31 @@ machine engine_get_impl(
         root_page_index == 0u64 -> (GetOutcome::NotFound),
         _ -> validate_lookup_root(backing, volume_page_count, root_page_index, key, read_value, destination_bytes)
     }
+
     machine validate_lookup_root(
         backing: @[u8],
         volume_page_count: u64,
         root_page_index: u64,
         key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        transition !backing_covers(backing.length, volume_page_count) || root_page_index < 2u64 || root_page_index >= volume_page_count {
+        let invalid: bool8 = !backing_covers(backing.length, volume_page_count) || root_page_index < 2u64 || root_page_index >= volume_page_count;
+        transition invalid {
             true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
             _ -> descend_for_lookup(backing, volume_page_count, root_page_index, key, read_value, destination_bytes)
         }
     }
+
     machine descend_for_lookup(
         backing: @[u8],
         volume_page_count: u64,
         root_page_index: u64,
         key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES
@@ -960,6 +959,7 @@ machine engine_get_impl(
                 validate_lookup_leaf_bounds(backing, volume_page_count, @leaf_page_buffer, entry_count, used_bytes, key, read_value, destination_bytes)
         }
     }
+
     machine validate_lookup_leaf_bounds(
         backing: @[u8],
         volume_page_count: u64,
@@ -967,7 +967,7 @@ machine engine_get_impl(
         leaf_entry_count: u64,
         used_leaf_byte_count: u64,
         key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
@@ -978,6 +978,7 @@ machine engine_get_impl(
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine find_key_in_leaf(
         backing: @[u8],
         volume_page_count: u64,
@@ -985,7 +986,7 @@ machine engine_get_impl(
         leaf_entry_count: u64,
         used_leaf_byte_count: u64,
         key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES
@@ -1002,12 +1003,13 @@ machine engine_get_impl(
             |leaf|::LeafLookupOutcome::Found { entry } -> read_matched_entry(backing, volume_page_count, leaf_page_buffer, entry, read_value, destination_bytes)
         }
     }
+
     machine read_matched_entry(
         backing: @[u8],
         volume_page_count: u64,
         leaf_page_buffer: @[u8; 4096],
         entry: |leaf|::LeafEntry,
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> GetOutcome
         requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
@@ -1049,7 +1051,7 @@ machine engine_next_gte_impl(
     engine: @Engine,
     backing: @[u8],
     start_key: @[u8],
-    read_val: bool,
+    read_val: bool8,
     out_val: @mutable [u8]
 ) -> ScanOutcome
     reaches none
@@ -1063,28 +1065,31 @@ machine engine_next_gte_impl(
         root == 0u64 -> (ScanOutcome::Exhausted),
         _ -> check_and_scan(backing, pages, root, start_key, read_val, out_val)
     }
+
     machine check_and_scan(
         backing: @[u8],
         pages: u64,
         root: u64,
         start_key: @[u8],
-        read_val: bool,
+        read_val: bool8,
         out_val: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && start_key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        transition !backing_covers(backing.length, pages) || root < 2u64 || root >= pages {
+        let invalid: bool8 = !backing_covers(backing.length, pages) || root < 2u64 || root >= pages;
+        transition invalid {
             true -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt }),
             _ -> descend_for_key_scan(backing, pages, root, start_key, read_val, out_val)
         }
     }
+
     machine descend_for_key_scan(
         backing: @[u8],
         pages: u64,
         root: u64,
         start_key: @[u8],
-        read_val: bool,
+        read_val: bool8,
         out_val: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES
@@ -1102,6 +1107,7 @@ machine engine_next_gte_impl(
                 check_leaf_scan_bounds(backing, pages, path, @mutable leaf_page_buffer, entry_count, used_bytes, start_key, read_val, out_val)
         }
     }
+
     machine check_leaf_scan_bounds(
         backing: @[u8],
         pages: u64,
@@ -1110,7 +1116,7 @@ machine engine_next_gte_impl(
         leaf_entry_count: u64,
         used_leaf_byte_count: u64,
         start_key: @[u8],
-        read_val: bool,
+        read_val: bool8,
         out_val: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && start_key.length <= |page|::MAX_KEY_BYTES
@@ -1121,6 +1127,7 @@ machine engine_next_gte_impl(
             _ -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine scan_leaf_for_key(
         backing: @[u8],
         pages: u64,
@@ -1129,7 +1136,7 @@ machine engine_next_gte_impl(
         leaf_entry_count: u64,
         used_leaf_byte_count: u64,
         start_key: @[u8],
-        read_val: bool,
+        read_val: bool8,
         out_val: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES
@@ -1146,13 +1153,14 @@ machine engine_next_gte_impl(
             |leaf|::LeafScanOutcome::Exhausted -> find_right_sibling(backing, pages, path, leaf_page_buffer, read_val, out_val)
         }
     }
+
     machine finish_entry(
         backing: @[u8],
         pages: u64,
         leaf_page_buffer: @[u8; 4096],
         key: |page|::KeyBuf,
         entry: |leaf|::LeafEntry,
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -1163,6 +1171,7 @@ machine engine_next_gte_impl(
             _ -> (ScanOutcome::Entry { key: key, len: entry.val_len })
         }
     }
+
     machine finish_entry_val(
         backing: @[u8],
         pages: u64,
@@ -1181,12 +1190,13 @@ machine engine_next_gte_impl(
             GetOutcome::Err { error } -> (ScanOutcome::Err { error: error })
         }
     }
+
     machine find_right_sibling(
         backing: @[u8],
         pages: u64,
         path: TreePath,
         page_buffer: @mutable [u8; 4096],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -1197,13 +1207,14 @@ machine engine_next_gte_impl(
             _ -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine scan_parent_levels(
         backing: @[u8],
         pages: u64,
         path: TreePath,
         remaining_parent_levels: u64,
         page_buffer: @mutable [u8; 4096],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && remaining_parent_levels <= MAX_TREE_DEPTH
@@ -1215,13 +1226,14 @@ machine engine_next_gte_impl(
             _ -> check_parent(backing, pages, path, remaining_parent_levels - 1u64, page_buffer, read_value, destination_bytes)
         }
     }
+
     machine check_parent(
         backing: @[u8],
         pages: u64,
         path: TreePath,
         parent_level: u64,
         page_buffer: @mutable [u8; 4096],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && parent_level < MAX_TREE_DEPTH
@@ -1235,6 +1247,7 @@ machine engine_next_gte_impl(
             _ -> inspect_parent(backing, pages, path, parent_level, parent_page_index, current_child_slot_index, page_buffer, read_value, destination_bytes)
         }
     }
+
     machine inspect_parent(
         backing: @[u8],
         pages: u64,
@@ -1243,7 +1256,7 @@ machine engine_next_gte_impl(
         parent_page_index: u64,
         current_child_slot_index: u64,
         page_buffer: @mutable [u8; 4096],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES
@@ -1262,6 +1275,7 @@ machine engine_next_gte_impl(
                 check_right(backing, pages, path, parent_level, current_child_slot_index, key_count, page_buffer, read_value, destination_bytes)
         }
     }
+
     machine check_right(
         backing: @[u8],
         pages: u64,
@@ -1270,7 +1284,7 @@ machine engine_next_gte_impl(
         current_child_slot_index: u64,
         key_count: u64,
         page_buffer: @mutable [u8; 4096],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && parent_level < MAX_TREE_DEPTH
@@ -1282,12 +1296,13 @@ machine engine_next_gte_impl(
             _ -> scan_parent_levels(backing, pages, path, parent_level, page_buffer, read_value, destination_bytes)
         }
     }
+
     machine step_right(
         backing: @[u8],
         pages: u64,
         right_child_slot_index: u64,
         page_buffer: @mutable [u8; 4096],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && right_child_slot_index <= |branch|::MAX_BRANCH_KEYS
@@ -1296,12 +1311,13 @@ machine engine_next_gte_impl(
         let right_child_page_index: u64 = |branch|::branch_child_at(page_buffer, right_child_slot_index);
         descend_leftmost(backing, pages, right_child_page_index, page_buffer, read_value, destination_bytes)
     }
+
     machine descend_leftmost(
         backing: @[u8],
         pages: u64,
         subtree_root_page_index: u64,
         page_buffer: @mutable [u8; 4096],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -1313,13 +1329,14 @@ machine engine_next_gte_impl(
             _ -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine run_leftmost(
         backing: @[u8],
         pages: u64,
         subtree_root_page_index: u64,
         empty_start_key: @[u8],
         page_buffer: @mutable [u8; 4096],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES
@@ -1336,6 +1353,7 @@ machine engine_next_gte_impl(
                 take_first(backing, pages, page_buffer, entry_count, used_bytes, empty_start_key, read_value, destination_bytes)
         }
     }
+
     machine take_first(
         backing: @[u8],
         pages: u64,
@@ -1343,7 +1361,7 @@ machine engine_next_gte_impl(
         leaf_entry_count: u64,
         used_leaf_byte_count: u64,
         empty_start_key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && empty_start_key.length <= |page|::MAX_KEY_BYTES
@@ -1354,6 +1372,7 @@ machine engine_next_gte_impl(
             _ -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine read_first(
         backing: @[u8],
         pages: u64,
@@ -1361,7 +1380,7 @@ machine engine_next_gte_impl(
         leaf_entry_count: u64,
         used_leaf_byte_count: u64,
         empty_start_key: @[u8],
-        read_value: bool,
+        read_value: bool8,
         destination_bytes: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES
@@ -1403,6 +1422,7 @@ machine free_page_staged(
         true -> (|superblock|::bitmap_clear(@mutable engine.staged.bitmap, page_index)),
         _ -> done()
     }
+
     machine done()
         reaches none
     {
@@ -1422,6 +1442,7 @@ machine free_overflow_chain(
         true -> begin_overflow_reclamation(engine, backing, volume_page_count, first_overflow_page),
         _ -> done()
     }
+
     machine begin_overflow_reclamation(
         engine: @mutable Engine,
         backing: @[u8],
@@ -1434,6 +1455,7 @@ machine free_overflow_chain(
         mutable overflow_page_buffer: [u8; 4096];
         reclaim_remaining_overflow_pages(engine, backing, volume_page_count, first_overflow_page, 0u64, @mutable overflow_page_buffer)
     }
+
     machine reclaim_remaining_overflow_pages(
         engine: @mutable Engine,
         backing: @[u8],
@@ -1453,6 +1475,7 @@ machine free_overflow_chain(
             _ -> reclaim_overflow_page(engine, backing, volume_page_count, overflow_page_index, visited_page_count, overflow_page_buffer)
         }
     }
+
     machine reclaim_overflow_page(
         engine: @mutable Engine,
         backing: @[u8],
@@ -1485,6 +1508,7 @@ machine free_overflow_chain(
             |overflow|::OverflowValidateOutcome::Err { error } -> done()
         }
     }
+
     machine done()
         reaches none
     {
@@ -1504,6 +1528,7 @@ machine write_overflow_chain(
     let total: u64 = value_bytes.length;
     let overflow_page_count: u64 = (total + chunk_cap - 1u64) / chunk_cap;
     start_write(engine, backing, value_bytes, overflow_page_count)
+
     machine start_write(
         engine: @mutable Engine,
         backing: @mutable [u8],
@@ -1516,6 +1541,7 @@ machine write_overflow_chain(
         mutable overflow_page_buffer: [u8; 4096];
         write_remaining_overflow_pages(engine, backing, value_bytes, overflow_page_count, 0u64, @mutable overflow_page_buffer)
     }
+
     machine write_remaining_overflow_pages(
         engine: @mutable Engine,
         backing: @mutable [u8],
@@ -1533,6 +1559,7 @@ machine write_overflow_chain(
             _ -> check_overflow_chunk_offset(engine, backing, value_bytes, remaining_chunk_count - 1u64, next_overflow_page, overflow_page_buffer)
         }
     }
+
     machine check_overflow_chunk_offset(
         engine: @mutable Engine,
         backing: @mutable [u8],
@@ -1551,6 +1578,7 @@ machine write_overflow_chain(
             _ -> check_overflow_chunk_length(engine, backing, value_bytes, chunk_index, chunk_byte_offset, next_overflow_page, overflow_page_buffer)
         }
     }
+
     machine check_overflow_chunk_length(
         engine: @mutable Engine,
         backing: @mutable [u8],
@@ -1571,6 +1599,7 @@ machine write_overflow_chain(
             _ -> (WriteOvOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine allocate_overflow_page(
         engine: @mutable Engine,
         backing: @mutable [u8],
@@ -1607,6 +1636,7 @@ machine write_overflow_chain(
                 )
         }
     }
+
     machine check_allocated_overflow_page(
         engine: @mutable Engine,
         backing: @mutable [u8],
@@ -1643,6 +1673,7 @@ machine write_overflow_chain(
             _ -> (WriteOvOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
+
     machine encode_and_store_overflow_page(
         engine: @mutable Engine,
         backing: @mutable [u8],
@@ -2236,7 +2267,8 @@ public machine engine_put(
             && value.length <= |page|::MAX_VALUE_BYTES
         reaches none
     {
-        transition backing_covers(backing.length, volume_page_count) {
+        let covered: bool8 = backing_covers(backing.length, volume_page_count);
+        transition covered {
             true -> put_with_staged_snapshot(engine, backing, volume_page_count, key, value),
             _ -> (PutOutcome::Err { error: |error|::EngineError::Invalid })
         }
@@ -2522,7 +2554,7 @@ public machine engine_put(
         pages: u64,
         path: TreePath,
         new_leaf: @mutable [u8; 4096],
-        replaced: bool,
+        replaced: bool8,
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -2538,7 +2570,7 @@ public machine engine_put(
         pages: u64,
         path: TreePath,
         new_leaf: @[u8; 4096],
-        replaced: bool,
+        replaced: bool8,
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -2558,7 +2590,7 @@ public machine engine_put(
         path: TreePath,
         new_leaf: @[u8; 4096],
         new_p: u64,
-        replaced: bool,
+        replaced: bool8,
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -2577,7 +2609,7 @@ public machine engine_put(
         path: TreePath,
         new_leaf: @[u8; 4096],
         new_p: u64,
-        replaced: bool,
+        replaced: bool8,
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && new_p < |superblock|::MAX_PAGES
@@ -2787,7 +2819,7 @@ public machine engine_put(
         left_p: u64,
         right_p: u64,
         sep_key: |page|::KeyBuf,
-        replaced: bool,
+        replaced: bool8,
         old_ov: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -2815,6 +2847,7 @@ public machine engine_put(
             true -> free_overflow_chain(engine, backing, old_ov),
             _ -> done()
         }
+
         machine done()
             reaches none
         {
@@ -2824,7 +2857,7 @@ public machine engine_put(
     machine finish_propagate(
         engine: @mutable Engine,
         prop: PropagateOutcome,
-        replaced: bool
+        replaced: bool8
     ) -> PutOutcome
         reaches none
     {
@@ -2837,7 +2870,7 @@ public machine engine_put(
     machine set_root_and_count(
         engine: @mutable Engine,
         new_root: u64,
-        replaced: bool
+        replaced: bool8
     ) -> PutOutcome
         reaches none
     {
@@ -2897,7 +2930,8 @@ public machine engine_remove(
         requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        transition backing_covers(backing.length, volume_page_count) {
+        let covered: bool8 = backing_covers(backing.length, volume_page_count);
+        transition covered {
             true -> remove_with_staged_snapshot(engine, backing, volume_page_count, key),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Invalid })
         }
@@ -3023,7 +3057,7 @@ public machine engine_remove(
         pages: u64,
         path: TreePath,
         updated_leaf_bytes: @mutable [u8; 4096],
-        empty: bool,
+        empty: bool8,
         old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -3061,6 +3095,7 @@ public machine engine_remove(
             true -> free_overflow_chain(engine, backing, old_overflow_page),
             _ -> done()
         }
+
         machine done()
             reaches none
         {
