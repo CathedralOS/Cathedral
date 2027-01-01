@@ -6,6 +6,23 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Deletion recovery and installed Omega UI
+
+The [deletion image](source/distribution/lab/deletion/native/link.json)
+now requests 24 stack pages. The rebuilt ELF requests 98,304 bytes and
+keeps the stack non-executable. The kernel default and guard are unchanged.
+All three cold boots passed on 7596166, including interruption before
+commit, lost reply after commit, recovery to Returned(0) and three guard
+comparisons. The volume inspector found no plaintext matches in 8,190
+pages and no dirty free pages. It confirmed both superblocks, three
+erasure audit records, removed keys for 8, 10 and 11 and a live key for 9.
+
+Both `desktop-omega-ui` boots passed button, switch, slider, editing, reset
+and close/reopen checks with intact disk guards. Disassembly of all 20
+components through their last reported machine covered 5,129,264 bytes
+with no AVX instructions. The policy edit happened during staging, so
+some components in this run predate the explicit target mask.
+
 ### Guest instruction policy and service imports
 
 All 201 guest shared-library roots now disable AVX on the Linux x86-64
@@ -44,9 +61,9 @@ The storage native project passed source checking and all 25 hosted tool
 self-tests passed on the pinned toolchain.
 
 The first volume run overlapped the hosted volume CLI build and stopped
-before QEMU. The deletion client faulted during boot one. QEMU traced a
-write to 0x80002f7fe8, 24 bytes below its 16-page stack. Both suites are
-queued for separate verification.
+before QEMU. The original deletion client faulted during boot one. QEMU traced a
+write to 0x80002f7fe8, 24 bytes below its 16-page stack. The successful deletion
+rerun is recorded above.
 
 ### Files input during catalogue changes
 
