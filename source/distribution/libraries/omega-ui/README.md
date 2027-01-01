@@ -6,25 +6,25 @@ The library (`src/`) provides a bounded box tree, two-pass layout, input handlin
 
 ## Build and test
 
-Follow the compiler setup in [Cathedral UI guide](../../../../wiki/tools/hosted/ui.md#build). All tools share compiler lookup (`--compiler`, `OMEGA_BIN`, checkout-local compiler, then PATH) and record the chosen binary's hash in `build/omega-ui/compiler.json`.
+Run these commands from the Cathedral root with Omega and its matching
+library. The [headless test](tests/headless/build.omg) exercises layout,
+input, text, motion and the software rasterizer without a window.
 
-```text
-python tools/omega-ui/dev.py review --project headless_test
-python tools/omega-ui/dev.py test
-python tools/omega-ui/dev.py review --project gallery
-python tools/omega-ui/dev.py gallery
-python tools/omega-ui/dev.py snapshots
+```sh
+omega build --target linux_x86_64 --build-dir build/host/omega-ui source/distribution/libraries/omega-ui/tests/headless/build.omg
+build/host/omega-ui/omega_ui_headless_test
 ```
 
-The headless suite runs on Windows, macOS, and Linux; `gallery` and `snapshots` require Windows (artifacts go to `build/omega-ui/gallery/`). If `review` reports pending decisions, inspect the diff, edit only pending choices, and run `python tools/omega-ui/dev.py resume --project <headless_test|gallery>` (local `omega.lock` files stay gitignored).
-
-`test` verifies the headless program passes in both Terminal Psi and native code. `gallery` builds `build/omega-ui/gallery/omega-program.exe` and copies fonts. `snapshots` runs `OMEGA_HEADLESS` to test input, focus, damage, task layouts, filtering, 48 exact RGB pairs (1440x945 and 3840x2160 partial vs full redraws, checkbox animation, dot rendering, command-menu filtering, launcher background occlusion), and writes timing records: `FRAME_US`, `DOT_FRAME_US`, `DOT_HOVER_US`, `SEARCH_FRAME_US`, `PANEL_FRAME_US`, continuous `STREAM_FRAME_US` / `PANEL_STREAM_FRAME_US`, and cache stats `PANEL_CACHE` / `PANEL_STREAM_CACHE`. See [docs/performance.md](docs/performance.md) for refresh-rate results (offscreen timings do not measure display FPS or input-to-photon latency).
-
-Gallery tabs support Left/Right, Home, and End; its launcher holds a 255-unit UTF-16 query with selection, word jumps, clipboard, undo/redo, and case-insensitive filtering (Windows edit control owns text semantics while Omega paints). For the Windows adapter test, run `omega update --offline` then `omega run main.omg` inside `tests/native_host`; the portable suite uses `--both`.
+For [guest and image checks](../../../../wiki/tools/hosted/ui.md#demo-and-validation),
+follow the native backend into Cathedral's desktop harness. The Windows
+gallery, Windows adapter and native host test still target an older Omega
+API. The headless and freestanding builds use the current library.
 
 ## Using the package
 
-Add a `Build::depend` path to `src/` in `build.omg`, import modules, and keep one `UiContext` across frames:
+Follow the [headless build plan](tests/headless/build.omg) to add `src/`
+as a path dependency with the alias `omega_ui`. Keep one `UiContext`
+across frames.
 
 1. Advance animations once with `motion::advance` on `context.motion`, supply input, and call `frame::begin`.
 2. Add containers/controls with stable nonzero IDs, close containers with `widgets::end`, and update your model from returned interactions.
@@ -73,12 +73,6 @@ assets/fonts/inter/        gallery fonts
 ```
 
 Core modules: `src/main.omg` (lifecycle), `context.omg` (layout/input), `widgets.omg` (controls), `types.omg` and `palette.omg` (geometry/colors), `motion.omg` (animations), `text.omg` and `utf16.omg` (text), `dock.omg` (docking), `raster.omg` and `tester.omg` (drawing/testing), imported via `use omega_ui::...`. All projects pin the same upstream Git stdlib via Build dependencies (`--project headless_test` selects `tests/headless/`). The [freestanding backend](platform/native/README.md) runs the same core inside Cathedral.
-
-Run Python tool tests:
-
-```sh
-python -m unittest discover -s tools/hosted/ui -p "test_*.py"
-```
 
 ## Undo for bounded byte editors
 

@@ -6,6 +6,17 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Host and editor entry points
+
+The [editor launch profiles](.vscode/launch.json) pass the chosen install
+mode to the harness and run the current named desktop executable. The
+Linux x86-64 [CINE checks](wiki/tools/desktop/overview.md) passed (53
+checks, including workspace and scoped IPC). The harness self-test
+sweep passed all 25 host tools and checked F5 memory settings for three
+hosts. Windows and macOS launch behavior was not exercised. The
+[headless UI instructions](source/distribution/libraries/omega-ui/README.md)
+now use Omega directly.
+
 ### Application lifetimes and storage scope checks
 
 [Review tests](source/distribution/matrix/service/requests/documents_test.omg)

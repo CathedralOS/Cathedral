@@ -17,7 +17,7 @@ Run from the Cathedral root with Omega on PATH and a local X11 or XWayland displ
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/desktop tools/desktop/build.omg
-build/host/desktop/omega-program --saved
+build/host/desktop/cathedral --saved
 ```
 
 The [Linux adapter](../../../tools/desktop/host/linux/surface.omg) uses
@@ -39,7 +39,7 @@ Run these commands from the Cathedral root with Omega on PATH.
 
 ```powershell
 omega build --target windows_x86_64 --build-dir build/host/desktop tools/desktop/build.omg
-.\build\host\desktop\omega-program.exe --saved
+.\build\host\desktop\cathedral.exe --saved
 ```
 
 For a fast restart, repeat the second command. Omit `--saved` for
@@ -149,7 +149,7 @@ For reproducible tests, pin the Matrix view with `--size=WIDTHxHEIGHT`
 alone or after `--saved` or `--resume`. For example, run
 
 ```powershell
-.\build\host\desktop\omega-program.exe --saved --size=1920x1080
+.\build\host\desktop\cathedral.exe --saved --size=1920x1080
 ```
 
 At that size, open a profile and click **Nested** twice using the
@@ -174,7 +174,7 @@ After a saved run, you can reopen the last user and Matrix from the
 Cathedral root using the existing executable.
 
 ```powershell
-.\build\host\desktop\omega-program.exe --resume
+.\build\host\desktop\cathedral.exe --resume
 ```
 
 For example, launch Notes two levels down, save with F1, then close the
@@ -478,13 +478,13 @@ from disk and starts it. Both discard the temporary session. A failed
 reload goes to the inspector without running the previous image.
 
 To go straight to the file, build the native window once and run
-`& .\build\host\desktop\omega-program.exe --preview`.
+`& .\build\host\desktop\cathedral.exe --preview`.
 
 Both `--preview` and `--scratch` accept a path after the switch, including
 a quoted Windows path with spaces. For example, from the Cathedral root
 
 ```powershell
-.\build\host\desktop\omega-program.exe --scratch .\build\omega-user\distribution\applications\colors\native\program.elf
+.\build\host\desktop\cathedral.exe --scratch .\build\omega-user\distribution\applications\colors\native\program.elf
 ```
 
 F7 follows that path until you select another file. A missing or

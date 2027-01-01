@@ -168,7 +168,7 @@ The direct build uses the linked apps. Run from the repository root.
 
 ```sh
 omega build --target linux_x86_64 --build-dir build/host/desktop tools/desktop/build.omg
-build/host/desktop/omega-program
+build/host/desktop/cathedral
 ```
 
 Append `--saved` for persistence or `--check` for headless checks.
