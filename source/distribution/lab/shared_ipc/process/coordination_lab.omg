@@ -478,7 +478,7 @@ public machine run_participant(
 
 // --- Coordinator / Broker for Phase 4 ---------------------------------------
 
-data ChildProc [copy] {
+data ChildProc {
     live: bool8;
     launch: u64;
     child: u64;
@@ -500,199 +500,213 @@ machine spawn_coord_child(
     reaches none
     blocks?
 {
-    let l: u64 = |task|::reserve(gate, image, 4u64, 4u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 4u64);
-    let condition: bool8 = |c|::is_ok(l);
+    let launch: u64 = |task|::reserve(gate, image, 4u64, 4u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 4u64);
+    let condition: bool8 = |c|::is_ok(launch);
     transition condition {
-        true -> blocks? do_sp(gate, l),
+        true -> blocks? spawn_reserved(gate, launch),
         _ -> empty_proc()
     }
 
-    machine do_sp(
+    machine spawn_reserved(
         gate: @|kernel|::Gate,
-        l: u64
+        launch: u64
     ) -> ChildProc
         reaches none
         blocks?
     {
-        let eps: [u64; 5];
+        let endpoints: [u64; 5];
         let loans: [u64; 14];
-        let ch_task: u64 = blocks? |task|::spawn(gate, l, |c|::ROLE_COORD_PARTICIPANT, @eps, 0u64, @loans, 0u64);
-        let ctrl: |task|::Control = |task|::control(gate, l);
-        let condition: bool8 = |c|::is_ok(ch_task);
+        let child: u64 = blocks? |task|::spawn(gate, launch, |c|::ROLE_COORD_PARTICIPANT, @endpoints, 0u64, @loans, 0u64);
+        let control: |task|::Control = |task|::control(gate, launch);
+        let condition: bool8 = |c|::is_ok(child);
         transition condition {
-            true -> blocks? unwrap(gate, l, ch_task, ctrl),
-            _ -> rel_fail(gate, l)
+            true -> blocks? take_control(gate, launch, child, control),
+            _ -> release_failed_launch(gate, launch)
         }
     }
 
-    machine unwrap(
+    machine take_control(
         gate: @|kernel|::Gate,
-        l: u64,
-        ch_task: u64,
-        ctrl: |task|::Control
+        launch: u64,
+        child: u64,
+        control: |task|::Control
     ) -> ChildProc
         reaches none
         blocks?
     {
-        transition ctrl {
-            |task|::Control::Ready { channel } -> (ChildProc { live: true, launch: l, child: ch_task, tx: channel.sender, rx: channel.receiver }),
-            _ -> blocks? cancel_fail(gate, l, ch_task)
+        transition control {
+            |task|::Control::Ready { channel } -> (ChildProc { live: true, launch: launch, child: child, tx: channel.sender, rx: channel.receiver }),
+            _ -> blocks? cancel_and_release(gate, launch, child)
         }
     }
 
-    machine cancel_fail(
+    machine cancel_and_release(
         gate: @|kernel|::Gate,
-        l: u64,
-        ch_task: u64
+        launch: u64,
+        child: u64
     ) -> ChildProc
         reaches none
         blocks?
     {
-        let _x: u64 = blocks? |task|::cancel(gate, ch_task);
-        let _w: |task|::Exit = blocks? |task|::wait(gate, ch_task);
-        rel_fail(gate, l)
+        let _cancel_result: u64 = blocks? |task|::cancel(gate, child);
+        let _exit: |task|::Exit = blocks? |task|::wait(gate, child);
+        release_failed_launch(gate, launch)
     }
 
-    machine rel_fail(
+    machine release_failed_launch(
         gate: @|kernel|::Gate,
-        l: u64
+        launch: u64
     ) -> ChildProc
         reaches none
     {
-        let _r: u64 = |task|::release(gate, l);
+        let _release_result: u64 = |task|::release(gate, launch);
         empty_proc()
     }
 }
 
 machine stop_coord_child(
     gate: @|kernel|::Gate,
-    p: @mutable ChildProc
+    process: @mutable ChildProc
 ) -> bool8
     reaches none
     blocks?
 {
-    transition p.live {
-        true -> blocks? do_stop(gate, p),
+    transition process.live {
+        true -> blocks? do_stop(gate, process),
         _ -> (true)
     }
 
     machine do_stop(
         gate: @|kernel|::Gate,
-        p: @mutable ChildProc
+        process: @mutable ChildProc
     ) -> bool8
         reaches none
         blocks?
     {
-        let _s: bool8 = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_STOP, 0u64, 0u64, 0u64);
-        let _k1: u64 = |kernel|::Kernel::close(gate, p.tx);
-        let _k2: u64 = |kernel|::Kernel::close(gate, p.rx);
-        let ex: bool8 = blocks? |c|::wait_returned_zero(gate, p.child);
-        let rel: bool8 = |task|::release(gate, p.launch) == 0u64;
-        p.live = false;
-        ex && rel
+        let stop_sent: bool8 = blocks? |c|::send_cmd(gate, process.tx, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let _sender_closed: u64 = |kernel|::Kernel::close(gate, process.tx);
+        let _receiver_closed: u64 = |kernel|::Kernel::close(gate, process.rx);
+        let exited: bool8 = blocks? |c|::wait_returned_zero(gate, process.child);
+        let released: bool8 = |task|::release(gate, process.launch) == 0u64;
+        process.live = false;
+        stop_sent && exited && released
+    }
+}
+
+machine request_from_child(
+    gate: @|kernel|::Gate,
+    process: @ChildProc,
+    operation: u64,
+    argument1: u64,
+    argument2: u64,
+    argument3: u64
+) -> |c|::Msg
+    reaches none
+    blocks?
+{
+    // A failed command cannot produce a reply.
+    let sent: bool8 = blocks? |c|::send_cmd(gate, process.tx, operation, argument1, argument2, argument3);
+    transition sent {
+        true -> blocks? |c|::recv_msg(gate, process.rx),
+        _ -> (|c|::Msg { ok: false, w0: 0u64, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64, w7: 0u64 })
     }
 }
 
 // Drive a child process to issue a real coordination request over IPC, then
 // process that request in `CoordinationRegistry` using ONLY the broker's
 // authenticated `(slot, incarnation)`, ignoring any forged payload words.
-machine broker_reg(
+machine broker_register(
     gate: @|kernel|::Gate,
-    reg: @mutable |creg|::CoordinationRegistry,
-    p: ChildProc,
+    registry: @mutable |creg|::CoordinationRegistry,
+    process: @ChildProc,
     slot: u64,
-    inc: u64,
-    ep_w0: u64,
-    ep_w1: u64,
+    incarnation: u64,
+    endpoint_low: u64,
+    endpoint_high: u64,
     restrictions: u64
 ) -> |creg|::OpOutcome
     reaches none
     blocks?
 {
-    let _g: bool8 = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_REG, ep_w0, ep_w1, restrictions);
-    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
-    transition m.ok && m.w0 == |cc|::OP_REGISTER {
-        true -> |creg|::registry_register(reg, slot, inc, |cc|::EndpointId { w0: m.w1, w1: m.w2 }, m.w3),
+    let message: |c|::Msg = blocks? request_from_child(gate, process, |c|::OP_COORD_DO_REG, endpoint_low, endpoint_high, restrictions);
+    transition message.ok && message.w0 == |cc|::OP_REGISTER {
+        true -> |creg|::registry_register(registry, slot, incarnation, |cc|::EndpointId { w0: message.w1, w1: message.w2 }, message.w3),
         _ -> (|creg|::OpOutcome { status: |cc|::ST_UNAVAILABLE, group: 0u64, intro_id: 0u64, peer_slot: 0u64 })
     }
 }
 
 machine broker_ready(
     gate: @|kernel|::Gate,
-    reg: @mutable |creg|::CoordinationRegistry,
-    p: ChildProc,
+    registry: @mutable |creg|::CoordinationRegistry,
+    process: @ChildProc,
     slot: u64,
-    inc: u64,
-    group_idx: u64
+    incarnation: u64,
+    group_index: u64
 ) -> u64
     reaches none
     blocks?
 {
-    let _g: bool8 = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_READY, group_idx, 0u64, 0u64);
-    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
-    transition m.ok && m.w0 == |cc|::OP_MARK_READY {
-        true -> |creg|::registry_mark_ready(reg, slot, inc, m.w1),
+    let message: |c|::Msg = blocks? request_from_child(gate, process, |c|::OP_COORD_DO_READY, group_index, 0u64, 0u64);
+    transition message.ok && message.w0 == |cc|::OP_MARK_READY {
+        true -> |creg|::registry_mark_ready(registry, slot, incarnation, message.w1),
         _ -> (|cc|::ST_UNAVAILABLE)
     }
 }
 
 machine broker_join(
     gate: @|kernel|::Gate,
-    reg: @mutable |creg|::CoordinationRegistry,
-    p: ChildProc,
+    registry: @mutable |creg|::CoordinationRegistry,
+    process: @ChildProc,
     slot: u64,
-    inc: u64,
-    ep_w0: u64,
-    ep_w1: u64,
+    incarnation: u64,
+    endpoint_low: u64,
+    endpoint_high: u64,
     restrictions: u64
 ) -> |creg|::OpOutcome
     reaches none
     blocks?
 {
-    let _g: bool8 = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_JOIN, ep_w0, ep_w1, restrictions);
-    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
-    transition m.ok && m.w0 == |cc|::OP_JOIN {
-        true -> |creg|::registry_join(reg, slot, inc, |cc|::EndpointId { w0: m.w1, w1: m.w2 }, m.w3),
+    let message: |c|::Msg = blocks? request_from_child(gate, process, |c|::OP_COORD_DO_JOIN, endpoint_low, endpoint_high, restrictions);
+    transition message.ok && message.w0 == |cc|::OP_JOIN {
+        true -> |creg|::registry_join(registry, slot, incarnation, |cc|::EndpointId { w0: message.w1, w1: message.w2 }, message.w3),
         _ -> (|creg|::OpOutcome { status: |cc|::ST_UNAVAILABLE, group: 0u64, intro_id: 0u64, peer_slot: 0u64 })
     }
 }
 
 machine broker_poll(
     gate: @|kernel|::Gate,
-    reg: @|creg|::CoordinationRegistry,
-    p: ChildProc,
+    registry: @|creg|::CoordinationRegistry,
+    process: @ChildProc,
     slot: u64,
-    inc: u64,
-    group_idx: u64
+    incarnation: u64,
+    group_index: u64
 ) -> |creg|::OpOutcome
     reaches none
     blocks?
 {
-    let _g: bool8 = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_POLL, group_idx, 0u64, 0u64);
-    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
-    transition m.ok && m.w0 == |cc|::OP_POLL_INTRO {
-        true -> |creg|::registry_poll_intro(reg, slot, inc, m.w1),
+    let message: |c|::Msg = blocks? request_from_child(gate, process, |c|::OP_COORD_DO_POLL, group_index, 0u64, 0u64);
+    transition message.ok && message.w0 == |cc|::OP_POLL_INTRO {
+        true -> |creg|::registry_poll_intro(registry, slot, incarnation, message.w1),
         _ -> (|creg|::OpOutcome { status: |cc|::ST_UNAVAILABLE, group: 0u64, intro_id: 0u64, peer_slot: 0u64 })
     }
 }
 
 machine broker_resolve(
     gate: @|kernel|::Gate,
-    reg: @mutable |creg|::CoordinationRegistry,
-    p: ChildProc,
+    registry: @mutable |creg|::CoordinationRegistry,
+    process: @ChildProc,
     slot: u64,
-    inc: u64,
+    incarnation: u64,
     intro_id: u64,
     accept_flag: u64
 ) -> |creg|::OpOutcome
     reaches none
     blocks?
 {
-    let _g: bool8 = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_RESOLVE, intro_id, accept_flag, 0u64);
-    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
-    let accept: bool8 = m.w0 == |cc|::OP_ACCEPT_INTRO;
-    transition m.ok && (m.w0 == |cc|::OP_ACCEPT_INTRO || m.w0 == |cc|::OP_REJECT_INTRO) {
-        true -> |creg|::registry_resolve_intro(reg, slot, inc, m.w1, accept),
+    let message: |c|::Msg = blocks? request_from_child(gate, process, |c|::OP_COORD_DO_RESOLVE, intro_id, accept_flag, 0u64);
+    let accept: bool8 = message.w0 == |cc|::OP_ACCEPT_INTRO;
+    transition message.ok && (message.w0 == |cc|::OP_ACCEPT_INTRO || message.w0 == |cc|::OP_REJECT_INTRO) {
+        true -> |creg|::registry_resolve_intro(registry, slot, incarnation, message.w1, accept),
         _ -> (|creg|::OpOutcome { status: |cc|::ST_UNAVAILABLE, group: 0u64, intro_id: 0u64, peer_slot: 0u64 })
     }
 }
@@ -704,201 +718,282 @@ public machine run_phase4(
     reaches none
     blocks?
 {
-    mutable reg: |creg|::CoordinationRegistry;
-    |creg|::registry_init(@mutable reg);
+    mutable registry: |creg|::CoordinationRegistry;
+    |creg|::registry_init(@mutable registry);
 
     // Spawn 5 real processes with distinct admitted identities.
-    mutable a1: ChildProc = blocks? spawn_coord_child(gate, image);
-    mutable a2: ChildProc = blocks? spawn_coord_child(gate, image);
+    mutable first: ChildProc = blocks? spawn_coord_child(gate, image);
+    mutable peer: ChildProc = blocks? spawn_coord_child(gate, image);
     mutable rogue: ChildProc = blocks? spawn_coord_child(gate, image);
-    mutable diff_ns: ChildProc = blocks? spawn_coord_child(gate, image);
-    mutable diff_exec: ChildProc = blocks? spawn_coord_child(gate, image);
-    let all_up: bool8 = a1.live && a2.live && rogue.live && diff_ns.live && diff_exec.live;
+    mutable other_namespace: ChildProc = blocks? spawn_coord_child(gate, image);
+    mutable other_executable: ChildProc = blocks? spawn_coord_child(gate, image);
+    let all_up: bool8 = first.live && peer.live && rogue.live && other_namespace.live && other_executable.live;
 
     // Admit authenticated identities in the broker registry.
-    let ad1: bool8 = |creg|::registry_admit_child(@mutable reg, SLOT_A1, 1u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_1());
-    let ad2: bool8 = |creg|::registry_admit_child(@mutable reg, SLOT_A2, 1u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_1());
-    let ad3: bool8 = |creg|::registry_admit_child(@mutable reg, SLOT_ROGUE, 1u64, 0u64, digest_exec_a(), digest_loc_1());
-    let ad4: bool8 = |creg|::registry_admit_child(@mutable reg, SLOT_DIFF_NS, 1u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_2());
-    let ad5: bool8 = |creg|::registry_admit_child(@mutable reg, SLOT_DIFF_EXEC, 1u64, |cc|::GRANT_COORDINATION, digest_exec_b(), digest_loc_1());
+    let first_admitted: bool8 = |creg|::registry_admit_child(@mutable registry, SLOT_A1, 1u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_1());
+    let peer_admitted: bool8 = |creg|::registry_admit_child(@mutable registry, SLOT_A2, 1u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_1());
+    let rogue_admitted: bool8 = |creg|::registry_admit_child(@mutable registry, SLOT_ROGUE, 1u64, 0u64, digest_exec_a(), digest_loc_1());
+    let namespace_admitted: bool8 = |creg|::registry_admit_child(
+        @mutable registry,
+        SLOT_DIFF_NS,
+        1u64,
+        |cc|::GRANT_COORDINATION,
+        digest_exec_a(),
+        digest_loc_2()
+    );
+    let executable_admitted: bool8 = |creg|::registry_admit_child(
+        @mutable registry,
+        SLOT_DIFF_EXEC,
+        1u64,
+        |cc|::GRANT_COORDINATION,
+        digest_exec_b(),
+        digest_loc_1()
+    );
 
-    let ok_main: bool8 = match all_up && ad1 && ad2 && ad3 && ad4 && ad5 {
-        true -> blocks? run_scenarios(gate, image, @mutable reg, @mutable a1, @mutable a2, @mutable rogue, @mutable diff_ns, @mutable diff_exec),
+    let scenarios_passed: bool8 = match all_up && first_admitted && peer_admitted && rogue_admitted && namespace_admitted && executable_admitted {
+        true ->
+            blocks? run_scenarios(
+                gate,
+                image,
+                @mutable registry,
+                @mutable first,
+                @mutable peer,
+                @mutable rogue,
+                @mutable other_namespace,
+                @mutable other_executable
+            ),
         false -> false
     };
 
     // Stop A2 BEFORE releasing A1's launch because A2 held A1's P2P shared page
     // and notification handle until A2 exited.
-    let s2: bool8 = blocks? stop_coord_child(gate, @mutable a2);
-    let s1: bool8 = blocks? release_stopped_or_stop(gate, @mutable a1);
-    let s3: bool8 = blocks? stop_coord_child(gate, @mutable rogue);
-    let s4: bool8 = blocks? stop_coord_child(gate, @mutable diff_ns);
-    let s5: bool8 = blocks? stop_coord_child(gate, @mutable diff_exec);
-    ok_main && s1 && s2 && s3 && s4 && s5
+    let peer_released: bool8 = blocks? stop_coord_child(gate, @mutable peer);
+    let first_released: bool8 = blocks? release_stopped_or_stop(gate, @mutable first);
+    let rogue_released: bool8 = blocks? stop_coord_child(gate, @mutable rogue);
+    let namespace_released: bool8 = blocks? stop_coord_child(gate, @mutable other_namespace);
+    let executable_released: bool8 = blocks? stop_coord_child(gate, @mutable other_executable);
+    scenarios_passed && first_released && peer_released && rogue_released && namespace_released && executable_released
 }
 
 machine release_stopped_or_stop(
     gate: @|kernel|::Gate,
-    p: @mutable ChildProc
+    process: @mutable ChildProc
 ) -> bool8
     reaches none
     blocks?
 {
-    transition p.live {
-        true -> blocks? stop_coord_child(gate, p),
-        _ -> release_if_launch(gate, p)
+    transition process.live {
+        true -> blocks? stop_coord_child(gate, process),
+        _ -> release_if_launch(gate, process)
     }
 
     machine release_if_launch(
         gate: @|kernel|::Gate,
-        p: @mutable ChildProc
+        process: @mutable ChildProc
     ) -> bool8
         reaches none
     {
-        transition p.launch != 0u64 {
-            true -> do_rel(gate, p),
+        transition process.launch != 0u64 {
+            true -> release_launch(gate, process),
             _ -> (true)
         }
     }
 
-    machine do_rel(
+    machine release_launch(
         gate: @|kernel|::Gate,
-        p: @mutable ChildProc
+        process: @mutable ChildProc
     ) -> bool8
         reaches none
     {
-        let r: bool8 = |task|::release(gate, p.launch) == 0u64;
-        p.launch = 0u64;
-        r
+        let released: bool8 = |task|::release(gate, process.launch) == 0u64;
+        process.launch = 0u64;
+        released
     }
 }
 
 machine run_scenarios(
     gate: @|kernel|::Gate,
     image: u64,
-    reg: @mutable |creg|::CoordinationRegistry,
-    a1: @mutable ChildProc,
-    a2: @mutable ChildProc,
+    registry: @mutable |creg|::CoordinationRegistry,
+    first: @mutable ChildProc,
+    peer: @mutable ChildProc,
     rogue: @mutable ChildProc,
-    diff_ns: @mutable ChildProc,
-    diff_exec: @mutable ChildProc
+    other_namespace: @mutable ChildProc,
+    other_executable: @mutable ChildProc
 ) -> bool8
     reaches none
     blocks?
 {
     // 1. Unrestricted endpoint (restrictions = 0) MUST be refused.
-    let r_unrest: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a1, SLOT_A1, 1u64, EP_EXEC_W0, EP_EXEC_W1, 0u64);
-    let ok1: bool8 = r_unrest.status == |cc|::ST_INVALID_RESTRICTION;
+    let unrestricted: |creg|::OpOutcome = blocks? broker_register(gate, registry, first, SLOT_A1, 1u64, EP_EXEC_W0, EP_EXEC_W1, 0u64);
+    let restrictions_required: bool8 = unrestricted.status == |cc|::ST_INVALID_RESTRICTION;
 
     // 2. Unauthorized caller (ROGUE, grant_mask=0) knowing exact endpoint -> ST_DENIED.
-    let r_rogue: |creg|::OpOutcome = blocks? broker_reg(gate, reg, rogue, SLOT_ROGUE, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_BOTH);
-    let ok2: bool8 = ok1 && r_rogue.status == |cc|::ST_DENIED;
+    let unauthorized: |creg|::OpOutcome = blocks? broker_register(gate, registry, rogue, SLOT_ROGUE, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_BOTH);
+    let grant_required: bool8 = restrictions_required && unauthorized.status == |cc|::ST_DENIED;
 
     // 3. Executable-only restriction: A1 registers -> DIFF_NS allowed (same exec), DIFF_EXEC denied (forged payload ignored!).
-    let r_ex: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a1, SLOT_A1, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
-    let r_ex_rdy: u64 = blocks? broker_ready(gate, reg, a1, SLOT_A1, 1u64, r_ex.group);
-    let j_dns_ex: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_ns, SLOT_DIFF_NS, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
-    let rej_dns: |creg|::OpOutcome = blocks? broker_resolve(gate, reg, a1, SLOT_A1, 1u64, j_dns_ex.intro_id, 0u64);
-    let j_dex_ex: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_exec, SLOT_DIFF_EXEC, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
-    let j_rog_ex: |creg|::OpOutcome = blocks? broker_join(gate, reg, rogue, SLOT_ROGUE, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
-    let ok3: bool8 = ok2 && r_ex.status == |cc|::ST_STARTED_FIRST && r_ex_rdy == |cc|::ST_OK && j_dns_ex.status == |cc|::ST_INTRO_PENDING && rej_dns.status == |cc|::ST_INTRO_REJECTED
-        && j_dex_ex.status == |cc|::ST_DENIED && j_rog_ex.status == |cc|::ST_DENIED;
+    let by_executable: |creg|::OpOutcome = blocks? broker_register(gate, registry, first, SLOT_A1, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
+    let executable_ready: u64 = blocks? broker_ready(gate, registry, first, SLOT_A1, 1u64, by_executable.group);
+    let same_executable: |creg|::OpOutcome = blocks? broker_join(
+        gate,
+        registry,
+        other_namespace,
+        SLOT_DIFF_NS,
+        1u64,
+        EP_EXEC_W0,
+        EP_EXEC_W1,
+        |cc|::RESTRICT_EXECUTABLE
+    );
+    let namespace_rejected: |creg|::OpOutcome = blocks? broker_resolve(gate, registry, first, SLOT_A1, 1u64, same_executable.intro_id, 0u64);
+    let wrong_executable: |creg|::OpOutcome = blocks? broker_join(
+        gate,
+        registry,
+        other_executable,
+        SLOT_DIFF_EXEC,
+        1u64,
+        EP_EXEC_W0,
+        EP_EXEC_W1,
+        |cc|::RESTRICT_EXECUTABLE
+    );
+    let rogue_join: |creg|::OpOutcome = blocks? broker_join(gate, registry, rogue, SLOT_ROGUE, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
+    let executable_checked: bool8 = grant_required && by_executable.status == |cc|::ST_STARTED_FIRST && executable_ready == |cc|::ST_OK && same_executable.status == |cc|::ST_INTRO_PENDING
+        && namespace_rejected.status == |cc|::ST_INTRO_REJECTED && wrong_executable.status == |cc|::ST_DENIED && rogue_join.status == |cc|::ST_DENIED;
 
     // 4. Location-only restriction: A1 registers -> DIFF_EXEC allowed (same loc), DIFF_NS denied (forged path ignored!).
-    let r_loc: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a1, SLOT_A1, 1u64, EP_LOC_W0, EP_LOC_W1, |cc|::RESTRICT_LOCATION);
-    let r_loc_rdy: u64 = blocks? broker_ready(gate, reg, a1, SLOT_A1, 1u64, r_loc.group);
-    let j_dex_loc: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_exec, SLOT_DIFF_EXEC, 1u64, EP_LOC_W0, EP_LOC_W1, |cc|::RESTRICT_LOCATION);
-    let rej_dex: |creg|::OpOutcome = blocks? broker_resolve(gate, reg, a1, SLOT_A1, 1u64, j_dex_loc.intro_id, 0u64);
-    let j_dns_loc: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_ns, SLOT_DIFF_NS, 1u64, EP_LOC_W0, EP_LOC_W1, |cc|::RESTRICT_LOCATION);
-    let ok4: bool8 = ok3 && r_loc.status == |cc|::ST_STARTED_FIRST && r_loc_rdy == |cc|::ST_OK && j_dex_loc.status == |cc|::ST_INTRO_PENDING && rej_dex.status == |cc|::ST_INTRO_REJECTED
-        && j_dns_loc.status == |cc|::ST_DENIED;
+    let by_location: |creg|::OpOutcome = blocks? broker_register(gate, registry, first, SLOT_A1, 1u64, EP_LOC_W0, EP_LOC_W1, |cc|::RESTRICT_LOCATION);
+    let location_ready: u64 = blocks? broker_ready(gate, registry, first, SLOT_A1, 1u64, by_location.group);
+    let same_location: |creg|::OpOutcome = blocks? broker_join(
+        gate,
+        registry,
+        other_executable,
+        SLOT_DIFF_EXEC,
+        1u64,
+        EP_LOC_W0,
+        EP_LOC_W1,
+        |cc|::RESTRICT_LOCATION
+    );
+    let executable_rejected: |creg|::OpOutcome = blocks? broker_resolve(gate, registry, first, SLOT_A1, 1u64, same_location.intro_id, 0u64);
+    let wrong_location: |creg|::OpOutcome = blocks? broker_join(
+        gate,
+        registry,
+        other_namespace,
+        SLOT_DIFF_NS,
+        1u64,
+        EP_LOC_W0,
+        EP_LOC_W1,
+        |cc|::RESTRICT_LOCATION
+    );
+    let location_checked: bool8 = executable_checked && by_location.status == |cc|::ST_STARTED_FIRST && location_ready == |cc|::ST_OK && same_location.status == |cc|::ST_INTRO_PENDING
+        && executable_rejected.status == |cc|::ST_INTRO_REJECTED && wrong_location.status == |cc|::ST_DENIED;
 
     // 5. Conjunctive RESTRICT_BOTH: competing first registration + silence/timeout never elects a 2nd live first + downgrade refusal.
-    let r_both: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a1, SLOT_A1, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
-    let r_comp1: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    let combined: |creg|::OpOutcome = blocks? broker_register(gate, registry, first, SLOT_A1, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    let competitor: |creg|::OpOutcome = blocks? broker_register(gate, registry, peer, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
     blocks? |c|::sleep_ticks(gate, 4u64);
-    let r_comp2: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
-    let r_dg1: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_EXECUTABLE);
-    let r_dg2: |creg|::OpOutcome = blocks? broker_join(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_LOCATION);
-    let j_dns_b: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_ns, SLOT_DIFF_NS, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
-    let j_dex_b: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_exec, SLOT_DIFF_EXEC, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    let retry: |creg|::OpOutcome = blocks? broker_register(gate, registry, peer, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    let weaker_registration: |creg|::OpOutcome = blocks? broker_register(gate, registry, peer, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_EXECUTABLE);
+    let weaker_join: |creg|::OpOutcome = blocks? broker_join(gate, registry, peer, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_LOCATION);
+    let namespace_mismatch: |creg|::OpOutcome = blocks? broker_join(
+        gate,
+        registry,
+        other_namespace,
+        SLOT_DIFF_NS,
+        1u64,
+        EP_BOTH_W0,
+        EP_BOTH_W1,
+        |cc|::RESTRICT_BOTH
+    );
+    let executable_mismatch: |creg|::OpOutcome = blocks? broker_join(
+        gate,
+        registry,
+        other_executable,
+        SLOT_DIFF_EXEC,
+        1u64,
+        EP_BOTH_W0,
+        EP_BOTH_W1,
+        |cc|::RESTRICT_BOTH
+    );
     // Stop negative-control children once their admission/join checks finish,
     // returning their dynamic slots and frame reservations cleanly before Step 7.
-    let rel_neg: bool8 = (blocks? stop_coord_child(gate, rogue)) && (blocks? stop_coord_child(gate, diff_ns)) && (blocks? stop_coord_child(gate, diff_exec));
-    let ok5: bool8 = ok4 && r_both.status == |cc|::ST_STARTED_FIRST && r_comp1.status == |cc|::ST_WAITING_STARTING && r_comp2.status == |cc|::ST_WAITING_STARTING
-        && r_dg1.status == |cc|::ST_DOWNGRADE_REFUSED && r_dg2.status == |cc|::ST_DOWNGRADE_REFUSED && j_dns_b.status == |cc|::ST_DENIED && j_dex_b.status == |cc|::ST_DENIED
-        && rel_neg;
+    let controls_released: bool8 = (blocks? stop_coord_child(gate, rogue)) && (blocks? stop_coord_child(gate, other_namespace)) && (blocks? stop_coord_child(
+        gate,
+        other_executable
+    ));
+    let both_checked: bool8 = location_checked && combined.status == |cc|::ST_STARTED_FIRST && competitor.status == |cc|::ST_WAITING_STARTING
+        && retry.status == |cc|::ST_WAITING_STARTING && weaker_registration.status == |cc|::ST_DOWNGRADE_REFUSED && weaker_join.status == |cc|::ST_DOWNGRADE_REFUSED
+        && namespace_mismatch.status == |cc|::ST_DENIED && executable_mismatch.status == |cc|::ST_DENIED && controls_released;
 
     // 6. A1 marks Ready -> A2 joins -> A1 polls & accepts -> Broker installs direct P2P endpoints ->
     //    direct P2P shared-memory + signal_and_wait round 1 -> revoke A2 discovery -> new join DENIED ->
     //    established P2P connection STILL executes round 2!
-    let ok6: bool8 = ok5 && (blocks? run_intro_p2p_and_revoke(gate, reg, a1, a2, r_both.group));
+    let peers_checked: bool8 = both_checked && (blocks? run_intro_p2p_and_revoke(gate, registry, first, peer, combined.group));
 
-    // 7. Confirmed death of A1 -> retire -> stale incarnation rejected -> fresh child A3 (inc=2) becomes first!
-    let ok7: bool8 = ok6 && (blocks? run_death_and_incarnation(gate, image, reg, a1));
-    ok7
+    // 7. Confirmed death of A1 -> retire -> stale incarnation rejected -> fresh child A3 (incarnation=2) becomes first!
+    let replacement_checked: bool8 = peers_checked && (blocks? run_death_and_incarnation(gate, image, registry, first));
+    replacement_checked
 }
 
 machine run_intro_p2p_and_revoke(
     gate: @|kernel|::Gate,
-    reg: @mutable |creg|::CoordinationRegistry,
-    a1: ChildProc,
-    a2: ChildProc,
+    registry: @mutable |creg|::CoordinationRegistry,
+    first: @ChildProc,
+    peer: @ChildProc,
     both_group: u64
 ) -> bool8
     reaches none
     blocks?
 {
-    let rdy: u64 = blocks? broker_ready(gate, reg, a1, SLOT_A1, 1u64, both_group);
-    let j2: |creg|::OpOutcome = blocks? broker_join(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
-    let pol: |creg|::OpOutcome = blocks? broker_poll(gate, reg, a1, SLOT_A1, 1u64, both_group);
-    let acc: |creg|::OpOutcome = blocks? broker_resolve(gate, reg, a1, SLOT_A1, 1u64, pol.intro_id, 1u64);
-    let intro_ok: bool8 = rdy == |cc|::ST_OK && j2.status == |cc|::ST_INTRO_PENDING && pol.status == |cc|::ST_INTRO_PENDING && pol.intro_id == j2.intro_id
-        && pol.peer_slot == SLOT_A2 && acc.status == |cc|::ST_INTRO_ACCEPTED;
+    let ready_status: u64 = blocks? broker_ready(gate, registry, first, SLOT_A1, 1u64, both_group);
+    let peer_join: |creg|::OpOutcome = blocks? broker_join(gate, registry, peer, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    let pending: |creg|::OpOutcome = blocks? broker_poll(gate, registry, first, SLOT_A1, 1u64, both_group);
+    let accepted: |creg|::OpOutcome = blocks? broker_resolve(gate, registry, first, SLOT_A1, 1u64, pending.intro_id, 1u64);
+    let intro_ok: bool8 = ready_status == |cc|::ST_OK && peer_join.status == |cc|::ST_INTRO_PENDING && pending.status == |cc|::ST_INTRO_PENDING
+        && pending.intro_id == peer_join.intro_id && pending.peer_slot == SLOT_A2 && accepted.status == |cc|::ST_INTRO_ACCEPTED;
 
-    // Create 2 direct channels (a1->a2 and a2->a1), hand endpoints to A1 & A2, and close broker copies!
-    mutable c12: [u64; 8];
-    mutable c21: [u64; 8];
-    let ch1: u64 = |kernel|::Kernel::channel(gate, @mutable c12);
-    let ch2: u64 = |kernel|::Kernel::channel(gate, @mutable c21);
-    transition intro_ok && ch1 == 0u64 && ch2 == 0u64 {
-        true -> blocks? handoff_and_rounds(gate, reg, a1, a2, c12[0u64], c12[1u64], c21[0u64], c21[1u64]),
+    // Create 2 direct channels (first->peer and peer->first), hand endpoints to A1 & A2, and close broker copies!
+    mutable forward: [u64; 8];
+    mutable reverse: [u64; 8];
+    let forward_status: u64 = |kernel|::Kernel::channel(gate, @mutable forward);
+    let reverse_status: u64 = |kernel|::Kernel::channel(gate, @mutable reverse);
+    transition intro_ok && forward_status == 0u64 && reverse_status == 0u64 {
+        true -> blocks? handoff_and_rounds(gate, registry, first, peer, forward[0u64], forward[1u64], reverse[0u64], reverse[1u64]),
         _ -> (false)
     }
 
     machine handoff_and_rounds(
         gate: @|kernel|::Gate,
-        reg: @mutable |creg|::CoordinationRegistry,
-        a1: ChildProc,
-        a2: ChildProc,
-        tx12: u64,
-        rx12: u64,
-        tx21: u64,
-        rx21: u64
+        registry: @mutable |creg|::CoordinationRegistry,
+        first: @ChildProc,
+        peer: @ChildProc,
+        forward_sender: u64,
+        forward_receiver: u64,
+        reverse_sender: u64,
+        reverse_receiver: u64
     ) -> bool8
         reaches none
         blocks?
     {
-        let responder_sent: bool8 = blocks? send_peer(gate, a2.tx, 0u64, tx21, rx12);
-        let installed: bool8 = responder_sent && (blocks? peer_reply(gate, a2.rx, |c|::OP_COORD_RECEIVER_READY));
-        let initiator_sent: bool8 = installed && (blocks? send_peer(gate, a1.tx, 1u64, tx12, rx21));
+        let responder_sent: bool8 = blocks? send_peer(gate, peer.tx, 0u64, reverse_sender, forward_receiver);
+        let installed: bool8 = responder_sent && (blocks? peer_reply(gate, peer.rx, |c|::OP_COORD_RECEIVER_READY));
+        let initiator_sent: bool8 = installed && (blocks? send_peer(gate, first.tx, 1u64, forward_sender, reverse_receiver));
         // Successful transfers move the handle. Close anything the broker still owns.
-        let _c1: u64 = |kernel|::Kernel::close(gate, tx12);
-        let _c2: u64 = |kernel|::Kernel::close(gate, rx12);
-        let _c3: u64 = |kernel|::Kernel::close(gate, tx21);
-        let _c4: u64 = |kernel|::Kernel::close(gate, rx21);
+        let _c1: u64 = |kernel|::Kernel::close(gate, forward_sender);
+        let _c2: u64 = |kernel|::Kernel::close(gate, forward_receiver);
+        let _c3: u64 = |kernel|::Kernel::close(gate, reverse_sender);
+        let _c4: u64 = |kernel|::Kernel::close(gate, reverse_receiver);
 
-        let established: bool8 = initiator_sent && (blocks? peer_reply(gate, a1.rx, |c|::OP_COORD_ACCEPT_PEER)) && (blocks? peer_reply(
+        let established: bool8 = initiator_sent && (blocks? peer_reply(gate, first.rx, |c|::OP_COORD_ACCEPT_PEER)) && (blocks? peer_reply(
             gate,
-            a2.rx,
+            peer.rx,
             |c|::OP_COORD_ACCEPT_PEER
         ));
         let outcome: bool8 = match established {
-            true -> blocks? rounds_after_handoff(gate, reg, a1, a2),
+            true -> blocks? rounds_after_handoff(gate, registry, first, peer),
             _ -> {
                 // A participant may still be waiting for an endpoint or peer.
-                _ = blocks? |task|::cancel(gate, a1.child);
-                _ = blocks? |task|::cancel(gate, a2.child);
+                _ = blocks? |task|::cancel(gate, first.child);
+                _ = blocks? |task|::cancel(gate, peer.child);
                 false
             }
         };
@@ -933,70 +1028,81 @@ machine run_intro_p2p_and_revoke(
 
     machine rounds_after_handoff(
         gate: @|kernel|::Gate,
-        reg: @mutable |creg|::CoordinationRegistry,
-        a1: ChildProc,
-        a2: ChildProc
+        registry: @mutable |creg|::CoordinationRegistry,
+        first: @ChildProc,
+        peer: @ChildProc
     ) -> bool8
         reaches none
         blocks?
     {
         // Direct P2P round 1 (turn = 77) between A1 and A2 with ZERO broker relay.
-        let rd1: bool8 = blocks? run_p2p_round(gate, a1, a2, 77u64);
+        let initial_round: bool8 = blocks? run_p2p_round(gate, first, peer, 77u64);
 
         // Revoke A2's discovery authority -> new join MUST fail with ST_DENIED.
-        let rev_ok: bool8 = |creg|::registry_revoke_discovery(reg, SLOT_A2);
-        let j_rev: |creg|::OpOutcome = blocks? broker_join(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+        let revoked: bool8 = |creg|::registry_revoke_discovery(registry, SLOT_A2);
+        let after_revocation: |creg|::OpOutcome = blocks? broker_join(gate, registry, peer, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
 
         // Established P2P shared-memory + notification link STILL works after discovery revocation (turn = 88)!
-        let rd2: bool8 = rd1 && rev_ok && j_rev.status == |cc|::ST_DENIED && (blocks? run_p2p_round(gate, a1, a2, 88u64));
-        rd2
+        let second_round: bool8 = initial_round && revoked && after_revocation.status == |cc|::ST_DENIED && (blocks? run_p2p_round(gate, first, peer, 88u64));
+        second_round
     }
 
     machine run_p2p_round(
         gate: @|kernel|::Gate,
-        a1: ChildProc,
-        a2: ChildProc,
+        first: @ChildProc,
+        peer: @ChildProc,
         turn: u64
     ) -> bool8
         reaches none
         blocks?
     {
-        let s1: bool8 = blocks? |c|::send_cmd(gate, a2.tx, |c|::OP_COORD_PEER_ROUND, 0u64, turn, 0u64);
-        let s2: bool8 = blocks? |c|::send_cmd(gate, a1.tx, |c|::OP_COORD_PEER_ROUND, 1u64, turn, 0u64);
-        let m1: |c|::Msg = blocks? |c|::recv_msg(gate, a1.rx);
-        let m2: |c|::Msg = blocks? |c|::recv_msg(gate, a2.rx);
-        s1 && s2 && m1.ok && m1.w1 == 1u64 && m2.ok && m2.w1 == 1u64
+        let peer_sent: bool8 = blocks? |c|::send_cmd(gate, peer.tx, |c|::OP_COORD_PEER_ROUND, 0u64, turn, 0u64);
+        let first_sent: bool8 = blocks? |c|::send_cmd(gate, first.tx, |c|::OP_COORD_PEER_ROUND, 1u64, turn, 0u64);
+        let exchanged: bool8 = match peer_sent && first_sent {
+            true -> {
+                let first_reply: |c|::Msg = blocks? |c|::recv_msg(gate, first.rx);
+                let peer_response: |c|::Msg = blocks? |c|::recv_msg(gate, peer.rx);
+                first_reply.ok && first_reply.w1 == 1u64 && peer_response.ok && peer_response.w1 == 1u64
+            },
+            _ -> {
+                // Either participant could be waiting for the other.
+                _ = blocks? |task|::cancel(gate, first.child);
+                _ = blocks? |task|::cancel(gate, peer.child);
+                false
+            }
+        };
+        exchanged
     }
 }
 
 machine run_death_and_incarnation(
     gate: @|kernel|::Gate,
     image: u64,
-    reg: @mutable |creg|::CoordinationRegistry,
-    a1: @mutable ChildProc
+    registry: @mutable |creg|::CoordinationRegistry,
+    first: @mutable ChildProc
 ) -> bool8
     reaches none
     blocks?
 {
     // Confirm death of A1 via kernel `task::wait`; A1's launch stays BUSY while
     // A2 still holds A1's P2P shared backing, and will release after A2 stops.
-    let _s: bool8 = blocks? |c|::send_cmd(gate, a1.tx, |c|::OP_STOP, 0u64, 0u64, 0u64);
-    let _k1: u64 = |kernel|::Kernel::close(gate, a1.tx);
-    let _k2: u64 = |kernel|::Kernel::close(gate, a1.rx);
-    let dead: bool8 = blocks? |c|::wait_returned_zero(gate, a1.child);
-    a1.live = false;
-    let busy_while_a2_holds: bool8 = |task|::release(gate, a1.launch) == |kernel|::BUSY;
-    |creg|::registry_retire_child(reg, SLOT_A1, 1u64);
+    let stop_sent: bool8 = blocks? |c|::send_cmd(gate, first.tx, |c|::OP_STOP, 0u64, 0u64, 0u64);
+    let _sender_closed: u64 = |kernel|::Kernel::close(gate, first.tx);
+    let _receiver_closed: u64 = |kernel|::Kernel::close(gate, first.rx);
+    let dead: bool8 = blocks? |c|::wait_returned_zero(gate, first.child);
+    first.live = false;
+    let busy_while_shared: bool8 = |task|::release(gate, first.launch) == |kernel|::BUSY;
+    |creg|::registry_retire_child(registry, SLOT_A1, 1u64);
 
-    // Stale incarnation (inc=1) MUST be rejected with ST_STALE_INCARNATION.
-    let stale: |creg|::OpOutcome = |creg|::registry_register(reg, SLOT_A1, 1u64, |cc|::EndpointId { w0: EP_BOTH_W0, w1: EP_BOTH_W1 }, |cc|::RESTRICT_BOTH);
+    // Stale incarnation (incarnation=1) MUST be rejected with ST_STALE_INCARNATION.
+    let stale: |creg|::OpOutcome = |creg|::registry_register(registry, SLOT_A1, 1u64, |cc|::EndpointId { w0: EP_BOTH_W0, w1: EP_BOTH_W1 }, |cc|::RESTRICT_BOTH);
 
-    // Spawn fresh child A3 admitted as (SLOT_A1, inc=2) -> elected new first participant!
-    mutable a3: ChildProc = blocks? spawn_coord_child(gate, image);
-    let a3_was_live: bool8 = a3.live;
-    let ad3: bool8 = |creg|::registry_admit_child(reg, SLOT_A1, 2u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_1());
-    let r_fresh: |creg|::OpOutcome = match a3_was_live && ad3 {
-        true -> blocks? broker_reg(gate, reg, a3, SLOT_A1, 2u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH),
+    // Spawn fresh child A3 admitted as (SLOT_A1, incarnation=2) -> elected new first participant!
+    mutable replacement: ChildProc = blocks? spawn_coord_child(gate, image);
+    let replacement_live: bool8 = replacement.live;
+    let replacement_admitted: bool8 = |creg|::registry_admit_child(registry, SLOT_A1, 2u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_1());
+    let fresh_registration: |creg|::OpOutcome = match replacement_live && replacement_admitted {
+        true -> blocks? broker_register(gate, registry, @replacement, SLOT_A1, 2u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH),
         false -> |creg|::OpOutcome {
                 status: |cc|::ST_UNAVAILABLE,
                 group: 0u64,
@@ -1004,7 +1110,7 @@ machine run_death_and_incarnation(
                 peer_slot: 0u64
             }
     };
-    let s3: bool8 = blocks? stop_coord_child(gate, @mutable a3);
-    dead && busy_while_a2_holds && stale.status == |cc|::ST_STALE_INCARNATION && a3_was_live && ad3 && r_fresh.status == |cc|::ST_STARTED_FIRST
-        && s3
+    let replacement_stopped: bool8 = blocks? stop_coord_child(gate, @mutable replacement);
+    stop_sent && dead && busy_while_shared && stale.status == |cc|::ST_STALE_INCARNATION && replacement_live && replacement_admitted && fresh_registration.status == |cc|::ST_STARTED_FIRST
+        && replacement_stopped
 }

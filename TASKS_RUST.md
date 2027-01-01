@@ -6,6 +6,19 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Shared IPC and coordination
+
+The [coordination lab](source/distribution/lab/shared_ipc/process/coordination_lab.omg) had
+22 reference errors on 7596166. Broker operations now borrow a child
+record. Only shutdown and replacement need to mutate its state. The
+record no longer opts into copying. A failed broker command skips the
+receive, and an incomplete peer round cancels both participants.
+The registry continues to use the authenticated slot and incarnation.
+The pinned compiler checked all 94 inputs and the formatter passed.
+QEMU `shared-ipc-test` passed with both the shared IPC verification
+marker and Returned(0), including discovery revocation, continued peer
+exchange, stale identity refusal and replacement.
+
 ### Storage and desktop checks after b17ad346
 
 The [Colors recovery probe](source/distribution/desktop/lab/colors-probe/native/link.json)
