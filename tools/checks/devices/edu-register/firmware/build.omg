@@ -1,17 +1,18 @@
 use {gcd}/memory.omg as gcd;
 use {omega}/language/core/process/external_binding.omg as native;
 use {omega}/language/core/types/reflect.omg;
-use {system}/targets/uefi_x86_64/handoff.omg as boot;
+use {system}/firmware/platforms/uefi/x86_64/handoff.omg as boot;
 use {firmware_tables}/tables.omg as firmware_tables;
 use {omega}/build/dependency.omg;
 use {omega}/language/core/hardware/assembly.omg;
 use main.omg as app;
 use {hardware}/devices/mmio_word.omg;
 use {hardware}/devices/edu/edu_aperture.omg;
-use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
+use {core_memory}/extent.omg as physical;
 use {omega}/language/core/memory/layout.omg;
-use {system}/targets/uefi_x86_64/table_views.omg;
-use {core_memory}/extent.omg as roots;
+use {system}/firmware/platforms/uefi/x86_64/table_views.omg;
 
 machine build<'selection>(
     builder: @mutable BuildPlan
@@ -34,13 +35,13 @@ machine build<'selection>(
         location: "../../../../../source/kernel/boot/uefi/firmware/table_access"
     });
     |dependency|::with_alias(@mutable table_access, "firmware_tables");
-    let extent_access: [BoundaryServiceReference; 1] = [Build::service::<|extent|::ExtentRootProvider>(builder)];
+    let extent_access: [BoundaryServiceReference; 1] = [Build::service::<|physical|::IdentityAccess>(builder)];
     _ = |dependency|::add(builder, table_access, @extent_access[..]);
     mutable hardware: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../../../source/kernel/boot/uefi/runtime" });
     |dependency|::with_alias(@mutable hardware, "hardware");
     let allowed: [BoundaryServiceReference; 2] = [
         Build::service::<|assembly|::PortIo>(builder),
-        Build::service::<|extent|::ExtentRootProvider>(builder)
+        Build::service::<|physical|::IdentityAccess>(builder)
     ];
     _ = |dependency|::add(builder, hardware, @allowed[..]);
     mutable arch: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../../../source/kernel/arch" });
@@ -52,13 +53,18 @@ machine build<'selection>(
     mutable discovery: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../../../source/kernel/boot/uefi/firmware/acpi" });
     |dependency|::with_alias(@mutable discovery, "acpi");
     let firmware_read: [BoundaryServiceReference; 2] = [
-        Build::service::<|extent|::ExtentRootProvider>(builder),
+        Build::service::<|physical|::IdentityAccess>(builder),
         Build::service::<|boot|::UefiBootServices>(builder)
     ];
     _ = |dependency|::add(builder, discovery, @firmware_read[..]);
-    Build::select_provider::<|table_views|::EfiSystemTableExtents, |firmware_tables|::CathedralSystemTableExtents>(builder, uefi_x86_64);
-    Build::accept_boundary::<|roots|::CathedralExtentRootProvider>(builder);
-    Build::select_provider::<|extent|::ExtentRootProvider, |roots|::CathedralExtentRootProvider>(builder, uefi_x86_64);
+    Build::select_provider::<|table_views|::EfiSystemTableBackings, |firmware_tables|::CathedralSystemTableBackings>(builder, uefi_x86_64);
+    Build::accept_boundary::<|physical|::BootIdentityAccess>(builder);
+    Build::select_provider::<|physical|::IdentityAccess, |physical|::BootIdentityAccess>(builder, uefi_x86_64);
+    Build::accept_boundary::<|physical|::IdentityMapping<|physical|::Physical>>(builder);
+    Build::select_provider::<|backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>, |physical|::IdentityMapping<|physical|::Physical>>(
+        builder,
+        uefi_x86_64
+    );
     Build::select_provider::<|layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>, |table_views|::EfiFirmwareTableProfileSupply>(
         builder,
         uefi_x86_64
@@ -75,7 +81,7 @@ machine build<'selection>(
     mutable gcd_reader: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../../../source/kernel/boot/uefi/firmware/gcd" });
     |dependency|::with_alias(@mutable gcd_reader, "gcd");
     let dxe_services: [BoundaryServiceReference; 2] = [
-        Build::service::<|extent|::ExtentRootProvider>(builder),
+        Build::service::<|physical|::IdentityAccess>(builder),
         Build::service::<|boot|::UefiBootServices>(builder)
     ];
     _ = |dependency|::add(builder, gcd_reader, @dxe_services[..]);

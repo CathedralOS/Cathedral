@@ -1,18 +1,14 @@
 // Allocation/zeroing, scalar rendering and copying are timed together;
 // validation and deallocation are outside timing.
-// Mirrors source-rs/distribution/lab/rendering/bench/measure.rs.
-use {omega}/language/core/memory/extent.omg;
+use {system}/virtual_memory/pages.omg;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
-use {omega}/language/core/memory/run.omg;
 use {rendering}/error.omg as err;
 use {rendering}/pixels.omg;
 use {rendering}/scene.omg;
 use {system}/time/time.omg;
 use {system}/time/time_host.omg;
 use {system}/virtual_memory/virtual_memory.omg as vm;
-
-public domain<T> T::PagePlacement;
 
 public data Strategy [copy] {
     case Rows;
@@ -141,7 +137,7 @@ machine alloc_run(
     cost: @mutable Cost,
     payload: u64,
     pages: bool8
-) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
+) -> |pages|::PageBuffer<u8>
     requires payload >= 1u64 && payload <= 0x4000_0000u64
     ensures result.count >= payload
     reaches |vm|::OsPageMemory
@@ -153,54 +149,43 @@ machine alloc_run(
     cost.padding = sat_add(cost.padding, length - payload);
     cost.zeroed = sat_add(cost.zeroed, length);
     cost.allocations = sat_add(cost.allocations, 1u64);
-    let outcome: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = match |vm|::VirtualMemoryHost::try_allocate(length) {
-        |vm|::VirtualMemoryResult::Ok { extent as storage } -> check_len(move storage, payload),
-        |vm|::VirtualMemoryResult::Failed { code as _ } -> fail_alloc(payload)
+    let outcome: |pages|::PageBuffer<u8> = match |pages|::allocate_bytes(length) {
+        |pages|::ZeroedAllocation::Ready { storage } -> check_len(move storage, payload),
+        |pages|::ZeroedAllocation::Failed -> fail_alloc(payload)
     };
     outcome
 
     machine check_len(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        storage: |pages|::PageBuffer<u8>,
         payload: u64
-    ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
+    ) -> |pages|::PageBuffer<u8>
         ensures result.count >= payload
         reaches |vm|::OsPageMemory
         crashes? Trap
         crashes? Abort
     {
-        transition storage.length >= payload {
-            true -> init_ok(move storage, payload),
+        transition storage.count >= payload {
+            true -> storage,
             _ -> drop_and_fail(move storage, payload)
         }
     }
 
-    machine init_ok(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        payload: u64
-    ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
-        requires storage.length >= payload
-        ensures result.count >= payload
-        reaches none
-    {
-        |run|::Run::initialize_zeroed_bytes::<u8 in PagePlacement>(move storage)
-    }
-
     machine drop_and_fail(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        storage: |pages|::PageBuffer<u8>,
         payload: u64
-    ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
+    ) -> |pages|::PageBuffer<u8>
         ensures result.count >= payload
         reaches |vm|::OsPageMemory
         crashes? Trap
         crashes? Abort
     {
-        |vm|::VirtualMemoryHost::deallocate(move storage);
+        |pages|::release_plain::<u8>(move storage);
         crash Trap;
     }
 
     machine fail_alloc(
         payload: u64
-    ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
+    ) -> |pages|::PageBuffer<u8>
         ensures result.count >= payload
         reaches none
         crashes? Trap
@@ -210,14 +195,13 @@ machine alloc_run(
 }
 
 machine free_run(
-    page_run: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
+    page_run: |pages|::PageBuffer<u8>
 )
     reaches |vm|::OsPageMemory
     crashes? Trap
     crashes? Abort
 {
-    let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |run|::Run::retire_byte_run(move page_run);
-    |vm|::VirtualMemoryHost::deallocate(move retired);
+    |pages|::release_plain::<u8>(move page_run);
 }
 
 machine copy_slice_range(
@@ -442,11 +426,11 @@ machine run_rows(
     crashes? Trap
     crashes? Abort
 {
-    mutable target: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
-    let target_bytes: @mutable [u8] = |run|::Run::as_mut_slice(@mutable target);
+    mutable target: |pages|::PageBuffer<u8> = alloc_run(cost, bytes, false);
+    let target_bytes: @mutable [u8] = |pages|::as_mut_slice(@mutable target);
     let ok: bool8 = draw_direct_slice(target_bytes, width, height, depth, bytes, cost);
     let us: u64 = elapsed_micros(start);
-    let ro: @[u8] = |run|::Run::as_slice(@target);
+    let ro: @[u8] = |pages|::as_slice(@target);
     let verified: bool8 = ok && verify_slice(ro, width, height, bytes);
     free_run(move target);
     SampleOutcome { ok: ok, cost: $cost, elapsed_us: us, verified: verified }
@@ -476,15 +460,15 @@ machine render_leaf_run(
     sz: u64,
     stride: u64,
     pages: bool8
-) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
+) -> |pages|::PageBuffer<u8>
     requires sz >= 4u64 && sz <= 67108864u64
     ensures result.count >= sz
     reaches |vm|::OsPageMemory
     crashes? Trap
     crashes? Abort
 {
-    mutable leaf_run: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, sz, pages);
-    let target_bytes: @mutable [u8] = |run|::Run::as_mut_slice(@mutable leaf_run);
+    mutable leaf_run: |pages|::PageBuffer<u8> = alloc_run(cost, sz, pages);
+    let target_bytes: @mutable [u8] = |pages|::as_mut_slice(@mutable leaf_run);
     draw_leaf_slice(target_bytes, rect, sz, stride, cost);
     move leaf_run
 }
@@ -630,15 +614,15 @@ machine alloc_leaves_and_compose(
     crashes? Trap
     crashes? Abort
 {
-    mutable l0: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = render_leaf_run(cost, r0, sz0, st0, pages);
-    mutable l1: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = render_leaf_run(cost, r1, sz1, st1, pages);
-    mutable l2: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = render_leaf_run(cost, r2, sz2, st2, pages);
-    mutable l3: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = render_leaf_run(cost, r3, sz3, st3, pages);
+    mutable l0: |pages|::PageBuffer<u8> = render_leaf_run(cost, r0, sz0, st0, pages);
+    mutable l1: |pages|::PageBuffer<u8> = render_leaf_run(cost, r1, sz1, st1, pages);
+    mutable l2: |pages|::PageBuffer<u8> = render_leaf_run(cost, r2, sz2, st2, pages);
+    mutable l3: |pages|::PageBuffer<u8> = render_leaf_run(cost, r3, sz3, st3, pages);
 
-    let s0: @[u8] = |run|::Run::as_slice(@l0);
-    let s1: @[u8] = |run|::Run::as_slice(@l1);
-    let s2: @[u8] = |run|::Run::as_slice(@l2);
-    let s3: @[u8] = |run|::Run::as_slice(@l3);
+    let s0: @[u8] = |pages|::as_slice(@l0);
+    let s1: @[u8] = |pages|::as_slice(@l1);
+    let s2: @[u8] = |pages|::as_slice(@l2);
+    let s3: @[u8] = |pages|::as_slice(@l3);
     let outcome: SampleOutcome = compose_on_target(
         width,
         height,
@@ -708,14 +692,14 @@ machine compose_on_target(
     crashes? Trap
     crashes? Abort
 {
-    mutable target: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, pages);
-    let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable target);
+    mutable target: |pages|::PageBuffer<u8> = alloc_run(cost, bytes, pages);
+    let dst: @mutable [u8] = |pages|::as_mut_slice(@mutable target);
     let ok: bool8 = compose_into(plan, s0, sz0, st0, s1, sz1, st1, s2, sz2, st2, s3, sz3, st3, dst, bytes, cost);
     let extra_copies: u64 = match copy_tree {
         true -> depth - 1u64,
         _ -> 0u64
     };
-    let ro: @[u8] = |run|::Run::as_slice(@target);
+    let ro: @[u8] = |pages|::as_slice(@target);
     let outcome: SampleOutcome = anc_chain_7(extra_copies, ro, width, height, bytes, start, cost, ok);
     free_run(move target);
     outcome
@@ -758,11 +742,11 @@ machine anc_chain_7(
         crashes? Trap
         crashes? Abort
     {
-        mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
-        let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
+        mutable parent: |pages|::PageBuffer<u8> = alloc_run(cost, bytes, false);
+        let dst: @mutable [u8] = |pages|::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
         cost.copied = sat_add(cost.copied, bytes);
-        let ro: @[u8] = |run|::Run::as_slice(@parent);
+        let ro: @[u8] = |pages|::as_slice(@parent);
         let out: SampleOutcome = anc_chain_6(rem, ro, width, height, bytes, start, cost, ok);
         free_run(move parent);
         out
@@ -804,11 +788,11 @@ machine anc_chain_6(
         crashes? Trap
         crashes? Abort
     {
-        mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
-        let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
+        mutable parent: |pages|::PageBuffer<u8> = alloc_run(cost, bytes, false);
+        let dst: @mutable [u8] = |pages|::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
         cost.copied = sat_add(cost.copied, bytes);
-        let ro: @[u8] = |run|::Run::as_slice(@parent);
+        let ro: @[u8] = |pages|::as_slice(@parent);
         let out: SampleOutcome = anc_chain_5(rem, ro, width, height, bytes, start, cost, ok);
         free_run(move parent);
         out
@@ -850,11 +834,11 @@ machine anc_chain_5(
         crashes? Trap
         crashes? Abort
     {
-        mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
-        let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
+        mutable parent: |pages|::PageBuffer<u8> = alloc_run(cost, bytes, false);
+        let dst: @mutable [u8] = |pages|::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
         cost.copied = sat_add(cost.copied, bytes);
-        let ro: @[u8] = |run|::Run::as_slice(@parent);
+        let ro: @[u8] = |pages|::as_slice(@parent);
         let out: SampleOutcome = anc_chain_4(rem, ro, width, height, bytes, start, cost, ok);
         free_run(move parent);
         out
@@ -896,11 +880,11 @@ machine anc_chain_4(
         crashes? Trap
         crashes? Abort
     {
-        mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
-        let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
+        mutable parent: |pages|::PageBuffer<u8> = alloc_run(cost, bytes, false);
+        let dst: @mutable [u8] = |pages|::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
         cost.copied = sat_add(cost.copied, bytes);
-        let ro: @[u8] = |run|::Run::as_slice(@parent);
+        let ro: @[u8] = |pages|::as_slice(@parent);
         let out: SampleOutcome = anc_chain_3(rem, ro, width, height, bytes, start, cost, ok);
         free_run(move parent);
         out
@@ -942,11 +926,11 @@ machine anc_chain_3(
         crashes? Trap
         crashes? Abort
     {
-        mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
-        let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
+        mutable parent: |pages|::PageBuffer<u8> = alloc_run(cost, bytes, false);
+        let dst: @mutable [u8] = |pages|::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
         cost.copied = sat_add(cost.copied, bytes);
-        let ro: @[u8] = |run|::Run::as_slice(@parent);
+        let ro: @[u8] = |pages|::as_slice(@parent);
         let out: SampleOutcome = anc_chain_2(rem, ro, width, height, bytes, start, cost, ok);
         free_run(move parent);
         out
@@ -988,11 +972,11 @@ machine anc_chain_2(
         crashes? Trap
         crashes? Abort
     {
-        mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
-        let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
+        mutable parent: |pages|::PageBuffer<u8> = alloc_run(cost, bytes, false);
+        let dst: @mutable [u8] = |pages|::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
         cost.copied = sat_add(cost.copied, bytes);
-        let ro: @[u8] = |run|::Run::as_slice(@parent);
+        let ro: @[u8] = |pages|::as_slice(@parent);
         let out: SampleOutcome = anc_chain_1(rem, ro, width, height, bytes, start, cost, ok);
         free_run(move parent);
         out
@@ -1033,11 +1017,11 @@ machine anc_chain_1(
         crashes? Trap
         crashes? Abort
     {
-        mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
-        let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
+        mutable parent: |pages|::PageBuffer<u8> = alloc_run(cost, bytes, false);
+        let dst: @mutable [u8] = |pages|::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
         cost.copied = sat_add(cost.copied, bytes);
-        let ro: @[u8] = |run|::Run::as_slice(@parent);
+        let ro: @[u8] = |pages|::as_slice(@parent);
         let out: SampleOutcome = finish_timing(ro, width, height, bytes, start, cost, ok);
         free_run(move parent);
         out

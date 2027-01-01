@@ -3,11 +3,12 @@
 use {hardware}/devices/edu/edu_discovery.omg as discovery;
 use register_sample.omg as sample;
 use {hardware}/devices/edu/edu_aperture.omg as mmio;
-use {omega}/language/core/memory/c_layout.omg;
 use {hardware}/devices/pci/pci_config.omg as config;
 use {arch}/board/pci/pci.omg;
 use {omega}/language/core/hardware/assembly.omg;
-use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/backing.omg;
+use {omega}/language/core/memory/region.omg;
+use {core_memory}/extent.omg as physical;
 use {omega}/language/core/memory/layout.omg;
 
 public machine exercise(
@@ -15,8 +16,9 @@ public machine exercise(
     command: u16
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000
-    reaches |assembly|::PortIo + |extent|::ExtentRootProvider
-    invokes |extent|::ExtentRootProvider
+    reaches |assembly|::PortIo + |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|mmio|::Role>
     crashes? Trap
     crashes? Abort
@@ -39,8 +41,9 @@ machine with_masked_command(
     command: u16
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000 && device < 32 && function < 8
-    reaches |assembly|::PortIo + |extent|::ExtentRootProvider
-    invokes |extent|::ExtentRootProvider
+    reaches |assembly|::PortIo + |physical|::IdentityAccess
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|mmio|::Role>
     crashes? Trap
     crashes? Abort
@@ -59,26 +62,23 @@ machine check(
     function: u8
 ) -> bool8
     requires address::Bound == 0x1_0000_0000_0000_0000 && device < 32 && function < 8
-    invokes |extent|::ExtentRootProvider
+    invokes |physical|::IdentityAccess
+    invokes |backing|::VirtualMapping<|physical|::Identity, |physical|::Physical, |region|::ActiveVirtual, |region|::Access::ReadWrite, |region|::UnknownFill, |physical|::Request, |physical|::Ticket, u64>
     invokes |layout|::ResourceProfileSupply<|mmio|::Role>
     crashes? Trap
     crashes? Abort
 {
-    mutable grant: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
-        base: base as address,
-        length: |mmio|::BYTES
-    }) as + |extent|::Extent::Granted;
+    mutable grant: |physical|::Range = |physical|::map(|physical|::Coordinates { base: base as address, length: |mmio|::BYTES });
     let checked: bool8 = match |mmio|::open(@mutable grant) {
         |layout|::AccessOutcome::Ready { view } -> registers(view, device, function),
-        _ -> false
+        |layout|::AccessOutcome::Rejected { returned, reason } -> false
     };
-    let raw: |extent|::Extent = grant as - |extent|::Extent::Granted;
-    let { base as start, length } = raw;
+    |physical|::release(move grant);
     checked
 }
 
 machine registers(
-    view: @mutable |c_layout|::CLayout<|mmio|::Registers> in |mmio|::Mediated,
+    view: @mutable |mmio|::RegistersStorage in |mmio|::Mediated,
     device: u8,
     function: u8
 ) -> bool8
@@ -110,7 +110,7 @@ machine registers(
 }
 
 machine interrupt(
-    view: @mutable |c_layout|::CLayout<|mmio|::Registers> in |mmio|::Mediated,
+    view: @mutable |mmio|::RegistersStorage in |mmio|::Mediated,
     device: u8,
     function: u8
 ) -> bool8

@@ -13,12 +13,11 @@
 use witnesses.omg as policies;
 use boot_services.omg;
 use loaded_image.omg;
-use {omega}/language/core/memory/extent.omg; // ProgramStorageEntry
 use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/process/program_image.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/types/reflect.omg;
-use {std}/calling.omg;
+use {std}/calling/calling.omg;
 
 // --- Scalars (UEFI spec) --------------------------------------------------
 
@@ -116,7 +115,7 @@ public data EfiSystemTable<'firmware> {
     configuration_table: address; // EFI_CONFIGURATION_TABLE*
 }
 
-// --- The firmware hand-off and semantic program-storage entry ---------------
+// --- Physical firmware arrival --------------------------------------------
 //
 // The firmware arrival and the kernel's semantic entry are different calls.
 // This package owns the concrete firmware table layout, so its physical
@@ -128,12 +127,10 @@ public boundary trait UefiPhysicalEntry<Role> {
         table: @'firmware EfiSystemTable<'firmware>
     ) -> EfiStatus
         requires address::Bound == 0x1_0000_0000_0000_0000
-        reaches SimpleTextOutput + |loaded_image|::LoadedImageAccess + |boot_services|::BootServices + |extent|::ExtentRootProvider + |extent|::ProgramStorageEntry + |program_image|::ProgramImage + |layout|::ResourceProfileSupply<Role> + |assembly|::PortIo + |assembly|::MachineControl
+        reaches SimpleTextOutput + |loaded_image|::LoadedImageAccess + |boot_services|::BootServices + |program_image|::ProgramImage + |layout|::ResourceProfileSupply<Role> + |assembly|::PortIo + |assembly|::MachineControl
         invokes SimpleTextOutput
         invokes |loaded_image|::LoadedImageAccess
         invokes |boot_services|::BootServices
-        invokes |extent|::ExtentRootProvider
-        invokes |extent|::ProgramStorageEntry
         invokes |program_image|::ProgramImage
         invokes |layout|::ResourceProfileSupply<Role>
         crashes? Trap
@@ -141,14 +138,13 @@ public boundary trait UefiPhysicalEntry<Role> {
         terminates?;
 }
 
-public boundary trait UefiApplication<Role>: |extent|::ProgramStorageEntry + UefiPhysicalEntry<Role> + |calling|::Calling<|policies|::UefiX86_64CallingPolicy> {}
+public boundary trait UefiApplication<Role>: UefiPhysicalEntry<Role> + |calling|::Calling<|policies|::UefiX86_64CallingPolicy> {}
 
-// The checked target adapter must validate physical firmware arrival and
-// provide disjoint image/storage roots before crossing ProgramStorageEntry.
-// Cathedral's Main::run is ordinary checked code with explicit context;
-// declaring this schema alone neither installs it nor vouches for its inputs.
+// This schema covers the physical calling convention only. The application
+// must establish image and storage authority separately through the selected
+// acquisition or mapping providers. See kernel/boot/uefi/build.omg.
 
-public EfiTableHeaderX64Layout satisfies |layout|::FixedLayout<EfiTableHeaderFields> {
+public EfiTableHeaderX64Layout satisfies |layout|::Layout<EfiTableHeaderFields> {
     machine plan(
         schema: |layout|::Schema,
         target: |layout|::LayoutTarget
@@ -186,7 +182,7 @@ public EfiTableHeaderX64Layout satisfies |layout|::FixedLayout<EfiTableHeaderFie
     }
 }
 
-public TextOutputProtocolX64Layout satisfies |layout|::FixedLayout<TextOutputFields> {
+public TextOutputProtocolX64Layout satisfies |layout|::Layout<TextOutputFields> {
     machine plan(
         schema: |layout|::Schema,
         target: |layout|::LayoutTarget

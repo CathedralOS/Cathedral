@@ -6,6 +6,20 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Hosted pages and firmware declarations
+
+The rendering benchmark now uses linear PageBuffer values. Its seven
+rendering and accounting tests and the EDU owned-work callback control
+passed on Linux. The retained firmware ABI declarations check for
+uefi_x86_64 and the host. HandleProtocol returns a status and address.
+The caller must validate both and acquire a firmware view separately.
+The physical entry declaration no longer implies a storage grant.
+
+The separate EDU firmware probe now selects the kernel's identity mapping
+and uses the mediated register layout. Omega 7596166 stops lowering the
+borrowed register view in guest_registers.omg. No probe EFI or live EDU
+result is claimed. Stock kernel smoke, source layout and ABI checks passed.
+
 ### Memory budget and ordinary backing
 
 [Ordinary backing](wiki/architecture/platform/runtime.md#cathedral-ordinary-backing)
