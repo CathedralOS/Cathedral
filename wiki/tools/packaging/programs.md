@@ -115,9 +115,14 @@ compile afresh. A failed digest stops the build.
 
 The x86-64 guest saves [FXSAVE state](../../../source/kernel/arch/isa/x86_64/context.omg).
 Use the [boot Matrix build](../../../source/distribution/matrix/boot/native/build.omg)
-as a reference for new guest roots. Disable `SelectedPackedVectorPromotion`
-and `AutoVectorize` before exporting the component. Omega 7596166 can still
-emit VEX instructions with AVX disabled in the target feature policy
+as a reference for new guest roots. Set `Avx` to `CpuFeaturePolicy::Disabled`
+in the `linux_x86_64` target row. Omega also disables extensions that
+require AVX. A runtime processor probe alone cannot establish that the
+kernel preserves the upper vector registers across a task switch.
+
+Keep `SelectedPackedVectorPromotion` and `AutoVectorize` disabled as well
+on Omega 7596166. That compiler can still emit VEX instructions with
+AVX disabled in the target feature policy
 ([Omega #30938](https://github.com/CathedralOS/Omega/issues/30938)).
 Check generated code and run a user workload after compiler changes.
 The kernel-only smoke test uses its own Ring-3 probe.

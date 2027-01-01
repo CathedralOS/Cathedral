@@ -6,6 +6,23 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Guest instruction policy and service imports
+
+All 201 guest shared-library roots now disable AVX on the Linux x86-64
+target used for guest code generation. Three already did. The [build
+guide](wiki/tools/packaging/programs.md) explains the FXSAVE constraint
+and the two optimizer exclusions still needed on 7596166. The formatter,
+957 package edges and both 120-entry ABI tables passed. A probe for AVX,
+AVX2, AVX512F and AVX512BW with only AVX disabled compiled to a constant
+zero. Disassembly of the rebuilt Boot Matrix showed no VEX instructions.
+This checks one generated image. The wider desktop rebuild is in progress.
+
+Before this policy change, `desktop-service-imports` and
+`desktop-service-imports-incompatible` each passed two QEMU boots and both
+guard comparisons. Notes kept working without storage and protected its
+draft on close. Colors kept its own binding. The renamed volume CLI also
+passed its native self-test.
+
 ### Storage write path naming
 
 The [memory](source/platform/libraries/storage-engine/engine.omg),
