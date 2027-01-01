@@ -1,6 +1,6 @@
 # Cathedral boot harness
 
-[Tools](../index.md) · [Source](../../../tools/boot/harness/)
+[Tools](../index.md) · [Source](../../../tools/boot/harness/) · [OsEmu replay](osemu.md)
 
 The Cathedral host harness and every supporting tool under `tools/boot/`
 are written in pure Omega (zero Python, zero Rust). Build and run

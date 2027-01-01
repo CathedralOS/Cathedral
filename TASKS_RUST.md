@@ -6,6 +6,20 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Replay and application integration
+
+The [OsEmu procedure](wiki/tools/boot/osemu.md) passed on the same
+`d48d3a5d` EFI used for the QEMU smoke below. Synthetic EFI, OVMF from
+reset and checkpoint replay all passed 27/27. Both restores had identical
+serial output and exit counts. The joined transcript matched the cold run.
+
+The [hosted Nostalgia test](tools/hosted/nostalgia/README.md) passed on
+Linux with the same Omega. It exercises NES save/restore and 600 further
+frames through the platform PCM adapter. Audio period tests passed on
+Psi and native. Running this core in a guest still needs separately funded
+storage for its board state. The inline ROM exceeds the application stack
+limit. Display presentation and device playback remain untested here.
+
 ### CPU accounting, network grants and desktop staging on Linux x86-64
 
 With Rust-built Omega and library `759616677ecea7dd245f66ebfa406ae6cf7ba023`,

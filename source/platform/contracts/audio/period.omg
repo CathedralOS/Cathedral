@@ -1,0 +1,70 @@
+// Stage a variable-sized 48 kHz S16LE mono source in the stereo mixer
+// format. One full period is retained until the caller has published it.
+// Retry only the unconsumed suffix. An incomplete sample never mutates it.
+use format.omg;
+use {omega}/language/core/math/nat.omg;
+
+public data Period {
+    words: [u64; 512];
+    frames: u64;
+}
+
+public data Appended [copy] {
+    case Invalid;
+    case Accepted(bytes: u64, full: bool8);
+}
+
+public machine append_mono(
+    period: @mutable Period,
+    pcm: @[u8]
+) -> Appended
+    reaches none
+{
+    transition pcm.length % 2 != 0 || period.frames > |format|::PERIOD_FRAMES {
+        true -> Appended::Invalid,
+        false -> copy(period, pcm, 0)
+    }
+
+    machine copy(
+        period: @mutable Period,
+        pcm: @[u8],
+        i: u64
+    ) -> Appended
+        requires i <= pcm.length
+        terminates by i -> |nat|::Nat::IncreasingTo(pcm.length)
+    {
+        let frame: u64 = period.frames;
+        transition {
+            frame >= |format|::PERIOD_FRAMES -> Appended::Accepted { bytes: i, full: true },
+            pcm.length - i < 2 -> Appended::Accepted { bytes: i, full: false },
+            _ -> put(period, pcm, i, frame)
+        }
+    }
+
+    machine put(
+        period: @mutable Period,
+        pcm: @[u8],
+        i: u64,
+        frame: u64
+    ) -> Appended
+        requires i <= pcm.length && pcm.length - i >= 2 && frame < |format|::PERIOD_FRAMES
+        terminates by i -> |nat|::Nat::IncreasingTo(pcm.length)
+    {
+        let sample: u64 = (pcm[i] as u64) | ((pcm[i + 1] as u64) << 8);
+        let stereo: u64 = sample | ((sample & 0xffff) << 16);
+        let index: u64 = frame / 2;
+        period.words[index] = match frame % 2 == 0 {
+            true -> stereo,
+            false -> (period.words[index] & 0xffffffff) | ((stereo & 0xffffffff) << 32)
+        };
+        period.frames = frame + 1;
+        copy(period, pcm, i + 2)
+    }
+}
+
+public machine clear(
+    period: @mutable Period
+) {
+    let empty: Period;
+    $period = empty;
+}

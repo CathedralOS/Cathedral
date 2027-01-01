@@ -1,0 +1,125 @@
+// No external images or device authority. A tiny diagnostic cartridge
+// loops at $8000 and lets the board produce its normal video and PCM.
+use {nostalgia_console_nes}/console.omg as nes;
+use {nostalgia_console_nes}/state/state.omg as snapshot;
+use {cathedral_audio_contracts}/period.omg;
+use {cathedral_audio_contracts}/format.omg;
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine entry()
+    crashes? Trap
+    terminates?
+{
+    mutable image: [u8; 24592];
+    image[0] = 0x4e;
+    image[1] = 0x45;
+    image[2] = 0x53;
+    image[3] = 0x1a;
+    image[4] = 1;
+    image[5] = 1;
+    image[16] = 0x4c;
+    image[18] = 0x80;
+    image[16 + 0x3ffd] = 0x80;
+    mutable machine_state: |nes|::NesConsole;
+    |nes|::init_console(@mutable machine_state, |nes|::default_profile(|nes|::NesRegion::Ntsc));
+    let load: |nes|::NesLoadStatus = |nes|::load_ines_cartridge(@mutable machine_state, @image[..]);
+    check(load in |nes|::NesLoadStatus::Loaded);
+    check(|nes|::AUDIO_SAMPLE_RATE_HZ == |format|::SAMPLE_RATE_HZ);
+    mutable output: |period|::Period;
+    let first: u64 = present(@mutable machine_state, @mutable output, 0);
+    mutable saved: [u8; 327680];
+    let encoded: |snapshot|::EncodeResult = |nes|::encode_state(@machine_state, @mutable saved[..]);
+    check(encoded.ok);
+    let second: u64 = present(@mutable machine_state, @mutable output, 1);
+    check(first +| second > |format|::PERIOD_FRAMES && output.frames == (first +| second) % |format|::PERIOD_FRAMES);
+    let after: u64 = |nes|::state_hash(@machine_state);
+    let length: u64 = match encoded.bytes_written <= saved.length {
+        true -> encoded.bytes_written,
+        false -> 0
+    };
+    let restored: |snapshot|::DecodeStatus = |nes|::decode_state(@mutable machine_state, @saved[0..length]);
+    check(restored in |snapshot|::DecodeStatus::Ok);
+    |period|::clear(@mutable output);
+    check(present(@mutable machine_state, @mutable output, 1) == second);
+    check(|nes|::state_hash(@machine_state) == after);
+    // Vary the input and run through hundreds of non-aligned period
+    // boundaries. Account for every sample across the entire run.
+    exercise(@mutable machine_state, @mutable output, 600, second);
+}
+
+machine exercise(
+    console: @mutable |nes|::NesConsole,
+    output: @mutable |period|::Period,
+    remaining: u64,
+    samples: u64
+)
+    crashes? Trap
+    terminates by remaining
+{
+    transition remaining == 0 {
+        true -> {},
+        false -> advance(console, output, remaining, samples)
+    }
+
+    machine advance(
+        console: @mutable |nes|::NesConsole,
+        output: @mutable |period|::Period,
+        remaining: u64,
+        samples: u64
+    )
+        requires remaining > 0
+        crashes? Trap
+        terminates by remaining
+    {
+        let total: u64 = samples +| present(console, output, remaining % 256);
+        check(output.frames == total % |format|::PERIOD_FRAMES);
+        exercise(console, output, remaining - 1, total);
+    }
+}
+
+machine present(
+    console: @mutable |nes|::NesConsole,
+    output: @mutable |period|::Period,
+    buttons: u64
+) -> u64
+    crashes? Trap
+{
+    let step: |nes|::NesStepResult = |nes|::step_frame(console, buttons);
+    check(!step.cpu_jammed && step.frames_completed == 1 && step.audio_sample_count > 0);
+    let pixels: @[u8] = |nes|::pixel_buffer_indexed8(console);
+    check(pixels.length == |nes|::FRAME_WIDTH * |nes|::FRAME_HEIGHT);
+    let audio: @[u8] = |nes|::audio_samples(console);
+    check(audio.length == step.audio_sample_count *| 2 && step.audio_sample_count <= |format|::PERIOD_FRAMES);
+    let result: |period|::Appended = |period|::append_mono(output, audio);
+    match result {
+        |period|::Appended::Accepted { bytes, full } -> {
+            check(bytes <= audio.length && output.frames <= |format|::PERIOD_FRAMES && full == (output.frames == |format|::PERIOD_FRAMES));
+            match full && bytes <= audio.length {
+                true -> {
+                    |period|::clear(output);
+                    let rest: |period|::Appended = |period|::append_mono(output, @audio[bytes..audio.length]);
+                    check(rest in |period|::Appended::Accepted && rest.bytes == audio.length - bytes);
+                },
+                false -> check(bytes == audio.length)
+            };
+        },
+        _ -> check(false)
+    };
+    step.audio_sample_count
+}

@@ -1,0 +1,56 @@
+use period.omg;
+
+public trait PeriodTests {
+    machine run()
+        crashes? Trap;
+}
+
+machine check(
+    ok: bool8
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {},
+        false -> fail()
+    }
+
+    machine fail()
+        crashes Trap
+    {
+        crash Trap;
+    }
+}
+
+machine split_stereo_word()
+    satisfies PeriodTests::run
+{
+    mutable p: |period|::Period;
+    let pcm: [u8; 4] = [0, 128, 255, 127];
+    let first: |period|::Appended = |period|::append_mono(@mutable p, @pcm[0..2]);
+    check(first in |period|::Appended::Accepted && first.bytes == 2 && !first.full);
+    check(p.frames == 1 && p.words[0] == 0x80008000);
+    check(|period|::append_mono(@mutable p, @pcm[0..3]) in |period|::Appended::Invalid);
+    check(p.frames == 1 && p.words[0] == 0x80008000);
+    let second: |period|::Appended = |period|::append_mono(@mutable p, @pcm[2..4]);
+    check(second in |period|::Appended::Accepted && second.bytes == 2 && !second.full);
+    check(p.frames == 2 && p.words[0] == 0x7fff7fff80008000);
+}
+
+machine full_period_retains_suffix()
+    satisfies PeriodTests::run
+{
+    mutable p: |period|::Period;
+    mutable pcm: [u8; 2050];
+    pcm[2046] = 1;
+    pcm[2048] = 2;
+    let first: |period|::Appended = |period|::append_mono(@mutable p, @pcm[..]);
+    check(first in |period|::Appended::Accepted && first.full && first.bytes == 2048);
+    let blocked: |period|::Appended = |period|::append_mono(@mutable p, @pcm[2048..2050]);
+    check(blocked in |period|::Appended::Accepted && blocked.full && blocked.bytes == 0);
+    check(p.frames == 1024 && p.words[511] == 0x0001000100000000);
+    |period|::clear(@mutable p);
+    let final_part: |period|::Appended = |period|::append_mono(@mutable p, @pcm[2048..2050]);
+    check(final_part in |period|::Appended::Accepted && final_part.bytes == 2 && !final_part.full);
+    check(p.frames == 1 && p.words[0] == 0x00020002 && p.words[511] == 0);
+}
