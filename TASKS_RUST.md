@@ -6,6 +6,18 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Installed Files and Notes on Omega 7596166
+
+Both `desktop-files` boots passed on QEMU/OVMF q35 TCG with 256 MiB.
+The installer verified 1,941 prepared records. The second boot reopened
+the saved nested document. Scratch and nested Notes passed on both boots,
+and `verify-guards` passed for the 32 MiB region at offset 4,096. The stock
+[Files](source/distribution/applications/files/native/link.json) and
+[Notes](source/distribution/applications/notes/native/link.json) images
+each request 16 stack pages. The default eight pages faulted below the
+stack in Files receive and Notes storage resume. The guest-wide default
+and the unmapped guard are unchanged.
+
 ### Boot mode dispatch
 
 [Boot modes](tools/boot/harness/modes.omg) now select profiles, markers and
