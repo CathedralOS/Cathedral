@@ -6,6 +6,22 @@ verification entries link retired evidence to its last available Git revision.
 
 ## Current Omega migration
 
+### Host packaging and resolver
+
+On Linux x86-64 with Rust-built Omega `759616677ecea7dd245f66ebfa406ae6cf7ba023`,
+the [harness](wiki/tools/boot/harness.md) self-test, source layout (957
+Omega edges), ABI boundary and full QEMU kernel smoke passed. The OsEmu
+checker accepted all 27 kernel markers from QEMU. The migrated ELF trimmer
+passed its self-tests, staged a linked chooser CXE byte-for-byte, retitled
+and revalidated it, and rejected a truncated input.
+
+The harness now passes the compiler the search path and package cache
+base during host tool builds. A clean desktop composition build resolved
+Strings and passed 7/7 checks. A relative cache override was refused.
+A full current-compiler desktop build reaches old transition syntax in
+`tools/storage/main.omg`. Additional storage and distribution packages
+still require migration. The kernel smoke does not load them.
+
 ### Storage engine recovery
 
 On Linux x86-64 with Omega `759616677ecea7dd245f66ebfa406ae6cf7ba023`,

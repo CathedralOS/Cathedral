@@ -7,6 +7,7 @@ use {omega}/language/core/collections/byte_observation.omg as byte_obs;
 use {system}/filesystem/filesystem.omg as fs;
 use {system}/filesystem/filesystem_host.omg as paths;
 use util.omg as u;
+use projects/resolver.omg;
 
 // Only the self-test sweep cares about order. Keep build-only projects last.
 const SELF_TEST_TOOL_COUNT: u64 = 25;
@@ -160,7 +161,7 @@ public machine ensure_tool(
 ) -> bool8
     blocks?
     terminates?
-    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
     let rel_dir: @[u8] = project(find_tool_index(name), true);
     mutable pkg_dir: |u|::PathBuf;
@@ -206,7 +207,7 @@ public machine ensure_tool(
     ) -> bool8
         blocks?
         terminates?
-        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         // Compute expected digest via `omega-kernel --digest-tree` if `omega-kernel` binary already exists.
         mutable ok_bin_path: |u|::PathBuf;
@@ -315,13 +316,21 @@ public machine ensure_tool(
     ) -> bool8
         blocks?
         terminates?
-        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         let outcome: bool8 = match blocks? |u|::ensure_dir(out_dir) {
             true -> {
-                let env: [@'a [u8]; 1] = [lib_env];
+                mutable cache: |u|::PathBuf;
+                mutable path: [u8; 8192];
+                let n: u64 = |resolver|::search(@mutable path);
                 let av: [@'a [u8]; 6] = ["build", "--target", target, "--build-dir", out_dir, build_omg];
-                let rc: i32 = blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..]);
+                let rc: i32 = match n >= 5 && n <= path.length && |resolver|::cache(target, @mutable cache) {
+                    true -> {
+                        let env: [@[u8]; 3] = [lib_env, @path[0..n], |u|::pslice(@cache)];
+                        blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..])
+                    },
+                    false -> |u|::fail("Invalid compiler search path or cache setting")
+                };
                 let ok_built: bool8 = rc == 0 && (blocks? |u|::is_regular_file(bin_path));
                 match ok_built {
                     true -> {
@@ -359,7 +368,7 @@ public machine cmd_build_tool(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
     let idx: u64 = find_tool_index(name);
     let outcome: i32 = match idx < TOTAL_TOOL_COUNT {
@@ -387,7 +396,7 @@ public machine cmd_self_test_tool(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
     let idx: u64 = find_tool_index(name);
     transition idx < SELF_TEST_TOOL_COUNT {
@@ -406,7 +415,7 @@ machine run_one(
     requires idx < SELF_TEST_TOOL_COUNT
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
     mutable bin: |u|::PathBuf;
     let outcome: i32 = match blocks? ensure_tool(repo, compiler, target, lib_root, project(idx, false), @mutable bin) {
@@ -526,7 +535,7 @@ public machine cmd_self_test_all(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
     let outcome: i32 = match blocks? f5_launch_memory(repo) {
         true -> {
@@ -551,7 +560,7 @@ public machine cmd_self_test_all(
         requires i <= SELF_TEST_TOOL_COUNT
         blocks?
         terminates?
-        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+        reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     {
         let outcome: i32 = match fuel > 0 && i < SELF_TEST_TOOL_COUNT {
             true -> {
@@ -578,7 +587,7 @@ public machine cmd_source_layout(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
     mutable bin: |u|::PathBuf;
     let outcome: i32 = match blocks? ensure_tool(repo, compiler, target, lib_root, "source-layout", @mutable bin) {
@@ -600,7 +609,7 @@ public machine cmd_check_boundary(
 ) -> i32
     blocks?
     terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
 {
     mutable bin: |u|::PathBuf;
     let outcome: i32 = match blocks? ensure_tool(repo, compiler, target, lib_root, "omega-user-check-boundary", @mutable bin) {

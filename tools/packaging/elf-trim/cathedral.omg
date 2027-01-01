@@ -15,24 +15,27 @@ use {omega}/language/core/math/nat.omg;
 public machine check(
     file: @[u8]
 ) -> bool8
-    terminates? {
-    transition |executable|::recognizes(file) {
+    terminates?
+{
+    let valid: bool8 = match |executable|::recognizes(file) {
         true ->
             match |program|::parse(file, false) {
                 |geometry|::ImageOutcome::Ok { image } -> declaration(file, image.segments[1].file_offset, image.segments[1].file_size),
                 _ -> false
             },
         false -> (false)
-    }
+    };
+    valid
 }
 
 public machine pack(
     file: @mutable [u8],
     count: u64
 ) -> u64
-    terminates? {
+    terminates?
+{
     // A direct link already has both slots. Validate before decorating.
-    transition {
+    let size: u64 = match {
         count > file.length -> (0),
         |executable|::recognizes(@file[0..count]) ->
             match check(@file[0..count]) {
@@ -44,24 +47,27 @@ public machine pack(
                 |geometry|::ImageOutcome::Ok { image } -> convert(file, @image),
                 _ -> 0
             }
-    }
+    };
+    size
 }
 
 machine convert(
     file: @mutable [u8],
     image: @|geometry|::ProgramImage
 ) -> u64
-    terminates? {
+    terminates?
+{
     let text: |geometry|::UserSegment = image.segments[0];
     let ro: |geometry|::UserSegment = image.segments[1];
     let end: u64 = ro.file_offset +| ro.file_size;
-    transition image.count == 2 && text.executable && !text.writable && !ro.executable && !ro.writable && text.file_size == text.memory_size && ro.file_size == ro.memory_size
-            && text.address == |executable|::BASE && text.file_offset == 4096 && ro.address == |executable|::BASE +| (ro.file_offset -| 4096)
-            && ro.file_size >= 144 && end <= image.file_len && image.file_len <= file.length && end +| 64 <= file.length && end > 4096 && declaration(
-            @file[..],
-            ro.file_offset,
-            ro.file_size
-        ) {
+    let compatible: bool8 = image.count == 2 && text.executable && !text.writable && !ro.executable && !ro.writable && text.file_size == text.memory_size
+        && ro.file_size == ro.memory_size && text.address == |executable|::BASE && text.file_offset == 4096 && ro.address == |executable|::BASE +| (ro.file_offset -| 4096)
+        && ro.file_size >= 144 && end <= image.file_len && image.file_len <= file.length && end +| 64 <= file.length && end > 4096 && declaration(
+        @file[..],
+        ro.file_offset,
+        ro.file_size
+    );
+    transition compatible {
         true -> write_header(file, image, end),
         false -> (0)
     }
@@ -72,7 +78,8 @@ machine declaration(
     start: u64,
     size: u64
 ) -> bool8
-    terminates? {
+    terminates?
+{
     mutable data: [u8; 168];
     collect(file, start, size, @mutable data, 0);
     let n: u64 = |record|::record_bytes(word(file, start, 0, 0));
@@ -86,17 +93,16 @@ machine declaration(
         data: @mutable [u8; 168],
         i: u64
     )
-        terminates by i -> |nat|::Nat::IncreasingTo(168u64) {
+        terminates by i -> |nat|::Nat::IncreasingTo(168u64)
+    {
         let at: u64 = start +| i;
-        transition i < 168 && i < size && at < file.length {
+        match i < 168 && i < size && at < file.length {
             true -> {
-                data [i] = file[at];
-                transition {
-                    _ -> collect(file, start, size, data, i + 1)
-                }
+                data[i] = file[at];
+                collect(file, start, size, data, i + 1)
             },
             false -> {}
-        }
+        };
     }
 }
 
@@ -106,7 +112,8 @@ machine word(
     i: u64,
     value: u64
 ) -> u64
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+{
     let at: u64 = start +| i;
     transition i < 8 && at < file.length {
         true -> word(file, start, i + 1, value | ((file[at] as u64) << (i * 8))),
@@ -140,12 +147,13 @@ machine resources(
     let title: [u64; 8] = frame(file, file.length -| 32);
     let icon: [u64; 8] = frame(file, end);
     mutable name: [u8; 13];
-    transition {
+    let length: u64 = match {
         !|resource|::title(@title, @mutable name) -> (0),
         extra == 32 -> (32),
         extra == 64 && icon[4] == |assets|::ICON && |resource|::icon(@icon)[0] != 0 -> (64),
         _ -> (0)
-    }
+    };
+    length
 }
 
 machine write_header(
@@ -153,7 +161,8 @@ machine write_header(
     original: @|geometry|::ProgramImage,
     end: u64
 ) -> u64
-    terminates? {
+    terminates?
+{
     let n: u64 = end +| 64;
     let kept: u64 = match original.file_len <= file.length {
         true -> resources(@file[0..original.file_len], end),
@@ -175,7 +184,7 @@ machine write_header(
     header(file, @h, 0);
     // The decoder independently derives both offsets. Reject a linker gap
     // or overlap that would change any byte's virtual address.
-    transition n <= file.length {
+    let size: u64 = match n <= file.length {
         true ->
             match |program|::parse(@file[0..n], false) {
                 |geometry|::ImageOutcome::Ok { image } ->
@@ -186,7 +195,8 @@ machine write_header(
                 _ -> 0
             },
         false -> (0)
-    }
+    };
+    size
 }
 
 machine trailer(
@@ -195,22 +205,21 @@ machine trailer(
     kept: u64,
     i: u64
 )
-    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+{
     let a: u64 = end +| i;
     let b: u64 = a +| 32;
-    transition kept < 64 && i < 32 && a < file.length && b < file.length {
+    match kept < 64 && i < 32 && a < file.length && b < file.length {
         true -> {
             file[b] = match kept == 32 {
                 true -> file[a],
                 false -> 0u8
             };
             file[a] = 0;
-            transition {
-                _ -> trailer(file, end, kept, i + 1)
-            }
+            trailer(file, end, kept, i + 1)
         },
         false -> {}
-    }
+    };
 }
 
 machine header(
@@ -218,17 +227,16 @@ machine header(
     h: @[u64; 8],
     i: u64
 )
-    terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
-    transition i < 4096 && i < file.length {
+    terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+{
+    match i < 4096 && i < file.length {
         true -> {
             file[i] = match i < 64 {
                 true -> ((h[i / 8] >>((i % 8) * 8)) & 255) as u8,
                 false -> 0u8
             };
-            transition {
-                _ -> header(file, h, i + 1)
-            }
+            header(file, h, i + 1)
         },
         false -> {}
-    }
+    };
 }
